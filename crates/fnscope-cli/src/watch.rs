@@ -4,12 +4,14 @@
 //! readable, and the pure fingerprint function is easy to unit-test.
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
+    sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 
 use anyhow::Result;
 use fnscope_core::ScanOptions;
+use fnscope_store::Store;
 use sha2::{Digest, Sha256};
 
 /// Hashes the relative paths, modified times and sizes of every file below `dir`.
@@ -24,33 +26,28 @@ pub fn fingerprint(dir: &Path) -> Result<String> {
     Ok(hex::encode(Sha256::digest(joined.as_bytes())))
 }
 
-/// One workspace root watched by the shared polling loop.
-#[derive(Clone, Debug)]
-pub struct WatchScope {
-    /// Scope id used in log lines so one failure is attributable.
+/// One store-backed scope watched by the shared polling loop.
+#[derive(Clone)]
+pub struct StoreWatchScope {
+    /// Scope id used in log lines.
     pub id: String,
     /// Scanner options for this scope's root.
     pub options: ScanOptions,
-    /// Directory receiving this scope's `fn-graph.json`.
-    pub out_dir: PathBuf,
+    /// Relative root shown by the UI.
+    pub display_root: String,
+    /// Human label stored with the project.
+    pub label: String,
+    /// Optional note stored with the project.
+    pub note: String,
+    /// Shared store connection.
+    pub store: Arc<Store>,
 }
 
-/// Spawns a detached background thread that rescans on fingerprint changes.
-///
-/// Rust terminates outstanding threads when `main` returns, so no join handle is
-/// kept; the thread lives exactly as long as the server does.
-pub fn spawn_watcher(options: ScanOptions, out_dir: PathBuf) -> Result<()> {
+/// Spawns a detached background thread that rescans store-backed scopes.
+pub fn spawn_store_watcher(scopes: Vec<StoreWatchScope>) -> Result<()> {
     std::thread::Builder::new()
-        .name("fnscope-watch".to_string())
-        .spawn(move || watch_loop(options, out_dir))?;
-    Ok(())
-}
-
-/// Spawns the single polling loop shared by every workspace scope.
-pub fn spawn_workspace_watcher(scopes: Vec<WatchScope>) -> Result<()> {
-    std::thread::Builder::new()
-        .name("fnscope-workspace-watch".to_string())
-        .spawn(move || watch_workspace_loop(scopes))?;
+        .name("fnscope-store-watch".to_string())
+        .spawn(move || watch_store_loop(scopes))?;
     Ok(())
 }
 
@@ -81,35 +78,8 @@ fn collect_entries(root: &Path, dir: &Path, entries: &mut Vec<String>) -> std::i
     Ok(())
 }
 
-/// Polls every 500 ms, rescanning and rewriting the manifest on a change.
-fn watch_loop(options: ScanOptions, out_dir: PathBuf) {
-    let mut last: Option<String> = None;
-
-    loop {
-        std::thread::sleep(Duration::from_millis(500));
-
-        match fingerprint(&options.target_dir) {
-            Ok(current) => {
-                let changed = last.as_ref().is_some_and(|previous| *previous != current);
-                last = Some(current);
-
-                if changed {
-                    eprintln!("changed -> rescanning");
-                    if let Err(error) = scan_and_replace(&options, &out_dir) {
-                        eprintln!("warning: rescan failed: {error}");
-                    }
-                }
-            }
-            Err(error) => eprintln!(
-                "warning: cannot read {} ({error}); treating as no change",
-                options.target_dir.display()
-            ),
-        }
-    }
-}
-
-/// Polls every scope through one loop; one unreadable or failing scope never stops the rest.
-fn watch_workspace_loop(scopes: Vec<WatchScope>) {
+/// Polls every store-backed scope; one failure never stops the rest.
+fn watch_store_loop(scopes: Vec<StoreWatchScope>) {
     let mut last: Vec<Option<String>> = vec![None; scopes.len()];
 
     loop {
@@ -124,8 +94,8 @@ fn watch_workspace_loop(scopes: Vec<WatchScope>) {
                     last[index] = Some(current);
 
                     if changed {
-                        eprintln!("scope {} changed -> rescanning", scope.id);
-                        if let Err(error) = scan_and_replace(&scope.options, &scope.out_dir) {
+                        eprintln!("scope {} changed -> rescanning into store", scope.id);
+                        if let Err(error) = scan_and_store(scope) {
                             eprintln!("warning: scope {} rescan failed: {error}", scope.id);
                         }
                     }
@@ -140,12 +110,21 @@ fn watch_workspace_loop(scopes: Vec<WatchScope>) {
     }
 }
 
-/// Rescans one root and atomically replaces its manifest.
-fn scan_and_replace(options: &ScanOptions, out_dir: &Path) -> Result<()> {
-    let (graph, _) = fnscope_core::scan(options, out_dir, chrono::Utc::now().to_rfc3339())?;
-    atomic_replace(out_dir, |temp_dir| {
-        fnscope_core::write_manifest(&graph, temp_dir)
-    })
+/// Rescans one store-backed root and replaces its project rows.
+fn scan_and_store(scope: &StoreWatchScope) -> Result<()> {
+    let (graph, _) = fnscope_core::scan(
+        &scope.options,
+        Path::new("."),
+        chrono::Utc::now().to_rfc3339(),
+    )?;
+    scope.store.upsert_graph(
+        &scope.options.target_dir,
+        &scope.display_root,
+        &scope.label,
+        &scope.note,
+        &graph,
+    )?;
+    Ok(())
 }
 
 /// Lists scope indices whose fingerprint changed since the previous poll.
@@ -164,35 +143,13 @@ fn changed_scope_indices(previous: &[Option<String>], current: &[String]) -> Vec
         .collect()
 }
 
-/// Writes to a sibling temp file first so readers never observe partial JSON.
-///
-/// The writer is a closure so this helper never needs to name the graph type.
-fn atomic_replace(out_dir: &Path, write: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<()> {
-    let temp_dir = out_dir.join(format!(".fnscope-tmp-{}", std::process::id()));
-
-    let result = (|| -> Result<()> {
-        std::fs::create_dir_all(&temp_dir)?;
-        let staged = write(&temp_dir)?;
-        let final_path = out_dir.join("fn-graph.json");
-
-        // std::fs::rename cannot replace an existing file on Windows.
-        if final_path.exists() {
-            std::fs::remove_file(&final_path)?;
-        }
-        std::fs::rename(staged, final_path)?;
-        Ok(())
-    })();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
         fs,
         io::Write,
+        path::PathBuf,
         time::{Duration, SystemTime},
     };
 

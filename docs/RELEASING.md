@@ -10,16 +10,16 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release is **0.1.0**.
+- The first public release was **0.1.0**; the current line is **0.2.0** (system store).
 
-## First release (already at 0.1.0)
+## First release on this line (already at 0.2.0)
 
 ```bash
-bash scripts/release.sh 0.1.0
+bash scripts/release.sh 0.2.0
 git push origin main --follow-tags
 ```
 
-Because the workspace is already at `0.1.0`, the script only creates the
+Because the workspace is already at `0.2.0`, the script only creates the
 annotated tag. It refuses a dirty tree or an existing tag, and it never pushes.
 
 ## Later releases
@@ -74,8 +74,7 @@ Every archive contains the `fnscope` binary (or `fnscope.exe`), `README.md` and
 sha256sum -c SHA256SUMS
 ```
 
-On macOS use `shasum -a 256 -c SHA256SUMS`. The builds are **unsigned** for
-0.1.0:
+On macOS use `shasum -a 256 -c SHA256SUMS`. The builds are **unsigned**:
 
 - Windows SmartScreen may warn; choose "More info" then "Run anyway", or verify
   the checksum first.

@@ -61,6 +61,10 @@ pub struct Cli {
     /// Scope served by the compatibility routes; defaults to the workspace default.
     #[arg(long, value_name = "ID")]
     pub default_scope: Option<String>,
+
+    /// SQLite store path; defaults to the per-user data directory.
+    #[arg(long, value_name = "FILE")]
+    pub db: Option<PathBuf>,
 }
 
 /// Alias matching the name used by the locked API contract.
@@ -70,14 +74,18 @@ pub type FnScopeCli = Cli;
 /// The two operations `fnscope` can perform.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Scan a source tree and write `.fnscope/fn-graph.json`.
+    /// Scan a source tree into the system store.
     Scan {
         /// Directory to scan.
         target_dir: PathBuf,
 
-        /// Output directory for generated artifacts.
-        #[arg(long, default_value = ".fnscope")]
-        out: PathBuf,
+        /// Write a manifest directory instead of the default store.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
 
         /// Enrich the graph using an LLM plus the local cache.
         #[arg(long)]
@@ -136,6 +144,27 @@ pub enum Commands {
         /// Scope served by the compatibility routes; defaults to the workspace default.
         #[arg(long, value_name = "ID")]
         default_scope: Option<String>,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+    },
+
+    /// List projects in the system store.
+    Projects {
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+    },
+
+    /// Remove one project from the system store.
+    Forget {
+        /// Project directory that was scanned.
+        target_dir: PathBuf,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
     },
 }
 
@@ -174,19 +203,8 @@ impl Cli {
                 workspace: self.workspace,
                 scope: self.scope,
                 default_scope: self.default_scope,
+                db: self.db,
             },
-        }
-    }
-}
-
-impl Commands {
-    /// Returns the directory this command operates on, defaulting to `.`.
-    pub fn target_path(&self) -> PathBuf {
-        match self {
-            Self::Scan { target_dir, .. } => target_dir.clone(),
-            Self::Open { target_dir, .. } => {
-                target_dir.clone().unwrap_or_else(|| PathBuf::from("."))
-            }
         }
     }
 }
@@ -217,13 +235,15 @@ mod tests {
             Commands::Scan {
                 target_dir,
                 out,
+                db,
                 enrich,
                 model,
                 include,
                 exclude,
             } => {
                 assert_eq!(target_dir, PathBuf::from("./src"));
-                assert_eq!(out, PathBuf::from(".fnscope"));
+                assert_eq!(out, Some(PathBuf::from(".fnscope")));
+                assert!(db.is_none());
                 assert!(enrich);
                 assert_eq!(model.as_deref(), Some("gpt-4o-mini"));
                 assert_eq!(include, vec!["**/*.ts"]);
@@ -280,6 +300,7 @@ mod tests {
                 workspace,
                 scope,
                 default_scope,
+                db,
             } => {
                 assert_eq!(target_dir, &None);
                 assert_eq!(*port, 4310);
@@ -291,10 +312,10 @@ mod tests {
                 assert!(workspace.is_none());
                 assert!(scope.is_empty());
                 assert!(default_scope.is_none());
+                assert!(db.is_none());
             }
             other => panic!("expected Open, got {other:?}"),
         }
-        assert_eq!(command.target_path(), PathBuf::from("."));
     }
 
     #[test]
@@ -358,6 +379,42 @@ mod tests {
                 assert_eq!(scope, vec!["alpha=alpha"]);
             }
             other => panic!("expected Open, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn store_flags_parse_on_scan_open_projects_and_forget() {
+        let scan =
+            Cli::try_parse_from(["fnscope", "scan", "./src", "--db", "one.db"]).expect("scan db");
+        match scan.command.expect("scan") {
+            Commands::Scan { db, out, .. } => {
+                assert_eq!(db, Some(PathBuf::from("one.db")));
+                assert!(out.is_none());
+            }
+            other => panic!("expected Scan, got {other:?}"),
+        }
+
+        let open = Cli::try_parse_from(["fnscope", "open", "--db", "two.db"]).expect("open db");
+        match open.command.expect("open") {
+            Commands::Open { db, .. } => assert_eq!(db, Some(PathBuf::from("two.db"))),
+            other => panic!("expected Open, got {other:?}"),
+        }
+
+        let projects =
+            Cli::try_parse_from(["fnscope", "projects", "--db", "three.db"]).expect("projects");
+        match projects.command.expect("projects") {
+            Commands::Projects { db } => assert_eq!(db, Some(PathBuf::from("three.db"))),
+            other => panic!("expected Projects, got {other:?}"),
+        }
+
+        let forget =
+            Cli::try_parse_from(["fnscope", "forget", "./src", "--db", "four.db"]).expect("forget");
+        match forget.command.expect("forget") {
+            Commands::Forget { target_dir, db } => {
+                assert_eq!(target_dir, PathBuf::from("./src"));
+                assert_eq!(db, Some(PathBuf::from("four.db")));
+            }
+            other => panic!("expected Forget, got {other:?}"),
         }
     }
 }

@@ -1,4 +1,10 @@
-# fnscope — Current state (updated 2026-11-27)
+# fnscope — Current state (updated 2026-12-03)
+
+> **System store update (2026-12-03).** Scans now go into one local SQLite database instead of
+> writing `.fnscope/` into every repository. The store is normalized (projects, functions,
+> parameters, steps, callers, errors, return fields, enrichment cache), the DB is the default,
+> `scan --out` remains the portable-file escape hatch, and `projects` / `forget` manage it.
+> Evidence: `docs/features/system-store/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.2.0.
 
 > **Workspace UI update (2026-11-27).** The explorer described in the 2026-11-26 baseline below
 > has been replaced by the validated workspace UI: isolated project scopes, an entry-point/module
@@ -14,15 +20,16 @@
 
 This file is the single entry point for a human who wants to know where the build
 actually is. Every number and marker below is quoted from a file in this repo,
-with the path and (where useful) the line. The workspace-UI gates were re-run on
-2026-11-27 at code HEAD `cefc072` (this status refresh is `8a0ffbe`); the older
-base sections quote recorded evidence rather than a fresh run.
+with the path and (where useful) the line. The 0.2.0 system-store gates were
+re-run on 2026-12-03; older base and workspace sections remain historical
+evidence.
 
 Evidence sources: `README.md`, `AGENTS.md`, `.reports/goal-build-fnscope.md`
 (the 42-iteration base ledger), `.reports/goal-workspace-ui.md` (the 11
 workspace-UI iterations), `docs/drift.md`,
 `docs/features/fnscope-base/{GRILL.txt,PRD-TRD.md,IMPL.md,VERIFY.md}`,
 `docs/features/workspace-ui/{GRILL-workspace-ui.txt,PRD-TRD-workspace-ui.md,IMPL-workspace-ui.md,VERIFY-workspace-ui.md,simulate.sh}`,
+`docs/features/system-store/{GRILL-system-store.txt,PRD-TRD-system-store.md,IMPL-system-store.md,VERIFY-system-store.md}`,
 `.reports/ui-workspace-audit.md`, `docs/concepts/language-adapter.md`,
 `docs/contract/{adapter-api,rust-api}.md`, `docs/workflows/reviewer-process.md`,
 `docs/ethics/lessons.md`, `.reports/reviews/*.md`, `.reports/ui-browser.md`,
@@ -35,13 +42,12 @@ WSL Debian while writing this file.
 
 - fnscope is built end to end in Rust: a local-first, single binary with the
   React explorer compiled into it and no account, cloud service or telemetry
-  (`README.md:3-5`, `README.md:159-167`). There are six workspace crates plus
-  `ui/` (`Cargo.toml:1-9`).
+  (`README.md:3-5`, `README.md:159-167`). There are seven workspace crates plus
+  `ui/` (`Cargo.toml:1-9`), including `fnscope-store` for the SQLite database.
 - The work spans 42 recorded base iterations (2026-11-25 to 2026-11-26,
-  `.reports/goal-build-fnscope.md`) plus 11 workspace-UI iterations
-  (2026-11-27, `.reports/goal-workspace-ui.md`). Failures, pivots and verdicts
-  are all still in both ledgers, including false greens that were later
-  corrected.
+  `.reports/goal-build-fnscope.md`), 11 workspace-UI iterations
+  (2026-11-27, `.reports/goal-workspace-ui.md`) and the 2026-12-03 system-store
+  upgrade. Failures, pivots and verdicts are all still in the ledgers.
 - **Coverage, stated precisely.** `README.md:5` and `:18` now say "13 named
   languages … across 16 file suffixes", matching the code. The four numbers
   measure different things: 13 named languages (TypeScript covers `.ts`/`.tsx`
@@ -53,13 +59,18 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on workspace code HEAD `cefc072`: `cargo test --workspace` -> **270
-  passed, 0 failed**, of which 176 are parser tests, 26 CLI, 26 server. The
-  base 233-test figure below is the 2026-11-26 baseline, before the workspace
-  server/CLI tests landed. The 13-extension mixed scan still produced 78
-  functions, 159 steps, 33 resolved calls, 38 caller edges, 23 error facts and
-  0 dangling edges (`.reports/goal-build-fnscope.md`;
+- Final gate on the 0.2.0 system-store tree: `cargo test --workspace` -> **278
+  passed, 0 failed**, of which 176 are parser tests, 30 CLI, 27 server, 3 store,
+  23 core, 9 enrich and 10 model. The base 233-test figure below is the
+  2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
+  159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
+  edges (`.reports/goal-build-fnscope.md`;
   `docs/features/fnscope-base/VERIFY.md`).
+- **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
+  `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
+  `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
+  `--db` / `FNSCOPE_DB` override it. `scan --out` keeps the manifest-file
+  workflow for CI. No `.fnscope` directory is created by default.
 - Drift D-1 through D-12 are all `Resolved` (`docs/drift.md`). D-7 (Preview ->
   Story) and D-9…D-12 (mobile view control, CSP inline script, literal
   `\u00b7`, fixture call edge) closed on 2026-11-27 with the workspace UI. The
@@ -77,11 +88,10 @@ WSL Debian while writing this file.
   (`.reports/ui-workspace-audit.md`, `.reports/ui-workspace-audit/`). The
   earlier single-scope audit (7 PASS / 1 FAIL / 1 PARTIAL, then 6 PASS / 0 FAIL)
   remains historical evidence in `.reports/ui-browser.md`.
-- Committed in discrete logical batches: 44 commits on `feature/workspace-ui`
-  over `main` at `69998d2`. The latest code commit is `cefc072`; this status
-  refresh is the only commit after it. The working tree is clean and no docs
-  batch is pending. `main` is untouched; the human PR/merge gate is the only
-  remaining step.
+- Committed in discrete logical batches on `main`: the workspace UI (0.1.0,
+  published) and the system store (0.2.0 work). The release pipeline, LICENSE
+  and visual README are merged. The working tree is clean after the 0.2.0
+  commit; the tag/release is the remaining step.
 
 ## What the tool does today
 
@@ -95,18 +105,19 @@ local web explorer with isolated project scopes and four views — Story, 1-Hop,
 Split and Raw — plus a sandbox invoke drawer (`README.md:5`,
 `docs/features/workspace-ui/PRD-TRD-workspace-ui.md:21-124`).
 
-Two commands cover the product surface, and `open` can serve one project or a
-workspace of isolated scopes:
+The store is the default; `scan --out` is the portable-file path.
 
-- `fnscope scan <TARGET_DIR>` writes the graph and, optionally, enriched text
-  to `.fnscope/`.
-- `fnscope open <TARGET_DIR>` (or a bare target) scans once, serves the UI on
-  `127.0.0.1:4310`, and watches for file changes (`README.md:51-97`;
-  `docs/contract/rust-api.md:203-210`).
+- `fnscope scan <TARGET_DIR>` validates the graph and upserts it into the local
+  SQLite store; no `.fnscope` directory is created.
+- `fnscope scan <TARGET_DIR> --out <DIR>` writes `fn-graph.json` (and
+  `enrich-cache.json` with `--enrich`) for CI/artifacts.
+- `fnscope open <TARGET_DIR>` (or a bare target) scans into the store, serves the
+  UI on `127.0.0.1:4310`, and watches for file changes (`README.md`;
+  `docs/contract/rust-api.md`).
 - `fnscope open --workspace fnscope.workspace.json` scans each configured scope
-  into `.fnscope/scopes/<id>/fn-graph.json` and serves `/api/scopes`,
-  `/api/scopes/<id>/fn-graph.json` and `/api/scopes/<id>/invoke`. Without a
-  workspace config the single-scope behavior is unchanged.
+  into the store and serves `/api/scopes`, `/api/scopes/<id>/fn-graph.json` and
+  `/api/scopes/<id>/invoke`.
+- `fnscope projects` lists stored projects; `fnscope forget <dir>` removes one.
 
 The base TS/JS feature and the polyglot addendum are both marked `SHIPPED` in
 `docs/features/fnscope-base/PRD-TRD.md:3` and `:221-227`. `IMPL.md:3-10` marks
@@ -207,7 +218,8 @@ Exact flags from `--help` are reproduced in `README.md:31-98`.
 
 | Flag | Meaning |
 | --- | --- |
-| `--out <OUT>` | output directory, default `.fnscope` |
+| `--out <OUT>` | write `fn-graph.json` into this directory instead of the store |
+| `--db <FILE>` | use this SQLite database instead of the per-user default |
 | `--enrich` | enrich using an LLM plus the local cache |
 | `--model <MODEL>` | model name, defaults to the configured low-cost model |
 | `--include <INCLUDE>` | include glob, repeatable |
@@ -224,10 +236,13 @@ Exact flags from `--help` are reproduced in `README.md:31-98`.
 | `--workspace <FILE>` | serve the scopes listed in a `fnscope.workspace.json` |
 | `--scope <ID=PATH>` | add or override one scope; repeatable |
 | `--default-scope <ID>` | pick the scope used by the compatibility routes |
+| `--db <FILE>` | use this SQLite database instead of the per-user default |
 | `--enrich`, `--model` | enrichment controls |
 
-`fnscope <TARGET>` is shorthand for `fnscope open <TARGET>`, and top-level
-flags work in both forms (`README.md:69`; `docs/contract/rust-api.md:205-210`).
+`fnscope projects [--db FILE]` lists stored projects; `fnscope forget <DIR>
+[--db FILE]` removes one. `fnscope <TARGET>` is shorthand for `fnscope open
+<TARGET>`, and top-level flags work in both forms (`README.md`;
+`docs/contract/rust-api.md`).
 
 Default includes are 16 globs — `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`,
 `**/*.rs`, `**/*.py`, `**/*.go`, `**/*.java`, `**/*.c`, `**/*.cpp`, `**/*.cc`,
@@ -237,13 +252,17 @@ Default includes are 16 globs — `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`,
 `**/__pycache__/**`, the `.test.ts` / `.test.tsx` / `.spec.ts` / `.spec.tsx`
 patterns and `**/.*/**` (`scan.rs:50-63`).
 
-Artifacts under `.fnscope/` (`README.md:121-130`):
+The default store is one SQLite database per OS user (Windows `%LOCALAPPDATA%`,
+macOS `~/Library/Application Support`, Linux `$XDG_DATA_HOME` or
+`~/.local/share`), overridable with `--db`/`FNSCOPE_DB`. It contains normalized
+`projects`, `functions`, `parameters`, `steps`, `callers`, `errors`,
+`return_fields` and `enrich_cache` tables. `fnscope scan --out <dir>` writes the
+portable files instead:
 
 - `fn-graph.json` — the full graph: functions, parameters, steps, return
-  shapes, errors, call edges and source code. This is what the UI reads.
-- `scopes/<id>/fn-graph.json` — one manifest per configured workspace scope,
-  written only in workspace mode.
-- `enrich-cache.json` — LLM cache keyed by each function's `astHash`.
+  shapes, errors, call edges and source code.
+- `enrich-cache.json` — LLM cache keyed by each function's `astHash` (with
+  `--enrich`).
 
 `astHash` is `sha256:<64 hex>` over source with comments and all whitespace
 outside string/template literals stripped (`docs/contract/rust-api.md:152-154`;
@@ -367,7 +386,8 @@ commands was re-run for this status file.
 | Workspace tests (final polyglot gate) | `cargo test --workspace` | `ADAPTER_GATE_STATUS=0`; 233 tests (parser 176) | `.reports/goal-build-fnscope.md:387-389`; `VERIFY.md:59` |
 | Full repo gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; `MANIFEST_OK: 9 functions, 8 call edges`; `SERVER_SMOKE_OK` | `docs/features/workspace-ui/VERIFY-workspace-ui.md`; `README.md` |
 | Workspace simulation | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK`; `UI_CONTRACT_OK (2 functions)` | `docs/features/workspace-ui/VERIFY-workspace-ui.md` |
-| Workspace tests | `cargo test --workspace` | 270 passed, 0 failed (parser 176, CLI 26, server 26) | code HEAD `cefc072` |
+| Workspace tests | `cargo test --workspace` | 278 passed, 0 failed (parser 176, CLI 30, server 27, store 3) | 0.2.0 tree |
+| Store end to end | real `scan`/`open`/`projects`/`forget` with a temp DB | `STORE_E2E_OK`; no project `.fnscope` | `VERIFY-system-store.md` |
 | UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (52 source files)` | final HEAD |
 | UI helper tests | `npm --prefix ui test` | 5 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
@@ -517,6 +537,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## Known limits and honest caveats
 
+- **Store limits.** One database per OS user; Windows and WSL are separate unless
+  `FNSCOPE_DB` points both at one file, which is not recommended over `/mnt/c`. No
+  scan history, pruning policy or cloud sync yet. Graph loading is N+1 by child
+  table; fine at current sizes, a future optimization.
 - **Workspace UI limits.** IBM Plex fonts are not bundled yet, so the UI falls
   back to system fonts while staying fully offline (no CDN). Deep links
   (`#/scope/<id>/fn/<fnId>/<view>`) are deferred by PRD Scenario 13. The
@@ -565,10 +589,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **Human PR/merge gate.** Everything is committed on `feature/workspace-ui`
-   at `cefc072` plus this status refresh; `main` is untouched and nothing was pushed. The PR body can
-   cite `docs/features/workspace-ui/VERIFY-workspace-ui.md` and
-   `.reports/ui-workspace-audit.md`.
+1. **Release 0.2.0.** The system store is merged on `main`; run
+   `bash scripts/release.sh 0.2.0` and push the tag to publish the four platform
+   archives. The release workflow and checksums are unchanged.
 2. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
 3. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
@@ -577,8 +600,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
    `LanguageAdapter`, registering it and adding fixtures/tests; no core/UI
    changes (`docs/concepts/language-adapter.md`,
    `docs/contract/adapter-api.md`).
-5. No further commits or tags without the human go; agents do not merge or push
-   (`AGENTS.md`).
+5. Store follow-ups: a pruning/history command, a schema migration path beyond
+   `meta.schema_version`, and batched graph loading if very large projects make
+   the N+1 child queries visible.
 
 ## How to run it yourself
 

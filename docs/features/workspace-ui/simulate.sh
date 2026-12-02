@@ -50,7 +50,8 @@ fi
 
 echo "[simulate] starting fnscope open --workspace $WORKSPACE on $BASE"
 cargo run --quiet -p fnscope -- open --workspace "$WORKSPACE" \
-  --port "$PORT" --host 127.0.0.1 --no-watch >"$LOGFILE" 2>&1 &
+  --port "$PORT" --host 127.0.0.1 --no-watch --db "$TMP_DIR/fnscope.db" \
+  >"$LOGFILE" 2>&1 &
 echo $! >"$PIDFILE"
 
 ready=0

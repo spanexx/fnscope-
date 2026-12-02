@@ -132,6 +132,8 @@ pub struct ScopePlan {
     pub out_dir: PathBuf,
     /// Manifest path handed to the server.
     pub manifest_path: PathBuf,
+    /// Canonical project key used by the system store.
+    pub project_root: String,
     /// Relative root shown to the UI; never absolute.
     pub display_root: String,
     /// Optional starting function.
@@ -151,11 +153,14 @@ pub struct WorkspacePlan {
     pub bind: SocketAddr,
     /// Workspace-wide invoke mode before per-scope overrides.
     pub invoke_mode: InvokeMode,
+    /// SQLite store path; `None` keeps the legacy file-backed config.
+    pub db_path: Option<PathBuf>,
 }
 
 impl WorkspacePlan {
     /// Converts the plan into the exact server configuration types.
     pub fn server_config(&self) -> WorkspaceConfig {
+        let store_mode = self.db_path.is_some();
         WorkspaceConfig {
             scopes: self
                 .scopes
@@ -166,7 +171,16 @@ impl WorkspacePlan {
                     note: scope.note.clone(),
                     scan_root: scope.scan_options.target_dir.clone(),
                     display_root: scope.display_root.clone(),
-                    manifest_path: scope.manifest_path.clone(),
+                    manifest_path: if store_mode {
+                        PathBuf::new()
+                    } else {
+                        scope.manifest_path.clone()
+                    },
+                    project_root: if store_mode {
+                        Some(scope.project_root.clone())
+                    } else {
+                        None
+                    },
                     default_function_id: scope.default_function_id.clone(),
                     invoke_mode: Some(scope.invoke_mode),
                 })
@@ -174,6 +188,7 @@ impl WorkspacePlan {
             default_scope: self.default_scope.clone(),
             bind: self.bind,
             invoke_mode: self.invoke_mode,
+            db_path: self.db_path.clone(),
         }
     }
 }
@@ -283,6 +298,7 @@ fn load_plan_from(
         .into_iter()
         .map(|seed| {
             let out_dir = out_root.join(SCOPES_DIR).join(&seed.id);
+            let project_root = fnscope_store::canonical_root(&seed.root)?;
             let mut scan_options = ScanOptions {
                 target_dir: seed.root,
                 ..Default::default()
@@ -294,25 +310,27 @@ fn load_plan_from(
                 scan_options.excludes = seed.exclude;
             }
             let invoke_mode = seed.invoke.unwrap_or(invoke_mode);
-            ScopePlan {
+            Ok(ScopePlan {
                 id: seed.id,
                 label: seed.label,
                 note: seed.note,
                 scan_options,
                 manifest_path: out_dir.join("fn-graph.json"),
                 out_dir,
+                project_root,
                 display_root: seed.display_root,
                 default_function_id: seed.default_function_id,
                 invoke_mode,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     Ok(WorkspacePlan {
         scopes,
         default_scope,
         bind,
         invoke_mode,
+        db_path: None,
     })
 }
 

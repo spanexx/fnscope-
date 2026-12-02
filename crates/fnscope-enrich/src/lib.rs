@@ -167,10 +167,40 @@ impl LlmBackend for UreqBackend {
     }
 }
 
+/// Storage for enrichment entries; file and SQLite backends share this contract.
+pub trait EnrichCacheStore {
+    /// Loads every cached entry.
+    fn load(&self) -> Result<EnrichCache>;
+    /// Persists every supplied entry.
+    fn save(&self, cache: &EnrichCache) -> Result<()>;
+}
+
+/// JSON-file cache used by the single-project file workflow.
+pub struct FileCache {
+    path: PathBuf,
+}
+
+impl FileCache {
+    /// Wraps one cache file path.
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl EnrichCacheStore for FileCache {
+    fn load(&self) -> Result<EnrichCache> {
+        load_cache(&self.path)
+    }
+
+    fn save(&self, cache: &EnrichCache) -> Result<()> {
+        write_cache(&self.path, cache)
+    }
+}
+
 /// Enriches via an injected backend, caching every result under `astHash`.
 pub struct CachedEnricher {
     /// Where the content-addressed cache is read from and written to.
-    cache_path: PathBuf,
+    cache: Box<dyn EnrichCacheStore>,
     /// Completion provider; a cache hit means it is never touched.
     backend: Box<dyn LlmBackend>,
     /// Model label forwarded to the HTTP backend and used in error context.
@@ -180,8 +210,17 @@ pub struct CachedEnricher {
 impl CachedEnricher {
     /// Builds an enricher from an explicit backend, useful for offline tests.
     pub fn new(cache_path: PathBuf, backend: Box<dyn LlmBackend>, model: String) -> Self {
+        Self::with_cache(Box::new(FileCache::new(cache_path)), backend, model)
+    }
+
+    /// Builds an enricher with an injected cache backend (for example SQLite).
+    pub fn with_cache(
+        cache: Box<dyn EnrichCacheStore>,
+        backend: Box<dyn LlmBackend>,
+        model: String,
+    ) -> Self {
         Self {
-            cache_path,
+            cache,
             backend,
             model,
         }
@@ -193,14 +232,25 @@ impl CachedEnricher {
     /// `FNSCOPE_LLM_MODEL`, and the key from the first non-empty provider
     /// variable in `API_KEY_VARS`. Requests are bounded to 30 seconds.
     pub fn from_env(cache_path: PathBuf) -> Result<Self> {
-        let model =
-            std::env::var("FNSCOPE_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
-        Self::from_env_with_model(cache_path, model)
+        Self::from_env_with_model(cache_path, default_model())
     }
 
     /// Builds the HTTP-backed enricher from env keys with an explicit model name,
     /// so the CLI's --model flag is honoured.
     pub fn from_env_with_model(cache_path: PathBuf, model: String) -> Result<Self> {
+        Self::from_env_with_cache_and_model(Box::new(FileCache::new(cache_path)), model)
+    }
+
+    /// Builds the HTTP-backed enricher with an injected cache backend.
+    pub fn from_env_with_cache(cache: Box<dyn EnrichCacheStore>) -> Result<Self> {
+        Self::from_env_with_cache_and_model(cache, default_model())
+    }
+
+    /// Builds the HTTP-backed enricher with an injected cache and explicit model.
+    pub fn from_env_with_cache_and_model(
+        cache: Box<dyn EnrichCacheStore>,
+        model: String,
+    ) -> Result<Self> {
         let base_url =
             std::env::var("FNSCOPE_LLM_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
         let api_key = API_KEY_VARS
@@ -227,16 +277,21 @@ impl CachedEnricher {
             model: model.clone(),
         };
         Ok(Self {
-            cache_path,
+            cache,
             backend: Box::new(backend),
             model,
         })
     }
 }
 
+/// Model label from the environment, falling back to the built-in default.
+fn default_model() -> String {
+    std::env::var("FNSCOPE_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+}
+
 impl Enricher for CachedEnricher {
     fn enrich(&self, graph: &mut FnGraph) -> Result<EnrichReport> {
-        let mut cache = load_cache(&self.cache_path)?;
+        let mut cache = self.cache.load()?;
         let mut report = EnrichReport {
             cache_hits: 0,
             cache_misses: 0,
@@ -273,7 +328,7 @@ impl Enricher for CachedEnricher {
 
         if report.cache_misses > 0 {
             cache.version = cache.version.saturating_add(1);
-            write_cache(&self.cache_path, &cache)?;
+            self.cache.save(&cache)?;
         }
         Ok(report)
     }

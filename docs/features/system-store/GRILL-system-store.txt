@@ -1,0 +1,92 @@
+fnscope-system-store — GRILL (requirements lock)
+==================================================
+
+Status: Locked
+Date: 2026-12-02
+Decisions by: agent (delegated by user via the 2026-12-02 upgrade message and answers)
+
+Delegation source: the user's 2026-12-02 message ("we need SQL Lite... one for the system")
+and the answers to the four decision questions asked in the chat. The chat transcript is not a
+committed artifact; this file records the locked answers and their rationale. No verbatim user
+quote beyond the decision wording is claimed.
+
+Human gates: PR review/merge, stable blessing, and any release tag are NOT waived.
+
+Source: the current manifest, server and enrichment code; `docs/contract/rust-api.md`;
+`docs/features/workspace-ui/` for the server/scope model; and the user's four answers
+(OS data dir, normalized tables, DB by default, cache in DB).
+
+DECISION 1 — One normalized SQLite store per user
+--------------------------------------------------
+LOCKED ANSWER [agent decision]
+  fnscope keeps every scanned project in a single local SQLite database. The database uses
+  normalized tables (projects, functions, parameters, steps, callers, errors, return fields,
+  enrichment cache), not one JSON blob. A project is keyed by its canonical scan root.
+
+WHY
+  Writing `.fnscope/fn-graph.json` into every repository is the behaviour the user rejected.
+  A single store gives one place to list, revisit and remove projects, and normalized tables
+  keep the door open for cross-project queries without re-reading every manifest.
+
+SOURCE
+  User answers to the store questions (2026-12-02): "OS data dir", "Normalized tables",
+  "DB by default", "Move enrichment cache into the DB". Current write path:
+  `crates/fnscope-core/src/manifest.rs`, `crates/fnscope-cli/src/main.rs`.
+
+DECISION 2 — The database is the default; files are an explicit escape hatch
+------------------------------------------------------------------------------
+LOCKED ANSWER [agent decision]
+  `fnscope scan` and `fnscope open` write to the database by default and create no `.fnscope`
+  directory in the scanned project. `scan --out DIR` keeps the file-artifact workflow for CI
+  and archives. `--db PATH` and `FNSCOPE_DB` override the database location.
+
+WHY
+  The user wants the default to avoid touching codebases. CI still needs a portable manifest,
+  so the file path remains available, but only on request.
+
+SOURCE
+  User answer: "DB by default"; existing `scan --out` flag in `crates/fnscope-cli/src/cli.rs`.
+
+DECISION 3 — One database location per OS
+------------------------------------------
+LOCKED ANSWER [agent decision]
+  Windows: `%LOCALAPPDATA%\fnscope\fnscope.db`
+  macOS: `~/Library/Application Support/fnscope/fnscope.db`
+  Linux/other: `$XDG_DATA_HOME/fnscope/fnscope.db`, falling back to
+  `~/.local/share/fnscope/fnscope.db`
+  `FNSCOPE_DB` and `--db` override all of them.
+
+WHY
+  The OS data directory is the standard place for user data. Separate Windows and WSL databases
+  are accepted: SQLite over `/mnt/c` is slow and lock-sensitive, and each environment has its own
+  canonical paths.
+
+SOURCE
+  User answer: OS data dir, plus the follow-up "what of macOS?"; platform conventions.
+
+DECISION 4 — The enrichment cache moves with the graphs
+--------------------------------------------------------
+LOCKED ANSWER [agent decision]
+  Enrichment entries live in the same database, keyed by `astHash`. No `enrich-cache.json` is
+  written by the default workflow. `--out` keeps the JSON cache next to the file manifest.
+
+WHY
+  A graph that lives in the database but writes its cache into the repository still touches the
+  repository. The cache is content-addressed and belongs with the store.
+
+SOURCE
+  User answer: "Move enrichment cache into the DB".
+
+DECISION 5 — File-backed serving remains supported
+---------------------------------------------------
+LOCKED ANSWER [agent decision]
+  Existing manifest files remain readable. The server keeps the file-backed scope mode and gains
+  additive `dbPath`/`projectRoot` fields for store-backed scopes. The HTTP API and JSON schema do
+  not change.
+
+WHY
+  `docs/contract/rust-api.md` promises the manifest and routes; the store is an additive storage
+  layer, not a wire-format break. Users with an existing `.fnscope` file can still serve it.
+
+SOURCE
+  `docs/contract/rust-api.md`; `crates/fnscope-server/src/workspace.rs`.

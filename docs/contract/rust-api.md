@@ -302,3 +302,59 @@ Behavioral invariants:
   for embedded assets, and bounds manifest/request size and Node concurrency.
 - The compatibility routes let an old UI keep working; the new UI falls back to
   `/api/fn-graph.json` when `/api/scopes` is absent.
+
+## 9. System store (0.2.0, additive)
+
+fnscope keeps scanned projects in one local SQLite database. The HTTP and `FnGraph` schemas are
+unchanged; the store is the default source behind the same routes.
+
+Database paths:
+
+- Windows `%LOCALAPPDATA%\fnscope\fnscope.db`
+- macOS `~/Library/Application Support/fnscope/fnscope.db`
+- Linux `$XDG_DATA_HOME/fnscope/fnscope.db`, falling back to
+  `~/.local/share/fnscope/fnscope.db`
+- `--db <FILE>` and `FNSCOPE_DB` override the path.
+
+Schema v1 (normalized; child rows carry `project_id`):
+
+```text
+meta(key, value)
+projects(id, root UNIQUE, display_root, label, note, tool, schema_version,
+         generated_at, function_count, file_count, revision, updated_at)
+functions(project_id, id, position, name, module, file_path, line, ast_hash,
+          version, runtime, purity, timeout_ms, description, source_code,
+          returns_type, permissions_json, tags_json, PRIMARY KEY(project_id, id))
+parameters(project_id, function_id, position, name, type, required,
+           default_json, description)
+steps(project_id, function_id, position, id, kind, calls_fn_id, title, code,
+      inputs_json, output, detail)
+callers(project_id, function_id, position, fn_id, name, module, call_site)
+errors(project_id, function_id, position, code, status, "when")
+return_fields(project_id, function_id, position, name, type)
+enrich_cache(ast_hash PRIMARY KEY, description, step_titles_json,
+             step_details_json, defaults_json, tags_json, updated_at)
+```
+
+`projects.root` is the canonical scan root; `projects.revision` increments on every upsert and is
+the server's cache stamp. SQLite runs with foreign keys, WAL and a 5 s busy timeout.
+
+Additive server configuration:
+
+```rust
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub project_root: Option<String>; // on ScopeConfig
+#[serde(default, skip_serializing_if = "Option::is_none")]
+pub db_path: Option<PathBuf>;     // on WorkspaceConfig
+pub fn WorkspaceConfig::single_store(
+    db_path: PathBuf,
+    project_root: String,
+    scan_root: PathBuf,
+    bind: SocketAddr,
+    invoke_mode: InvokeMode,
+) -> Self;
+```
+
+A scope with `projectRoot` is loaded from the store; a scope with `manifestPath` keeps the file
+path. Existing file configs deserialize unchanged. `scan --out` still writes `fn-graph.json` and
+`enrich-cache.json` for portable artifacts.

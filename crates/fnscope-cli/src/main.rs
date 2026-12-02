@@ -7,35 +7,48 @@ mod workspace;
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::Result;
 use clap::Parser;
 use fnscope_core::ScanOptions;
-use fnscope_enrich::{CachedEnricher, Enricher, NoopEnricher};
+use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, NoopEnricher};
+use fnscope_model::EnrichCache;
+use fnscope_store::Store;
 
 use crate::cli::{Cli, Commands, InvokeKind};
 use crate::workspace::WorkspaceSelection;
 
-/// Scans a tree, optionally enriches the graph, and writes the manifest.
+/// Scans a tree into the store, or into `--out` when a file was requested.
 pub fn run_scan(
     target_dir: PathBuf,
-    out: PathBuf,
+    out: Option<PathBuf>,
+    db: Option<PathBuf>,
     enrich: bool,
     model: Option<String>,
     include: Vec<String>,
     excludes: Vec<String>,
 ) -> Result<()> {
-    let options = build_options(target_dir, include, excludes);
-    let path = scan_and_write(&options, &out, enrich, model.as_deref())?;
-    println!("wrote {}", path.display());
+    let options = build_options(target_dir.clone(), include, excludes);
+    match out {
+        Some(out_dir) => {
+            let graph = scan_graph_file(&options, &out_dir, enrich, model.as_deref())?;
+            let path = fnscope_core::write_manifest(&graph, &out_dir)?;
+            println!("wrote {}", path.display());
+        }
+        None => {
+            let store = open_store(db)?;
+            scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref())?;
+        }
+    }
     Ok(())
 }
 
 /// Scans once, starts the optional watcher, then serves the explorer UI.
 ///
-/// Workspace mode scans each scope into `.fnscope/scopes/<id>`; no workspace
-/// configuration keeps one scan and one top-level `.fnscope/fn-graph.json`.
+/// Each scope is written to the system store; no manifest directory is created
+/// inside the scanned project. `--out` remains available on `scan` for CI.
 pub async fn run_open(
     target_dir: PathBuf,
     port: u16,
@@ -45,43 +58,238 @@ pub async fn run_open(
     enrich: bool,
     model: Option<String>,
     workspace_request: WorkspaceSelection,
+    db: Option<PathBuf>,
 ) -> Result<()> {
-    let out_dir = PathBuf::from(".fnscope");
     let bind: SocketAddr = format!("{host}:{port}").parse()?;
     let invoke_mode = invoke.into();
+    let store = open_store(db)?;
 
     if workspace_request.is_configured() {
-        let plan = workspace::load_plan(&workspace_request, &out_dir, bind, invoke_mode)?;
-        scan_plan(&plan, &out_dir, enrich, model.as_deref())?;
+        let mut plan = workspace::load_plan(&workspace_request, Path::new("."), bind, invoke_mode)?;
+        scan_plan_into_store(&plan, &store, enrich, model.as_deref())?;
+        plan.db_path = Some(store.path().to_path_buf());
 
         if !no_watch {
             let scopes = plan
                 .scopes
                 .iter()
-                .map(|scope| watch::WatchScope {
+                .map(|scope| watch::StoreWatchScope {
                     id: scope.id.clone(),
                     options: scope.scan_options.clone(),
-                    out_dir: scope.out_dir.clone(),
+                    display_root: scope.display_root.clone(),
+                    label: scope.label.clone(),
+                    note: scope.note.clone(),
+                    store: Arc::clone(&store),
                 })
                 .collect();
-            watch::spawn_workspace_watcher(scopes)?;
+            watch::spawn_store_watcher(scopes)?;
         }
 
         return fnscope_server::serve_workspace(plan.server_config()).await;
     }
 
-    let options = build_options(target_dir, Vec::new(), Vec::new());
-    let manifest_path = scan_and_write(&options, &out_dir, enrich, model.as_deref())?;
-    let config = fnscope_server::WorkspaceConfig::single(manifest_path, bind, invoke_mode);
+    let options = build_options(target_dir.clone(), Vec::new(), Vec::new());
+    scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref())?;
+    let project_root = fnscope_store::canonical_root(&target_dir)?;
 
     if !no_watch {
-        watch::spawn_watcher(options, out_dir)?;
+        watch::spawn_store_watcher(vec![watch::StoreWatchScope {
+            id: "default".to_owned(),
+            options: options.clone(),
+            display_root: ".".to_owned(),
+            label: "Default".to_owned(),
+            note: String::new(),
+            store: Arc::clone(&store),
+        }])?;
     }
 
+    let config = fnscope_server::WorkspaceConfig::single_store(
+        store.path().to_path_buf(),
+        project_root,
+        target_dir,
+        bind,
+        invoke_mode,
+    );
     fnscope_server::serve_workspace(config).await
 }
 
-/// Scans every planned scope independently, sharing the enrichment cache directory.
+/// Opens the store named by `--db`, or the per-user default.
+fn open_store(db: Option<PathBuf>) -> Result<Arc<Store>> {
+    let path = db.unwrap_or_else(fnscope_store::default_path);
+    Ok(Arc::new(Store::open(path)?))
+}
+
+/// Adapter that lets the enricher read and write the SQLite cache.
+struct StoreCache(Arc<Store>);
+
+impl EnrichCacheStore for StoreCache {
+    fn load(&self) -> Result<EnrichCache> {
+        self.0.load_enrich_cache()
+    }
+
+    fn save(&self, cache: &EnrichCache) -> Result<()> {
+        self.0.save_enrich_cache(cache)
+    }
+}
+
+/// Scans one tree, optionally enriches it, and returns the graph without writing.
+fn scan_graph(
+    options: &ScanOptions,
+    enrich: bool,
+    cache: ScanCache<'_>,
+    model: Option<&str>,
+) -> Result<fnscope_model::FnGraph> {
+    let (mut graph, report) =
+        fnscope_core::scan(options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
+    println!(
+        "scanned {} functions in {} files",
+        report.function_count, report.file_count
+    );
+
+    if enrich {
+        let enricher = match cache {
+            ScanCache::File(out_dir) => build_enricher(out_dir, model)?,
+            ScanCache::Store(store) => build_store_enricher(store, model)?,
+        };
+        let report = enricher.enrich(&mut graph)?;
+        println!(
+            "enrich: {} cache hits, {} misses, {} API calls",
+            report.cache_hits, report.cache_misses, report.api_calls
+        );
+    }
+
+    Ok(graph)
+}
+
+/// Where a scan keeps its enrichment cache.
+enum ScanCache<'a> {
+    /// Explicit `--out` file workflow.
+    File(&'a Path),
+    /// The system store.
+    Store(&'a Arc<Store>),
+}
+
+/// Scans and upserts one project into the store.
+fn scan_into_store(
+    store: &Arc<Store>,
+    options: &ScanOptions,
+    display_root: &str,
+    label: &str,
+    note: &str,
+    enrich: bool,
+    model: Option<&str>,
+) -> Result<()> {
+    let graph = scan_graph(options, enrich, ScanCache::Store(store), model)?;
+    let summary = store.upsert_graph(&options.target_dir, display_root, label, note, &graph)?;
+    println!(
+        "stored {} functions in {} files in {}",
+        summary.function_count,
+        summary.file_count,
+        store.path().display()
+    );
+    Ok(())
+}
+
+/// Scans every workspace scope into the store.
+fn scan_plan_into_store(
+    plan: &workspace::WorkspacePlan,
+    store: &Arc<Store>,
+    enrich: bool,
+    model: Option<&str>,
+) -> Result<()> {
+    for scope in &plan.scopes {
+        println!(
+            "scope {}: scanning {}",
+            scope.id,
+            scope.scan_options.target_dir.display()
+        );
+        scan_into_store(
+            store,
+            &scope.scan_options,
+            &scope.display_root,
+            &scope.label,
+            &scope.note,
+            enrich,
+            model,
+        )?;
+    }
+    Ok(())
+}
+
+/// Builds the enricher backed by the SQLite cache.
+fn build_store_enricher(store: &Arc<Store>, model: Option<&str>) -> Result<Box<dyn Enricher>> {
+    let cache = Box::new(StoreCache(Arc::clone(store)));
+    match model {
+        Some(name) => {
+            if !has_api_key() {
+                return Err(missing_api_key_error(name));
+            }
+            Ok(Box::new(CachedEnricher::from_env_with_cache_and_model(
+                cache,
+                name.to_string(),
+            )?))
+        }
+        None => match CachedEnricher::from_env_with_cache(cache) {
+            Ok(enricher) => Ok(Box::new(enricher)),
+            Err(_) => {
+                eprintln!(
+                    "warning: --enrich needs one of \
+                     OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY; using deterministic fallbacks"
+                );
+                Ok(Box::new(NoopEnricher))
+            }
+        },
+    }
+}
+
+/// Scans one file-backed project and returns the graph without writing it.
+fn scan_graph_file(
+    options: &ScanOptions,
+    out_dir: &Path,
+    enrich: bool,
+    model: Option<&str>,
+) -> Result<fnscope_model::FnGraph> {
+    scan_graph(options, enrich, ScanCache::File(out_dir), model)
+}
+
+/// Lists every project in the system store.
+fn run_projects(db: Option<PathBuf>) -> Result<()> {
+    let store = open_store(db)?;
+    let projects = store.list_projects()?;
+    if projects.is_empty() {
+        println!(
+            "no projects in {} — run fnscope scan first",
+            store.path().display()
+        );
+        return Ok(());
+    }
+    println!("store: {}", store.path().display());
+    for project in projects {
+        let label = if project.label.is_empty() {
+            project.display_root.clone()
+        } else {
+            project.label
+        };
+        println!(
+            "{}\t{} fns\t{} files\t{}\t{}",
+            label, project.function_count, project.file_count, project.generated_at, project.root
+        );
+    }
+    Ok(())
+}
+
+/// Removes one project from the store.
+fn run_forget(target_dir: PathBuf, db: Option<PathBuf>) -> Result<()> {
+    let store = open_store(db)?;
+    if store.forget(&target_dir)? {
+        println!("forgot {}", target_dir.display());
+    } else {
+        println!("no stored project for {}", target_dir.display());
+    }
+    Ok(())
+}
+/// File-backed scan helper retained for the workspace plan tests.
+#[cfg(test)]
 fn scan_plan(
     plan: &workspace::WorkspacePlan,
     out_root: &Path,
@@ -114,17 +322,8 @@ fn build_options(target_dir: PathBuf, include: Vec<String>, exclude: Vec<String>
     options
 }
 
-/// Runs the shared scan/enrich/write pipeline used by both commands.
-fn scan_and_write(
-    options: &ScanOptions,
-    out_dir: &Path,
-    enrich: bool,
-    model: Option<&str>,
-) -> Result<PathBuf> {
-    scan_and_write_using(options, out_dir, out_dir, enrich, model)
-}
-
 /// Writes one manifest while keeping the enrichment cache in `cache_dir`.
+#[cfg(test)]
 fn scan_and_write_using(
     options: &ScanOptions,
     out_dir: &Path,
@@ -203,18 +402,19 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let command = cli.resolved_command();
-    let target = command.target_path();
 
     match command {
         Commands::Scan {
+            target_dir,
             out,
+            db,
             enrich,
             model,
             include,
             exclude,
-            ..
-        } => run_scan(target, out, enrich, model, include, exclude),
+        } => run_scan(target_dir, out, db, enrich, model, include, exclude),
         Commands::Open {
+            target_dir,
             port,
             host,
             no_watch,
@@ -224,7 +424,7 @@ async fn main() -> Result<()> {
             workspace,
             scope,
             default_scope,
-            ..
+            db,
         } => {
             let selection = WorkspaceSelection::from_sources(
                 workspace,
@@ -234,10 +434,20 @@ async fn main() -> Result<()> {
                 std::env::var("FNSCOPE_SCOPE").ok(),
             )?;
             run_open(
-                target, port, host, no_watch, invoke, enrich, model, selection,
+                target_dir.unwrap_or_else(|| PathBuf::from(".")),
+                port,
+                host,
+                no_watch,
+                invoke,
+                enrich,
+                model,
+                selection,
+                db,
             )
             .await
         }
+        Commands::Projects { db } => run_projects(db),
+        Commands::Forget { target_dir, db } => run_forget(target_dir, db),
     }
 }
 
@@ -473,5 +683,82 @@ mod tests {
                 scope.display_root
             );
         }
+    }
+
+    #[test]
+    fn scan_upserts_the_store_without_creating_project_files() {
+        let out = TestDir::new("store-scan");
+        let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/workspace/alpha")
+            .canonicalize()
+            .expect("fixture root");
+        let db = out.path().join("fnscope.db");
+        run_scan(
+            target.clone(),
+            None,
+            Some(db.clone()),
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("store scan");
+
+        assert!(
+            !target.join(".fnscope").exists(),
+            "a store scan must not create .fnscope in the project"
+        );
+        let store = Store::open(&db).expect("store opens");
+        let graph = store
+            .load_graph(&target)
+            .expect("load graph")
+            .expect("stored project");
+        assert!(graph
+            .functions
+            .iter()
+            .any(|function| function.name == "alphaEntry"));
+        assert_eq!(store.list_projects().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn scan_out_keeps_the_file_workflow() {
+        let out = TestDir::new("file-scan");
+        let target =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/workspace/alpha");
+        let manifest_dir = out.path().join("manifest");
+        run_scan(
+            target,
+            Some(manifest_dir.clone()),
+            Some(out.path().join("unused.db")),
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("file scan");
+
+        assert!(manifest_dir.join("fn-graph.json").is_file());
+    }
+
+    #[test]
+    fn workspace_plan_scans_every_scope_into_the_store() {
+        let out = TestDir::new("store-workspace");
+        let plan = fixture_plan(out.path());
+        let store = Arc::new(Store::open(out.path().join("fnscope.db")).expect("store opens"));
+        scan_plan_into_store(&plan, &store, false, None).expect("workspace scan");
+
+        for scope in &plan.scopes {
+            assert!(
+                !scope.scan_options.target_dir.join(".fnscope").exists(),
+                "scope {} must not receive a .fnscope directory",
+                scope.id
+            );
+            let graph = store
+                .load_graph_by_key(&scope.project_root)
+                .expect("load scope")
+                .expect("stored scope");
+            assert!(!graph.functions.is_empty());
+        }
+        assert_eq!(store.list_projects().expect("list").len(), 2);
     }
 }

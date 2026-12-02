@@ -302,6 +302,7 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-model=fnscope-base
   crates/fnscope-parser=fnscope-base
   crates/fnscope-server=fnscope-base
+  crates/fnscope-store=system-store
   crates/fnscope-server/src/workspace.rs=workspace-ui
   crates/fnscope-server/src/scope.rs=workspace-ui
   ui/src/main.tsx=workspace-ui

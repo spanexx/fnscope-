@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 fnscope-model = { workspace = true }
+fnscope-store = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true }

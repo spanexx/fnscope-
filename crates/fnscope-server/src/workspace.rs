@@ -51,7 +51,11 @@ pub struct ScopeConfig {
     #[serde(default)]
     pub display_root: String,
     /// Manifest file read for this scope, re-read whenever its stamp changes.
+    #[serde(default)]
     pub manifest_path: PathBuf,
+    /// Canonical root key when this scope is served from the system store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<String>,
     /// Preferred starting function; the first function is used when it is absent.
     #[serde(default)]
     pub default_function_id: Option<String>,
@@ -74,6 +78,7 @@ impl ScopeConfig {
             scan_root: scan_root.into(),
             display_root: String::new(),
             manifest_path: manifest_path.into(),
+            project_root: None,
             default_function_id: None,
             invoke_mode: None,
         }
@@ -93,6 +98,9 @@ pub struct WorkspaceConfig {
     pub bind: SocketAddr,
     /// Invocation strategy used when a scope does not override it.
     pub invoke_mode: InvokeMode,
+    /// SQLite store read by scopes that set `project_root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_path: Option<PathBuf>,
 }
 
 impl WorkspaceConfig {
@@ -106,12 +114,41 @@ impl WorkspaceConfig {
                 scan_root: PathBuf::new(),
                 display_root: ".".to_owned(),
                 manifest_path,
+                project_root: None,
                 default_function_id: None,
                 invoke_mode: Some(invoke_mode),
             }],
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind,
             invoke_mode,
+            db_path: None,
+        }
+    }
+
+    /// Wraps one stored project in an implicit `default` scope.
+    pub fn single_store(
+        db_path: PathBuf,
+        project_root: String,
+        scan_root: PathBuf,
+        bind: SocketAddr,
+        invoke_mode: InvokeMode,
+    ) -> Self {
+        Self {
+            scopes: vec![ScopeConfig {
+                id: DEFAULT_SCOPE.to_owned(),
+                label: "Default".to_owned(),
+                note: String::new(),
+                scan_root,
+                display_root: ".".to_owned(),
+                manifest_path: PathBuf::new(),
+                project_root: Some(project_root),
+                default_function_id: None,
+                invoke_mode: Some(invoke_mode),
+            }],
+            default_scope: DEFAULT_SCOPE.to_owned(),
+            bind,
+            invoke_mode,
+            db_path: Some(db_path),
         }
     }
 }
@@ -196,8 +233,17 @@ pub fn validate_workspace_config(config: &WorkspaceConfig) -> Result<(), String>
         if !seen.insert(scope.id.as_str()) {
             return Err(format!("duplicate scope id: {}", scope.id));
         }
-        if scope.manifest_path.as_os_str().is_empty() {
-            return Err(format!("scope {} has no manifest path", scope.id));
+        if scope.manifest_path.as_os_str().is_empty() && scope.project_root.is_none() {
+            return Err(format!(
+                "scope {} has neither a manifest path nor a store project root",
+                scope.id
+            ));
+        }
+        if scope.project_root.is_some() && config.db_path.is_none() {
+            return Err(format!(
+                "scope {} reads from the store but the workspace has no dbPath",
+                scope.id
+            ));
         }
     }
 
@@ -216,11 +262,12 @@ struct CacheEntry {
     graph: Arc<FnGraph>,
 }
 
-/// Identity of one manifest version; a rewrite or resize invalidates the cache entry.
+/// Identity of one manifest version; a rewrite, resize or store revision invalidates the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ManifestStamp {
     modified: Option<SystemTime>,
     len: u64,
+    revision: Option<i64>,
 }
 
 /// Why a scope could not be served; keeps error text safe to show a local user.
@@ -267,6 +314,8 @@ pub(crate) struct ScopeRegistry {
     default_scope: String,
     workspace_invoke_mode: InvokeMode,
     cache: Mutex<HashMap<String, CacheEntry>>,
+    store: Option<Arc<fnscope_store::Store>>,
+    store_error: Option<String>,
 }
 
 impl ScopeRegistry {
@@ -288,11 +337,21 @@ impl ScopeRegistry {
                 .unwrap_or_else(|| DEFAULT_SCOPE.to_owned())
         };
 
+        let store = match config.db_path.as_ref() {
+            Some(path) => match fnscope_store::Store::open(path) {
+                Ok(store) => (Some(Arc::new(store)), None),
+                Err(error) => (None, Some(format!("cannot open store: {error}"))),
+            },
+            None => (None, None),
+        };
+
         Self {
             scopes,
             default_scope,
             workspace_invoke_mode: config.invoke_mode,
             cache: Mutex::new(HashMap::new()),
+            store: store.0,
+            store_error: store.1,
         }
     }
 
@@ -377,6 +436,9 @@ impl ScopeRegistry {
 
     /// Returns the validated graph, re-reading only when the manifest stamp changed.
     pub(crate) async fn load(&self, scope: &ScopeConfig) -> Result<Arc<FnGraph>, ScopeError> {
+        if let Some(project_root) = &scope.project_root {
+            return self.load_store(scope, project_root).await;
+        }
         let before = manifest_stamp(&scope.manifest_path).await?;
         if before.len > MAX_MANIFEST_BYTES {
             return Err(ScopeError::TooLarge);
@@ -420,6 +482,58 @@ impl ScopeRegistry {
         Ok(graph)
     }
 
+    /// Loads a scope from the SQLite store and caches it by project revision.
+    async fn load_store(
+        &self,
+        scope: &ScopeConfig,
+        project_root: &str,
+    ) -> Result<Arc<FnGraph>, ScopeError> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(ScopeError::Unreadable(
+                self.store_error
+                    .clone()
+                    .unwrap_or_else(|| "the system store is not configured".to_owned()),
+            ));
+        };
+        let revision = store
+            .revision(project_root)
+            .map_err(|error| ScopeError::Unreadable(error.to_string()))?;
+        let Some(revision) = revision else {
+            return Err(ScopeError::Missing);
+        };
+        let stamp = ManifestStamp {
+            modified: None,
+            len: 0,
+            revision: Some(revision),
+        };
+        if let Some(graph) = self.cached(&scope.id, stamp) {
+            return Ok(graph);
+        }
+
+        let store = Arc::clone(store);
+        let key = project_root.to_owned();
+        let loaded = tokio::task::spawn_blocking(move || store.load_graph_by_key(&key))
+            .await
+            .map_err(|error| ScopeError::Invalid(format!("store task failed: {error}")))?;
+        let graph = match loaded {
+            Ok(Some(graph)) => graph,
+            Ok(None) => return Err(ScopeError::Missing),
+            Err(error) => return Err(ScopeError::Invalid(error.to_string())),
+        };
+        validate_graph_limits(&graph)?;
+        let graph = Arc::new(graph);
+
+        let mut cache = self.lock_cache();
+        cache.insert(
+            scope.id.clone(),
+            CacheEntry {
+                stamp,
+                graph: Arc::clone(&graph),
+            },
+        );
+        Ok(graph)
+    }
+
     /// Clones a cached graph when its stamp still matches.
     fn cached(&self, id: &str, stamp: ManifestStamp) -> Option<Arc<FnGraph>> {
         let cache = self.lock_cache();
@@ -449,6 +563,7 @@ async fn manifest_stamp(path: &Path) -> Result<ManifestStamp, ScopeError> {
             Ok(ManifestStamp {
                 modified: metadata.modified().ok(),
                 len: metadata.len(),
+                revision: None,
             })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ScopeError::Missing),
@@ -463,7 +578,12 @@ fn parse_and_validate(raw: &str) -> Result<FnGraph, ScopeError> {
     graph
         .validate()
         .map_err(|error| ScopeError::Invalid(format!("invalid manifest: {error}")))?;
+    validate_graph_limits(&graph)?;
+    Ok(graph)
+}
 
+/// Applies the server's count ceilings to a graph from either source.
+fn validate_graph_limits(graph: &FnGraph) -> Result<(), ScopeError> {
     if graph.functions.len() > MAX_FUNCTIONS {
         return Err(ScopeError::Invalid(format!(
             "manifest has more than {MAX_FUNCTIONS} functions"
@@ -478,7 +598,7 @@ fn parse_and_validate(raw: &str) -> Result<FnGraph, ScopeError> {
             "manifest has more than {MAX_FILES} distinct files"
         )));
     }
-    Ok(graph)
+    Ok(())
 }
 
 /// Keeps only a relative display root; anything absolute or escaping becomes `.`.
@@ -576,6 +696,9 @@ pub fn workspace_router(config: WorkspaceConfig) -> Router {
 /// Validates the workspace, binds its listener and serves until stopped.
 pub async fn serve_workspace(config: WorkspaceConfig) -> anyhow::Result<()> {
     validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
+    if let Some(path) = config.db_path.as_ref() {
+        fnscope_store::Store::open(path)?;
+    }
     let bind = config.bind;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     println!("fnscope UI on http://{bind}");
@@ -696,6 +819,7 @@ mod tests {
             scan_root: root.join(id),
             display_root: id.to_owned(),
             manifest_path: manifest,
+            project_root: None,
             default_function_id: None,
             invoke_mode: Some(mode),
         }
@@ -707,6 +831,7 @@ mod tests {
             default_scope: default_scope.to_owned(),
             bind: "127.0.0.1:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            db_path: None,
         }
     }
 
@@ -1315,5 +1440,54 @@ mod tests {
         assert_eq!(language_name("src/a.rs"), "Rust");
         assert_eq!(language_name("src/a.kts"), "Kotlin");
         assert_eq!(language_name("src/a.unknown"), "Other");
+    }
+
+    #[tokio::test]
+    async fn store_backed_scope_serves_and_invalidates_by_revision() {
+        let temp = TempDir::new();
+        let db = temp.path().join("fnscope.db");
+        let store = fnscope_store::Store::open(&db).expect("store opens");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+
+        let first = graph(
+            "2026-12-02T00:00:00Z",
+            vec![record("alpha", "alpha()", "src/a.ts")],
+        );
+        let summary = store
+            .upsert_graph(&project, "demo", "Demo", "", &first)
+            .expect("first upsert");
+        let config = WorkspaceConfig {
+            scopes: vec![ScopeConfig {
+                id: "demo".to_owned(),
+                label: "Demo".to_owned(),
+                note: String::new(),
+                scan_root: project.clone(),
+                display_root: "demo".to_owned(),
+                manifest_path: PathBuf::new(),
+                project_root: Some(summary.root.clone()),
+                default_function_id: None,
+                invoke_mode: Some(InvokeMode::Simulate),
+            }],
+            default_scope: "demo".to_owned(),
+            bind: "127.0.0.1:0".parse().expect("bind"),
+            invoke_mode: InvokeMode::Simulate,
+            db_path: Some(db.clone()),
+        };
+        let app = workspace_router(config);
+        let body = body_json(call(app.clone(), get("/api/scopes/demo/fn-graph.json")).await).await;
+        assert_eq!(body["functions"][0]["name"], "alpha()");
+        assert_eq!(body["rootDir"], "demo");
+
+        let mut second = first;
+        second.functions[0].description = "changed description".to_owned();
+        second.generated_at = "2026-12-02T00:05:00Z".to_owned();
+        store
+            .upsert_graph(&project, "demo", "Demo", "", &second)
+            .expect("second upsert");
+
+        let body = body_json(call(app, get("/api/scopes/demo/fn-graph.json")).await).await;
+        assert_eq!(body["functions"][0]["description"], "changed description");
+        assert_eq!(body["generatedAt"], "2026-12-02T00:05:00Z");
     }
 }

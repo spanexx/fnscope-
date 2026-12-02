@@ -65,6 +65,7 @@ trap stop_server EXIT
 echo "[smoke-server] starting fnscope open on $BASE (log: $LOGFILE)"
 cargo run --quiet -p fnscope -- open "$REPO_ROOT/tests/fixtures/sample_app" \
   --port "$PORT" --host 127.0.0.1 --no-watch --invoke simulate \
+  --db "$TMP_DIR/fnscope.db" \
   >"$LOGFILE" 2>&1 &
 echo $! >"$PIDFILE"
 

@@ -6,7 +6,7 @@ A local-first function inspector for 13 languages. Point it at a repository and 
 
 ## What it does
 
-fnscope reads 13 named languages — TypeScript, TSX, JavaScript, JSX, Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift — across 16 file suffixes, and builds a deterministic function graph: signatures, ordered execution steps, upstream callers and downstream calls. It then serves a local web explorer with four views (Story, 1-Hop, Split and Raw), isolated project scopes and a sandbox invoke panel. An optional, hash-cached LLM pass can fill in plain-English descriptions and sample arguments. There is no account, no cloud service and no telemetry: it is a single local binary. The binary is built in Rust and the React UI is bundled into it, so there is no separate frontend to install or run.
+fnscope reads 13 named languages — TypeScript, TSX, JavaScript, JSX, Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift — across 16 file suffixes, and builds a deterministic function graph: signatures, ordered execution steps, upstream callers and downstream calls. It stores every scanned project in one local SQLite database and serves a local web explorer with four views (Story, 1-Hop, Split and Raw), isolated project scopes and a sandbox invoke panel. An optional, hash-cached LLM pass can fill in plain-English descriptions and sample arguments. There is no account, no cloud service and no telemetry: it is a single local binary. The binary is built in Rust and the React UI is bundled into it, so there is no separate frontend to install or run.
 
 ## A quick look
 
@@ -39,11 +39,12 @@ From the repository root in WSL Debian:
 ```bash
 cargo build --release -p fnscope
 ./target/release/fnscope scan ./tests/fixtures/sample_app/src
+./target/release/fnscope projects
 ./target/release/fnscope ./tests/fixtures/sample_app/src
 ./target/release/fnscope ./tests/fixtures/rust_app/src
 ```
 
-Then open <http://localhost:4310>. Press Ctrl-C to stop the server. The second and third commands are the bare-target form of `open`: each scans once, serves the UI and watches for file changes. All 16 suffixes are scanned by default — `.ts`, `.tsx`, `.js`, `.jsx`, `.rs`, `.py`, `.go`, `.java`, `.c`, `.cpp`, `.cc`, `.cs`, `.kt`, `.php`, `.rb` and `.swift` — so the same command works on a Rust tree such as `crates/` or a mixed-language project.
+Then open <http://localhost:4310>. Press Ctrl-C to stop the server. The second and third commands are the bare-target form of `open`: each scans into the store, serves the UI and watches for file changes. `fnscope projects` lists what is already stored. No `.fnscope` directory is created in the scanned project. All 16 suffixes are scanned by default — `.ts`, `.tsx`, `.js`, `.jsx`, `.rs`, `.py`, `.go`, `.java`, `.c`, `.cpp`, `.cc`, `.cs`, `.kt`, `.php`, `.rb` and `.swift` — so the same command works on a Rust tree such as `crates/` or a mixed-language project.
 
 From Windows PowerShell, the same steps look like this (the WSL shell inherits your current directory):
 
@@ -73,7 +74,7 @@ Download the latest release from
 ./fnscope --version
 ```
 
-The 0.1.0 builds are unsigned. Windows SmartScreen may warn, and macOS may
+The builds are unsigned. Windows SmartScreen may warn, and macOS may
 quarantine the download; `xattr -d com.apple.quarantine fnscope` clears the
 latter. See `docs/RELEASING.md` for checksums, packaging and the release
 process.
@@ -90,13 +91,31 @@ fnscope scan [OPTIONS] <TARGET_DIR>
 
 | Flag | Meaning |
 | --- | --- |
-| `--out <OUT>` | Output directory for generated artifacts (default `.fnscope`) |
+| `--out <OUT>` | Write `fn-graph.json` (and the cache with `--enrich`) into this directory instead of the store |
+| `--db <FILE>` | Use this SQLite database instead of the per-user default |
 | `--enrich` | Enrich the graph using an LLM plus the local cache |
 | `--model <MODEL>` | Model name for enrichment (defaults to the configured low-cost model) |
 | `--include <INCLUDE>` | Glob pattern of files to include; repeatable |
 | `--exclude <EXCLUDE>` | Glob pattern of files to exclude; repeatable |
 
 Defaults: includes `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`, `**/*.rs`, `**/*.py`, `**/*.go`, `**/*.java`, `**/*.c`, `**/*.cpp`, `**/*.cc`, `**/*.cs`, `**/*.kt`, `**/*.php`, `**/*.rb`, `**/*.swift`; excludes `node_modules`, `dist`, `**/target/**`, `**/.fnscope/**`, `**/__pycache__/**`, test/spec patterns and dot-directories.
+
+### `projects`
+
+```text
+fnscope projects [--db FILE]
+```
+
+Lists every stored project with its function/file counts, scan time and canonical root.
+
+### `forget`
+
+```text
+fnscope forget <TARGET_DIR> [--db FILE]
+```
+
+Removes one project and its functions, steps, callers and cache-independent rows. Other projects
+are untouched.
 
 ### `open`
 
@@ -113,6 +132,7 @@ fnscope open [OPTIONS] [TARGET_DIR]
 | `--workspace <FILE>` | Serve the scopes listed in a `fnscope.workspace.json` |
 | `--scope <ID=PATH>` | Add or override one scope; repeatable |
 | `--default-scope <ID>` | Pick the scope used by the compatibility routes |
+| `--db <FILE>` | Use this SQLite database instead of the per-user default |
 | `--enrich` | Enrich the graph using an LLM plus the local cache |
 | `--model <MODEL>` | Model name for enrichment |
 
@@ -168,13 +188,30 @@ Every suffix is claimed by one adapter in the built-in registry. Adapter modules
 
 Kotlin is parsed with `tree-sitter-kotlin-ng`; the older `tree-sitter-kotlin` pins a tree-sitter version that conflicts with the workspace runtime. `scan_with_registry` lets a caller inject a private registry instead of using the built-in one.
 
-## Artifacts
+## Where data lives
 
-Everything fnscope writes lands in `.fnscope/` (default; change with `--out`). You can gitignore it or commit it for teammates.
+One SQLite database per OS user holds every scanned project. Nothing is written into the
+repository by default.
 
-- `fn-graph.json` — the full function graph: functions, parameters, steps, return shapes, errors, call edges and source code. This is what the UI reads.
-- `scopes/<id>/fn-graph.json` — one manifest per configured workspace scope, written only in workspace mode.
-- `enrich-cache.json` — the LLM enrichment cache, keyed by each function's `astHash`.
+| OS | Database |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\fnscope\fnscope.db` |
+| macOS | `~/Library/Application Support/fnscope/fnscope.db` |
+| Linux | `$XDG_DATA_HOME/fnscope/fnscope.db` or `~/.local/share/fnscope/fnscope.db` |
+
+`--db <FILE>` or `FNSCOPE_DB` overrides the path. Windows and WSL keep separate databases by
+default; point `FNSCOPE_DB` at one file only if you accept SQLite over the `/mnt/c` boundary.
+
+The database stores normalized `projects`, `functions`, `parameters`, `steps`, `callers`,
+`errors`, `return_fields` and `enrich_cache` tables. `fnscope projects` lists them;
+`fnscope forget <dir>` removes one.
+
+### Portable artifacts
+
+`fnscope scan <dir> --out <out>` writes the old file artifacts on request:
+
+- `fn-graph.json` — the full function graph: functions, parameters, steps, return shapes, errors, call edges and source code.
+- `enrich-cache.json` — the LLM enrichment cache, keyed by each function's `astHash` (when `--enrich` is used).
 
 `astHash` is a SHA-256 of the function after comments and all whitespace outside string or template literals have been stripped (`sha256:<64 hex>`). It represents the code's shape, not its formatting. Adding blank lines or spaces inside a function leaves the hash unchanged, so the next `--enrich` run is a cache hit and makes zero new API calls. Changing a string literal or the code's meaning changes the hash and triggers a new call.
 
@@ -203,6 +240,7 @@ Real execution of TypeScript needs Node 24, which strips TypeScript types by def
 Run these in WSL. Neither script should be run while agents are still writing crate files.
 
 - `bash scripts/test-all.sh` — the single gate. It checks formatting, runs the workspace tests, builds the release binary, scans the sample fixture and smoke-tests the HTTP server as separate steps. Prints `ALL_TESTS_OK` only when all five stages pass.
+- `cargo test -p fnscope-store` — the normalized-store round-trip, revision, cache and forget tests.
 - `bash scripts/enrich-e2e.sh` — exercises the real CLI, a local mock LLM and the on-disk cache together. It proves that the first scan is all cache misses with one API call per function, an unchanged second scan is all cache hits with zero API calls, a formatting-only edit makes no new call, and a semantic edit does. Prints `ENRICH_E2E_OK` on success.
 - `bash docs/features/workspace-ui/simulate.sh` — starts the real two-scope fixture, asserts scope isolation, call edges, the compatibility routes and scoped invoke, then runs the served-manifest contract check. Prints `WORKSPACE_SIM_OK`.
 
@@ -210,14 +248,17 @@ Run these in WSL. Neither script should be run while agents are still writing cr
 
 - `fnscope-model` — the JSON schema types shared by every crate, including the graph, cache and invoke shapes.
 - `fnscope-parser` — tree-sitter adapters for all 13 languages, each owning its grammar and the extraction of functions, steps, errors, types and purity behind `LanguageAdapter`.
-- `fnscope-core` — the scanner: globs files, looks up one adapter per suffix, builds the graph, computes `astHash`, writes and reads the manifest.
+- `fnscope-core` — the scanner: globs files, looks up one adapter per suffix, builds the graph and computes `astHash`; manifest read/write remains available for `--out`.
+- `fnscope-store` — the normalized SQLite store for every project, its revision and the enrichment cache.
 - `fnscope-enrich` — hash-cached LLM enrichment, cache read/write and the no-op offline fallback.
-- `fnscope-server` — the axum HTTP routes, the workspace scope registry, embedded UI assets and `/api/invoke` in simulate or node mode.
-- `fnscope-cli` — the `fnscope` binary: clap parsing, the `scan` / `open` commands and workspace configuration.
+- `fnscope-server` — the axum HTTP routes, the workspace scope registry, store-backed scopes, embedded UI assets and `/api/invoke` in simulate or node mode.
+- `fnscope-cli` — the `fnscope` binary: clap parsing, `scan` / `open` / `projects` / `forget`, workspace configuration and the store watcher.
 - `ui/` — the React workspace UI (Story, 1-Hop, Split and Raw views, scope switcher, explorer and invoke drawer); built into `ui/dist` and embedded into the binary at compile time.
 
 ## Limits
 
+- **The store is per OS user.** Windows and WSL use separate databases unless `FNSCOPE_DB` points both at one file; SQLite over the `/mnt/c` boundary is not recommended. There is no history, pruning policy or cloud sync yet.
+- **File artifacts are opt-in.** `scan --out <dir>` still writes `fn-graph.json`; the default scan writes only the store.
 - **Only TS/JS are executed.** `--invoke node` is a TypeScript/JavaScript runner: it imports a `.ts`/`.tsx`/`.js`/`.jsx` module through Node. Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift functions are inspected and navigated like any other function, but invoking one returns the deterministic simulated trace — there is no executor for those languages.
 - **Kotlin uses `tree-sitter-kotlin-ng`.** The older `tree-sitter-kotlin` pins an incompatible tree-sitter version; `-ng` is the grammar actually in use.
 - **Runtime labels are carried data, not executors.** `universal` and `node20` describe the target environment recorded in the graph for every language; they do not promise that Node can run that language.

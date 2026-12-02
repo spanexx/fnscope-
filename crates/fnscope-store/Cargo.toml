@@ -1,0 +1,13 @@
+[package]
+name = "fnscope-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+fnscope-model = { path = "../fnscope-model" }
+rusqlite.workspace = true
+serde_json.workspace = true

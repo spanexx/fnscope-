@@ -6,6 +6,7 @@ members = [
     "crates/fnscope-enrich",
     "crates/fnscope-server",
     "crates/fnscope-cli",
+    "crates/fnscope-store",
 ]
 resolver = "2"
 
@@ -42,12 +43,14 @@ tree-sitter-rust = "0.24"
 tree-sitter-swift = "0.7.4"
 tree-sitter-typescript = "0.23"
 ureq = { version = "3", features = ["json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 fnscope-model = { path = "crates/fnscope-model" }
 fnscope-parser = { path = "crates/fnscope-parser" }
 fnscope-core = { path = "crates/fnscope-core" }
 fnscope-enrich = { path = "crates/fnscope-enrich" }
 fnscope-server = { path = "crates/fnscope-server" }
+fnscope-store = { path = "crates/fnscope-store" }
 
 [profile.release]
 strip = true
