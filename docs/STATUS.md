@@ -4,7 +4,8 @@
 > writing `.fnscope/` into every repository. The store is normalized (projects, functions,
 > parameters, steps, callers, errors, return fields, enrichment cache), the DB is the default,
 > `scan --out` remains the portable-file escape hatch, and `projects` / `forget` manage it.
-> Evidence: `docs/features/system-store/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.2.0.
+> Evidence: `docs/features/system-store/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.2.0 is
+> published; all four platform builds and checksums were verified.
 
 > **Workspace UI update (2026-11-27).** The explorer described in the 2026-11-26 baseline below
 > has been replaced by the validated workspace UI: isolated project scopes, an entry-point/module
@@ -88,10 +89,10 @@ WSL Debian while writing this file.
   (`.reports/ui-workspace-audit.md`, `.reports/ui-workspace-audit/`). The
   earlier single-scope audit (7 PASS / 1 FAIL / 1 PARTIAL, then 6 PASS / 0 FAIL)
   remains historical evidence in `.reports/ui-browser.md`.
-- Committed in discrete logical batches on `main`: the workspace UI (0.1.0,
-  published) and the system store (0.2.0 work). The release pipeline, LICENSE
-  and visual README are merged. The working tree is clean after the 0.2.0
-  commit; the tag/release is the remaining step.
+- Committed in discrete logical batches on `main`: the workspace UI (0.1.0),
+  the system store and the release pipeline. `v0.2.0` is tagged and published;
+  the visual README and install section are current. The working tree is clean
+  after the release commit.
 
 ## What the tool does today
 
@@ -589,9 +590,8 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **Release 0.2.0.** The system store is merged on `main`; run
-   `bash scripts/release.sh 0.2.0` and push the tag to publish the four platform
-   archives. The release workflow and checksums are unchanged.
+1. **0.2.0 is published.** `fnscope --version` reports 0.2.0 on the installed
+   Windows and WSL binaries. The release workflow and checksums are unchanged.
 2. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
 3. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with

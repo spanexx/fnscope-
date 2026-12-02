@@ -1,19 +1,22 @@
 # VERIFY — system store (0.2.0)
 
-**Status:** implemented; gates green on the working tree. Release tag pending.
+**Status:** implemented and released as `v0.2.0`.
 
 ## Evidence
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Format | `cargo fmt --all -- --check` | clean |
-| Workspace tests | `cargo test --workspace` | all passed |
+| Workspace tests | `cargo test --workspace` | 278 passed, 0 failed |
 | Store | `cargo test -p fnscope-store` | 3 passed |
 | Server | `cargo test -p fnscope-server` | 27 passed (includes store-backed scope) |
 | CLI | `cargo test -p fnscope` | 30 passed (includes no-repo-file and workspace store tests) |
 | Full gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK` |
 | Culture | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | Workspace sim | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK` |
+| CI matrix | GitHub Actions run on `884b4f4` | Linux, Windows x64, macOS x64 + ARM green |
+| Release | `v0.2.0` workflow | four archives + `SHA256SUMS`; checksums verified |
+| Install | downloaded Linux archive | `fnscope 0.2.0`; store scan wrote no `.fnscope` |
 
 End-to-end run of the real binary:
 

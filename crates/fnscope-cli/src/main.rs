@@ -39,7 +39,19 @@ pub fn run_scan(
         }
         None => {
             let store = open_store(db)?;
-            scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref())?;
+            let display_root = target_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(".");
+            scan_into_store(
+                &store,
+                &options,
+                display_root,
+                "",
+                "",
+                enrich,
+                model.as_deref(),
+            )?;
         }
     }
     Ok(())
