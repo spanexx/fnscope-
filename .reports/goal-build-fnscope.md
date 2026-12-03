@@ -479,3 +479,12 @@ Failure class: presentation/naming gap.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47074131025` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.2`; the browser is open on the installed 0.5.2 build.
+
+### 53 — 2026-12-03 (assistant answer style)
+Action: Added the answer-question discipline to the fixed system prompt: direct answer under 120 words, at most three supporting points, then one `Follow-up:` line naming a real caller, callee or step from the supplied context. The assistant still never invents context.
+Verification: `cargo test -p fnscope-server` -> 49 passed, including a prompt test for the word limit and grounded `Follow-up:`; `cargo test --workspace` -> **307 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed.
+Verdict: pass; released as `v0.5.3`.
+Failure class: none.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47076588902` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.3`; the browser is open on the installed build.

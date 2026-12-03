@@ -4,7 +4,8 @@
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
 > directory name (for example `fnscope`) instead of `.`. The assistant now answers briefly and ends
 > with a grounded `Follow-up:` line. Evidence: `docs/features/assistant/VERIFY-assistant.md` and
-> `docs/features/open-stored/VERIFY-open-stored.md`. Versions 0.5.2 and 0.5.3.
+> `docs/features/open-stored/VERIFY-open-stored.md`. Versions 0.5.2 and 0.5.3 are published with
+> four platform archives and `SHA256SUMS` each.
 
 > **Provider diagnostics update (2026-12-03).** AI setup now keeps the provider's own error message
 > instead of hiding it behind a bare 502, logs failures to the browser console, sends the
@@ -129,9 +130,9 @@ WSL Debian while writing this file.
 - **Assistant presentation:** replies render Markdown; only user turns have a bubble. The prompt
   asks for a direct answer under 120 words and one grounded `Follow-up:` line naming a real caller,
   callee or step. Versions 0.5.2 and 0.5.3.
-- **Release:** `v0.5.2` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.5.3` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.2`. `v0.5.3` is the next answer-style patch.
+  binaries report `fnscope 0.5.3`. `v0.5.2` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -477,7 +478,8 @@ commands was re-run for this status file.
 | Release `v0.5.0` | GitHub Actions Release run `47058339526` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.1` | GitHub Actions Release run `47065917637` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.2` | GitHub Actions Release run `47074131025` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.5.2) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.2` | release verification, 2026-12-03 |
+| Release `v0.5.3` | GitHub Actions Release run `47076588902` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.5.3) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.3` | release verification, 2026-12-03 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
@@ -693,9 +695,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.5.3 is the answer-style patch.** Assistant replies are Markdown and brief, and they end with
-   a grounded `Follow-up:` line. Gates are green; run `bash scripts/release.sh 0.5.3` and push the
-   tag, then install both binaries. 0.5.2 remains the previous published release.
+1. **0.5.3 is published.** Assistant replies are Markdown and brief, and end with a grounded
+   `Follow-up:` line. Release run `47076588902` is green, the four platform archives and
+   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.5.3. The browser is
+   open on the installed build. 0.5.2 remains the previous release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
