@@ -1,0 +1,51 @@
+# GRILL — browser AI setup (0.4.0)
+
+Status: Locked
+Date: 2026-12-03
+Owner: orchestrator + AI settings feature pack
+
+## User request (verbatim)
+
+> We need to be able to set up the assistance. And URL, model, API at the browser. To be able to set the top of the browser, even the AI that. In, because I think we had an AI before, systems that help in.We had one that was helping in the scanning, right? We also. Need to be able to set this up in the browser. So the whole AI system can be set up in the browser. And setup should be very simple and direct.
+
+## Locked answers
+
+Q: What can be configured in the browser?
+A: The API URL, model, API key, and whether future scans use AI enrichment. One setup covers the assistant and the scan enrichment AI.
+WHY: The user named URL, model and API, and said "the whole AI system" including the AI that helped with scanning.
+SOURCE: user request.
+
+Q: Where is setup opened?
+A: A bot button in the top bar opens the AI setup dialog. The assistant panel's setup card and gear button open the same dialog.
+WHY: Setup must be discoverable before a chat starts, and directly reachable from the assistant when it says AI is not configured.
+SOURCE: user request; assistant setup state.
+
+Q: What happens on save?
+A: The assistant uses the new provider immediately; the next `fnscope scan` or `open` uses the same settings for enrichment. If "Use AI for scan enrichment" is checked, enrichment runs without adding `--enrich`.
+WHY: One saved provider should configure the "whole AI system", not two separate setup flows.
+SOURCE: user request; existing enrichment behavior.
+
+Q: Where is the key stored?
+A: A local `ai.json` beside the SQLite database, written with owner-only permissions on Unix. The browser only receives a masked hint such as `…1234`; the key is never returned by the API.
+WHY: The server needs the key to call the provider, but the browser must not be able to read it back.
+SOURCE: local-first security rules; existing system store location.
+
+Q: How simple is the form?
+A: Four fields: API URL, model, API key, and one checkbox for scan enrichment. "Save & test" saves and makes one tiny model request; "Reset saved" removes the file.
+WHY: The user asked for setup that is "very simple and direct".
+SOURCE: user request.
+
+Q: What about existing environment variables?
+A: Environment variables still work when no browser file exists. Saving a file makes it the source of truth. `FNSCOPE_AI_CONFIG` can point at a different config file for tests or unusual installs.
+WHY: Existing users and CI must keep working, while browser setup must be predictable.
+SOURCE: existing assistant/enrichment environment support.
+
+Q: Is this per project?
+A: No. One per-user provider config is shared by every scope. The assistant still has per-function context; only the provider is global.
+WHY: The user asked for one AI system setup, not per-project provider duplication.
+SOURCE: user request; system store's per-user model.
+
+Q: What is out of scope?
+A: Multiple saved provider profiles, model discovery, per-scope keys, and running a project-wide agent. Those add choices without making setup more direct.
+WHY: A single provider record is enough for the current product.
+SOURCE: user request; project ethos.

@@ -217,14 +217,19 @@ The database stores normalized `projects`, `functions`, `parameters`, `steps`, `
 
 ## Enrichment setup
 
-Enrichment is off by default. Add `--enrich` to `scan` or `open` to turn it on.
+Enrichment is off by default. Add `--enrich` to `scan` or `open` to turn it on, or save provider
+settings in the browser AI dialog and tick **Use AI for scan enrichment**; the next scan/open then
+enriches automatically.
 
-Set one of these API keys: `OPENAI_API_KEY`, `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`. fnscope uses the first non-empty one it finds.
+The browser setup writes the shared provider config described under [Asking the assistant](#asking-the-assistant).
+Environment variables remain the fallback when no browser settings are saved:
+`OPENAI_API_KEY`, `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`, plus optional
+`FNSCOPE_LLM_BASE_URL` and `FNSCOPE_LLM_MODEL`. A `--model NAME` flag overrides the stored or
+environment model.
 
-- `FNSCOPE_LLM_BASE_URL` — override the chat-completions endpoint. Point this at a local mock or proxy to test without a real API; a plain `http://127.0.0.1:<port>/...` URL is intentional and supported.
-- `FNSCOPE_LLM_MODEL` — override the default fast/low-cost model. A `--model NAME` flag takes precedence over this variable.
-
-Offline behavior: with no key, `--enrich` prints a warning and falls back to deterministic descriptions and step text with zero API calls. If you pass `--model NAME` without any key, fnscope exits with a readable error rather than silently proceeding.
+Offline behavior: with no provider, `--enrich` prints a warning and falls back to deterministic
+descriptions and step text with zero API calls. If you pass `--model NAME` without a provider,
+fnscope exits with a readable error rather than silently proceeding.
 
 ## Invoking functions
 
@@ -243,20 +248,34 @@ and callees, and its steps. The panel can include the source of up to three dire
 callees when you ask it to go one hop deeper. Unrelated functions never enter the prompt, and each
 answer shows the context the server actually sent.
 
-The assistant is off until a model endpoint is configured. It uses an OpenAI-compatible
-chat-completions API:
+### Set it up in the browser
 
-```bash
-export FNSCOPE_ASSISTANT_API_KEY=...        # or FNSCOPE_LLM_API_KEY / OPENAI_API_KEY
-export FNSCOPE_LLM_MODEL=gpt-4o-mini        # optional
-export FNSCOPE_LLM_BASE_URL=https://api.openai.com/v1   # optional
-```
+Click the bot button in the top bar, or **Set up AI** in the assistant panel. The AI setup dialog
+takes four things:
 
-For a local model, point `FNSCOPE_LLM_BASE_URL` at Ollama, LM Studio or any OpenAI-compatible
-server; a loopback URL needs no key. With nothing configured, the panel shows a setup state and
-the server returns HTTP 503 instead of inventing an answer. Source leaves the machine only when a
-model endpoint is configured, so a local endpoint keeps the whole conversation local. The system
-prompt tells the model to say when the supplied context does not answer the question.
+| Field | Example |
+| --- | --- |
+| API URL | `https://api.openai.com/v1`, `http://127.0.0.1:11434/v1` (Ollama), `http://127.0.0.1:1234/v1` (LM Studio) |
+| Model | `gpt-4o-mini`, `qwen2.5-coder`, etc. |
+| API key | saved locally; never returned to the browser |
+| Use AI for scan enrichment | runs enrichment on the next `scan`/`open` without `--enrich` |
+
+**Save & test** applies the assistant immediately and sends one tiny request to prove the URL,
+model and key work. The same settings are used by scan enrichment: one provider setup for the
+whole AI system. Settings live in `ai.json` beside the local SQLite database
+(`%LOCALAPPDATA%\fnscope\ai.json` on Windows, `~/Library/Application Support/fnscope/ai.json` on
+macOS, `$XDG_DATA_HOME/fnscope/ai.json` or `~/.local/share/fnscope/ai.json` on Linux). The file is
+owner-only on Unix. **Reset saved** removes it.
+
+Environment variables still work when no browser settings have been saved:
+`FNSCOPE_ASSISTANT_API_KEY` / `FNSCOPE_LLM_API_KEY` / `OPENAI_API_KEY`,
+`FNSCOPE_LLM_BASE_URL` and `FNSCOPE_LLM_MODEL`. `FNSCOPE_AI_CONFIG` can point at another config
+file. A loopback URL needs no key.
+
+With nothing configured, the assistant shows a setup state and the server returns HTTP 503 instead
+of inventing an answer. Source leaves the machine only when a model endpoint is configured, so a
+local endpoint keeps the whole conversation local. The system prompt tells the model to say when
+the supplied context does not answer the question.
 
 The selected function and its source are always included. "Callers" are the colours: the
 assistant labels them that way so the project vocabulary stays consistent. The API is additive:

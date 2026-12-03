@@ -8,7 +8,7 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -25,6 +25,7 @@ use axum::{Json, Router};
 use fnscope_model::{FnGraph, FnRecord, InvokeRequest, InvokeResponse, TraceEntry};
 use serde_json::{json, Value};
 
+pub mod ai_settings;
 pub mod assistant;
 mod workspace;
 
@@ -77,21 +78,59 @@ pub(crate) struct AppState {
     bind: SocketAddr,
     /// Caps how many real Node processes one server may run concurrently.
     node_slots: Arc<tokio::sync::Semaphore>,
-    /// Optional model backend; absent means the assistant reports a setup state.
-    assistant: Option<Arc<dyn assistant::AssistantBackend>>,
+    /// Effective AI provider settings and the backend built from them.
+    ai: RwLock<AiRuntime>,
+    /// Local `ai.json` path shared with the CLI.
+    ai_config_path: PathBuf,
+}
+
+/// Runtime AI state; saving settings replaces it without restarting the server.
+struct AiRuntime {
+    /// Effective values shown in the setup panel.
+    settings: ai_settings::AiSettings,
+    /// Model backend, absent when no key or local endpoint is configured.
+    backend: Option<Arc<dyn assistant::AssistantBackend>>,
+    /// A malformed saved file; the panel can still be opened and reset.
+    error: Option<String>,
 }
 
 impl AppState {
     /// Builds state for a workspace, keeping the configured listener address for host checks.
     pub(crate) fn new(config: workspace::WorkspaceConfig) -> Self {
         let bind = config.bind;
+        let ai_config_path = ai_settings::config_path(config.db_path.as_deref());
+        let ai = load_ai_runtime(&ai_config_path);
         Self {
             registry: workspace::ScopeRegistry::new(config),
             bind,
             node_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_NODE_RUNS)),
-            assistant: assistant::OpenAiAssistant::from_env()
-                .map(|backend| Arc::new(backend) as Arc<dyn assistant::AssistantBackend>),
+            ai: RwLock::new(ai),
+            ai_config_path,
         }
+    }
+}
+
+/// Loads saved or environment settings and builds the matching assistant backend.
+fn load_ai_runtime(path: &Path) -> AiRuntime {
+    match ai_settings::effective(path) {
+        Ok(settings) => {
+            let backend = assistant::OpenAiAssistant::from_provider(
+                &settings.base_url,
+                &settings.model,
+                settings.api_key.as_deref(),
+            )
+            .map(|backend| Arc::new(backend) as Arc<dyn assistant::AssistantBackend>);
+            AiRuntime {
+                settings,
+                backend,
+                error: None,
+            }
+        }
+        Err(error) => AiRuntime {
+            settings: ai_settings::defaults(),
+            backend: None,
+            error: Some(error),
+        },
     }
 }
 
@@ -114,6 +153,13 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
+        .route(
+            "/api/ai/settings",
+            get(ai_settings_get)
+                .put(ai_settings_put)
+                .delete(ai_settings_delete),
+        )
+        .route("/api/ai/test", post(ai_test))
         .route("/api/fn-graph.json", get(fn_graph))
         .route("/api/invoke", post(invoke))
         .route("/api/assistant", post(assistant_compat))
@@ -250,10 +296,16 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
 
 /// Reports liveness plus whether an assistant model backend is configured.
 async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let configured = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .backend
+        .is_some();
     Json(json!({
         "ok": true,
         "tool": "fnscope",
-        "assistant": { "configured": state.assistant.is_some() },
+        "assistant": { "configured": configured },
     }))
 }
 
@@ -408,6 +460,125 @@ async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeReques
     Json(response).into_response()
 }
 
+/// Returns the effective AI settings with the key masked.
+async fn ai_settings_get(State(state): State<Arc<AppState>>) -> Json<ai_settings::AiSettingsView> {
+    Json(ai_view(&state))
+}
+
+/// Saves browser-entered settings and applies them without a restart.
+async fn ai_settings_put(
+    State(state): State<Arc<AppState>>,
+    Json(update): Json<ai_settings::AiSettingsUpdate>,
+) -> Response {
+    if let Err(message) = ai_settings::validate_update(&update) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    if let Err(message) = ai_settings::save(&state.ai_config_path, update) {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+    reload_ai(&state);
+    Json(ai_view(&state)).into_response()
+}
+
+/// Removes the saved file, falling back to environment variables or defaults.
+async fn ai_settings_delete(State(state): State<Arc<AppState>>) -> Response {
+    if let Err(message) = ai_settings::clear(&state.ai_config_path) {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+    reload_ai(&state);
+    Json(ai_view(&state)).into_response()
+}
+
+/// Performs a tiny model request without any project source in the prompt.
+async fn ai_test(State(state): State<Arc<AppState>>) -> Response {
+    let backend = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .backend
+        .clone();
+    let Some(backend) = backend else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(AiTestResponse {
+                ok: false,
+                message: None,
+                error: Some("AI is not configured yet — save a URL and key first".to_owned()),
+                latency_ms: 0.0,
+            }),
+        )
+            .into_response();
+    };
+    let started = Instant::now();
+    let system = "You are a connection test. Reply with the single word OK.";
+    let answered =
+        tokio::task::spawn_blocking(move || backend.answer(system, &[], "Reply with OK.")).await;
+    let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
+    match answered {
+        Ok(Ok(message)) => Json(AiTestResponse {
+            ok: true,
+            message: Some(message),
+            error: None,
+            latency_ms,
+        })
+        .into_response(),
+        Ok(Err(message)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(AiTestResponse {
+                ok: false,
+                message: None,
+                error: Some(message),
+                latency_ms,
+            }),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(AiTestResponse {
+                ok: false,
+                message: None,
+                error: Some(format!("AI test task failed: {error}")),
+                latency_ms,
+            }),
+        )
+            .into_response(),
+    }
+}
+
+/// Replaces the runtime after a settings write.
+fn reload_ai(state: &AppState) {
+    let runtime = load_ai_runtime(&state.ai_config_path);
+    *state
+        .ai
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime;
+}
+
+/// Builds the masked settings view from runtime state.
+fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
+    let runtime = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.settings.view(runtime.error.clone())
+}
+
+/// Result of a connection test.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiTestResponse {
+    /// True when the model answered.
+    ok: bool,
+    /// Model reply when `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// Readable failure when not `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    /// Wall-clock duration of the test request.
+    latency_ms: f64,
+}
+
 /// Compatibility route: asks the assistant about a function in the default scope.
 async fn assistant_compat(
     State(state): State<Arc<AppState>>,
@@ -445,11 +616,17 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
-    let Some(backend) = state.assistant.as_ref() else {
+    let backend = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .backend
+        .clone();
+    let Some(backend) = backend else {
         return assistant_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            "assistant is not configured — set FNSCOPE_ASSISTANT_API_KEY, \
-             FNSCOPE_LLM_API_KEY or OPENAI_API_KEY, or point FNSCOPE_LLM_BASE_URL at a local model"
+            "assistant is not configured — open AI setup in the browser and save a URL, \
+             model and key, or point FNSCOPE_LLM_BASE_URL at a local model"
                 .to_owned(),
         );
     };
@@ -469,7 +646,7 @@ async fn answer_in_scope(
         };
     let prompt = format!("{context}\nQuestion: {question}\n");
 
-    let backend = Arc::clone(backend);
+    let backend = Arc::clone(&backend);
     let history = request.history.clone();
     let answered = tokio::task::spawn_blocking(move || {
         backend.answer(assistant::system_prompt(), &history, &prompt)
@@ -1372,10 +1549,31 @@ mod tests {
         }
     }
 
+    /// Temporary AI config path so tests never touch the developer's real file.
+    fn unique_ai_path() -> PathBuf {
+        static NEXT_AI_PATH: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        std::env::temp_dir().join(format!(
+            "fnscope-ai-test-{}-{}-{}.json",
+            std::process::id(),
+            stamp(),
+            NEXT_AI_PATH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
     /// Builds a router whose assistant uses the supplied mock backend.
     fn assistant_router(
         manifest: PathBuf,
         backend: Option<Arc<dyn assistant::AssistantBackend>>,
+    ) -> Router {
+        assistant_router_with_ai(manifest, backend, unique_ai_path())
+    }
+
+    /// Builds a router with an explicit AI config path for settings tests.
+    fn assistant_router_with_ai(
+        manifest: PathBuf,
+        backend: Option<Arc<dyn assistant::AssistantBackend>>,
+        ai_path: PathBuf,
     ) -> Router {
         let config = workspace::WorkspaceConfig::single(
             manifest,
@@ -1383,7 +1581,15 @@ mod tests {
             InvokeMode::Simulate,
         );
         let mut state = AppState::new(config);
-        state.assistant = backend;
+        state.ai_config_path = ai_path;
+        state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
+        if let Some(backend) = backend {
+            state
+                .ai
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .backend = Some(backend);
+        }
         build_router(Arc::new(state))
     }
 
@@ -1642,6 +1848,205 @@ mod tests {
         .expect("valid JSON");
         assert_eq!(body["assistant"]["configured"], true);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Builds a JSON request for the AI setup routes.
+    fn ai_request(method: &str, uri: &str, body: Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("valid AI request")
+    }
+
+    #[tokio::test]
+    async fn ai_settings_save_masks_the_key_and_applies_immediately() {
+        let manifest = write_assistant_manifest();
+        let path = unique_ai_path();
+        let app = assistant_router_with_ai(manifest.clone(), None, path.clone());
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "http://127.0.0.1:4320/v1",
+                    "model": "mock-model",
+                    "apiKey": "sk-test-1234",
+                    "enrichScans": true,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(!text.contains("sk-test-1234"), "key leaked: {text}");
+        let body: Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(body["configured"], true);
+        assert_eq!(body["source"], "saved");
+        assert_eq!(body["apiKeySet"], true);
+        assert_eq!(body["apiKeyHint"], "…1234");
+        assert_eq!(body["enrichScans"], true);
+        assert!(path.exists());
+
+        let health: Value = serde_json::from_str(
+            &body_text(
+                call(
+                    app.clone(),
+                    Request::builder()
+                        .uri("/api/health")
+                        .body(Body::empty())
+                        .expect("valid request"),
+                )
+                .await,
+            )
+            .await,
+        )
+        .expect("valid JSON");
+        assert_eq!(health["assistant"]["configured"], true);
+
+        let view: Value = serde_json::from_str(
+            &body_text(
+                call(
+                    app,
+                    Request::builder()
+                        .uri("/api/ai/settings")
+                        .body(Body::empty())
+                        .expect("valid request"),
+                )
+                .await,
+            )
+            .await,
+        )
+        .expect("valid JSON");
+        assert_eq!(view["model"], "mock-model");
+        assert!(!view.to_string().contains("sk-test-1234"));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&manifest);
+    }
+
+    #[tokio::test]
+    async fn ai_settings_reset_returns_to_unsaved_state() {
+        let manifest = write_assistant_manifest();
+        let path = unique_ai_path();
+        let app = assistant_router_with_ai(manifest.clone(), None, path.clone());
+        let saved = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "https://api.example.com/v1",
+                    "model": "m",
+                    "apiKey": "sk-secret",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert!(path.exists());
+
+        let removed = call(app, ai_request("DELETE", "/api/ai/settings", json!({}))).await;
+        assert_eq!(removed.status(), StatusCode::OK);
+        assert!(!path.exists());
+        let body: Value = serde_json::from_str(&body_text(removed).await).expect("valid JSON");
+        assert_ne!(body["source"], "saved");
+        let _ = std::fs::remove_file(&manifest);
+    }
+
+    #[tokio::test]
+    async fn ai_settings_rejects_bad_url_and_reports_unconfigured_test() {
+        let manifest = write_assistant_manifest();
+        let path = unique_ai_path();
+        let app = assistant_router_with_ai(manifest.clone(), None, path.clone());
+
+        let bad = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({ "baseUrl": "file:///etc/passwd", "model": "m" }),
+            ),
+        )
+        .await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        assert!(!path.exists(), "invalid settings must not be written");
+
+        let remote = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({ "baseUrl": "https://api.example.com/v1", "model": "m" }),
+            ),
+        )
+        .await;
+        let body: Value = serde_json::from_str(&body_text(remote).await).expect("valid JSON");
+        assert_eq!(body["configured"], false);
+
+        let tested = call(app, ai_request("POST", "/api/ai/test", json!({}))).await;
+        assert_eq!(tested.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&manifest);
+    }
+
+    #[tokio::test]
+    async fn ai_settings_blank_key_keeps_existing_and_clear_removes_it() {
+        let manifest = write_assistant_manifest();
+        let path = unique_ai_path();
+        let app = assistant_router_with_ai(manifest.clone(), None, path.clone());
+        let first = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "https://api.example.com/v1",
+                    "model": "m",
+                    "apiKey": "sk-keep-5678",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+
+        let kept = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "https://api.example.com/v1",
+                    "model": "m2",
+                    "apiKey": "",
+                }),
+            ),
+        )
+        .await;
+        let body: Value = serde_json::from_str(&body_text(kept).await).expect("valid JSON");
+        assert_eq!(body["apiKeySet"], true);
+        assert_eq!(body["apiKeyHint"], "…5678");
+
+        let cleared = call(
+            app,
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "https://api.example.com/v1",
+                    "model": "m2",
+                    "clearApiKey": true,
+                }),
+            ),
+        )
+        .await;
+        let body: Value = serde_json::from_str(&body_text(cleared).await).expect("valid JSON");
+        assert_eq!(body["apiKeySet"], false);
+        assert_eq!(body["configured"], false);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&manifest);
     }
 
     #[tokio::test]

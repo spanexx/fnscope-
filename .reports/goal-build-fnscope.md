@@ -442,3 +442,12 @@ Next: none unless new work arrives; all new work must use the goal-skill delegat
 - J01 (model) reviewed: exact camelCase serde names, aggregated `validate`, 10 tests. One accepted deviation: uppercase hex accepted in `astHash` (still 64 hex chars). No conflict.
 - J09 (fixture) reviewed: 8 core functions, explicit `.ts` imports, `dryRun` path for safe invoke.
 - **Found gap**: WSL `node` is v20.20.2 but fixture requires Node 24 type stripping; Windows Node is v24.20.0. Sent follow-up to J06 requiring `FNSCOPE_NODE` override and a version-aware skip in the Node-mode test. Real invoke will be verified with `FNSCOPE_NODE` pointing at Windows Node 24 from WSL. This is a doc-vs-environment drift to record in `docs/drift.md` once J10 finishes.
+
+### 49 — 2026-12-03 (browser AI setup gate)
+Action: Built the 0.4.0 browser AI-setup pack (shared `ai.json`, `GET/PUT/DELETE /api/ai/settings`, `POST /api/ai/test`, top-bar dialog, CLI auto-enrichment) and ran the full gate.
+Verification: first `cargo test --workspace` run failed one server test: `ai_settings::tests::blank_key_preserves_saved_key_and_clear_removes_it` panicked at `crates/fnscope-server/src/ai_settings.rs:413` (`.expect("save")`) only when suites ran in parallel. Cause: `write_private` temp names used pid + wall-clock nanos; concurrent tests could collide on the same temp name. Fixed by adding a process-wide atomic sequence to the temp name. Re-ran: `cargo test --workspace` -> **296 passed, 0 failed**; `bash scripts/test-all.sh` -> `ALL_TESTS_OK`; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash docs/features/workspace-ui/simulate.sh` -> `WORKSPACE_SIM_OK`.
+Browser audit also found a `/favicon.ico` 404 console entry; added an inline SVG favicon to `ui/index.html`, rebuilt, and the final audit recorded zero console errors and zero failed responses.
+Verdict: pass after fixing the test-only race and the favicon.
+Failure class: test isolation + missing static icon.
+Pivot: none.
+Next: write `VERIFY-ai-settings.md`, commit, release 0.4.0, install and verify.

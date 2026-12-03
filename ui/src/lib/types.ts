@@ -201,3 +201,35 @@ export interface HealthStatus {
     configured: boolean;
   };
 }
+
+/** Where the effective AI settings came from. */
+export type AiSource = 'saved' | 'environment' | 'defaults';
+
+/** Browser-safe AI settings; the key itself is never returned. */
+export interface AiSettings {
+  configured: boolean;
+  baseUrl: string;
+  model: string;
+  apiKeySet: boolean;
+  apiKeyHint: string | null;
+  enrichScans: boolean;
+  source: AiSource;
+  error?: string;
+}
+
+/** Update payload; a blank key preserves the saved one. */
+export interface AiSettingsUpdate {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  enrichScans: boolean;
+}
+
+/** Result of one tiny model request. */
+export interface AiTestResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  latencyMs: number;
+}

@@ -1,5 +1,9 @@
 # PRD-TRD — bounded in-UI assistant (0.3.0)
 
+> **0.4.0 update:** provider setup moved into the browser. The top-bar **AI setup** dialog saves
+> the URL, model and key for the assistant and scan enrichment; the assistant's setup card opens
+> the same dialog. See `docs/features/ai-settings/`.
+
 ## Problem
 
 The explorer shows a function's steps, callers and source, but a reader still has to assemble the

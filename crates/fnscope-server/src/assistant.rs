@@ -561,9 +561,30 @@ impl OpenAiAssistant {
             .ok()
             .or_else(|| env::var("FNSCOPE_LLM_API_KEY").ok())
             .or_else(|| env::var("OPENAI_API_KEY").ok())
-            .filter(|value| !value.trim().is_empty())
+            .filter(|value| !value.trim().is_empty());
+        Self::from_provider(&base_url, &model, api_key.as_deref())
+    }
+
+    /// Builds a backend from explicit saved settings; a loopback URL may omit the key.
+    pub fn from_provider(base_url: &str, model: &str, api_key: Option<&str>) -> Option<Self> {
+        let base_url = base_url.trim();
+        let base_url = if base_url.is_empty() {
+            DEFAULT_BASE_URL
+        } else {
+            base_url
+        };
+        let model = model.trim();
+        let model = if model.is_empty() {
+            DEFAULT_MODEL
+        } else {
+            model
+        };
+        let api_key = api_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
             .or_else(|| {
-                if is_loopback(&base_url) {
+                if crate::ai_settings::is_loopback(base_url) {
                     Some("local".to_owned())
                 } else {
                     None
@@ -573,9 +594,9 @@ impl OpenAiAssistant {
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
         Some(Self {
-            base_url,
+            base_url: base_url.to_owned(),
             api_key,
-            model,
+            model: model.to_owned(),
             agent: ureq::Agent::new_with_config(config),
         })
     }
@@ -629,10 +650,6 @@ impl AssistantBackend for OpenAiAssistant {
             .filter(|content| !content.trim().is_empty())
             .ok_or_else(|| "assistant returned an empty answer".to_owned())
     }
-}
-
-fn is_loopback(base_url: &str) -> bool {
-    base_url.contains("127.0.0.1") || base_url.contains("localhost") || base_url.contains("[::1]")
 }
 
 /// Trims a question and returns a readable error when it is empty.

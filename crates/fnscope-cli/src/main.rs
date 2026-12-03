@@ -13,8 +13,9 @@ use std::{
 use anyhow::Result;
 use clap::Parser;
 use fnscope_core::ScanOptions;
-use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, NoopEnricher};
+use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, FileCache, NoopEnricher};
 use fnscope_model::EnrichCache;
+use fnscope_server::ai_settings::{self, AiSettings};
 use fnscope_store::Store;
 
 use crate::cli::{Cli, Commands, InvokeKind};
@@ -31,9 +32,11 @@ pub fn run_scan(
     excludes: Vec<String>,
 ) -> Result<()> {
     let options = build_options(target_dir.clone(), include, excludes);
+    let ai = load_ai(db.as_deref());
+    let enrich = enrich || (ai.enrich_scans && ai.configured());
     match out {
         Some(out_dir) => {
-            let graph = scan_graph_file(&options, &out_dir, enrich, model.as_deref())?;
+            let graph = scan_graph_file(&options, &out_dir, enrich, model.as_deref(), &ai)?;
             let path = fnscope_core::write_manifest(&graph, &out_dir)?;
             println!("wrote {}", path.display());
         }
@@ -51,6 +54,7 @@ pub fn run_scan(
                 "",
                 enrich,
                 model.as_deref(),
+                &ai,
             )?;
         }
     }
@@ -74,11 +78,13 @@ pub async fn run_open(
 ) -> Result<()> {
     let bind: SocketAddr = format!("{host}:{port}").parse()?;
     let invoke_mode = invoke.into();
+    let ai = load_ai(db.as_deref());
+    let enrich = enrich || (ai.enrich_scans && ai.configured());
     let store = open_store(db)?;
 
     if workspace_request.is_configured() {
         let mut plan = workspace::load_plan(&workspace_request, Path::new("."), bind, invoke_mode)?;
-        scan_plan_into_store(&plan, &store, enrich, model.as_deref())?;
+        scan_plan_into_store(&plan, &store, enrich, model.as_deref(), &ai)?;
         plan.db_path = Some(store.path().to_path_buf());
 
         if !no_watch {
@@ -101,7 +107,7 @@ pub async fn run_open(
     }
 
     let options = build_options(target_dir.clone(), Vec::new(), Vec::new());
-    scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref())?;
+    scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref(), &ai)?;
     let project_root = fnscope_store::canonical_root(&target_dir)?;
 
     if !no_watch {
@@ -131,6 +137,15 @@ fn open_store(db: Option<PathBuf>) -> Result<Arc<Store>> {
     Ok(Arc::new(Store::open(path)?))
 }
 
+/// Reads the browser-saved AI settings, falling back to env/defaults on error.
+fn load_ai(db: Option<&Path>) -> AiSettings {
+    let path = ai_settings::config_path(db);
+    ai_settings::effective(&path).unwrap_or_else(|error| {
+        eprintln!("warning: {error}; using environment/default AI settings");
+        ai_settings::defaults()
+    })
+}
+
 /// Adapter that lets the enricher read and write the SQLite cache.
 struct StoreCache(Arc<Store>);
 
@@ -150,6 +165,7 @@ fn scan_graph(
     enrich: bool,
     cache: ScanCache<'_>,
     model: Option<&str>,
+    ai: &AiSettings,
 ) -> Result<fnscope_model::FnGraph> {
     let (mut graph, report) =
         fnscope_core::scan(options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
@@ -160,8 +176,8 @@ fn scan_graph(
 
     if enrich {
         let enricher = match cache {
-            ScanCache::File(out_dir) => build_enricher(out_dir, model)?,
-            ScanCache::Store(store) => build_store_enricher(store, model)?,
+            ScanCache::File(out_dir) => build_enricher(out_dir, model, ai)?,
+            ScanCache::Store(store) => build_store_enricher(store, model, ai)?,
         };
         let report = enricher.enrich(&mut graph)?;
         println!(
@@ -190,8 +206,9 @@ fn scan_into_store(
     note: &str,
     enrich: bool,
     model: Option<&str>,
+    ai: &AiSettings,
 ) -> Result<()> {
-    let graph = scan_graph(options, enrich, ScanCache::Store(store), model)?;
+    let graph = scan_graph(options, enrich, ScanCache::Store(store), model, ai)?;
     let summary = store.upsert_graph(&options.target_dir, display_root, label, note, &graph)?;
     println!(
         "stored {} functions in {} files in {}",
@@ -208,6 +225,7 @@ fn scan_plan_into_store(
     store: &Arc<Store>,
     enrich: bool,
     model: Option<&str>,
+    ai: &AiSettings,
 ) -> Result<()> {
     for scope in &plan.scopes {
         println!(
@@ -223,35 +241,19 @@ fn scan_plan_into_store(
             &scope.note,
             enrich,
             model,
+            ai,
         )?;
     }
     Ok(())
 }
 
 /// Builds the enricher backed by the SQLite cache.
-fn build_store_enricher(store: &Arc<Store>, model: Option<&str>) -> Result<Box<dyn Enricher>> {
-    let cache = Box::new(StoreCache(Arc::clone(store)));
-    match model {
-        Some(name) => {
-            if !has_api_key() {
-                return Err(missing_api_key_error(name));
-            }
-            Ok(Box::new(CachedEnricher::from_env_with_cache_and_model(
-                cache,
-                name.to_string(),
-            )?))
-        }
-        None => match CachedEnricher::from_env_with_cache(cache) {
-            Ok(enricher) => Ok(Box::new(enricher)),
-            Err(_) => {
-                eprintln!(
-                    "warning: --enrich needs one of \
-                     OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY; using deterministic fallbacks"
-                );
-                Ok(Box::new(NoopEnricher))
-            }
-        },
-    }
+fn build_store_enricher(
+    store: &Arc<Store>,
+    model: Option<&str>,
+    ai: &AiSettings,
+) -> Result<Box<dyn Enricher>> {
+    build_cached_enricher(Box::new(StoreCache(Arc::clone(store))), model, ai)
 }
 
 /// Scans one file-backed project and returns the graph without writing it.
@@ -260,8 +262,9 @@ fn scan_graph_file(
     out_dir: &Path,
     enrich: bool,
     model: Option<&str>,
+    ai: &AiSettings,
 ) -> Result<fnscope_model::FnGraph> {
-    scan_graph(options, enrich, ScanCache::File(out_dir), model)
+    scan_graph(options, enrich, ScanCache::File(out_dir), model, ai)
 }
 
 /// Lists every project in the system store.
@@ -308,13 +311,21 @@ fn scan_plan(
     enrich: bool,
     model: Option<&str>,
 ) -> Result<()> {
+    let ai = ai_settings::defaults();
     for scope in &plan.scopes {
         println!(
             "scope {}: scanning {}",
             scope.id,
             scope.scan_options.target_dir.display()
         );
-        scan_and_write_using(&scope.scan_options, &scope.out_dir, out_root, enrich, model)?;
+        scan_and_write_using(
+            &scope.scan_options,
+            &scope.out_dir,
+            out_root,
+            enrich,
+            model,
+            &ai,
+        )?;
     }
     Ok(())
 }
@@ -342,6 +353,7 @@ fn scan_and_write_using(
     cache_dir: &Path,
     enrich: bool,
     model: Option<&str>,
+    ai: &AiSettings,
 ) -> Result<PathBuf> {
     let (mut graph, report) =
         fnscope_core::scan(options, out_dir, chrono::Utc::now().to_rfc3339())?;
@@ -351,7 +363,7 @@ fn scan_and_write_using(
     );
 
     if enrich {
-        let enricher = build_enricher(cache_dir, model)?;
+        let enricher = build_enricher(cache_dir, model, ai)?;
         let report = enricher.enrich(&mut graph)?;
         println!(
             "enrich: {} cache hits, {} misses, {} API calls",
@@ -363,50 +375,50 @@ fn scan_and_write_using(
 }
 
 /// Selects the enricher, forwarding an explicit model or falling back offline.
-fn build_enricher(out_dir: &Path, model: Option<&str>) -> Result<Box<dyn Enricher>> {
-    let cache_path = out_dir.join("enrich-cache.json");
-
-    match model {
-        Some(name) => {
-            if !has_api_key() {
-                return Err(missing_api_key_error(name));
-            }
-            Ok(Box::new(CachedEnricher::from_env_with_model(
-                cache_path,
-                name.to_string(),
-            )?))
-        }
-        None => match CachedEnricher::from_env(cache_path) {
-            Ok(enricher) => Ok(Box::new(enricher)),
-            Err(_) => {
-                eprintln!(
-                    "warning: --enrich needs one of \
-                     OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY; using deterministic fallbacks"
-                );
-                Ok(Box::new(NoopEnricher))
-            }
-        },
-    }
+fn build_enricher(
+    out_dir: &Path,
+    model: Option<&str>,
+    ai: &AiSettings,
+) -> Result<Box<dyn Enricher>> {
+    let cache = Box::new(FileCache::new(out_dir.join("enrich-cache.json")));
+    build_cached_enricher(cache, model, ai)
 }
 
-/// Builds the readable error shown when `--model` has no provider key.
+/// Builds an enricher from the browser/environment settings and a cache backend.
+fn build_cached_enricher(
+    cache: Box<dyn EnrichCacheStore>,
+    model: Option<&str>,
+    ai: &AiSettings,
+) -> Result<Box<dyn Enricher>> {
+    let model_name = model.map(str::to_owned).unwrap_or_else(|| ai.model.clone());
+    if !ai.configured() {
+        if model.is_some() {
+            return Err(missing_api_key_error(&model_name));
+        }
+        eprintln!(
+            "warning: --enrich needs an AI provider; set one in the browser AI setup \
+             or with OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY; using deterministic fallbacks"
+        );
+        return Ok(Box::new(NoopEnricher));
+    }
+    let api_key = ai
+        .request_key()
+        .ok_or_else(|| missing_api_key_error(&model_name))?;
+    Ok(Box::new(CachedEnricher::with_cache_and_provider(
+        cache,
+        ai.base_url.clone(),
+        model_name,
+        api_key,
+    )))
+}
+
+/// Builds the readable error shown when an explicit model has no provider key.
 fn missing_api_key_error(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "--model {name} needs an API key; set one of \
-         OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY, or drop \
-         --model to use deterministic fallbacks"
+        "--model {name} needs an AI provider; set the URL and key in the browser AI setup, \
+         or set OPENAI_API_KEY/GEMINI_API_KEY/ANTHROPIC_API_KEY, or drop --model to use \
+         deterministic fallbacks"
     )
-}
-
-/// Reports whether any provider key is present and non-empty.
-fn has_api_key() -> bool {
-    ["OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY"]
-        .iter()
-        .any(|key| {
-            std::env::var(key)
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false)
-        })
 }
 
 #[tokio::main]
@@ -757,7 +769,8 @@ mod tests {
         let out = TestDir::new("store-workspace");
         let plan = fixture_plan(out.path());
         let store = Arc::new(Store::open(out.path().join("fnscope.db")).expect("store opens"));
-        scan_plan_into_store(&plan, &store, false, None).expect("workspace scan");
+        scan_plan_into_store(&plan, &store, false, None, &ai_settings::defaults())
+            .expect("workspace scan");
 
         for scope in &plan.scopes {
             assert!(

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox } from 'lucide-react';
+import { AiSettingsDialog } from './ai';
 import { AssistantPanel } from './assistant';
 import AppShell from './components/AppShell';
 import type { Crumb } from './components/BreadcrumbBar';
@@ -73,6 +74,8 @@ function WorkspaceApp() {
   );
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiRevision, setAiRevision] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
 
@@ -186,6 +189,8 @@ function WorkspaceApp() {
 
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
+  const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
+  const aiSettingsSaved = useCallback(() => setAiRevision((revision) => revision + 1), []);
 
   const scopes = boot.status === 'ready' ? boot.list.scopes : [];
   const scope = scopes.find((entry) => entry.id === scopeId) || null;
@@ -393,6 +398,8 @@ function WorkspaceApp() {
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           drawerOpen={drawerOpen}
           onToggleDrawer={() => setDrawerOpen((open) => !open)}
+          aiSettingsOpen={aiSettingsOpen}
+          onOpenAiSettings={openAiSettings}
         />
       }
       sidebar={
@@ -459,8 +466,20 @@ function WorkspaceApp() {
         onCloseDrawer={() => setDrawerOpen(false)}
       />
       {scope && selectedFn && graph ? (
-        <AssistantPanel key={scope.id} scope={scope} fn={selectedFn} graph={graph} />
+        <AssistantPanel
+          key={scope.id}
+          scope={scope}
+          fn={selectedFn}
+          graph={graph}
+          aiRevision={aiRevision}
+          onOpenSettings={openAiSettings}
+        />
       ) : null}
+      <AiSettingsDialog
+        open={aiSettingsOpen}
+        onClose={() => setAiSettingsOpen(false)}
+        onSaved={aiSettingsSaved}
+      />
     </>
   );
 }

@@ -266,6 +266,21 @@ impl CachedEnricher {
                     API_KEY_VARS[0]
                 )
             })?;
+        Ok(Self::with_cache_and_provider(
+            cache, base_url, model, api_key,
+        ))
+    }
+
+    /// Builds the HTTP-backed enricher from explicit saved settings.
+    ///
+    /// This is the browser setup path: the key and endpoint come from the same
+    /// local config the assistant uses, not from the environment.
+    pub fn with_cache_and_provider(
+        cache: Box<dyn EnrichCacheStore>,
+        base_url: String,
+        model: String,
+        api_key: String,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECS)))
             .build();
@@ -276,11 +291,11 @@ impl CachedEnricher {
             api_key,
             model: model.clone(),
         };
-        Ok(Self {
+        Self {
             cache,
             backend: Box::new(backend),
             model,
-        })
+        }
     }
 }
 

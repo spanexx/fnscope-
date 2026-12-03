@@ -422,3 +422,46 @@ the key and sends `local`.
 
 Limits: 12,000 selected-source chars, 12 callers, 12 callees, 40 steps, 3 included neighbours,
 6,000 chars per included source, 12 history turns, 2,000 question chars.
+
+## 11. Browser AI setup (0.4.0, additive)
+
+One local provider config serves the assistant and scan enrichment. It is stored as `ai.json`
+beside the SQLite database, or at `FNSCOPE_AI_CONFIG` when set. Saved values take precedence over
+environment variables; defaults apply when neither exists. The key is never returned to the
+browser.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsUpdate {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)] pub api_key: Option<String>,
+    #[serde(default)] pub clear_api_key: bool,
+    #[serde(default)] pub enrich_scans: bool,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsView {
+    pub configured: bool,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_set: bool,
+    pub api_key_hint: Option<String>,
+    pub enrich_scans: bool,
+    pub source: AiSource, // "saved" | "environment" | "defaults"
+    pub error: Option<String>,
+}
+```
+
+Routes:
+
+- `GET /api/ai/settings` -> `AiSettingsView`.
+- `PUT /api/ai/settings` -> validates and saves; returns `AiSettingsView`. A blank `apiKey`
+  preserves a saved key; `clearApiKey:true` removes it. Bad URL/model -> HTTP 400.
+- `DELETE /api/ai/settings` -> removes the saved file and returns the view.
+- `POST /api/ai/test` -> one tiny model request with no project source. Success 200
+  `{ok:true,message,latencyMs}`; unconfigured 503; provider failure 502.
+- `GET /api/health` continues to report `assistant.configured` from the current backend.
+
+`enrichScans:true` makes the next `fnscope scan`/`open` enrich automatically when the provider is
+configured and `--enrich` is absent. `--model` still overrides the saved model.

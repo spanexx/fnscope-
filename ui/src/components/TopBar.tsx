@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
+import { ArrowLeft, Bot, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import IconButton from './IconButton';
@@ -23,6 +23,8 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
+  aiSettingsOpen: boolean;
+  onOpenAiSettings: () => void;
 }
 
 /** 52px workspace header: brand, scopes, call path, views, palette, drawer. */
@@ -41,6 +43,8 @@ export default function TopBar({
   onToggleSidebar,
   drawerOpen,
   onToggleDrawer,
+  aiSettingsOpen,
+  onOpenAiSettings,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
@@ -90,6 +94,17 @@ export default function TopBar({
       <div className="flex-1 md:hidden" />
 
       <ViewSwitcher view={view} onChange={onChangeView} />
+
+      <IconButton
+        label="AI setup"
+        aria-expanded={aiSettingsOpen}
+        aria-controls="fnscope-ai-settings"
+        active={aiSettingsOpen}
+        onClick={onOpenAiSettings}
+        title="Set up the AI assistant and scan enrichment"
+      >
+        <Bot className="h-4 w-4" aria-hidden="true" />
+      </IconButton>
 
       <IconButton
         label={`Switch to ${nextTheme} palette`}

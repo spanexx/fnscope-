@@ -1,5 +1,12 @@
 # fnscope — Current state (updated 2026-12-03)
 
+> **Browser AI setup update (2026-12-03).** The whole AI system is now configurable in the
+> browser: API URL, model, key, and automatic scan enrichment. The top-bar **AI setup** dialog
+> saves `ai.json` beside the SQLite store, applies the assistant immediately, and is read by the
+> next CLI `scan`/`open` for enrichment. **Save & test** makes one tiny model request. The key is
+> never returned to the browser, only a masked hint. Evidence: `docs/features/ai-settings/`
+> (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.4.0 is additive to 0.3.0.
+
 > **Assistant update (2026-12-03).** A floating, bounded assistant now explains the selected
 > function from its record, source, immediate callers and callees, and its steps. Unrelated
 > functions never enter the prompt; a direct neighbour's source joins only when the user asks for
@@ -30,17 +37,18 @@
 
 This file is the single entry point for a human who wants to know where the build
 actually is. Every number and marker below is quoted from a file in this repo,
-with the path and (where useful) the line. The 0.2.0 system-store gates were
+with the path and (where useful) the line. The 0.4.0 AI-setup gates were
 re-run on 2026-12-03; older base and workspace sections remain historical
 evidence.
 
 Evidence sources: `README.md`, `AGENTS.md`, `.reports/goal-build-fnscope.md`
-(the 42-iteration base ledger), `.reports/goal-workspace-ui.md` (the 11
+(the base and feature ledger), `.reports/goal-workspace-ui.md` (the 11
 workspace-UI iterations), `docs/drift.md`,
 `docs/features/fnscope-base/{GRILL.txt,PRD-TRD.md,IMPL.md,VERIFY.md}`,
 `docs/features/workspace-ui/{GRILL-workspace-ui.txt,PRD-TRD-workspace-ui.md,IMPL-workspace-ui.md,VERIFY-workspace-ui.md,simulate.sh}`,
 `docs/features/system-store/{GRILL-system-store.txt,PRD-TRD-system-store.md,IMPL-system-store.md,VERIFY-system-store.md}`,
 `docs/features/assistant/{GRILL-assistant.txt,PRD-TRD-assistant.md,IMPL-assistant.md,VERIFY-assistant.md}`,
+`docs/features/ai-settings/{GRILL-ai-settings.txt,PRD-TRD-ai-settings.md,IMPL-ai-settings.md,VERIFY-ai-settings.md}`,
 `.reports/ui-workspace-audit.md`, `docs/concepts/language-adapter.md`,
 `docs/contract/{adapter-api,rust-api}.md`, `docs/workflows/reviewer-process.md`,
 `docs/ethics/lessons.md`, `.reports/reviews/*.md`, `.reports/ui-browser.md`,
@@ -55,10 +63,11 @@ WSL Debian while writing this file.
   React explorer compiled into it and no account, cloud service or telemetry
   (`README.md:3-5`, `README.md:159-167`). There are seven workspace crates plus
   `ui/` (`Cargo.toml:1-9`), including `fnscope-store` for the SQLite database.
-- The work spans 42 recorded base iterations (2026-11-25 to 2026-11-26,
+- The work spans the recorded base iterations (2026-11-25 to 2026-11-26,
   `.reports/goal-build-fnscope.md`), 11 workspace-UI iterations
-  (2026-11-27, `.reports/goal-workspace-ui.md`) and the 2026-12-03 system-store
-  upgrade. Failures, pivots and verdicts are all still in the ledgers.
+  (2026-11-27, `.reports/goal-workspace-ui.md`) and the 2026-12-03 store,
+  assistant and browser-AI-setup upgrades. Failures, pivots and verdicts are
+  all still in the ledgers.
 - **Coverage, stated precisely.** `README.md:5` and `:18` now say "13 named
   languages … across 16 file suffixes", matching the code. The four numbers
   measure different things: 13 named languages (TypeScript covers `.ts`/`.tsx`
@@ -70,9 +79,9 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.3.0 assistant tree: `cargo test --workspace` -> **287
-  passed, 0 failed**, of which 176 are parser tests, 30 CLI, 36 server, 3 store,
-  23 core, 9 enrich and 10 model. The base 233-test figure below is the
+- Final gate on the 0.4.0 AI-settings tree: `cargo test --workspace` ->
+  **296 passed, 0 failed**, of which 176 are parser tests, 30 CLI, 45 server,
+  3 store, 23 core, 9 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
   edges (`.reports/goal-build-fnscope.md`;
@@ -83,9 +92,13 @@ WSL Debian while writing this file.
   rest of the project graph. With no model key or endpoint the panel shows a
   setup state and the route returns 503; no answer is fabricated
   (`docs/features/assistant/`).
+- **Browser AI setup:** one dialog writes `ai.json` beside the store with URL, model, key and an
+  `enrichScans` flag. Saving applies the assistant immediately and the next CLI scan uses the same
+  provider. `Save & test` calls `/api/ai/test`; the key is write-only from the browser
+  (`docs/features/ai-settings/`). Version 0.4.0.
 - **Release:** `v0.3.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.3.0`.
+  binaries report `fnscope 0.3.0`. Version 0.4.0 is the next release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -100,7 +113,7 @@ WSL Debian while writing this file.
 - Recorded gate markers on the final workspace tree: `ALL_TESTS_OK`,
   `MANIFEST_OK: 9 functions, 8 call edges`, `SERVER_SMOKE_OK`,
   `WORKSPACE_SIM_OK`, `UI_CONTRACT_OK` (2 functions for the workspace fixture),
-  `UI_CHECK_OK (55 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
+  `UI_CHECK_OK (57 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
   `ENRICH_E2E_OK` and `ADAPTER_GATE_STATUS=0`
   (`docs/features/workspace-ui/VERIFY-workspace-ui.md`, `README.md`).
 - Real workspace browser audit: 12 scenarios PASS/PARTIAL, 1 deferred (deep
@@ -366,6 +379,10 @@ The server exposes the compatibility routes plus the additive workspace routes
 | `GET /api/fn-graph.json` | default-scope manifest, `404` if missing, never panic |
 | `POST /api/invoke` | default-scope invoke |
 | `POST /api/assistant` | default-scope assistant; additive compatibility route |
+| `GET /api/ai/settings` | effective AI URL/model/source; key masked |
+| `PUT /api/ai/settings` | save browser AI setup; applies assistant immediately |
+| `DELETE /api/ai/settings` | remove saved setup; env/defaults apply |
+| `POST /api/ai/test` | one tiny provider request with no project source |
 | `GET /api/health` | `{"ok":true,"tool":"fnscope","assistant":{"configured":bool}}` |
 
 `router(config)` is testable without binding; `serve(config)` binds and runs.
@@ -410,8 +427,11 @@ commands was re-run for this status file.
 | Full repo gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; `MANIFEST_OK: 9 functions, 8 call edges`; `SERVER_SMOKE_OK` | `docs/features/workspace-ui/VERIFY-workspace-ui.md`; `README.md` |
 | Workspace simulation | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK`; `UI_CONTRACT_OK (2 functions)` | `docs/features/workspace-ui/VERIFY-workspace-ui.md` |
 | Workspace tests | `cargo test --workspace` | 278 passed, 0 failed (parser 176, CLI 30, server 27, store 3) | 0.2.0 tree |
-| Workspace tests (assistant) | `cargo test --workspace` | **287 passed, 0 failed** (server 36) | `VERIFY-assistant.md` |
+| Workspace tests (assistant) | `cargo test --workspace` | 287 passed, 0 failed (server 36) | `VERIFY-assistant.md` |
+| Workspace tests (AI setup) | `cargo test --workspace` | **296 passed, 0 failed** (server 45) | `VERIFY-ai-settings.md` |
 | Store end to end | real `scan`/`open`/`projects`/`forget` with a temp DB | `STORE_E2E_OK`; no project `.fnscope` | `VERIFY-system-store.md` |
+| Browser AI setup | Chrome CDP + local OpenAI-compatible mock | saved URL/model, `Save & test` connected, assistant setup gone, 351px mobile dialog, key never returned | `VERIFY-ai-settings.md` |
+| Browser AI scan enrichment | `fnscope scan` with saved `enrichScans:true`, no `--enrich` | 9 misses, 9 API calls; request model `mock-ai` | `VERIFY-ai-settings.md` |
 | Assistant browser audit | real release binary + Chrome CDP; no-key and local-mock runs | setup state, 380/343px panel, one-hop chip, context disclosure; no console errors | `VERIFY-assistant.md` |
 | Release `v0.3.0` | GitHub Actions Release run `47028692955` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release install | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.3.0` | release verification, 2026-12-03 |
@@ -583,6 +603,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   design. No real cloud model key was available during verification; the HTTP
   path was exercised with a local mock, and the no-key UI state is covered by
   the browser audit (`docs/features/assistant/VERIFY-assistant.md`).
+- **AI setup limits.** One per-user provider record, not per scope and not
+  multiple profiles. The saved `ai.json` is plaintext local user data (owner-only
+  on Unix); the browser never reads the key back. Scan enrichment applies to the
+  next `scan`/`open`, not to already-scanned graphs.
 - **Only TS/JS are executed.** `--invoke node` is a TypeScript/JavaScript
   runner. The other languages are inspected and navigated but invoking one
   returns the simulated trace (`README.md:170`; `PRD-TRD.md:250-257`).
@@ -613,8 +637,8 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit.** The 2026-11-26 docs batch was committed; the workspace
   wave is committed through `cefc072`, plus this status refresh; the tree is clean.
-- **Gate results on this HEAD were re-run**, not only quoted: 287 workspace
-  tests, `ALL_TESTS_OK`, `UI_CHECK_OK (55 source files)`, `WORKSPACE_SIM_OK`
+- **Gate results on this HEAD were re-run**, not only quoted: 296 workspace
+  tests, `ALL_TESTS_OK`, `UI_CHECK_OK (57 source files)`, `WORKSPACE_SIM_OK`
   and `CULTURE_OK`. Older rows in the table above remain quoted base evidence.
 - **Browser evidence is current for the workspace UI.** The trace field is
   covered by the 2026-11-27 audit (simulate run with a real trace and duration);
@@ -622,13 +646,12 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.3.0 is published.** `fnscope --version` reports 0.3.0 on the installed
-   Windows and WSL binaries, and both downloaded checksums matched. The release
-   workflow is unchanged from 0.2.0.
-2. **Configure a model for real answers.** Set `FNSCOPE_ASSISTANT_API_KEY`
-   (or `FNSCOPE_LLM_API_KEY` / `OPENAI_API_KEY`) or point
-   `FNSCOPE_LLM_BASE_URL` at a local OpenAI-compatible endpoint, then ask one
-   selected-function question and one "go one hop deeper" question.
+1. **0.4.0 is the AI-setup release.** The browser dialog, shared `ai.json`, assistant live
+   reload and CLI enrichment read are on `main`; run `bash scripts/release.sh 0.4.0` and push the
+   tag to publish the four platform archives. 0.3.0 remains the previously published release.
+2. **Use the browser dialog.** Open **AI setup** in the top bar, enter the URL, model and key, then
+   **Save & test**. Tick **Use AI for scan enrichment** if the next scan should enrich
+   automatically. With no provider, the assistant still shows the setup state.
 3. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
 4. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with

@@ -1,5 +1,8 @@
 import { graphSummary } from './lib/graph';
 import type {
+  AiSettings,
+  AiSettingsUpdate,
+  AiTestResult,
   AssistantRequest,
   AssistantResponse,
   FnGraph,
@@ -272,6 +275,70 @@ export function repairArgsForFn(
   // Keep the flat keys too: the Node runner passes the whole args object as the
   // single first argument for one-parameter functions.
   return { args: { ...flatArgs, [objectParams[0].name]: builtObject }, repaired: true };
+}
+
+/** Keeps a readable server `error` message instead of only the HTTP status. */
+async function requestJsonDetailed(url: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetch(url, {
+    ...init,
+    headers: { Accept: 'application/json', ...(init?.headers || {}) },
+  });
+  let raw: unknown = null;
+  try {
+    raw = await response.json();
+  } catch {
+    if (!response.ok) throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
+    throw new SyntaxError(`${url} returned a non-JSON body`);
+  }
+  if (!response.ok) {
+    const message = isRecord(raw) ? asString(raw.error, `${url} returned HTTP ${response.status}`) : `${url} returned HTTP ${response.status}`;
+    throw new ApiError(message, response.status);
+  }
+  return raw;
+}
+
+/** Read the effective AI setup; the key is always masked. */
+export async function fetchAiSettings(signal?: AbortSignal): Promise<AiSettings> {
+  const raw = await requestJson('/api/ai/settings', { signal });
+  if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
+    throw new SyntaxError('/api/ai/settings did not return AI settings');
+  }
+  return raw as unknown as AiSettings;
+}
+
+/** Save browser-entered provider settings and apply them immediately. */
+export async function saveAiSettings(
+  update: AiSettingsUpdate,
+  signal?: AbortSignal
+): Promise<AiSettings> {
+  const raw = await requestJsonDetailed('/api/ai/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
+    throw new SyntaxError('/api/ai/settings did not return AI settings');
+  }
+  return raw as unknown as AiSettings;
+}
+
+/** Remove the saved file and fall back to environment variables or defaults. */
+export async function resetAiSettings(signal?: AbortSignal): Promise<AiSettings> {
+  const raw = await requestJsonDetailed('/api/ai/settings', { method: 'DELETE', signal });
+  if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
+    throw new SyntaxError('/api/ai/settings did not return AI settings');
+  }
+  return raw as unknown as AiSettings;
+}
+
+/** Make one tiny model request to prove the endpoint, model and key work. */
+export async function testAi(signal?: AbortSignal): Promise<AiTestResult> {
+  const raw = await requestJsonDetailed('/api/ai/test', { method: 'POST', signal });
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError('/api/ai/test did not return a result');
+  }
+  return raw as unknown as AiTestResult;
 }
 
 function assistantUrl(scope: ScopeDescriptor): string {

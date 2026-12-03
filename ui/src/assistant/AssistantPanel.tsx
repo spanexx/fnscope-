@@ -5,6 +5,7 @@ import {
   KeyRound,
   Loader2,
   Send,
+  Settings2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -24,6 +25,10 @@ export interface AssistantPanelProps {
   scope: ScopeDescriptor;
   fn: FnRecord;
   graph: FnGraph;
+  /** Bumped when AI settings are saved, so capability is re-checked. */
+  aiRevision?: number;
+  /** Opens the shared browser AI setup dialog. */
+  onOpenSettings?: () => void;
 }
 
 interface Turn {
@@ -38,7 +43,13 @@ const MAX_INCLUDED = 3;
  * Floating, non-modal assistant. It never holds a second copy of the project:
  * the server receives the selected function, its source and immediate neighbours.
  */
-export default function AssistantPanel({ scope, fn, graph }: AssistantPanelProps) {
+export default function AssistantPanel({
+  scope,
+  fn,
+  graph,
+  aiRevision = 0,
+  onOpenSettings,
+}: AssistantPanelProps) {
   const [open, setOpen] = useState(false);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -71,7 +82,7 @@ export default function AssistantPanel({ scope, fn, graph }: AssistantPanelProps
         // An older server may not report assistant capability; the first ask decides.
       });
     return () => controller.abort();
-  }, [open]);
+  }, [open, aiRevision]);
 
   useEffect(() => {
     if (!open) return;
@@ -184,9 +195,21 @@ export default function AssistantPanel({ scope, fn, graph }: AssistantPanelProps
               {fn.name}() {'\u00b7'} {scope.label}
             </p>
           </div>
-          <IconButton label="Close assistant" size="sm" onClick={() => setOpen(false)}>
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconButton>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onOpenSettings ? (
+              <IconButton
+                label="AI setup"
+                size="sm"
+                onClick={onOpenSettings}
+                title="Set up the AI provider"
+              >
+                <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            ) : null}
+            <IconButton label="Close assistant" size="sm" onClick={() => setOpen(false)}>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
         </header>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line/70 bg-wash/60 px-3 py-1.5">
@@ -217,16 +240,21 @@ export default function AssistantPanel({ scope, fn, graph }: AssistantPanelProps
                 Assistant setup
               </div>
               <p className="text-muted">
-                No model backend is configured. fnscope sends nothing until you set one of:
+                No AI provider is configured yet. Set the API URL, model and key here in the
+                browser. fnscope sends nothing until you do.
               </p>
-              <ul className="mt-1 space-y-0.5 font-mono text-[11px] text-ink">
-                <li>FNSCOPE_ASSISTANT_API_KEY</li>
-                <li>FNSCOPE_LLM_API_KEY</li>
-                <li>OPENAI_API_KEY</li>
-              </ul>
-              <p className="mt-1.5 text-muted">
-                Or point <span className="font-mono">FNSCOPE_LLM_BASE_URL</span> at a local
-                OpenAI-compatible endpoint such as Ollama or LM Studio, then restart fnscope.
+              {onOpenSettings ? (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-accent bg-accent px-2 py-1 text-[12px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Set up AI
+                </button>
+              ) : null}
+              <p className="mt-1.5 text-[11px] text-muted">
+                Works with OpenAI, Ollama, LM Studio and any OpenAI-compatible endpoint.
               </p>
             </div>
           ) : turns.length === 0 && !busy ? (
