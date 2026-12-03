@@ -55,13 +55,13 @@ atomically with mode `0600` on Unix. It is local user data, not repository data.
   "apiKeySet": false,
   "apiKeyHint": null,
   "enrichScans": true,
-  "source": "saved",
-  "error": null
+  "source": "saved"
 }
 ```
 
 `source` is `saved`, `environment` or `defaults`. `configured` is true when a key is saved or the
-URL is loopback. The key itself is never serialized.
+URL is loopback. The key itself is never serialized. An `error` field appears only when the saved
+file could not be read.
 
 ### `PUT /api/ai/settings`
 

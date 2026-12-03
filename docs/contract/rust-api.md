@@ -449,7 +449,7 @@ pub struct AiSettingsView {
     pub api_key_hint: Option<String>,
     pub enrich_scans: bool,
     pub source: AiSource, // "saved" | "environment" | "defaults"
-    pub error: Option<String>,
+    pub error: Option<String>, // omitted when the saved file is readable
 }
 ```
 
