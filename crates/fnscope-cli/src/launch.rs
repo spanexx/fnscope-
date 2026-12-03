@@ -7,17 +7,43 @@ use std::{
     env,
     io::IsTerminal,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
 };
 
 use anyhow::Result;
-use fnscope_store::Store;
+use fnscope_store::{ProjectSummary, Store};
 
 /// Serves the workspace and opens the default browser once the port is live.
 pub(crate) async fn serve_with_browser(config: fnscope_server::WorkspaceConfig) -> Result<()> {
     fnscope_server::serve_workspace_with(config, |bind| open_browser(*bind)).await
+}
+
+/// Picks the scope label and relative root, falling back to the project directory name.
+///
+/// A project scanned from `.` stores `display_root = "."`, which is not a useful
+/// name in the scope switcher. The canonical directory name is stable and safe.
+pub(crate) fn project_names(project: &ProjectSummary) -> (String, String) {
+    let root_name = Path::new(&project.root)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("project")
+        .to_owned();
+    let display = project.display_root.trim();
+    let display_root = if display.is_empty() || display == "." {
+        root_name.clone()
+    } else {
+        display.to_owned()
+    };
+    let label = if project.label.trim().is_empty() {
+        display_root.clone()
+    } else {
+        project.label.trim().to_owned()
+    };
+    (label, display_root)
 }
 
 /// Builds the whole-DB workspace: every stored project becomes one scope.
@@ -36,17 +62,13 @@ pub(crate) fn stored_workspace_config(
         .into_iter()
         .enumerate()
         .map(|(index, project)| {
-            let label = if project.label.trim().is_empty() {
-                project.display_root.clone()
-            } else {
-                project.label
-            };
+            let (label, display_root) = project_names(&project);
             fnscope_server::ScopeConfig {
                 id: format!("project-{}", index + 1),
                 label,
                 note: project.note,
                 scan_root: PathBuf::from(&project.root),
-                display_root: project.display_root,
+                display_root,
                 manifest_path: PathBuf::new(),
                 project_root: Some(project.root),
                 default_function_id: None,

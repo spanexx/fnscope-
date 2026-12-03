@@ -484,8 +484,9 @@ mod tests {
     };
 
     use fnscope_server::InvokeMode;
+    use fnscope_store::ProjectSummary;
 
-    use crate::launch::{browser_url, stored_workspace_config};
+    use crate::launch::{browser_url, project_names, stored_workspace_config};
 
     /// A uniquely named temp directory that cleans itself up.
     struct TestDir(PathBuf);
@@ -783,6 +784,44 @@ mod tests {
             browser_url("[::]:4310".parse().expect("addr")),
             "http://127.0.0.1:4310"
         );
+    }
+
+    #[test]
+    fn stored_scope_names_fall_back_to_the_directory_name() {
+        let root = format!("base{}fnscope", std::path::MAIN_SEPARATOR);
+        let project = ProjectSummary {
+            root,
+            display_root: ".".to_owned(),
+            label: String::new(),
+            note: String::new(),
+            generated_at: String::new(),
+            function_count: 1,
+            file_count: 1,
+            revision: 1,
+            updated_at: String::new(),
+        };
+        let (label, display_root) = project_names(&project);
+        assert_eq!(label, "fnscope");
+        assert_eq!(display_root, "fnscope");
+    }
+
+    #[test]
+    fn stored_scope_names_keep_an_explicit_label_and_real_root() {
+        let root = format!("base{}fnscope", std::path::MAIN_SEPARATOR);
+        let project = ProjectSummary {
+            root,
+            display_root: "services/api".to_owned(),
+            label: "Core API".to_owned(),
+            note: String::new(),
+            generated_at: String::new(),
+            function_count: 1,
+            file_count: 1,
+            revision: 1,
+            updated_at: String::new(),
+        };
+        let (label, display_root) = project_names(&project);
+        assert_eq!(label, "Core API");
+        assert_eq!(display_root, "services/api");
     }
 
     #[test]

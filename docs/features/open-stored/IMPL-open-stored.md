@@ -48,8 +48,9 @@
   opening an error page.
 - **Process-bound server.** The server lives in `fnscope open`; there is no
   daemon to start or stop separately.
-- **Label fallback.** An empty stored label uses the relative display root, so
-  the switcher never shows a blank project.
+- **Label fallback.** A stored `display_root` of `.` or an empty label uses the
+  project directory name, so a repo scanned from `.` appears as `fnscope`, not
+  `.`. An explicit label still wins, and a real relative display root is kept.
 
 ## Version
 

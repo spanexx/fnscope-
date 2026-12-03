@@ -22,6 +22,9 @@
   browser URL;
 - a two-project store builds two scopes (`project-1`, `project-2`), one default,
   no manifest paths, a canonical `project_root` for each, and labels `alpha`/`beta`;
+- a project stored with `display_root = "."` and no label becomes `fnscope`
+  (its canonical directory name) instead of `.`;
+- an explicit label and a real relative display root are preserved;
 - an empty store returns the readable "no stored projects" error.
 
 `cargo test -p fnscope-server` still has 45 passing tests, including the existing
