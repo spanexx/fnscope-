@@ -5,7 +5,8 @@
 > saves `ai.json` beside the SQLite store, applies the assistant immediately, and is read by the
 > next CLI `scan`/`open` for enrichment. **Save & test** makes one tiny model request. The key is
 > never returned to the browser, only a masked hint. Evidence: `docs/features/ai-settings/`
-> (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.4.0 is additive to 0.3.0.
+> (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.4.0 is published with four platform archives and
+> `SHA256SUMS`; the installed Linux and Windows binaries report `fnscope 0.4.0`.
 
 > **Assistant update (2026-12-03).** A floating, bounded assistant now explains the selected
 > function from its record, source, immediate callers and callees, and its steps. Unrelated
@@ -96,9 +97,9 @@ WSL Debian while writing this file.
   `enrichScans` flag. Saving applies the assistant immediately and the next CLI scan uses the same
   provider. `Save & test` calls `/api/ai/test`; the key is write-only from the browser
   (`docs/features/ai-settings/`). Version 0.4.0.
-- **Release:** `v0.3.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.4.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.3.0`. Version 0.4.0 is the next release.
+  binaries report `fnscope 0.4.0`. `v0.3.0` remains the previous published release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -122,9 +123,10 @@ WSL Debian while writing this file.
   earlier single-scope audit (7 PASS / 1 FAIL / 1 PARTIAL, then 6 PASS / 0 FAIL)
   remains historical evidence in `.reports/ui-browser.md`.
 - Committed in discrete logical batches on `main`: the workspace UI (0.1.0),
-  the system store and release pipeline (0.2.0), and the bounded assistant
-  (0.3.0). `v0.3.0` is tagged and published; the visual README and install
-  section are current. The working tree is clean after the release commit.
+  the system store and release pipeline (0.2.0), the bounded assistant (0.3.0),
+  and browser AI setup (0.4.0). `v0.4.0` is tagged and published; the visual
+  README and install section are current. The working tree is clean after the
+  release notes commit.
 
 ## What the tool does today
 
@@ -434,8 +436,10 @@ commands was re-run for this status file.
 | Browser AI scan enrichment | `fnscope scan` with saved `enrichScans:true`, no `--enrich` | 9 misses, 9 API calls; request model `mock-ai` | `VERIFY-ai-settings.md` |
 | Assistant browser audit | real release binary + Chrome CDP; no-key and local-mock runs | setup state, 380/343px panel, one-hop chip, context disclosure; no console errors | `VERIFY-assistant.md` |
 | Release `v0.3.0` | GitHub Actions Release run `47028692955` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.3.0` | release verification, 2026-12-03 |
-| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (55 source files)` | final HEAD |
+| Release `v0.4.0` | GitHub Actions Release run `47039733821` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.4.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.4.0` | release verification, 2026-12-03 |
+| Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
+| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (57 source files)` | final HEAD |
 | UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
 | Enrichment end to end | `bash scripts/enrich-e2e.sh` | `ENRICH_E2E_OK`: 9 first-run calls, 0 unchanged, 0 formatting-only, new call on semantic change | `VERIFY.md:14`; `README.md:156` |
@@ -635,8 +639,8 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   needed because the README and the code now agree.
 - **Commit subjects are minimal.** `git log --oneline` shows only `feat:` /
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
-- **No pending commit.** The 2026-11-26 docs batch was committed; the workspace
-  wave is committed through `cefc072`, plus this status refresh; the tree is clean.
+- **No pending commit after the release notes.** The 0.4.0 feature and docs are
+  committed on `main`; the tree is clean after this status refresh.
 - **Gate results on this HEAD were re-run**, not only quoted: 296 workspace
   tests, `ALL_TESTS_OK`, `UI_CHECK_OK (57 source files)`, `WORKSPACE_SIM_OK`
   and `CULTURE_OK`. Older rows in the table above remain quoted base evidence.
@@ -646,9 +650,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.4.0 is the AI-setup release.** The browser dialog, shared `ai.json`, assistant live
-   reload and CLI enrichment read are on `main`; run `bash scripts/release.sh 0.4.0` and push the
-   tag to publish the four platform archives. 0.3.0 remains the previously published release.
+1. **0.4.0 is published.** The browser dialog, shared `ai.json`, assistant live reload and CLI
+   enrichment read are on `main`; CI run `47039734230` and Release run `47039733821` are green.
+   The four platform archives and `SHA256SUMS` are on the GitHub release, and the installed
+   binaries report 0.4.0. No action is required to publish.
 2. **Use the browser dialog.** Open **AI setup** in the top bar, enter the URL, model and key, then
    **Save & test**. Tick **Use AI for scan enrichment** if the next scan should enrich
    automatically. With no provider, the assistant still shows the setup state.

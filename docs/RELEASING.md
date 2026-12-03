@@ -10,17 +10,14 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release was **0.1.0**; the current line is **0.4.0** (browser AI setup).
+- The first public release was **0.1.0**; **0.4.0** (browser AI setup) is the current
+  published release.
 
-## First release on this line (already at 0.4.0)
+## Published releases
 
-```bash
-bash scripts/release.sh 0.4.0
-git push origin main --follow-tags
-```
-
-Because the workspace is already at `0.4.0`, the script only creates the
-annotated tag. It refuses a dirty tree or an existing tag, and it never pushes.
+The tag is the release. `v0.4.0` was tagged from the feature commit, CI and the
+Release workflow passed, and four archives plus `SHA256SUMS` were published.
+That tag already exists, so do not run the script for it again.
 
 ## Later releases
 

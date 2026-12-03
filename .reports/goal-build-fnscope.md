@@ -451,3 +451,4 @@ Verdict: pass after fixing the test-only race and the favicon.
 Failure class: test isolation + missing static icon.
 Pivot: none.
 Next: write `VERIFY-ai-settings.md`, commit, release 0.4.0, install and verify.
+Outcome: `9ce313d` pushed; CI run `47039734230` and Release run `47039733821` green; `v0.4.0` published four archives plus `SHA256SUMS`; Linux and Windows checksums matched and both installed binaries report `fnscope 0.4.0`. The installed Linux binary returned defaults -> saved (`apiKeySet:true`) -> defaults and never returned the test key.

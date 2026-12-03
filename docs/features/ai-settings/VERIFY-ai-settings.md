@@ -1,6 +1,6 @@
 # VERIFY — browser AI setup (0.4.0)
 
-**Status:** implemented and gated. Release publishing is the remaining step.
+**Status:** implemented, gated, and released as `v0.4.0`.
 
 ## Evidence
 
@@ -90,3 +90,11 @@ step, not a code gap.
 
 Version `0.4.0` is additive. The graph schema, store schema, existing routes, invoke behavior and
 the bounded assistant context are unchanged. New routes and the `ai.json` file are additive.
+
+- CI run `47039734230` on `9ce313d`: green.
+- Release run `47039733821`: green; four archives plus `SHA256SUMS` published at
+  `v0.4.0` (Windows x64, Linux x64, macOS Intel and ARM).
+- Linux and Windows archive checksums matched `SHA256SUMS`; both installed binaries report
+  `fnscope 0.4.0`.
+- The installed Linux binary served `GET/PUT/DELETE /api/ai/settings`: defaults -> saved with
+  `apiKeySet:true` -> defaults, and the raw response contained no test key.
