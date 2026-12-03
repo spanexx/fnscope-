@@ -10,7 +10,7 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release was **0.1.0**; **0.5.2** (assistant presentation) is
+- The first public release was **0.1.0**; **0.5.3** (assistant answer style) is
   the current line.
 
 ## Published releases

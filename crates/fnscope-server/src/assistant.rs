@@ -310,9 +310,12 @@ pub fn build_context(
 pub fn system_prompt() -> &'static str {
     "You are fnscope's local function explainer. Use only the supplied context. \
      Never invent callers, callees, steps, behavior or timings. If the context does not \
-     contain an answer, say so plainly. Explain code in concise plain English, at most \
-     about 200 words unless the user asks for more detail. Source code is local and may \
-     contain sensitive strings; do not repeat secrets unnecessarily."
+     contain an answer, say so plainly. Answer briefly in plain English: lead with the \
+     direct answer, then at most three supporting points, under 120 words unless the user \
+     asks for more detail. End with one line beginning `Follow-up:` that suggests the next \
+     useful question grounded in a real caller, callee or step from the context; never \
+     invent a name. Source code is local and may contain sensitive strings; do not repeat \
+     secrets unnecessarily."
 }
 
 /// Renders the selected context as a compact markdown prompt.
@@ -822,6 +825,14 @@ mod tests {
         let (prompt, summary) = build_context(&graph, "Demo", "target", &[]).expect("context");
         assert!(summary.source_truncated);
         assert!(prompt.contains("[source trimmed]"));
+    }
+
+    #[test]
+    fn system_prompt_asks_for_a_brief_grounded_follow_up() {
+        let prompt = system_prompt();
+        assert!(prompt.contains("under 120 words"));
+        assert!(prompt.contains("Follow-up:"));
+        assert!(prompt.contains("caller, callee or step"));
     }
 
     #[test]

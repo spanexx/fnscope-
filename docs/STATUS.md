@@ -2,10 +2,9 @@
 
 > **Assistant presentation update (2026-12-03).** Assistant replies render Markdown and sit flat
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
-> directory name (for example `fnscope`) instead of `.`. Evidence:
-> `docs/features/assistant/VERIFY-assistant.md` (0.5.2 section) and
-> `docs/features/open-stored/VERIFY-open-stored.md`. Version 0.5.2 is published with four platform
-> archives and `SHA256SUMS`.
+> directory name (for example `fnscope`) instead of `.`. The assistant now answers briefly and ends
+> with a grounded `Follow-up:` line. Evidence: `docs/features/assistant/VERIFY-assistant.md` and
+> `docs/features/open-stored/VERIFY-open-stored.md`. Versions 0.5.2 and 0.5.3.
 
 > **Provider diagnostics update (2026-12-03).** AI setup now keeps the provider's own error message
 > instead of hiding it behind a bare 502, logs failures to the browser console, sends the
@@ -103,8 +102,8 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.5.2 presentation tree: `cargo test --workspace` ->
-  **306 passed, 0 failed**, of which 176 are parser tests, 35 CLI, 48 server,
+- Final gate on the 0.5.3 answer-style tree: `cargo test --workspace` ->
+  **307 passed, 0 failed**, of which 176 are parser tests, 35 CLI, 49 server,
   3 store, 23 core, 11 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
@@ -127,11 +126,12 @@ WSL Debian while writing this file.
   scan, and opens the default browser after binding. `fnscope open <path>` still scans. The server
   is owned by the process and stops with it (`docs/features/open-stored/`). A project scanned from
   `.` is named from its directory, not `.`. Version 0.5.2.
-- **Assistant presentation:** replies render Markdown; only user turns have a bubble. Version
-  0.5.2.
+- **Assistant presentation:** replies render Markdown; only user turns have a bubble. The prompt
+  asks for a direct answer under 120 words and one grounded `Follow-up:` line naming a real caller,
+  callee or step. Versions 0.5.2 and 0.5.3.
 - **Release:** `v0.5.2` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.2`. `v0.5.1` remains the previous release.
+  binaries report `fnscope 0.5.2`. `v0.5.3` is the next answer-style patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -463,7 +463,8 @@ commands was re-run for this status file.
 | Workspace tests (assistant) | `cargo test --workspace` | 287 passed, 0 failed (server 36) | `VERIFY-assistant.md` |
 | Workspace tests (AI setup) | `cargo test --workspace` | 296 passed, 0 failed (server 45) | `VERIFY-ai-settings.md` |
 | Workspace tests (stored open) | `cargo test --workspace` | 299 passed, 0 failed (CLI 33, server 45) | `VERIFY-open-stored.md` |
-| Workspace tests (0.5.2) | `cargo test --workspace` | **306 passed, 0 failed** (CLI 35, server 48) | `VERIFY-assistant.md`; `VERIFY-open-stored.md` |
+| Workspace tests (0.5.2) | `cargo test --workspace` | 306 passed, 0 failed (CLI 35, server 48) | `VERIFY-assistant.md`; `VERIFY-open-stored.md` |
+| Workspace tests (0.5.3) | `cargo test --workspace` | **307 passed, 0 failed** (CLI 35, server 49) | `VERIFY-assistant.md` |
 | Assistant presentation | Chrome DOM audit with Markdown mock | `<strong>/<code>/<ol>/<ul>` rendered; assistant turn transparent, 0 border, 0 radius; no raw `**` | `VERIFY-assistant.md` |
 | Open-stored smoke | `bash scripts/open-stored-smoke.sh` | `OPEN_STORED_SMOKE_OK`; two scopes and both graphs | `VERIFY-open-stored.md` |
 | Browser launch | pseudo-terminal + fake `xdg-open` | `http://127.0.0.1:4317`; port free after stop | `VERIFY-open-stored.md` |
@@ -692,10 +693,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.5.2 is published.** Assistant replies render Markdown without a bubble, and stored projects
-   scanned from `.` use their directory name. Release run `47074131025` is green, the four platform
-   archives and `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.5.2.
-   0.5.1 remains the previous release.
+1. **0.5.3 is the answer-style patch.** Assistant replies are Markdown and brief, and they end with
+   a grounded `Follow-up:` line. Gates are green; run `bash scripts/release.sh 0.5.3` and push the
+   tag, then install both binaries. 0.5.2 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

@@ -71,6 +71,12 @@ and a fenced block. Chrome DOM inspection after the answer reported:
 
 The rendered screenshot is a temporary audit artifact outside the repo.
 
+## 0.5.3 answer style
+
+The system prompt is checked by a unit test: it asks for a direct answer under 120 words, at most
+three supporting points, and a final `Follow-up:` line grounded in a real caller, callee or step
+from the context. `cargo test -p fnscope-server` -> 49 passed.
+
 ## Model availability
 
 No real model credential was visible in Windows or WSL at verification time. The product therefore

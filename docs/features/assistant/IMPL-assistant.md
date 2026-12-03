@@ -63,6 +63,8 @@
 - `.assistant-markdown` in `ui/src/input.css` styles prose, lists, code and tables with the existing
   Paper/Graphite tokens.
 - The context disclosure line stays below the prose with a thin separator, not a message box.
+- The system prompt asks for a direct answer under 120 words, at most three supporting points, and
+  one `Follow-up:` line grounded in a real caller, callee or step from the supplied context.
 
 ## Release
 
