@@ -115,6 +115,11 @@ Code coverage added:
   detail tests;
 - `cargo test --workspace`: **304 passed, 0 failed**.
 
+Release: `v0.5.1`. CI run `47065917463` and Release run `47065917637` passed; four archives plus
+`SHA256SUMS` were published. Linux and Windows checksums matched, both installed binaries report
+`fnscope 0.5.1`, and the installed Linux binary returned `{"ok":true,"message":"OK"}` from
+`/api/ai/test` with the corrected OpenCode Go URL, model and key.
+
 ## Release
 
 Version `0.4.0` is additive. The graph schema, store schema, existing routes, invoke behavior and

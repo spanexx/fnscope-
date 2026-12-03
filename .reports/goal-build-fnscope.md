@@ -461,3 +461,12 @@ Failure class: none.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: CI run `47058339484` and Release run `47058339526` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.0` and served `project-1` beta / `project-2` alpha with no target.
+
+### 51 — 2026-12-03 (OpenCode provider diagnostics)
+Action: Diagnosed the 502 from `/api/ai/test` with curl. The OpenCode Go endpoint returns `400 MissingSessionID` without `x-opencode-session`; the user's model `nemotron-3.5-lightning-free` is on the free endpoint, not Go. Fixed fnscope to keep the provider error body, send `User-Agent` plus `x-opencode-session` for `opencode.ai`, normalise enrichment to one `/chat/completions` suffix, and log test/save/reset failures to the browser console.
+Verification: direct curl confirmed 400 MissingSessionID, 400 model-not-in-Go, and 200 for `deepseek-v4.1-flash`; `/api/ai/test` returned `{"ok":true,"message":"OK"}` with the corrected Go settings. Chrome showed `provider returned HTTP 400: Model … isn't included in OpenCode Go…` in the dialog and logged `[fnscope] AI test request failed` in the console; the key stayed blank and never appeared in the page. `cargo test --workspace` -> **304 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed.
+Verdict: pass; released as `v0.5.1`.
+Failure class: provider compatibility + error visibility.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: CI run `47065917463` and Release run `47065917637` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.1`; installed Linux `/api/ai/test` with the corrected Go model returned `OK`.

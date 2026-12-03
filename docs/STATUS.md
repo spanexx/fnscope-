@@ -4,7 +4,8 @@
 > instead of hiding it behind a bare 502, logs failures to the browser console, sends the
 > `x-opencode-session` header and user agent OpenCode requires, and normalises enrichment URLs to
 > `/chat/completions`. This makes wrong models, missing headers and rate limits visible. Evidence:
-> `docs/features/ai-settings/VERIFY-ai-settings.md` (0.5.1 section). Version 0.5.1.
+> `docs/features/ai-settings/VERIFY-ai-settings.md` (0.5.1 section). Version 0.5.1 is published
+> with four platform archives and `SHA256SUMS`.
 
 > **Stored-open update (2026-12-03).** Bare `fnscope` / `fnscope open` now serves every project
 > already in SQLite, starts a private server and opens the default browser. No scan runs and no
@@ -114,14 +115,13 @@ WSL Debian while writing this file.
   (`docs/features/ai-settings/`). Version 0.4.0.
 - **Provider diagnostics:** failures keep the provider's own message, appear in the dialog and the
   browser console, and OpenCode endpoints get the required session header and user agent.
-  Enrichment URLs are normalised to one `/chat/completions` suffix. Version 0.5.1.
+  Enrichment URLs are normalised to one `/chat/completions` suffix. Version 0.5.1 is published.
 - **Stored open:** bare `fnscope` serves every project already in the store as a scope, without a
   scan, and opens the default browser after binding. `fnscope open <path>` still scans. The server
   is owned by the process and stops with it (`docs/features/open-stored/`). Version 0.5.0.
-- **Release:** `v0.5.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.5.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.0`. `v0.4.0` remains the previous published release; `v0.5.1` is the
-  next patch.
+  binaries report `fnscope 0.5.1`. `v0.5.0` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -462,7 +462,9 @@ commands was re-run for this status file.
 | Release `v0.3.0` | GitHub Actions Release run `47028692955` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.4.0` | GitHub Actions Release run `47039733821` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.0` | GitHub Actions Release run `47058339526` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.5.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.0` | release verification, 2026-12-03 |
+| Release `v0.5.1` | GitHub Actions Release run `47065917637` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.5.1) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.1` | release verification, 2026-12-03 |
+| OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
 | UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (57 source files)` | final HEAD |
@@ -667,7 +669,7 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit after the release notes.** The 0.5.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
-- **Gate results on this HEAD were re-run**, not only quoted: 299 workspace
+- **Gate results on this HEAD were re-run**, not only quoted: 304 workspace
   tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
   `WORKSPACE_SIM_OK` and `CULTURE_OK`. Older rows in the table above remain
   quoted base evidence.
@@ -677,10 +679,11 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.5.0 is published.** Bare `fnscope` serves the whole database without a scan and opens the
-   browser; the server stops with the process. CI run `47058339484` and Release run `47058339526`
-   are green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both
-   installed binaries report 0.5.0. 0.4.0 remains the previous published release.
+1. **0.5.1 is published.** Bare `fnscope` serves the whole database without a scan and opens the
+   browser; the server stops with the process. Provider failures now show their real message.
+   CI run `47065917463` and Release run `47065917637` are green, the four platform archives and
+   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.5.1. 0.5.0 remains
+   the previous release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
