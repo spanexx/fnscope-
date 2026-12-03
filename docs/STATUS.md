@@ -4,7 +4,8 @@
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
 > directory name (for example `fnscope`) instead of `.`. Evidence:
 > `docs/features/assistant/VERIFY-assistant.md` (0.5.2 section) and
-> `docs/features/open-stored/VERIFY-open-stored.md`. Version 0.5.2.
+> `docs/features/open-stored/VERIFY-open-stored.md`. Version 0.5.2 is published with four platform
+> archives and `SHA256SUMS`.
 
 > **Provider diagnostics update (2026-12-03).** AI setup now keeps the provider's own error message
 > instead of hiding it behind a bare 502, logs failures to the browser console, sends the
@@ -128,9 +129,9 @@ WSL Debian while writing this file.
   `.` is named from its directory, not `.`. Version 0.5.2.
 - **Assistant presentation:** replies render Markdown; only user turns have a bubble. Version
   0.5.2.
-- **Release:** `v0.5.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.5.2` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.1`. `v0.5.2` is the next presentation patch.
+  binaries report `fnscope 0.5.2`. `v0.5.1` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -474,7 +475,8 @@ commands was re-run for this status file.
 | Release `v0.4.0` | GitHub Actions Release run `47039733821` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.0` | GitHub Actions Release run `47058339526` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.1` | GitHub Actions Release run `47065917637` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.5.1) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.1` | release verification, 2026-12-03 |
+| Release `v0.5.2` | GitHub Actions Release run `47074131025` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.5.2) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.2` | release verification, 2026-12-03 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
@@ -690,10 +692,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.5.2 is the presentation patch.** Assistant replies render Markdown without a bubble, and
-   stored projects scanned from `.` use their directory name. Gates are green; run
-   `bash scripts/release.sh 0.5.2` and push the tag, then install both binaries. 0.5.1 remains the
-   previous published release.
+1. **0.5.2 is published.** Assistant replies render Markdown without a bubble, and stored projects
+   scanned from `.` use their directory name. Release run `47074131025` is green, the four platform
+   archives and `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.5.2.
+   0.5.1 remains the previous release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

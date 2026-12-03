@@ -470,3 +470,12 @@ Failure class: provider compatibility + error visibility.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: CI run `47065917463` and Release run `47065917637` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.1`; installed Linux `/api/ai/test` with the corrected Go model returned `OK`.
+
+### 52 — 2026-12-03 (assistant presentation and stored scope names)
+Action: Replaced raw assistant text with Markdown (`react-markdown` + `remark-gfm`) and removed the assistant message bubble: only user turns keep the accent bubble. Added `.assistant-markdown` styling with the existing tokens. Stored scopes now fall back to the canonical directory name when `display_root` is `.`, so a repo scanned from `.` shows `fnscope`/`admin` instead of `.`.
+Verification: Chrome DOM audit with a local Markdown mock showed `<strong>`, `<code>`, `<ol>` and `<ul>` rendered, no raw `**`, and the assistant turn computed to transparent background, 0px border and 0px radius; the user bubble remained. `cargo test --workspace` -> **306 passed, 0 failed** (CLI 35, server 48); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed. The installed 0.5.2 binary served scope `admin` and no console errors.
+Verdict: pass; released as `v0.5.2`.
+Failure class: presentation/naming gap.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47074131025` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.2`; the browser is open on the installed 0.5.2 build.
