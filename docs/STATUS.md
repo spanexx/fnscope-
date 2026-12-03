@@ -6,7 +6,8 @@
 > one hop, up to three per turn. "Colors" means callers, and the selected source is always
 > included. The UI shows a setup state when no model endpoint is configured; the server returns
 > HTTP 503 instead of inventing an answer. Evidence: `docs/features/assistant/` (GRILL, PRD-TRD,
-> IMPL, VERIFY). Version 0.3.0 is additive to 0.2.0.
+> IMPL, VERIFY). Version 0.3.0 is published with four platform archives and `SHA256SUMS`; the
+> Linux and Windows binaries report `fnscope 0.3.0` and their release checksums were verified.
 
 > **System store update (2026-12-03).** Scans now go into one local SQLite database instead of
 > writing `.fnscope/` into every repository. The store is normalized (projects, functions,
@@ -82,6 +83,9 @@ WSL Debian while writing this file.
   rest of the project graph. With no model key or endpoint the panel shows a
   setup state and the route returns 503; no answer is fabricated
   (`docs/features/assistant/`).
+- **Release:** `v0.3.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+  Linux x64; the Linux and Windows archive checksums were verified locally and both installed
+  binaries report `fnscope 0.3.0`.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -105,9 +109,9 @@ WSL Debian while writing this file.
   earlier single-scope audit (7 PASS / 1 FAIL / 1 PARTIAL, then 6 PASS / 0 FAIL)
   remains historical evidence in `.reports/ui-browser.md`.
 - Committed in discrete logical batches on `main`: the workspace UI (0.1.0),
-  the system store and the release pipeline. `v0.2.0` is tagged and published;
-  the visual README and install section are current. The working tree is clean
-  after the release commit.
+  the system store and release pipeline (0.2.0), and the bounded assistant
+  (0.3.0). `v0.3.0` is tagged and published; the visual README and install
+  section are current. The working tree is clean after the release commit.
 
 ## What the tool does today
 
@@ -409,6 +413,8 @@ commands was re-run for this status file.
 | Workspace tests (assistant) | `cargo test --workspace` | **287 passed, 0 failed** (server 36) | `VERIFY-assistant.md` |
 | Store end to end | real `scan`/`open`/`projects`/`forget` with a temp DB | `STORE_E2E_OK`; no project `.fnscope` | `VERIFY-system-store.md` |
 | Assistant browser audit | real release binary + Chrome CDP; no-key and local-mock runs | setup state, 380/343px panel, one-hop chip, context disclosure; no console errors | `VERIFY-assistant.md` |
+| Release `v0.3.0` | GitHub Actions Release run `47028692955` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.3.0` | release verification, 2026-12-03 |
 | UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (55 source files)` | final HEAD |
 | UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
@@ -616,9 +622,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.3.0 is the assistant release.** The code and docs are on `main` after
-   this batch; run `bash scripts/release.sh 0.3.0` and push the tag to publish
-   the four platform archives. The release workflow is unchanged from 0.2.0.
+1. **0.3.0 is published.** `fnscope --version` reports 0.3.0 on the installed
+   Windows and WSL binaries, and both downloaded checksums matched. The release
+   workflow is unchanged from 0.2.0.
 2. **Configure a model for real answers.** Set `FNSCOPE_ASSISTANT_API_KEY`
    (or `FNSCOPE_LLM_API_KEY` / `OPENAI_API_KEY`) or point
    `FNSCOPE_LLM_BASE_URL` at a local OpenAI-compatible endpoint, then ask one

@@ -1,6 +1,6 @@
 # VERIFY — bounded in-UI assistant (0.3.0)
 
-**Status:** implemented and gated on the 0.3.0 working tree.
+**Status:** implemented, gated, and released as `v0.3.0`.
 
 ## Evidence
 
@@ -68,3 +68,8 @@ model answer remains a post-release setup step for the user, not a code gap.
 
 Version `0.3.0` is additive. No graph schema, existing route, store schema or invoke behavior
 changed.
+
+- CI run `47028693214` on `946fcde`: Verify, Linux, Windows x64, macOS x64 and macOS ARM green.
+- Release run `47028692955`: four archives plus `SHA256SUMS` published.
+- Linux archive: `sha256sum -c` -> OK; installed binary reports `fnscope 0.3.0`.
+- Windows archive: `Get-FileHash` matched `SHA256SUMS`; installed binary reports `fnscope 0.3.0`.
