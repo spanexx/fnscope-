@@ -15,10 +15,10 @@ version tag; GitHub Actions does the rest.
 
 ## Published releases
 
-The tag is the release. `v0.4.0` was tagged from its feature commit, CI and the
-Release workflow passed, and four archives plus `SHA256SUMS` were published.
-That tag already exists, so do not run the script for it again. `v0.5.0` is the
-next release on this line.
+The tag is the release. `v0.4.0` and `v0.5.0` were tagged from their feature
+commits, CI and the Release workflow passed, and four archives plus `SHA256SUMS`
+were published for each. Those tags already exist, so do not run the script for
+them again. `v0.6.0` is the next release on this line.
 
 ## Later releases
 

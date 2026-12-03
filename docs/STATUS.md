@@ -4,7 +4,9 @@
 > already in SQLite, starts a private server and opens the default browser. No scan runs and no
 > flag is needed; a target still scans that directory. The server lives only as long as the
 > `fnscope` process, so there is no background daemon. Evidence:
-> `docs/features/open-stored/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.5.0.
+> `docs/features/open-stored/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.5.0 is published with
+> four platform archives and `SHA256SUMS`; the installed Linux and Windows binaries report
+> `fnscope 0.5.0`.
 
 > **Browser AI setup update (2026-12-03).** The whole AI system is now configurable in the
 > browser: API URL, model, key, and automatic scan enrichment. The top-bar **AI setup** dialog
@@ -107,10 +109,9 @@ WSL Debian while writing this file.
 - **Stored open:** bare `fnscope` serves every project already in the store as a scope, without a
   scan, and opens the default browser after binding. `fnscope open <path>` still scans. The server
   is owned by the process and stops with it (`docs/features/open-stored/`). Version 0.5.0.
-- **Release:** `v0.4.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.5.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.4.0`. `v0.3.0` remains an earlier published release; `v0.5.0` is the
-  next release.
+  binaries report `fnscope 0.5.0`. `v0.4.0` remains the previous published release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -135,9 +136,8 @@ WSL Debian while writing this file.
   remains historical evidence in `.reports/ui-browser.md`.
 - Committed in discrete logical batches on `main`: the workspace UI (0.1.0),
   the system store and release pipeline (0.2.0), the bounded assistant (0.3.0),
-  browser AI setup (0.4.0) and stored-open (0.5.0). `v0.4.0` is tagged and
-  published; `v0.5.0` is the current line and its release is recorded below.
-  The visual README and install section are current.
+  browser AI setup (0.4.0) and stored-open (0.5.0). `v0.5.0` is tagged and
+  published; the visual README and install section are current.
 
 ## What the tool does today
 
@@ -451,7 +451,9 @@ commands was re-run for this status file.
 | Assistant browser audit | real release binary + Chrome CDP; no-key and local-mock runs | setup state, 380/343px panel, one-hop chip, context disclosure; no console errors | `VERIFY-assistant.md` |
 | Release `v0.3.0` | GitHub Actions Release run `47028692955` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.4.0` | GitHub Actions Release run `47039733821` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.4.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.4.0` | release verification, 2026-12-03 |
+| Release `v0.5.0` | GitHub Actions Release run `47058339526` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.5.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.0` | release verification, 2026-12-03 |
+| Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
 | UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (57 source files)` | final HEAD |
 | UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
@@ -653,7 +655,7 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   needed because the README and the code now agree.
 - **Commit subjects are minimal.** `git log --oneline` shows only `feat:` /
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
-- **No pending commit after the release notes.** The 0.4.0 feature and docs are
+- **No pending commit after the release notes.** The 0.5.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
 - **Gate results on this HEAD were re-run**, not only quoted: 299 workspace
   tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
@@ -665,10 +667,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.5.0 is the stored-open release.** Bare `fnscope` now serves the whole database without a
-   scan and opens the browser; the server stops with the process. The feature and docs are on
-   `main`; run `bash scripts/release.sh 0.5.0` and push the tag. 0.4.0 remains the previously
-   published release.
+1. **0.5.0 is published.** Bare `fnscope` serves the whole database without a scan and opens the
+   browser; the server stops with the process. CI run `47058339484` and Release run `47058339526`
+   are green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both
+   installed binaries report 0.5.0. 0.4.0 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

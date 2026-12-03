@@ -1,6 +1,6 @@
 # VERIFY — open the stored workspace (0.5.0)
 
-**Status:** implemented and gated. Release publishing is the remaining step.
+**Status:** implemented, gated, and released as `v0.5.0`.
 
 ## Evidence
 
@@ -80,3 +80,13 @@ and `FNSCOPE_NO_OPEN=1` stay headless, which is what `test-all` uses.
   command branches are small and the URL construction is unit-tested.
 - Stored mode does not watch roots. A rescan is the refresh path; this is a
   deliberate scope decision, not a missing test.
+
+## Release
+
+- CI run `47058339484` on `81cb824`: green.
+- Release run `47058339526`: green; four archives plus `SHA256SUMS` published at
+  `v0.5.0` (Windows x64, Linux x64, macOS Intel and ARM).
+- Linux and Windows archive checksums matched `SHA256SUMS`; both installed
+  binaries report `fnscope 0.5.0`.
+- The installed Linux and Windows binaries both served the no-target workspace:
+  `project-1` beta and `project-2` alpha, both available, with no scan.

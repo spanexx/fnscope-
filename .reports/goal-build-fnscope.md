@@ -452,3 +452,12 @@ Failure class: test isolation + missing static icon.
 Pivot: none.
 Next: write `VERIFY-ai-settings.md`, commit, release 0.4.0, install and verify.
 Outcome: `9ce313d` pushed; CI run `47039734230` and Release run `47039733821` green; `v0.4.0` published four archives plus `SHA256SUMS`; Linux and Windows checksums matched and both installed binaries report `fnscope 0.4.0`. The installed Linux binary returned defaults -> saved (`apiKeySet:true`) -> defaults and never returned the test key.
+
+### 50 — 2026-12-03 (open the stored workspace)
+Action: Bare `fnscope` / `fnscope open` now serves every project in the SQLite store as a scope, starts a private server and opens the default browser after binding. A target still scans; `--workspace`/`--scope` still scan their plan. No new flag. New `crates/fnscope-cli/src/launch.rs`; `run_open` takes `Option<PathBuf>`; `serve_workspace_with` adds a post-bind ready callback. `scripts/open-stored-smoke.sh` is part of `test-all.sh`.
+Verification: `cargo test --workspace` -> **299 passed, 0 failed** (CLI 33, server 45). `ALL_TESTS_OK` including `SERVER_SMOKE_OK` and `OPEN_STORED_SMOKE_OK`; `CULTURE_OK` (origin gate names `fnscope-cli/src/launch.rs -> docs/features/open-stored`); `WORKSPACE_SIM_OK`; UI tests 7 passed. A pseudo-terminal with a fake `xdg-open` received `http://127.0.0.1:4317`, and port 4317 was free after the process stopped.
+Verdict: pass; released as `v0.5.0`.
+Failure class: none.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: CI run `47058339484` and Release run `47058339526` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.0` and served `project-1` beta / `project-2` alpha with no target.
