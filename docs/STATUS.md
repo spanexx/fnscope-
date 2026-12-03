@@ -1,5 +1,11 @@
 # fnscope — Current state (updated 2026-12-03)
 
+> **Stored-open update (2026-12-03).** Bare `fnscope` / `fnscope open` now serves every project
+> already in SQLite, starts a private server and opens the default browser. No scan runs and no
+> flag is needed; a target still scans that directory. The server lives only as long as the
+> `fnscope` process, so there is no background daemon. Evidence:
+> `docs/features/open-stored/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.5.0.
+
 > **Browser AI setup update (2026-12-03).** The whole AI system is now configurable in the
 > browser: API URL, model, key, and automatic scan enrichment. The top-bar **AI setup** dialog
 > saves `ai.json` beside the SQLite store, applies the assistant immediately, and is read by the
@@ -50,6 +56,7 @@ workspace-UI iterations), `docs/drift.md`,
 `docs/features/system-store/{GRILL-system-store.txt,PRD-TRD-system-store.md,IMPL-system-store.md,VERIFY-system-store.md}`,
 `docs/features/assistant/{GRILL-assistant.txt,PRD-TRD-assistant.md,IMPL-assistant.md,VERIFY-assistant.md}`,
 `docs/features/ai-settings/{GRILL-ai-settings.txt,PRD-TRD-ai-settings.md,IMPL-ai-settings.md,VERIFY-ai-settings.md}`,
+`docs/features/open-stored/{GRILL-open-stored.txt,PRD-TRD-open-stored.md,IMPL-open-stored.md,VERIFY-open-stored.md}`,
 `.reports/ui-workspace-audit.md`, `docs/concepts/language-adapter.md`,
 `docs/contract/{adapter-api,rust-api}.md`, `docs/workflows/reviewer-process.md`,
 `docs/ethics/lessons.md`, `.reports/reviews/*.md`, `.reports/ui-browser.md`,
@@ -80,8 +87,8 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.4.0 AI-settings tree: `cargo test --workspace` ->
-  **296 passed, 0 failed**, of which 176 are parser tests, 30 CLI, 45 server,
+- Final gate on the 0.5.0 open-stored tree: `cargo test --workspace` ->
+  **299 passed, 0 failed**, of which 176 are parser tests, 33 CLI, 45 server,
   3 store, 23 core, 9 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
@@ -97,9 +104,13 @@ WSL Debian while writing this file.
   `enrichScans` flag. Saving applies the assistant immediately and the next CLI scan uses the same
   provider. `Save & test` calls `/api/ai/test`; the key is write-only from the browser
   (`docs/features/ai-settings/`). Version 0.4.0.
+- **Stored open:** bare `fnscope` serves every project already in the store as a scope, without a
+  scan, and opens the default browser after binding. `fnscope open <path>` still scans. The server
+  is owned by the process and stops with it (`docs/features/open-stored/`). Version 0.5.0.
 - **Release:** `v0.4.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.4.0`. `v0.3.0` remains the previous published release.
+  binaries report `fnscope 0.4.0`. `v0.3.0` remains an earlier published release; `v0.5.0` is the
+  next release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -124,9 +135,9 @@ WSL Debian while writing this file.
   remains historical evidence in `.reports/ui-browser.md`.
 - Committed in discrete logical batches on `main`: the workspace UI (0.1.0),
   the system store and release pipeline (0.2.0), the bounded assistant (0.3.0),
-  and browser AI setup (0.4.0). `v0.4.0` is tagged and published; the visual
-  README and install section are current. The working tree is clean after the
-  release notes commit.
+  browser AI setup (0.4.0) and stored-open (0.5.0). `v0.4.0` is tagged and
+  published; `v0.5.0` is the current line and its release is recorded below.
+  The visual README and install section are current.
 
 ## What the tool does today
 
@@ -426,11 +437,14 @@ commands was re-run for this status file.
 | Formatting | `cargo fmt --all -- --check` | `FMT_STATUS=0` | `docs/features/fnscope-base/VERIFY.md:12` |
 | Workspace tests (base, with native Node 24) | `cargo test --workspace`, `FNSCOPE_NODE` set | `CARGO_TEST_STATUS=0`; 72 tests, 0 failures | `VERIFY.md:11`, `:17-20` |
 | Workspace tests (final polyglot gate) | `cargo test --workspace` | `ADAPTER_GATE_STATUS=0`; 233 tests (parser 176) | `.reports/goal-build-fnscope.md:387-389`; `VERIFY.md:59` |
-| Full repo gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; `MANIFEST_OK: 9 functions, 8 call edges`; `SERVER_SMOKE_OK` | `docs/features/workspace-ui/VERIFY-workspace-ui.md`; `README.md` |
+| Full repo gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; `MANIFEST_OK: 9 functions, 8 call edges`; `SERVER_SMOKE_OK`; `OPEN_STORED_SMOKE_OK` | `docs/features/workspace-ui/VERIFY-workspace-ui.md`; `README.md` |
 | Workspace simulation | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK`; `UI_CONTRACT_OK (2 functions)` | `docs/features/workspace-ui/VERIFY-workspace-ui.md` |
 | Workspace tests | `cargo test --workspace` | 278 passed, 0 failed (parser 176, CLI 30, server 27, store 3) | 0.2.0 tree |
 | Workspace tests (assistant) | `cargo test --workspace` | 287 passed, 0 failed (server 36) | `VERIFY-assistant.md` |
-| Workspace tests (AI setup) | `cargo test --workspace` | **296 passed, 0 failed** (server 45) | `VERIFY-ai-settings.md` |
+| Workspace tests (AI setup) | `cargo test --workspace` | 296 passed, 0 failed (server 45) | `VERIFY-ai-settings.md` |
+| Workspace tests (stored open) | `cargo test --workspace` | **299 passed, 0 failed** (CLI 33, server 45) | `VERIFY-open-stored.md` |
+| Open-stored smoke | `bash scripts/open-stored-smoke.sh` | `OPEN_STORED_SMOKE_OK`; two scopes and both graphs | `VERIFY-open-stored.md` |
+| Browser launch | pseudo-terminal + fake `xdg-open` | `http://127.0.0.1:4317`; port free after stop | `VERIFY-open-stored.md` |
 | Store end to end | real `scan`/`open`/`projects`/`forget` with a temp DB | `STORE_E2E_OK`; no project `.fnscope` | `VERIFY-system-store.md` |
 | Browser AI setup | Chrome CDP + local OpenAI-compatible mock | saved URL/model, `Save & test` connected, assistant setup gone, 351px mobile dialog, key never returned | `VERIFY-ai-settings.md` |
 | Browser AI scan enrichment | `fnscope scan` with saved `enrichScans:true`, no `--enrich` | 9 misses, 9 API calls; request model `mock-ai` | `VERIFY-ai-settings.md` |
@@ -641,31 +655,35 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit after the release notes.** The 0.4.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
-- **Gate results on this HEAD were re-run**, not only quoted: 296 workspace
-  tests, `ALL_TESTS_OK`, `UI_CHECK_OK (57 source files)`, `WORKSPACE_SIM_OK`
-  and `CULTURE_OK`. Older rows in the table above remain quoted base evidence.
+- **Gate results on this HEAD were re-run**, not only quoted: 299 workspace
+  tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
+  `WORKSPACE_SIM_OK` and `CULTURE_OK`. Older rows in the table above remain
+  quoted base evidence.
 - **Browser evidence is current for the workspace UI.** The trace field is
   covered by the 2026-11-27 audit (simulate run with a real trace and duration);
   the older empty-`trace` observation remains historical.
 
 ## What remains / next steps
 
-1. **0.4.0 is published.** The browser dialog, shared `ai.json`, assistant live reload and CLI
-   enrichment read are on `main`; CI run `47039734230` and Release run `47039733821` are green.
-   The four platform archives and `SHA256SUMS` are on the GitHub release, and the installed
-   binaries report 0.4.0. No action is required to publish.
-2. **Use the browser dialog.** Open **AI setup** in the top bar, enter the URL, model and key, then
-   **Save & test**. Tick **Use AI for scan enrichment** if the next scan should enrich
+1. **0.5.0 is the stored-open release.** Bare `fnscope` now serves the whole database without a
+   scan and opens the browser; the server stops with the process. The feature and docs are on
+   `main`; run `bash scripts/release.sh 0.5.0` and push the tag. 0.4.0 remains the previously
+   published release.
+2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
+   no target to open every stored project. Add a target when you want to scan and serve just that
+   directory. Press Ctrl-C to stop the private server.
+3. **Use the browser AI dialog.** Open **AI setup** in the top bar, enter the URL, model and key,
+   then **Save & test**. Tick **Use AI for scan enrichment** if the next scan should enrich
    automatically. With no provider, the assistant still shows the setup state.
-3. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
+4. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
-4. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
+5. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
    browser Back, only if the core stays green.
-5. Optional capability work: add another adapter by implementing
+6. Optional capability work: add another adapter by implementing
    `LanguageAdapter`, registering it and adding fixtures/tests; no core/UI
    changes (`docs/concepts/language-adapter.md`,
    `docs/contract/adapter-api.md`).
-6. Store follow-ups: a pruning/history command, a schema migration path beyond
+7. Store follow-ups: a pruning/history command, a schema migration path beyond
    `meta.schema_version`, and batched graph loading if very large projects make
    the N+1 child queries visible.
 

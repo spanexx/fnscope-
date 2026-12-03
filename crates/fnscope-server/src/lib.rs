@@ -30,8 +30,9 @@ pub mod assistant;
 mod workspace;
 
 pub use workspace::{
-    is_valid_scope_id, serve_workspace, validate_workspace_config, workspace_router, LanguageCount,
-    ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig, DEFAULT_SCOPE,
+    is_valid_scope_id, serve_workspace, serve_workspace_with, validate_workspace_config,
+    workspace_router, LanguageCount, ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig,
+    DEFAULT_SCOPE,
 };
 
 /// Policy for the embedded shell and bundles; the UI is fully local and loads no remote asset.

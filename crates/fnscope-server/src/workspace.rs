@@ -695,12 +695,24 @@ pub fn workspace_router(config: WorkspaceConfig) -> Router {
 
 /// Validates the workspace, binds its listener and serves until stopped.
 pub async fn serve_workspace(config: WorkspaceConfig) -> anyhow::Result<()> {
+    serve_workspace_with(config, |_| {}).await
+}
+
+/// Serves a workspace and reports the bound address once the listener is ready.
+///
+/// The CLI uses the callback to open the browser only after the port is live,
+/// so a failed bind never launches a dead page.
+pub async fn serve_workspace_with(
+    config: WorkspaceConfig,
+    on_ready: impl FnOnce(&SocketAddr),
+) -> anyhow::Result<()> {
     validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
     if let Some(path) = config.db_path.as_ref() {
         fnscope_store::Store::open(path)?;
     }
     let bind = config.bind;
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    on_ready(&bind);
     println!("fnscope UI on http://{bind}");
     axum::serve(listener, workspace_router(config)).await?;
     Ok(())

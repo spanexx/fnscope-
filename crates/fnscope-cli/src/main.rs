@@ -1,6 +1,7 @@
 //! `fnscope` binary: scan a source tree, optionally enrich it, and serve the UI.
 
 mod cli;
+mod launch;
 mod watch;
 mod workspace;
 
@@ -66,7 +67,7 @@ pub fn run_scan(
 /// Each scope is written to the system store; no manifest directory is created
 /// inside the scanned project. `--out` remains available on `scan` for CI.
 pub async fn run_open(
-    target_dir: PathBuf,
+    target_dir: Option<PathBuf>,
     port: u16,
     host: String,
     no_watch: bool,
@@ -103,8 +104,14 @@ pub async fn run_open(
             watch::spawn_store_watcher(scopes)?;
         }
 
-        return fnscope_server::serve_workspace(plan.server_config()).await;
+        return launch::serve_with_browser(plan.server_config()).await;
     }
+
+    // No target means "browse what is already stored", not "scan the cwd".
+    let Some(target_dir) = target_dir else {
+        let config = launch::stored_workspace_config(&store, bind, invoke_mode)?;
+        return launch::serve_with_browser(config).await;
+    };
 
     let options = build_options(target_dir.clone(), Vec::new(), Vec::new());
     scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref(), &ai)?;
@@ -128,7 +135,7 @@ pub async fn run_open(
         bind,
         invoke_mode,
     );
-    fnscope_server::serve_workspace(config).await
+    launch::serve_with_browser(config).await
 }
 
 /// Opens the store named by `--db`, or the per-user default.
@@ -458,15 +465,7 @@ async fn main() -> Result<()> {
                 std::env::var("FNSCOPE_SCOPE").ok(),
             )?;
             run_open(
-                target_dir.unwrap_or_else(|| PathBuf::from(".")),
-                port,
-                host,
-                no_watch,
-                invoke,
-                enrich,
-                model,
-                selection,
-                db,
+                target_dir, port, host, no_watch, invoke, enrich, model, selection, db,
             )
             .await
         }
@@ -485,6 +484,8 @@ mod tests {
     };
 
     use fnscope_server::InvokeMode;
+
+    use crate::launch::{browser_url, stored_workspace_config};
 
     /// A uniquely named temp directory that cleans itself up.
     struct TestDir(PathBuf);
@@ -762,6 +763,101 @@ mod tests {
         .expect("file scan");
 
         assert!(manifest_dir.join("fn-graph.json").is_file());
+    }
+
+    #[test]
+    fn browser_url_maps_wildcard_binds_to_loopback() {
+        assert_eq!(
+            browser_url("127.0.0.1:4310".parse().expect("addr")),
+            "http://127.0.0.1:4310"
+        );
+        assert_eq!(
+            browser_url("0.0.0.0:4310".parse().expect("addr")),
+            "http://127.0.0.1:4310"
+        );
+        assert_eq!(
+            browser_url("[::1]:4310".parse().expect("addr")),
+            "http://[::1]:4310"
+        );
+        assert_eq!(
+            browser_url("[::]:4310".parse().expect("addr")),
+            "http://127.0.0.1:4310"
+        );
+    }
+
+    #[test]
+    fn stored_workspace_lists_every_project_without_a_manifest() {
+        let out = TestDir::new("stored-workspace");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/workspace");
+        let alpha = root.join("alpha").canonicalize().expect("alpha root");
+        let beta = root.join("beta").canonicalize().expect("beta root");
+        let db = out.path().join("fnscope.db");
+        run_scan(
+            alpha,
+            None,
+            Some(db.clone()),
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("alpha scan");
+        run_scan(
+            beta,
+            None,
+            Some(db.clone()),
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("beta scan");
+
+        let store = Arc::new(Store::open(&db).expect("store opens"));
+        let config = stored_workspace_config(
+            &store,
+            "127.0.0.1:4310".parse().expect("address"),
+            InvokeMode::Simulate,
+        )
+        .expect("stored workspace");
+        assert_eq!(config.scopes.len(), 2);
+        assert_eq!(config.db_path.as_deref(), Some(store.path()));
+        assert_eq!(config.default_scope, config.scopes[0].id);
+        assert!(config
+            .scopes
+            .iter()
+            .all(|scope| scope.manifest_path.as_os_str().is_empty()));
+        assert!(config
+            .scopes
+            .iter()
+            .all(|scope| scope.project_root.is_some()));
+        let mut labels = config
+            .scopes
+            .iter()
+            .map(|scope| scope.label.clone())
+            .collect::<Vec<_>>();
+        labels.sort();
+        assert_eq!(labels, ["alpha", "beta"]);
+        let mut ids = config
+            .scopes
+            .iter()
+            .map(|scope| scope.id.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["project-1", "project-2"]);
+    }
+
+    #[test]
+    fn stored_workspace_requires_a_scanned_project() {
+        let out = TestDir::new("stored-empty");
+        let store = Arc::new(Store::open(out.path().join("fnscope.db")).expect("store opens"));
+        let error = stored_workspace_config(
+            &store,
+            "127.0.0.1:4310".parse().expect("address"),
+            InvokeMode::Simulate,
+        )
+        .expect_err("empty store must be rejected");
+        assert!(error.to_string().contains("no stored projects"));
     }
 
     #[test]

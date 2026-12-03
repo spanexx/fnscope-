@@ -1,0 +1,61 @@
+# GRILL — open the stored workspace (0.5.0)
+
+Status: Locked
+Date: 2026-12-03
+Owner: orchestrator + open-stored feature pack
+
+## User request (verbatim)
+
+> Well, adding a flag is all good, but I won't just open, not stored. We don't need a flag. Flag to open. Since if we add a pack, it opens the pack, right? So I want just open to open the whole UI, you know? But I want the open to also start the server, I don't want the servers to be running. Before that. So I don't want it to be like it's running and then when we open we open it now. So the open starts the server and opens it. Since we don't need the server running when we are not looking at it. So it doesn't make any sense to have a server running continuously.
+
+## Locked answers
+
+Q: Does the bare `fnscope open` need a new flag?
+A: No. Bare `fnscope open` opens the stored workspace. A target still means "scan this directory and open it".
+WHY: The user explicitly rejected a flag; the database already holds the graphs.
+SOURCE: user request.
+
+Q: What does bare `open` serve?
+A: Every project already in the SQLite store, most recently scanned first, with the first project as the default scope. No scan runs.
+WHY: "Open the whole UI" and "look at what we have"; the graphs are already stored.
+SOURCE: user request; system store.
+
+Q: What if the store is empty?
+A: Exit with a readable message naming `fnscope scan <path>` and `fnscope open <path>`; do not scan the current directory.
+WHY: An empty database should not silently scan an unrelated directory.
+SOURCE: user request; existing CLI errors.
+
+Q: Does `open` start the server?
+A: Yes. `open` owns a private server for that terminal session and stops it when the process ends (Ctrl+C or closing the terminal). There is no daemon or separately started server.
+WHY: The user does not want a server running when nobody is looking at the UI.
+SOURCE: user request.
+
+Q: Does `open` open the UI?
+A: Yes. It opens the default browser after the listener has bound successfully. When output is not a terminal (CI, piped logs), it prints the URL instead. `FNSCOPE_NO_OPEN` suppresses the browser for scripted runs.
+WHY: "The open starts the server and opens it"; a failed bind must not launch a dead page.
+SOURCE: user request.
+
+Q: Does `open <path>` change?
+A: No. It scans that directory into the store, serves it, and watches for edits as before.
+WHY: A target is still the way to add or refresh a project.
+SOURCE: existing `open` behavior.
+
+Q: Does stored mode watch for file changes?
+A: No. It serves the stored snapshot. Rescan to update it. Target mode keeps the watcher.
+WHY: Stored mode is about reading what is already in the database, and a missing root must not make the UI unusable.
+SOURCE: user request; store model.
+
+Q: What about Node invoke in stored mode?
+A: Simulate works from the stored graph. Live Node invoke still needs the project root to exist; a moved or deleted root reports a readable invoke error.
+WHY: The store has the graph but not a copy of the source tree.
+SOURCE: existing invoke model.
+
+Q: Is this a new server or API?
+A: No. It reuses the existing store-backed scopes and routes. The only server addition is a ready callback so the CLI opens the browser after binding.
+WHY: Keep the change small and keep the locked API stable.
+SOURCE: project ethos; existing `WorkspaceConfig`.
+
+Q: What is out of scope?
+A: A project picker page, editing the store from the UI, auto-rescanning stored roots, a desktop wrapper, and a long-running daemon.
+WHY: The user asked for `open` to use the database, start on demand and stop with the session.
+SOURCE: user request; single-change scope.

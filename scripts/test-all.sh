@@ -32,4 +32,7 @@ bash "$REPO_ROOT/scripts/scan-fixture.sh"
 echo "[test-all] smoke-server.sh"
 bash "$REPO_ROOT/scripts/smoke-server.sh"
 
+echo "[test-all] open-stored-smoke.sh"
+bash "$REPO_ROOT/scripts/open-stored-smoke.sh"
+
 echo "ALL_TESTS_OK"

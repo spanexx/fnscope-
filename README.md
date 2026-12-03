@@ -39,20 +39,26 @@ From the repository root in WSL Debian:
 ```bash
 cargo build --release -p fnscope
 ./target/release/fnscope scan ./tests/fixtures/sample_app/src
+./target/release/fnscope scan ./tests/fixtures/rust_app/src
 ./target/release/fnscope projects
-./target/release/fnscope ./tests/fixtures/sample_app/src
-./target/release/fnscope ./tests/fixtures/rust_app/src
+./target/release/fnscope
 ```
 
-Then open <http://localhost:4310>. Press Ctrl-C to stop the server. The second and third commands are the bare-target form of `open`: each scans into the store, serves the UI and watches for file changes. `fnscope projects` lists what is already stored. No `.fnscope` directory is created in the scanned project. All 16 suffixes are scanned by default — `.ts`, `.tsx`, `.js`, `.jsx`, `.rs`, `.py`, `.go`, `.java`, `.c`, `.cpp`, `.cc`, `.cs`, `.kt`, `.php`, `.rb` and `.swift` — so the same command works on a Rust tree such as `crates/` or a mixed-language project.
+The last command opens the whole UI from the store: it serves every stored project as a scope,
+starts a private server and opens your default browser. Press Ctrl-C to stop it; there is no
+background server. Add a target (`fnscope ./tests/fixtures/sample_app/src`) to scan and serve just
+that directory. `fnscope projects` lists what is already stored. No `.fnscope` directory is created
+in the scanned project. All 16 suffixes are scanned by default — `.ts`, `.tsx`, `.js`, `.jsx`,
+`.rs`, `.py`, `.go`, `.java`, `.c`, `.cpp`, `.cc`, `.cs`, `.kt`, `.php`, `.rb` and `.swift` — so the
+same command works on a Rust tree such as `crates/` or a mixed-language project.
 
 From Windows PowerShell, the same steps look like this (the WSL shell inherits your current directory):
 
 ```powershell
 wsl.exe -d Debian --exec bash -lc 'cargo build --release -p fnscope'
 .\target\release\fnscope.exe scan .\tests\fixtures\sample_app\src
-.\target\release\fnscope.exe .\tests\fixtures\sample_app\src
-.\target\release\fnscope.exe .\tests\fixtures\rust_app\src
+.\target\release\fnscope.exe scan .\tests\fixtures\rust_app\src
+.\target\release\fnscope.exe
 ```
 
 `cargo` is not on the Windows PATH in this environment, so build through WSL. Running the already-built binary from PowerShell is fine.
@@ -106,7 +112,8 @@ Defaults: includes `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`, `**/*.rs`, `**/
 fnscope projects [--db FILE]
 ```
 
-Lists every stored project with its function/file counts, scan time and canonical root.
+Lists every stored project with its function/file counts, scan time and canonical root. Run
+`fnscope` with no target to serve all of them in the UI.
 
 ### `forget`
 
@@ -123,6 +130,15 @@ are untouched.
 fnscope open [OPTIONS] [TARGET_DIR]
 ```
 
+With no `TARGET_DIR`, `open` serves every project already in the SQLite store as a scope, without
+scanning, and opens your default browser once the port is live. The most recently scanned project
+is the default scope. The server belongs to that `fnscope` process: closing it or pressing Ctrl-C
+releases the port. Stored mode serves a snapshot and does not watch; rescan to refresh it. Set
+`FNSCOPE_NO_OPEN=1` to keep the browser closed in scripted runs.
+
+With a `TARGET_DIR`, `open` scans that directory into the store, serves it and watches for edits as
+before.
+
 | Flag | Meaning |
 | --- | --- |
 | `--port <PORT>` | Port to listen on (default `4310`) |
@@ -136,7 +152,7 @@ fnscope open [OPTIONS] [TARGET_DIR]
 | `--enrich` | Enrich the graph using an LLM plus the local cache |
 | `--model <MODEL>` | Model name for enrichment |
 
-`fnscope <TARGET>` is shorthand for `fnscope open <TARGET>`, and the `open` flags also work at the top level, so `fnscope ./src --port 4311` and `fnscope open ./src --port 4311` are the same.
+`fnscope <TARGET>` is shorthand for `fnscope open <TARGET>`, and the `open` flags also work at the top level, so `fnscope ./src --port 4311` and `fnscope open ./src --port 4311` are the same. `fnscope` with no target is the database path: it opens the stored workspace.
 
 ### Workspace scopes
 

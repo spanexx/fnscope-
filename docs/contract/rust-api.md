@@ -465,3 +465,26 @@ Routes:
 
 `enrichScans:true` makes the next `fnscope scan`/`open` enrich automatically when the provider is
 configured and `--enrich` is absent. `--model` still overrides the saved model.
+
+## 12. Open the stored workspace (0.5.0, additive)
+
+`fnscope` and `fnscope open` with no target serve the projects already in SQLite instead of
+scanning the current directory. A target still scans and serves that directory. No API route
+changes; stored projects use the existing store-backed scope path.
+
+```rust
+pub async fn serve_workspace_with(
+    config: WorkspaceConfig,
+    on_ready: impl FnOnce(&SocketAddr),
+) -> anyhow::Result<()>;
+```
+
+`serve_workspace` keeps its old signature and calls `serve_workspace_with(config, |_| {})`.
+The callback runs once, after the listener binds and before the server awaits requests. The CLI
+uses it to open the default browser; non-interactive runs and `FNSCOPE_NO_OPEN=1` print the URL
+instead.
+
+Stored scopes: `project-1`, `project-2`, ... in most-recent-scan order, with the first as the
+default scope. Each has a canonical `project_root`, the stored display root/label/note and an
+empty manifest path. Stored mode serves a snapshot and does not watch; `scan` refreshes it.
+Live Node invoke still needs the root to exist.
