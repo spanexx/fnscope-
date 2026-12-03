@@ -96,7 +96,8 @@ Makes one tiny model request (`Reply with OK.`) with no project source. Returns:
 ```
 
 or `{ "ok": false, "error": "…", "latencyMs": 0.0 }` with 503 when unconfigured or 502 when the
-provider fails.
+provider fails. A provider failure keeps the provider's own message (for example a missing header
+or an unavailable model) instead of replacing it with a bare status.
 
 ## CLI integration
 

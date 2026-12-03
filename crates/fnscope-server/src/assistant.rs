@@ -7,7 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use fnscope_model::{FnGraph, FnRecord, Parameter, Step};
@@ -543,6 +543,8 @@ pub struct OpenAiAssistant {
     base_url: String,
     api_key: String,
     model: String,
+    /// Stable per-process id for routing/caching gateways such as OpenCode.
+    session_id: String,
     agent: ureq::Agent,
 }
 
@@ -592,13 +594,49 @@ impl OpenAiAssistant {
             })?;
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
+            .http_status_as_error(false)
             .build();
         Some(Self {
             base_url: base_url.to_owned(),
             api_key,
             model: model.to_owned(),
+            session_id: new_session_id(),
             agent: ureq::Agent::new_with_config(config),
         })
+    }
+}
+
+/// Generates one stable id per process for session-aware gateways.
+fn new_session_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("fnscope-{:x}-{:x}", std::process::id(), nanos)
+}
+
+/// True for the OpenCode gateway, which asks for its session header.
+fn is_opencode(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("opencode.ai")
+}
+
+/// Keeps the provider's own message instead of hiding it behind an HTTP status.
+fn provider_error(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .and_then(|message| message.as_str())
+                .or_else(|| value.get("message").and_then(|message| message.as_str()))
+                .map(str::to_owned)
+        })
+        .filter(|detail| !detail.trim().is_empty())
+        .unwrap_or_else(|| body.trim().chars().take(400).collect());
+    if detail.is_empty() {
+        format!("provider returned HTTP {status}")
+    } else {
+        format!("provider returned HTTP {status}: {detail}")
     }
 }
 
@@ -630,17 +668,26 @@ impl AssistantBackend for OpenAiAssistant {
             "temperature": 0.2,
             "max_tokens": 800,
         });
-        let response = self
+        let mut request = self
             .agent
             .post(&url)
             .header("Authorization", &format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
+            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
+        if is_opencode(&self.base_url) {
+            request = request.header("x-opencode-session", &self.session_id);
+        }
+        let response = request
             .send_json(&body)
             .map_err(|error| format!("assistant request failed: {error}"))?;
+        let status = response.status();
         let text = response
             .into_body()
             .read_to_string()
             .map_err(|error| format!("could not read assistant response: {error}"))?;
+        if !status.is_success() {
+            return Err(provider_error(status.as_u16(), &text));
+        }
         let value: serde_json::Value = serde_json::from_str(&text)
             .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
         value
@@ -775,5 +822,24 @@ mod tests {
         let (prompt, summary) = build_context(&graph, "Demo", "target", &[]).expect("context");
         assert!(summary.source_truncated);
         assert!(prompt.contains("[source trimmed]"));
+    }
+
+    #[test]
+    fn provider_error_keeps_the_upstream_message() {
+        let body = r#"{"error":{"type":"MissingSessionID","message":"Request is missing x-opencode-session"}}"#;
+        let message = provider_error(400, body);
+        assert!(message.contains("HTTP 400"));
+        assert!(message.contains("Request is missing x-opencode-session"));
+    }
+
+    #[test]
+    fn provider_error_falls_back_to_body_text() {
+        assert!(provider_error(502, "<html>bad gateway</html>").contains("bad gateway"));
+    }
+
+    #[test]
+    fn opencode_detection_is_host_specific() {
+        assert!(is_opencode("https://opencode.ai/inference/go/openai/v1"));
+        assert!(!is_opencode("https://api.openai.com/v1"));
     }
 }

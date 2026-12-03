@@ -271,10 +271,16 @@ takes four things:
 
 | Field | Example |
 | --- | --- |
-| API URL | `https://api.openai.com/v1`, `http://127.0.0.1:11434/v1` (Ollama), `http://127.0.0.1:1234/v1` (LM Studio) |
-| Model | `gpt-4o-mini`, `qwen2.5-coder`, etc. |
+| API URL | `https://api.openai.com/v1`, `http://127.0.0.1:11434/v1` (Ollama), `http://127.0.0.1:1234/v1` (LM Studio), `https://opencode.ai/inference/go/openai/v1` (OpenCode Go) |
+| Model | `gpt-4o-mini`, `qwen2.5-coder`, `deepseek-v4.1-flash`, etc. |
 | API key | saved locally; never returned to the browser |
 | Use AI for scan enrichment | runs enrichment on the next `scan`/`open` without `--enrich` |
+
+For OpenCode, use the Go endpoint with a model listed on that endpoint, or
+`https://opencode.ai/inference/openai/v1` for the free models. The model must be available on the
+endpoint you choose; fnscope sends OpenCode's required session header and its own user agent.
+Provider errors are shown in the dialog and logged to the browser console, so a wrong URL, missing
+header or unavailable model is visible instead of a bare 502.
 
 **Save & test** applies the assistant immediately and sends one tiny request to prove the URL,
 model and key work. The same settings are used by scan enrichment: one provider setup for the

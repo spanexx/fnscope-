@@ -59,7 +59,19 @@
 - **"Save & test" is one action.** It writes the settings and makes one tiny request, so a user
   learns immediately whether URL/model/key work.
 
+## Provider diagnostics (0.5.1)
+
+- The assistant HTTP backend and the enrichment backend read non-2xx response bodies and return
+  the provider's `error.message` (or a short body excerpt) instead of a bare HTTP status.
+- Both send `User-Agent: fnscope/<version>`. For `opencode.ai` endpoints they also send a stable
+  per-process `x-opencode-session` header, which the OpenCode gateway requires for routing.
+- Enrichment normalises a base URL to exactly one `/chat/completions` suffix, so saved browser
+  settings work for enrichment as well as for the assistant.
+- The AI setup dialog logs test, save and reset failures to the browser console and keeps the
+  same message in its error box.
+
 ## Version
 
 `0.4.0`, additive to the 0.3.0 assistant and 0.2.0 store. No graph schema, existing route, invoke
-behavior or store schema changed.
+behavior or store schema changed. `0.5.1` is a patch on the same surface: it adds provider
+diagnostics and OpenCode session headers without changing the settings file, routes or schema.

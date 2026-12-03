@@ -86,9 +86,11 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
         setNotice(`Connected in ${Math.round(result.latencyMs)} ms.`);
         setError(null);
       } else {
+        console.error('[fnscope] AI test failed:', result.error || result);
         setError(result.error || 'The model did not answer.');
       }
     } catch (caught) {
+      console.error('[fnscope] AI test request failed:', caught);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setTesting(false);
@@ -119,6 +121,7 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
         setNotice('Saved. Add an API key or use a local endpoint to enable AI.');
       }
     } catch (caught) {
+      console.error('[fnscope] saving AI settings failed:', caught);
       setError(caught instanceof Error ? caught.message : String(caught));
       setSaving(false);
     }
@@ -142,6 +145,7 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
       onSaved();
       setNotice('Saved settings removed.');
     } catch (caught) {
+      console.error('[fnscope] resetting AI settings failed:', caught);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);

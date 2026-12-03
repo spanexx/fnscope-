@@ -1,6 +1,6 @@
-# VERIFY — browser AI setup (0.4.0)
+# VERIFY — browser AI setup (0.4.0, 0.5.1 diagnostics)
 
-**Status:** implemented, gated, and released as `v0.4.0`.
+**Status:** 0.4.0 released; the 0.5.1 provider-diagnostics patch is gated and released.
 
 ## Evidence
 
@@ -85,6 +85,35 @@ No real cloud model credential was available. The product is verified through it
 with a local OpenAI-compatible mock; the key-masking behavior is covered by unit tests and by a
 browser save with a test key that is never read back. A real cloud answer remains a user setup
 step, not a code gap.
+
+## 0.5.1 provider diagnostics
+
+The OpenCode inference endpoint requires a session header and a model that exists on the chosen
+endpoint. Direct `curl` confirmed the failure chain:
+
+- no `x-opencode-session` -> `HTTP 400` `MissingSessionID`;
+- session header plus `nemotron-3.5-lightning-free` on the Go endpoint -> `HTTP 400`
+  "isn't included in OpenCode Go";
+- session header plus `deepseek-v4.1-flash` on the Go endpoint -> `HTTP 200` with a completion.
+
+Against fnscope's real `/api/ai/test`:
+
+- saved Go URL/model/key -> `{"ok":true,"message":"OK"}`;
+- the unavailable model -> `HTTP 502` with
+  `provider returned HTTP 400: Model … isn't included in OpenCode Go…`, not a bare status.
+
+The AI setup dialog was opened in Chrome against the real release binary. It showed the provider
+message in its error box and logged
+`[fnscope] AI test request failed: ApiError: provider returned HTTP 400: …` to the browser
+console. The key input stayed blank and no key value appeared in the page.
+
+Code coverage added:
+
+- `cargo test -p fnscope-server`: 48 passed, including provider-message and OpenCode detection
+  tests;
+- `cargo test -p fnscope-enrich`: 11 passed, including one `/chat/completions` suffix and provider
+  detail tests;
+- `cargo test --workspace`: **304 passed, 0 failed**.
 
 ## Release
 

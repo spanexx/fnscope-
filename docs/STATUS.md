@@ -1,5 +1,11 @@
 # fnscope — Current state (updated 2026-12-03)
 
+> **Provider diagnostics update (2026-12-03).** AI setup now keeps the provider's own error message
+> instead of hiding it behind a bare 502, logs failures to the browser console, sends the
+> `x-opencode-session` header and user agent OpenCode requires, and normalises enrichment URLs to
+> `/chat/completions`. This makes wrong models, missing headers and rate limits visible. Evidence:
+> `docs/features/ai-settings/VERIFY-ai-settings.md` (0.5.1 section). Version 0.5.1.
+
 > **Stored-open update (2026-12-03).** Bare `fnscope` / `fnscope open` now serves every project
 > already in SQLite, starts a private server and opens the default browser. No scan runs and no
 > flag is needed; a target still scans that directory. The server lives only as long as the
@@ -89,9 +95,9 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.5.0 open-stored tree: `cargo test --workspace` ->
-  **299 passed, 0 failed**, of which 176 are parser tests, 33 CLI, 45 server,
-  3 store, 23 core, 9 enrich and 10 model. The base 233-test figure below is the
+- Final gate on the 0.5.1 diagnostics tree: `cargo test --workspace` ->
+  **304 passed, 0 failed**, of which 176 are parser tests, 33 CLI, 48 server,
+  3 store, 23 core, 11 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
   edges (`.reports/goal-build-fnscope.md`;
@@ -106,12 +112,16 @@ WSL Debian while writing this file.
   `enrichScans` flag. Saving applies the assistant immediately and the next CLI scan uses the same
   provider. `Save & test` calls `/api/ai/test`; the key is write-only from the browser
   (`docs/features/ai-settings/`). Version 0.4.0.
+- **Provider diagnostics:** failures keep the provider's own message, appear in the dialog and the
+  browser console, and OpenCode endpoints get the required session header and user agent.
+  Enrichment URLs are normalised to one `/chat/completions` suffix. Version 0.5.1.
 - **Stored open:** bare `fnscope` serves every project already in the store as a scope, without a
   scan, and opens the default browser after binding. `fnscope open <path>` still scans. The server
   is owned by the process and stops with it (`docs/features/open-stored/`). Version 0.5.0.
 - **Release:** `v0.5.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.0`. `v0.4.0` remains the previous published release.
+  binaries report `fnscope 0.5.0`. `v0.4.0` remains the previous published release; `v0.5.1` is the
+  next patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.

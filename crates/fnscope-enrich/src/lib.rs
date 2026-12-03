@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use fnscope_model::{EnrichCache, EnrichEntry, FnGraph, FnRecord, StepKind};
@@ -130,6 +130,8 @@ struct UreqBackend {
     api_key: String,
     /// Model name sent with each completion request.
     model: String,
+    /// Stable per-process id for session-aware gateways such as OpenCode.
+    session_id: String,
 }
 
 /// Builds the exact JSON body sent by the HTTP backend, including the model.
@@ -147,21 +149,76 @@ fn chat_payload(model: &str, prompt: &str) -> Value {
     })
 }
 
+/// Normalises the configured base URL to the chat-completions endpoint.
+fn chat_url(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}/chat/completions")
+    }
+}
+
+/// Generates one stable id per process for session-aware gateways.
+fn new_session_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("fnscope-{:x}-{:x}", std::process::id(), nanos)
+}
+
+/// True for the OpenCode gateway, which asks for its session header.
+fn is_opencode(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("opencode.ai")
+}
+
+/// Keeps the provider's own message instead of hiding it behind an HTTP status.
+fn provider_detail(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .and_then(|message| message.as_str())
+                .or_else(|| value.get("message").and_then(|message| message.as_str()))
+                .map(str::to_owned)
+        })
+        .filter(|detail| !detail.trim().is_empty())
+        .unwrap_or_else(|| body.trim().chars().take(400).collect())
+}
+
 impl LlmBackend for UreqBackend {
     fn complete(&self, prompt: &str) -> Result<Value> {
         let payload = chat_payload(&self.model, prompt);
         let authorization = format!("Bearer {}", self.api_key);
-        let mut response = self
+        let url = chat_url(&self.base_url);
+        let mut request = self
             .agent
-            .post(self.base_url.as_str())
+            .post(&url)
             .header("Authorization", authorization.as_str())
             .header("Content-Type", "application/json")
+            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
+        if is_opencode(&self.base_url) {
+            request = request.header("x-opencode-session", &self.session_id);
+        }
+        let mut response = request
             .send_json(&payload)
-            .map_err(|err| anyhow!("LLM request to {} failed: {err}", self.base_url))?;
+            .map_err(|err| anyhow!("LLM request to {url} failed: {err}"))?;
+        let status = response.status();
         let body = response
             .body_mut()
             .read_to_string()
             .map_err(|err| anyhow!("Could not read LLM response body: {err}"))?;
+        if !status.is_success() {
+            let detail = provider_detail(&body);
+            if detail.is_empty() {
+                return Err(anyhow!("LLM request to {url} returned HTTP {status}"));
+            }
+            return Err(anyhow!(
+                "LLM request to {url} returned HTTP {status}: {detail}"
+            ));
+        }
         serde_json::from_str(&body)
             .with_context(|| format!("LLM reply was not JSON: {:.200}", body.trim()))
     }
@@ -283,6 +340,7 @@ impl CachedEnricher {
     ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(REQUEST_TIMEOUT_SECS)))
+            .http_status_as_error(false)
             .build();
         let agent = ureq::Agent::new_with_config(config);
         let backend = UreqBackend {
@@ -290,6 +348,7 @@ impl CachedEnricher {
             base_url,
             api_key,
             model: model.clone(),
+            session_id: new_session_id(),
         };
         Self {
             cache,
@@ -1109,5 +1168,24 @@ mod tests {
         let payload = chat_payload(&enricher.model, "compact prompt");
         assert_eq!(payload["model"], "cli-explicit-model");
         assert_eq!(payload["messages"][1]["content"], "compact prompt");
+    }
+
+    #[test]
+    fn base_urls_gain_the_chat_completions_path_once() {
+        assert_eq!(
+            chat_url("https://opencode.ai/inference/go/openai/v1"),
+            "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_url("https://api.openai.com/v1/chat/completions"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn provider_detail_keeps_the_upstream_message() {
+        let body = r#"{"error":{"type":"MissingSessionID","message":"Request is missing x-opencode-session"}}"#;
+        assert!(provider_detail(body).contains("Request is missing x-opencode-session"));
+        assert!(provider_detail("<html>bad gateway</html>").contains("bad gateway"));
     }
 }
