@@ -1,0 +1,58 @@
+# GRILL — bounded in-UI assistant (0.3.0)
+
+Status: Locked
+Date: 2026-12-03
+Owner: orchestrator + assistant feature pack
+
+## User request (verbatim)
+
+> I think it would be nice if we have a. If we have an AI robot like in the UI. That have the context of a particular project we are looking at. That is open and it functions, its callers, we can get it t explain . We have to also try not to overload the rubbers. Code, it doesn't have the full context of everything, it just have the context of what we are looking at and the colors. You know, so it doesn't get overwhelmed with so much data. If we have a broader function that has more colors, Of course, it can also go deeper into knowing what's the whole thread of the function or. And. say it back to me so i know you understand
+
+> callers, always read the selected function's source
+
+## Locked answers
+
+Q: Where does the assistant live?
+A: A floating robot button in the workspace opens a 380px assistant panel over the canvas. It is not a separate chat page and does not compete with the 320px invoke drawer.
+WHY: The user asked for "an AI robot like in the UI" with the context of the project being viewed.
+SOURCE: user request; workspace UI layout contract.
+
+Q: What is the assistant's default context?
+A: The selected function record, its source, its immediate callers and callees, and the selected function's steps. It does not receive the rest of the project graph.
+WHY: The user said not to overload the model: "it doesn't have the full context of everything, it just have the context of what we are looking at and the colors."
+SOURCE: user request; assistant context ladder.
+
+Q: What does "colors" mean?
+A: Callers. The prompt labels the caller list as "Callers (colors)" so the shared vocabulary stays visible.
+WHY: The user answered the clarifying question with "callers".
+SOURCE: user follow-up.
+
+Q: Is source optional?
+A: No. The selected function's source is always included, trimmed only when it exceeds the prompt budget.
+WHY: The user answered "always read the selected function's source".
+SOURCE: user follow-up.
+
+Q: How does the assistant go deeper?
+A: Only on request. The panel offers direct callers and callees as "one hop deeper" chips; at most three neighbour sources join one turn. It never walks the whole thread automatically.
+WHY: The user said a broader function "can also go deeper into knowing what's the whole thread" without overwhelming the default context.
+SOURCE: user request; context ladder limits.
+
+Q: Which model backend?
+A: An OpenAI-compatible chat-completions endpoint. Settings are `FNSCOPE_LLM_BASE_URL`, `FNSCOPE_LLM_MODEL`, and the first non-empty key from `FNSCOPE_ASSISTANT_API_KEY`, `FNSCOPE_LLM_API_KEY`, `OPENAI_API_KEY`. A loopback endpoint may omit the key and uses `local`.
+WHY: One small adapter covers OpenAI, vLLM, OpenRouter, Ollama and LM Studio without adding provider-specific code.
+SOURCE: existing enrichment environment variable names; local-first requirement.
+
+Q: What happens with no key or endpoint?
+A: The panel shows a setup state naming the variables. The server reports `assistant.configured: false` in health and returns HTTP 503 on an ask. It never invents an answer or falls back to demo data.
+WHY: The product must stay honest and local-first; no model means no answer.
+SOURCE: workspace UI empty/error rules; no fake data rule.
+
+Q: How does the user know what context was used?
+A: Every answer carries a context summary: source included/trimmed, caller count, callee count, step count and requested neighbour count. The panel prints that line under the answer.
+WHY: The user asked to know the function and the colors; disclosure also prevents the assistant from implying project-wide knowledge.
+SOURCE: user request; assistant guardrails.
+
+Q: What is out of scope?
+A: Whole-repository summarisation, autonomous multi-hop traversal, code editing, telemetry, and executing functions from the assistant.
+WHY: Each would either overload the model or break the local-first, read-only contract.
+SOURCE: user request; project ethos.

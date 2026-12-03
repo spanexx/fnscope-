@@ -1,7 +1,10 @@
 import { graphSummary } from './lib/graph';
 import type {
+  AssistantRequest,
+  AssistantResponse,
   FnGraph,
   FnRecord,
+  HealthStatus,
   InvokeResponse,
   ScopeDescriptor,
   ScopeLanguage,
@@ -269,6 +272,50 @@ export function repairArgsForFn(
   // Keep the flat keys too: the Node runner passes the whole args object as the
   // single first argument for one-parameter functions.
   return { args: { ...flatArgs, [objectParams[0].name]: builtObject }, repaired: true };
+}
+
+function assistantUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) return '/api/assistant';
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant`;
+}
+
+/**
+ * Ask the bounded assistant. Error responses keep their JSON body so the panel
+ * can tell an unconfigured backend apart from a bad question or a model failure.
+ */
+export async function askAssistant(
+  scope: ScopeDescriptor,
+  request: AssistantRequest,
+  signal?: AbortSignal
+): Promise<AssistantResponse> {
+  const url = assistantUrl(scope);
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  });
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    if (!response.ok) throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
+    throw new SyntaxError(`${url} returned a non-JSON body`);
+  }
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    if (!response.ok) throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
+    throw new SyntaxError(`${url} did not return an assistant response`);
+  }
+  return raw as unknown as AssistantResponse;
+}
+
+/** Read liveness and whether a model backend is configured. */
+export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
+  const raw = await requestJson('/api/health', { signal });
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError('/api/health did not return a status');
+  }
+  return raw as unknown as HealthStatus;
 }
 
 function buildObjectArg(

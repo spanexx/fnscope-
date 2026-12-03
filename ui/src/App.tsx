@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox } from 'lucide-react';
+import { AssistantPanel } from './assistant';
 import AppShell from './components/AppShell';
 import type { Crumb } from './components/BreadcrumbBar';
 import EmptyState from './components/EmptyState';
@@ -374,8 +375,9 @@ function WorkspaceApp() {
   );
 
   return (
-    <AppShell
-      topBar={
+    <>
+      <AppShell
+        topBar={
         <TopBar
           scopes={scopes}
           activeScope={scope}
@@ -451,11 +453,15 @@ function WorkspaceApp() {
           compatibility={compatibility}
         />
       }
-      sidebarOpen={sidebarOpen}
-      drawerOpen={drawerOpen}
-      onCloseSidebar={() => setSidebarOpen(false)}
-      onCloseDrawer={() => setDrawerOpen(false)}
-    />
+        sidebarOpen={sidebarOpen}
+        drawerOpen={drawerOpen}
+        onCloseSidebar={() => setSidebarOpen(false)}
+        onCloseDrawer={() => setDrawerOpen(false)}
+      />
+      {scope && selectedFn && graph ? (
+        <AssistantPanel key={scope.id} scope={scope} fn={selectedFn} graph={graph} />
+      ) : null}
+    </>
   );
 }
 

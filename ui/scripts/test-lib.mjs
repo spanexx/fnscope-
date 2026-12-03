@@ -30,6 +30,10 @@ const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
 );
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
+const { assistantContextLine, assistantNeighbours } = await bundle(
+  'src/assistant/context.ts',
+  'assistant-context'
+);
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -143,6 +147,49 @@ test('call-path trail helpers prepend, append, truncate and stop at the root', (
 
   assert.deepEqual(currentCrumb([a, b]), b);
   assert.equal(currentCrumb([]), null);
+});
+
+test('assistant neighbours are only direct resolved callers and callees', () => {
+  const selected = fnRecord({
+    id: 'target',
+    name: 'target',
+    calledBy: [
+      { fnId: 'caller', name: 'caller', module: 'src/a.ts', callSite: 'src/a.ts:9' },
+      { fnId: null, name: 'outside', module: 'ext', callSite: 'ext:1' },
+      { fnId: 'caller', name: 'caller', module: 'src/a.ts', callSite: 'src/a.ts:9' },
+    ],
+    steps: [
+      { id: 's1', callsFnId: 'callee' },
+      { id: 's2', callsFnId: 'missing' },
+    ],
+  });
+  const graph = graphOf([
+    selected,
+    fnRecord({ id: 'caller', name: 'caller' }),
+    fnRecord({ id: 'callee', name: 'callee' }),
+    fnRecord({ id: 'unrelated', name: 'unrelated' }),
+  ]);
+
+  assert.deepEqual(assistantNeighbours(graph, selected), [
+    { id: 'caller', name: 'caller', kind: 'caller' },
+    { id: 'callee', name: 'callee', kind: 'callee' },
+  ]);
+});
+
+test('assistant context disclosure names every included part', () => {
+  assert.equal(
+    assistantContextLine({
+      fnId: 'target',
+      name: 'target',
+      sourceIncluded: true,
+      sourceTruncated: false,
+      callers: 2,
+      callees: 0,
+      steps: 6,
+      included: 1,
+    }),
+    'Context sent: selected source \u00b7 2 callers \u00b7 0 callees \u00b7 6 steps \u00b7 1 neighbour source'
+  );
 });
 
 rmSync(outDir, { recursive: true, force: true });

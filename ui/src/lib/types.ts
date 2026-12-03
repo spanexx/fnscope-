@@ -159,3 +159,45 @@ export interface GraphSummary {
   fileCount: number;
   languages: ScopeLanguage[];
 }
+
+/** One chat turn sent back to the bounded assistant. */
+export interface AssistantMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** Request body; `include` names direct neighbours whose source may join this turn. */
+export interface AssistantRequest {
+  fnId: string;
+  question: string;
+  history: AssistantMessage[];
+  include: string[];
+}
+
+/** What context the server actually sent to the model, disclosed with each answer. */
+export interface AssistantContextSummary {
+  fnId: string;
+  name: string;
+  sourceIncluded: boolean;
+  sourceTruncated: boolean;
+  callers: number;
+  callees: number;
+  steps: number;
+  included: number;
+}
+
+export interface AssistantResponse {
+  ok: boolean;
+  answer?: string;
+  error?: string;
+  context?: AssistantContextSummary;
+}
+
+/** Health payload; assistant setup is separate from server liveness. */
+export interface HealthStatus {
+  ok: boolean;
+  tool: string;
+  assistant?: {
+    configured: boolean;
+  };
+}

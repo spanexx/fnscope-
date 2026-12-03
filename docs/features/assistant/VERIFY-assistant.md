@@ -1,0 +1,70 @@
+# VERIFY — bounded in-UI assistant (0.3.0)
+
+**Status:** implemented and gated on the 0.3.0 working tree.
+
+## Evidence
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --all -- --check` | clean |
+| Workspace tests | `cargo test --workspace` | **287 passed, 0 failed** (parser 176, CLI 30, server 36, core 23, enrich 9, model 10, store 3) |
+| Assistant server tests | `cargo test -p fnscope-server` | 36 passed; includes 4 context tests + 5 route/health tests |
+| Full gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK` (`MANIFEST_OK: 9 functions, 8 call edges`, `SERVER_SMOKE_OK`) |
+| UI tests | `npm --prefix ui test` | 7 passed, 0 failed (neighbour selection + disclosure added) |
+| UI source/dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (55 source files)` |
+| Culture | `bash scripts/check-culture.sh --self-test` then `bash scripts/check-culture.sh` | `CULTURE_SELFTEST_OK`, then `CULTURE_OK` |
+| Workspace simulation | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK`; `UI_CONTRACT_OK (2 functions)` |
+
+## Server tests
+
+`cargo test -p fnscope-server` covers:
+
+- selected source always present in the prompt;
+- immediate caller counted and named;
+- unrelated function source absent;
+- a direct neighbour source enters only when named in `include`;
+- unknown function and empty question return HTTP 400 with no model call;
+- no configured backend returns HTTP 503 with setup guidance;
+- health reports `assistant.configured` both ways;
+- source trimming for a function over the 12,000-char budget.
+
+## Real browser audit
+
+Chrome 158 headless via CDP against the real release binary on `127.0.0.1:4317`, serving the
+two-scope workspace fixture:
+
+| Scenario | Result |
+| --- | --- |
+| Robot trigger appears only when a function is selected | PASS; `aria-label="Ask the fnscope assistant about this function"`, `aria-expanded="false"` |
+| Click opens the 380px panel | PASS; width 380, no page overflow |
+| No-model setup state | PASS; names `FNSCOPE_ASSISTANT_API_KEY`, `FNSCOPE_LLM_API_KEY`, `OPENAI_API_KEY`, input disabled |
+| Mobile 375 × 812 panel | PASS; width 343, inside viewport, no horizontal overflow |
+| Close button restores the trigger | PASS; panel removed, trigger present |
+| Console/runtime errors | none recorded |
+
+A second run used a local OpenAI-compatible mock (not a cloud model) to exercise the real HTTP path
+from the browser through the server to the backend:
+
+- health reported `assistant.configured: true`;
+- the panel showed the one-hop chip `↓ shared`;
+- clicking it and then "Explain this function in plain English." produced an answer;
+- the answer displayed `Context sent: selected source · 1 caller · 1 callee · 2 steps · 1 neighbour source`;
+- the captured prompt contained `function alphaEntry`, `Callers (colors):`, `Steps:`, the question,
+  `Requested neighbour records`, and `function shared`;
+- the captured prompt contained no Beta scope text and no unrelated function;
+- no console or runtime errors.
+
+Desktop, mobile and answered-state screenshots were captured in the temporary audit directory
+outside the repo; they are audit artifacts, not product assets or demo data.
+
+## Model availability
+
+No real model credential was visible in Windows or WSL at verification time. The product therefore
+shipped with a first-class setup state and a 503 response rather than a fabricated answer. The
+OpenAI-compatible adapter was exercised against a local mock at the HTTP boundary; a real cloud
+model answer remains a post-release setup step for the user, not a code gap.
+
+## Release
+
+Version `0.3.0` is additive. No graph schema, existing route, store schema or invoke behavior
+changed.

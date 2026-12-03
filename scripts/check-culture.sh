@@ -303,6 +303,8 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-parser=fnscope-base
   crates/fnscope-server=fnscope-base
   crates/fnscope-store=system-store
+  crates/fnscope-server/src/assistant.rs=assistant
+  crates/fnscope-server/src/lib.rs=assistant
   crates/fnscope-server/src/workspace.rs=workspace-ui
   crates/fnscope-server/src/scope.rs=workspace-ui
   ui/src/main.tsx=workspace-ui
@@ -318,6 +320,7 @@ ORIGIN_PATH_PACKS=(
   ui/src/views=workspace-ui
   ui/src/invoke=workspace-ui
   ui/src/styles=workspace-ui
+  ui/src/assistant=assistant
   ui/src=fnscope-base
 )
 
@@ -350,7 +353,8 @@ changed_code_paths() {
   } | awk -F/ '
     $1 == "crates" && NF >= 3 {
       if ($2 == "fnscope-server" && $3 == "src" && NF >= 4 &&
-          ($4 == "workspace.rs" || $4 == "scope.rs")) {
+          ($4 == "workspace.rs" || $4 == "scope.rs" ||
+           $4 == "assistant.rs" || $4 == "lib.rs")) {
         print "crates/fnscope-server/src/" $4;
       } else {
         print "crates/" $2;
@@ -359,7 +363,8 @@ changed_code_paths() {
     }
     $1 == "ui" && $2 == "src" {
       if ($3 == "lib" || $3 == "state" || $3 == "components" ||
-          $3 == "explorer" || $3 == "views" || $3 == "invoke" || $3 == "styles") {
+          $3 == "explorer" || $3 == "views" || $3 == "invoke" ||
+          $3 == "styles" || $3 == "assistant") {
         print "ui/src/" $3;
       } else if ($3 == "main.tsx" || $3 == "App.tsx" || $3 == "api.ts" ||
                  $3 == "types.ts" || $3 == "input.css" || $3 == "theme.css") {
@@ -505,6 +510,16 @@ self_test() {
   mapped="$(origin_pack_slug 'crates/fnscope-server/src/workspace.rs')"
   if [[ "$mapped" != 'workspace-ui' ]]; then
     printf 'CULTURE_SELFTEST_FAIL: workspace.rs mapped to %s, expected workspace-ui\n' "$mapped" >&2
+    exit 1
+  fi
+  mapped="$(origin_pack_slug 'crates/fnscope-server/src/assistant.rs')"
+  if [[ "$mapped" != 'assistant' ]]; then
+    printf 'CULTURE_SELFTEST_FAIL: assistant.rs mapped to %s, expected assistant\n' "$mapped" >&2
+    exit 1
+  fi
+  mapped="$(origin_pack_slug 'ui/src/assistant')"
+  if [[ "$mapped" != 'assistant' ]]; then
+    printf 'CULTURE_SELFTEST_FAIL: ui/src/assistant mapped to %s, expected assistant\n' "$mapped" >&2
     exit 1
   fi
 

@@ -25,6 +25,7 @@ use axum::{Json, Router};
 use fnscope_model::{FnGraph, FnRecord, InvokeRequest, InvokeResponse, TraceEntry};
 use serde_json::{json, Value};
 
+pub mod assistant;
 mod workspace;
 
 pub use workspace::{
@@ -76,6 +77,8 @@ pub(crate) struct AppState {
     bind: SocketAddr,
     /// Caps how many real Node processes one server may run concurrently.
     node_slots: Arc<tokio::sync::Semaphore>,
+    /// Optional model backend; absent means the assistant reports a setup state.
+    assistant: Option<Arc<dyn assistant::AssistantBackend>>,
 }
 
 impl AppState {
@@ -86,6 +89,8 @@ impl AppState {
             registry: workspace::ScopeRegistry::new(config),
             bind,
             node_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_NODE_RUNS)),
+            assistant: assistant::OpenAiAssistant::from_env()
+                .map(|backend| Arc::new(backend) as Arc<dyn assistant::AssistantBackend>),
         }
     }
 }
@@ -108,8 +113,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes", get(scopes))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
+        .route("/api/scopes/{id}/assistant", post(scoped_assistant))
         .route("/api/fn-graph.json", get(fn_graph))
         .route("/api/invoke", post(invoke))
+        .route("/api/assistant", post(assistant_compat))
         .layer(DefaultBodyLimit::max(workspace::MAX_INVOKE_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -241,9 +248,13 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
         .into_response()
 }
 
-/// Reports liveness for the CLI and for external health checks.
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true, "tool": "fnscope" }))
+/// Reports liveness plus whether an assistant model backend is configured.
+async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "tool": "fnscope",
+        "assistant": { "configured": state.assistant.is_some() },
+    }))
 }
 
 /// Lists every configured scope with its availability and relative root.
@@ -395,6 +406,104 @@ async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeReques
 
     response.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     Json(response).into_response()
+}
+
+/// Compatibility route: asks the assistant about a function in the default scope.
+async fn assistant_compat(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<assistant::AssistantRequest>,
+) -> Response {
+    let default_scope = state.registry.default_scope().to_owned();
+    answer_in_scope(&state, &default_scope, request).await
+}
+
+/// Additive route: answers only inside one whitelisted scope.
+async fn scoped_assistant(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<assistant::AssistantRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    answer_in_scope(&state, &id, request).await
+}
+
+/// Sends the bounded selected-function context to the configured backend.
+///
+/// The question is appended last so the fixed system prompt and supplied facts
+/// stay together; nothing outside the selected neighbourhood reaches the model.
+async fn answer_in_scope(
+    state: &AppState,
+    scope_id: &str,
+    request: assistant::AssistantRequest,
+) -> Response {
+    let Some(scope) = state.registry.scope(scope_id) else {
+        return unknown_scope(scope_id);
+    };
+    let question = match assistant::normalize_question(&request.question) {
+        Ok(question) => question,
+        Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+    };
+    let Some(backend) = state.assistant.as_ref() else {
+        return assistant_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "assistant is not configured — set FNSCOPE_ASSISTANT_API_KEY, \
+             FNSCOPE_LLM_API_KEY or OPENAI_API_KEY, or point FNSCOPE_LLM_BASE_URL at a local model"
+                .to_owned(),
+        );
+    };
+    let graph = match state.registry.load(scope).await {
+        Ok(graph) => graph,
+        Err(error) => return assistant_error(error.status(), error.message()),
+    };
+    let label = if scope.label.trim().is_empty() {
+        scope.id.clone()
+    } else {
+        scope.label.clone()
+    };
+    let (context, summary) =
+        match assistant::build_context(&graph, &label, &request.fn_id, &request.include) {
+            Ok(context) => context,
+            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+        };
+    let prompt = format!("{context}\nQuestion: {question}\n");
+
+    let backend = Arc::clone(backend);
+    let history = request.history.clone();
+    let answered = tokio::task::spawn_blocking(move || {
+        backend.answer(assistant::system_prompt(), &history, &prompt)
+    })
+    .await;
+
+    match answered {
+        Ok(Ok(answer)) => Json(assistant::AssistantResponse {
+            ok: true,
+            answer: Some(answer),
+            error: None,
+            context: Some(summary),
+        })
+        .into_response(),
+        Ok(Err(message)) => assistant_error(StatusCode::BAD_GATEWAY, message),
+        Err(error) => assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("assistant task failed: {error}"),
+        ),
+    }
+}
+
+/// Returns an assistant-shaped error body so the panel can render one shape.
+fn assistant_error(status: StatusCode, message: String) -> Response {
+    (
+        status,
+        Json(assistant::AssistantResponse {
+            ok: false,
+            answer: None,
+            error: Some(message),
+            context: None,
+        }),
+    )
+        .into_response()
 }
 
 /// Builds a deterministic trace from the manifest's steps without executing code.
@@ -1241,6 +1350,298 @@ mod tests {
         let _ = std::fs::remove_file(&manifest_path);
         let _ = std::fs::remove_file(&module_path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Records every prompt so a test can prove what context reached the model.
+    struct MockAssistant {
+        prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl assistant::AssistantBackend for MockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            prompt: &str,
+        ) -> Result<String, String> {
+            self.prompts
+                .lock()
+                .expect("prompt log")
+                .push(prompt.to_owned());
+            Ok("The selected function reads its input and returns a value.".to_owned())
+        }
+    }
+
+    /// Builds a router whose assistant uses the supplied mock backend.
+    fn assistant_router(
+        manifest: PathBuf,
+        backend: Option<Arc<dyn assistant::AssistantBackend>>,
+    ) -> Router {
+        let config = workspace::WorkspaceConfig::single(
+            manifest,
+            "127.0.0.1:0".parse().expect("valid socket address"),
+            InvokeMode::Simulate,
+        );
+        let mut state = AppState::new(config);
+        state.assistant = backend;
+        build_router(Arc::new(state))
+    }
+
+    /// Writes a small graph with a selected function, one caller and one unrelated function.
+    fn write_assistant_manifest() -> PathBuf {
+        let graph = FnGraph {
+            tool: "fnscope".to_owned(),
+            schema_version: "1.0.0".to_owned(),
+            generated_at: "2026-12-03T10:00:00Z".to_owned(),
+            root_dir: ".".to_owned(),
+            functions: vec![
+                FnRecord {
+                    id: "target".to_owned(),
+                    name: "target".to_owned(),
+                    module: "src/target.ts".to_owned(),
+                    file_path: "src/target.ts".to_owned(),
+                    line: 10,
+                    ast_hash: format!("sha256:{}", "b".repeat(64)),
+                    description: "The selected function.".to_owned(),
+                    source_code: "export function target(x: number): number { return x + 1; }"
+                        .to_owned(),
+                    parameters: vec![Parameter {
+                        name: "x".to_owned(),
+                        type_: "number".to_owned(),
+                        required: true,
+                        default_value: None,
+                        description: String::new(),
+                    }],
+                    returns: ReturnShape {
+                        type_: "number".to_owned(),
+                        fields: Vec::new(),
+                    },
+                    called_by: vec![fnscope_model::CallerRef {
+                        fn_id: Some("caller".to_owned()),
+                        name: "caller".to_owned(),
+                        module: "src/caller.ts".to_owned(),
+                        call_site: "src/caller.ts:3".to_owned(),
+                    }],
+                    steps: vec![Step {
+                        id: "step-1".to_owned(),
+                        kind: StepKind::Return,
+                        title: "Return x + 1".to_owned(),
+                        code: "return x + 1;".to_owned(),
+                        output: "number".to_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                FnRecord {
+                    id: "caller".to_owned(),
+                    name: "caller".to_owned(),
+                    module: "src/caller.ts".to_owned(),
+                    file_path: "src/caller.ts".to_owned(),
+                    line: 1,
+                    ast_hash: format!("sha256:{}", "c".repeat(64)),
+                    source_code: "export function caller() { return target(1); }".to_owned(),
+                    returns: ReturnShape {
+                        type_: "number".to_owned(),
+                        fields: Vec::new(),
+                    },
+                    ..Default::default()
+                },
+                FnRecord {
+                    id: "unrelated".to_owned(),
+                    name: "unrelated".to_owned(),
+                    module: "src/unrelated.ts".to_owned(),
+                    file_path: "src/unrelated.ts".to_owned(),
+                    line: 1,
+                    ast_hash: format!("sha256:{}", "d".repeat(64)),
+                    source_code: "export function unrelated() { return 0; }".to_owned(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let path = std::env::temp_dir().join(format!(
+            "fnscope-assistant-{}-{}.json",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::write(&path, serde_json::to_vec(&graph).expect("graph serializes"))
+            .expect("temp manifest must be writable");
+        path
+    }
+
+    /// Posts one assistant question to a route.
+    fn assistant_request(
+        uri: &str,
+        fn_id: &str,
+        question: &str,
+        include: Vec<&str>,
+    ) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "fnId": fn_id,
+                    "question": question,
+                    "include": include,
+                })
+                .to_string(),
+            ))
+            .expect("valid assistant request")
+    }
+
+    #[tokio::test]
+    async fn assistant_answers_with_selected_source_and_callers_only() {
+        let path = write_assistant_manifest();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router(
+            path.clone(),
+            Some(Arc::new(MockAssistant {
+                prompts: Arc::clone(&prompts),
+            })),
+        );
+        let response = call(
+            app,
+            assistant_request("/api/assistant", "target", "What does it do?", Vec::new()),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert_eq!(body["ok"], true);
+        assert_eq!(
+            body["answer"],
+            "The selected function reads its input and returns a value."
+        );
+        assert_eq!(body["context"]["sourceIncluded"], true);
+        assert_eq!(body["context"]["callers"], 1);
+        assert_eq!(body["context"]["callees"], 0);
+        assert_eq!(body["context"]["included"], 0);
+
+        let prompt = prompts.lock().expect("prompt log").join("\n");
+        assert!(prompt.contains("export function target"));
+        assert!(prompt.contains("Callers (colors):"));
+        assert!(prompt.contains("caller"));
+        assert!(prompt.contains("Question: What does it do?"));
+        assert!(!prompt.contains("export function caller"));
+        assert!(!prompt.contains("unrelated"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn assistant_can_include_a_direct_neighbour_source() {
+        let path = write_assistant_manifest();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router(
+            path.clone(),
+            Some(Arc::new(MockAssistant {
+                prompts: Arc::clone(&prompts),
+            })),
+        );
+        let response = call(
+            app,
+            assistant_request(
+                "/api/scopes/default/assistant",
+                "target",
+                "Show me the caller",
+                vec!["caller"],
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert_eq!(body["context"]["included"], 1);
+        let prompt = prompts.lock().expect("prompt log").join("\n");
+        assert!(prompt.contains("Requested neighbour records"));
+        assert!(prompt.contains("export function caller"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn assistant_without_a_backend_reports_a_setup_state() {
+        let path = write_assistant_manifest();
+        let app = assistant_router(path.clone(), None);
+        let response = call(
+            app,
+            assistant_request("/api/assistant", "target", "What does it do?", Vec::new()),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert_eq!(body["ok"], false);
+        assert!(body["error"]
+            .as_str()
+            .expect("error text")
+            .contains("not configured"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn assistant_rejects_unknown_functions_and_empty_questions() {
+        let path = write_assistant_manifest();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router(
+            path.clone(),
+            Some(Arc::new(MockAssistant {
+                prompts: Arc::clone(&prompts),
+            })),
+        );
+        let unknown = call(
+            app.clone(),
+            assistant_request("/api/assistant", "missing", "What is this?", Vec::new()),
+        )
+        .await;
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        let empty = call(
+            app,
+            assistant_request("/api/assistant", "target", "   ", Vec::new()),
+        )
+        .await;
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+        assert!(prompts.lock().expect("prompt log").is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn health_reports_whether_the_assistant_is_configured() {
+        let path = write_assistant_manifest();
+        let without = assistant_router(path.clone(), None);
+        let body: Value = serde_json::from_str(
+            &body_text(
+                call(
+                    without,
+                    Request::builder()
+                        .uri("/api/health")
+                        .body(Body::empty())
+                        .expect("valid request"),
+                )
+                .await,
+            )
+            .await,
+        )
+        .expect("valid JSON");
+        assert_eq!(body["assistant"]["configured"], false);
+
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let with = assistant_router(path.clone(), Some(Arc::new(MockAssistant { prompts })));
+        let body: Value = serde_json::from_str(
+            &body_text(
+                call(
+                    with,
+                    Request::builder()
+                        .uri("/api/health")
+                        .body(Body::empty())
+                        .expect("valid request"),
+                )
+                .await,
+            )
+            .await,
+        )
+        .expect("valid JSON");
+        assert_eq!(body["assistant"]["configured"], true);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

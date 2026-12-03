@@ -10,28 +10,28 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release was **0.1.0**; the current line is **0.2.0** (system store).
+- The first public release was **0.1.0**; the current line is **0.3.0** (bounded assistant).
 
-## First release on this line (already at 0.2.0)
+## First release on this line (already at 0.3.0)
 
 ```bash
-bash scripts/release.sh 0.2.0
+bash scripts/release.sh 0.3.0
 git push origin main --follow-tags
 ```
 
-Because the workspace is already at `0.2.0`, the script only creates the
+Because the workspace is already at `0.3.0`, the script only creates the
 annotated tag. It refuses a dirty tree or an existing tag, and it never pushes.
 
 ## Later releases
 
 ```bash
-bash scripts/release.sh 0.2.0
+bash scripts/release.sh 0.4.0
 cargo test --workspace
 git push origin main --follow-tags
 ```
 
 The script updates `Cargo.toml`, runs `cargo check` to refresh `Cargo.lock`,
-commits `chore(release): v0.2.0`, and creates the tag. Run the tests before
+commits `chore(release): v0.4.0`, and creates the tag. Run the tests before
 pushing if the release commit is more than a version bump.
 
 ## What the workflows do

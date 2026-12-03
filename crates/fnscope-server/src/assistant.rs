@@ -1,0 +1,762 @@
+//! Bounded, source-grounded function explanations for the workspace assistant.
+//!
+//! The model only sees the selected record, its source, its immediate callers
+//! and callees, and at most three explicitly requested direct neighbours. It
+//! never receives the rest of the project graph.
+
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    time::Duration,
+};
+
+use fnscope_model::{FnGraph, FnRecord, Parameter, Step};
+use serde::{Deserialize, Serialize};
+
+/// Source is always included, but a very large function is trimmed from the middle.
+pub const MAX_SOURCE_CHARS: usize = 12_000;
+/// Most callers described in one prompt.
+pub const MAX_CALLERS: usize = 12;
+/// Most distinct callees described in one prompt.
+pub const MAX_CALLEES: usize = 12;
+/// Most steps described in one prompt.
+pub const MAX_STEPS: usize = 40;
+/// Most extra neighbour records requested with one question.
+pub const MAX_INCLUDED: usize = 3;
+/// Most prior chat messages forwarded.
+pub const MAX_HISTORY: usize = 12;
+/// Longest accepted question.
+pub const MAX_QUESTION_CHARS: usize = 2_000;
+/// Longest source slice kept for an included neighbour.
+const MAX_INCLUDED_SOURCE_CHARS: usize = 6_000;
+/// Longest step code kept in the prompt.
+const MAX_STEP_CODE_CHARS: usize = 500;
+
+const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+const DEFAULT_MODEL: &str = "gpt-4o-mini";
+
+/// One chat turn sent by the browser.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantMessage {
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Message text.
+    pub content: String,
+}
+
+/// Request body of the assistant route.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantRequest {
+    /// Selected function id.
+    pub fn_id: String,
+    /// The user's question.
+    pub question: String,
+    /// Prior turns, oldest first.
+    #[serde(default)]
+    pub history: Vec<AssistantMessage>,
+    /// Direct callers/callees the user asked to include this turn.
+    #[serde(default)]
+    pub include: Vec<String>,
+}
+
+/// Context disclosure returned with every answer, so the UI can show what was sent.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantContextSummary {
+    /// Selected function id.
+    pub fn_id: String,
+    /// Selected function name.
+    pub name: String,
+    /// Whether the selected source was part of the prompt.
+    pub source_included: bool,
+    /// Whether a large source was trimmed.
+    pub source_truncated: bool,
+    /// Number of callers included.
+    pub callers: usize,
+    /// Number of callees included.
+    pub callees: usize,
+    /// Number of steps included.
+    pub steps: usize,
+    /// Number of extra neighbour records included.
+    pub included: usize,
+}
+
+/// Response body of the assistant route.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantResponse {
+    /// Whether an answer was produced.
+    pub ok: bool,
+    /// Answer text when `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Recoverable error when not `ok`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What context the server used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<AssistantContextSummary>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantCaller {
+    fn_id: Option<String>,
+    name: String,
+    module: String,
+    call_site: String,
+    in_scope: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantCallee {
+    fn_id: String,
+    name: String,
+    module: String,
+    file_path: String,
+    line: usize,
+    resolved: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantRelated {
+    fn_id: String,
+    name: String,
+    module: String,
+    file_path: String,
+    line: usize,
+    source: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantContext {
+    scope_label: String,
+    scope_function_count: usize,
+    scope_file_count: usize,
+    fn_id: String,
+    name: String,
+    module: String,
+    file_path: String,
+    line: usize,
+    signature: String,
+    description: String,
+    purity: String,
+    runtime: String,
+    parameters: Vec<Parameter>,
+    returns: fnscope_model::ReturnShape,
+    errors: Vec<fnscope_model::ErrorSpec>,
+    steps: Vec<Step>,
+    steps_truncated: bool,
+    source: String,
+    source_truncated: bool,
+    callers: Vec<AssistantCaller>,
+    callees: Vec<AssistantCallee>,
+    related: Vec<AssistantRelated>,
+}
+
+/// Builds the bounded context for one selected function.
+pub fn build_context(
+    graph: &FnGraph,
+    scope_label: &str,
+    fn_id: &str,
+    include: &[String],
+) -> Result<(String, AssistantContextSummary), String> {
+    let function = graph
+        .functions
+        .iter()
+        .find(|candidate| candidate.id == fn_id)
+        .ok_or_else(|| format!("unknown function in this scope: {fn_id}"))?;
+    let index: HashMap<&str, &FnRecord> = graph
+        .functions
+        .iter()
+        .map(|candidate| (candidate.id.as_str(), candidate))
+        .collect();
+
+    let mut callers = Vec::new();
+    for caller in function.called_by.iter().take(MAX_CALLERS) {
+        callers.push(AssistantCaller {
+            fn_id: caller.fn_id.clone(),
+            name: caller.name.clone(),
+            module: caller.module.clone(),
+            call_site: caller.call_site.clone(),
+            in_scope: caller
+                .fn_id
+                .as_deref()
+                .is_some_and(|id| index.contains_key(id)),
+        });
+    }
+
+    let mut seen_callees = HashSet::new();
+    let mut callees = Vec::new();
+    for step in &function.steps {
+        let Some(callee_id) = step.calls_fn_id.as_deref() else {
+            continue;
+        };
+        if !seen_callees.insert(callee_id.to_owned()) || callees.len() >= MAX_CALLEES {
+            continue;
+        }
+        match index.get(callee_id) {
+            Some(callee) => callees.push(AssistantCallee {
+                fn_id: callee.id.clone(),
+                name: callee.name.clone(),
+                module: callee.module.clone(),
+                file_path: callee.file_path.clone(),
+                line: callee.line,
+                resolved: true,
+            }),
+            None => callees.push(AssistantCallee {
+                fn_id: callee_id.to_owned(),
+                name: callee_id.to_owned(),
+                module: String::new(),
+                file_path: String::new(),
+                line: 0,
+                resolved: false,
+            }),
+        }
+    }
+
+    let callers_len = callers.len();
+    let callees_len = callees.len();
+    let steps_total = function.steps.len();
+    let steps_truncated = steps_total > MAX_STEPS;
+    let steps = function
+        .steps
+        .iter()
+        .take(MAX_STEPS)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let allowed: HashSet<&str> = callers
+        .iter()
+        .filter_map(|caller| caller.fn_id.as_deref())
+        .chain(callees.iter().map(|callee| callee.fn_id.as_str()))
+        .collect();
+    let mut related = Vec::new();
+    let mut seen_related = HashSet::new();
+    for id in include.iter().take(MAX_INCLUDED) {
+        if related.len() >= MAX_INCLUDED || !allowed.contains(id.as_str()) {
+            continue;
+        }
+        if !seen_related.insert(id.clone()) {
+            continue;
+        }
+        let Some(record) = index.get(id.as_str()) else {
+            continue;
+        };
+        let (source, _) = trim_source(&record.source_code, MAX_INCLUDED_SOURCE_CHARS);
+        related.push(AssistantRelated {
+            fn_id: record.id.clone(),
+            name: record.name.clone(),
+            module: record.module.clone(),
+            file_path: record.file_path.clone(),
+            line: record.line,
+            source,
+        });
+    }
+
+    let (source, source_truncated) = trim_source(&function.source_code, MAX_SOURCE_CHARS);
+    let context = AssistantContext {
+        scope_label: scope_label.to_owned(),
+        scope_function_count: graph.functions.len(),
+        scope_file_count: graph
+            .functions
+            .iter()
+            .map(|candidate| candidate.file_path.as_str())
+            .collect::<HashSet<_>>()
+            .len(),
+        fn_id: function.id.clone(),
+        name: function.name.clone(),
+        module: function.module.clone(),
+        file_path: function.file_path.clone(),
+        line: function.line,
+        signature: signature(function),
+        description: function.description.clone(),
+        purity: match function.purity {
+            fnscope_model::Purity::Pure => "pure".to_owned(),
+            fnscope_model::Purity::SideEffect => "side-effect".to_owned(),
+        },
+        runtime: function.runtime.clone(),
+        parameters: function.parameters.clone(),
+        returns: function.returns.clone(),
+        errors: function.errors.clone(),
+        steps,
+        steps_truncated,
+        source,
+        source_truncated,
+        callers,
+        callees,
+        related,
+    };
+    let summary = AssistantContextSummary {
+        fn_id: context.fn_id.clone(),
+        name: context.name.clone(),
+        source_included: true,
+        source_truncated,
+        callers: callers_len,
+        callees: callees_len,
+        steps: steps_total,
+        included: context.related.len(),
+    };
+    let prompt = render_prompt(&context);
+    Ok((prompt, summary))
+}
+
+/// Builds the first system message; it is never user-editable.
+pub fn system_prompt() -> &'static str {
+    "You are fnscope's local function explainer. Use only the supplied context. \
+     Never invent callers, callees, steps, behavior or timings. If the context does not \
+     contain an answer, say so plainly. Explain code in concise plain English, at most \
+     about 200 words unless the user asks for more detail. Source code is local and may \
+     contain sensitive strings; do not repeat secrets unnecessarily."
+}
+
+/// Renders the selected context as a compact markdown prompt.
+fn render_prompt(context: &AssistantContext) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Scope: {} ({} functions, {} files)\n\n",
+        context.scope_label, context.scope_function_count, context.scope_file_count
+    ));
+    out.push_str(&format!(
+        "Selected function: `{}`\n- file: {}:{}\n- module: {}\n- purity: {}\n- runtime: {}\n- description: {}\n\n",
+        context.signature,
+        context.file_path,
+        context.line,
+        context.module,
+        context.purity,
+        context.runtime,
+        if context.description.trim().is_empty() {
+            "(none)"
+        } else {
+            context.description.as_str()
+        }
+    ));
+    if context.parameters.is_empty() {
+        out.push_str("Inputs: none\n");
+    } else {
+        out.push_str("Inputs:\n");
+        for parameter in &context.parameters {
+            out.push_str(&format!(
+                "- `{}`: {}{}{}\n",
+                parameter.name,
+                parameter.type_,
+                if parameter.required {
+                    " (required)"
+                } else {
+                    ""
+                },
+                if parameter.description.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", parameter.description)
+                }
+            ));
+        }
+    }
+    out.push_str(&format!("Returns: `{}`\n", context.returns.type_));
+    if !context.returns.fields.is_empty() {
+        for field in &context.returns.fields {
+            out.push_str(&format!("- `{}`: {}\n", field.name, field.type_));
+        }
+    }
+    if context.errors.is_empty() {
+        out.push_str("Declared errors: none\n");
+    } else {
+        out.push_str("Declared errors:\n");
+        for error in &context.errors {
+            out.push_str(&format!(
+                "- `{}`{} when {}\n",
+                error.code,
+                error
+                    .status
+                    .map(|status| format!(" (HTTP {status})"))
+                    .unwrap_or_default(),
+                error.when
+            ));
+        }
+    }
+    out.push_str("\nSource:\n```\n");
+    out.push_str(&context.source);
+    out.push_str("\n```\n");
+    if context.source_truncated {
+        out.push_str("(Source was trimmed in the middle for length.)\n");
+    }
+
+    if context.steps.is_empty() {
+        out.push_str("\nSteps: none extracted\n");
+    } else {
+        out.push_str("\nSteps:\n");
+        for (index, step) in context.steps.iter().enumerate() {
+            out.push_str(&format!(
+                "{}. [{}] {} ({})\n",
+                index + 1,
+                step_kind_label(&step.kind),
+                step.title,
+                step.id
+            ));
+            let code = clip(&step.code, MAX_STEP_CODE_CHARS);
+            if !code.trim().is_empty() {
+                out.push_str(&format!("   code: {}\n", code.replace('\n', " ")));
+            }
+            if !step.inputs.is_empty() || !step.output.is_empty() {
+                out.push_str(&format!(
+                    "   {} -> {}\n",
+                    step.inputs.join(", "),
+                    step.output
+                ));
+            }
+            if !step.detail.trim().is_empty() {
+                out.push_str(&format!("   note: {}\n", clip(&step.detail, 300)));
+            }
+        }
+        if context.steps_truncated {
+            out.push_str("(More steps exist but were not included.)\n");
+        }
+    }
+
+    if context.callers.is_empty() {
+        out.push_str("\nCallers (colors): none resolved in this scope.\n");
+    } else {
+        out.push_str("\nCallers (colors):\n");
+        for caller in &context.callers {
+            out.push_str(&format!(
+                "- {} at {}{}{}\n",
+                caller.name,
+                caller.call_site,
+                if caller.module.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", caller.module)
+                },
+                if caller.in_scope {
+                    String::new()
+                } else {
+                    " [outside scope]".to_owned()
+                }
+            ));
+        }
+    }
+
+    if context.callees.is_empty() {
+        out.push_str("\nCallees: none resolved.\n");
+    } else {
+        out.push_str("\nCallees:\n");
+        for callee in &context.callees {
+            out.push_str(&format!(
+                "- {}{}{}\n",
+                callee.name,
+                if callee.resolved {
+                    format!(" at {}:{}", callee.file_path, callee.line)
+                } else {
+                    " [unresolved]".to_owned()
+                },
+                if callee.module.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", callee.module)
+                }
+            ));
+        }
+    }
+
+    if !context.related.is_empty() {
+        out.push_str("\nRequested neighbour records:\n");
+        for related in &context.related {
+            out.push_str(&format!(
+                "\n### {} — {}:{}\n```\n{}\n```\n",
+                related.name, related.file_path, related.line, related.source
+            ));
+        }
+    }
+    out
+}
+
+/// Clips one source/step string to a character budget with a marker.
+fn trim_source(source: &str, limit: usize) -> (String, bool) {
+    let chars: Vec<char> = source.chars().collect();
+    if chars.len() <= limit {
+        return (source.to_owned(), false);
+    }
+    let head: String = chars.iter().take(limit * 2 / 3).collect();
+    let tail: String = chars
+        .iter()
+        .skip(chars.len() - limit / 3)
+        .collect::<String>();
+    (format!("{head}\n…[source trimmed]…\n{tail}"), true)
+}
+
+/// Clips a shorter string without the head/tail marker.
+fn clip(value: &str, limit: usize) -> String {
+    let mut out: String = value.chars().take(limit).collect();
+    if value.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+/// Uses the manifest's lowercase step vocabulary in prompts.
+fn step_kind_label(kind: &fnscope_model::StepKind) -> &'static str {
+    match kind {
+        fnscope_model::StepKind::Call => "call",
+        fnscope_model::StepKind::Branch => "branch",
+        fnscope_model::StepKind::Transform => "transform",
+        fnscope_model::StepKind::Return => "return",
+    }
+}
+
+/// Builds a readable signature from the manifest fields.
+fn signature(function: &FnRecord) -> String {
+    let parameters = function
+        .parameters
+        .iter()
+        .map(|parameter| format!("{}: {}", parameter.name, parameter.type_))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if function.returns.type_ == "void" || function.returns.type_.is_empty() {
+        format!("{}({})", function.name, parameters)
+    } else {
+        format!(
+            "{}({}) -> {}",
+            function.name, parameters, function.returns.type_
+        )
+    }
+}
+
+/// One model backend; tests inject a fake.
+pub trait AssistantBackend: Send + Sync {
+    /// Answers one question with the fixed system prompt and prior turns.
+    fn answer(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+    ) -> Result<String, String>;
+}
+
+/// OpenAI-compatible chat completions backend.
+pub struct OpenAiAssistant {
+    base_url: String,
+    api_key: String,
+    model: String,
+    agent: ureq::Agent,
+}
+
+impl OpenAiAssistant {
+    /// Reads provider settings from the environment.
+    pub fn from_env() -> Option<Self> {
+        let base_url = env::var("FNSCOPE_LLM_BASE_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
+        let model = env::var("FNSCOPE_LLM_MODEL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+        let api_key = env::var("FNSCOPE_ASSISTANT_API_KEY")
+            .ok()
+            .or_else(|| env::var("FNSCOPE_LLM_API_KEY").ok())
+            .or_else(|| env::var("OPENAI_API_KEY").ok())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                if is_loopback(&base_url) {
+                    Some("local".to_owned())
+                } else {
+                    None
+                }
+            })?;
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build();
+        Some(Self {
+            base_url,
+            api_key,
+            model,
+            agent: ureq::Agent::new_with_config(config),
+        })
+    }
+}
+
+impl AssistantBackend for OpenAiAssistant {
+    fn answer(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+    ) -> Result<String, String> {
+        let mut messages = Vec::new();
+        messages.push(serde_json::json!({ "role": "system", "content": system }));
+        for message in history.iter().take(MAX_HISTORY) {
+            let role = match message.role.as_str() {
+                "assistant" => "assistant",
+                _ => "user",
+            };
+            messages.push(serde_json::json!({
+                "role": role,
+                "content": clip(&message.content, 4_000),
+            }));
+        }
+        messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let body = serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 800,
+        });
+        let response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .send_json(&body)
+            .map_err(|error| format!("assistant request failed: {error}"))?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|error| format!("could not read assistant response: {error}"))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
+        value
+            .pointer("/choices/0/message/content")
+            .and_then(|content| content.as_str())
+            .map(str::to_owned)
+            .filter(|content| !content.trim().is_empty())
+            .ok_or_else(|| "assistant returned an empty answer".to_owned())
+    }
+}
+
+fn is_loopback(base_url: &str) -> bool {
+    base_url.contains("127.0.0.1") || base_url.contains("localhost") || base_url.contains("[::1]")
+}
+
+/// Trims a question and returns a readable error when it is empty.
+pub fn normalize_question(question: &str) -> Result<String, String> {
+    let trimmed = question.trim();
+    if trimmed.is_empty() {
+        return Err("question must not be empty".to_owned());
+    }
+    Ok(clip(trimmed, MAX_QUESTION_CHARS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnscope_model::{FnGraph, FnRecord, ReturnShape, Step, StepKind};
+
+    fn graph() -> FnGraph {
+        let caller = FnRecord {
+            id: "caller".to_owned(),
+            name: "caller".to_owned(),
+            module: "src".to_owned(),
+            file_path: "src/caller.ts".to_owned(),
+            line: 1,
+            ast_hash: format!("sha256:{}", "a".repeat(64)),
+            description: "Calls the selected function.".to_owned(),
+            source_code: "export function caller() { return target(1); }".to_owned(),
+            returns: ReturnShape {
+                type_: "number".to_owned(),
+                fields: Vec::new(),
+            },
+            steps: vec![Step {
+                id: "step-1".to_owned(),
+                kind: StepKind::Call,
+                calls_fn_id: Some("target".to_owned()),
+                title: "Call target".to_owned(),
+                code: "target(1)".to_owned(),
+                inputs: vec!["1".to_owned()],
+                output: "result".to_owned(),
+                detail: String::new(),
+            }],
+            ..Default::default()
+        };
+        let target = FnRecord {
+            id: "target".to_owned(),
+            name: "target".to_owned(),
+            module: "src".to_owned(),
+            file_path: "src/target.ts".to_owned(),
+            line: 10,
+            ast_hash: format!("sha256:{}", "b".repeat(64)),
+            description: "The selected function.".to_owned(),
+            source_code: "export function target(x: number): number { return x + 1; }".to_owned(),
+            parameters: vec![Parameter {
+                name: "x".to_owned(),
+                type_: "number".to_owned(),
+                required: true,
+                default_value: None,
+                description: String::new(),
+            }],
+            returns: ReturnShape {
+                type_: "number".to_owned(),
+                fields: Vec::new(),
+            },
+            called_by: vec![fnscope_model::CallerRef {
+                fn_id: Some("caller".to_owned()),
+                name: "caller".to_owned(),
+                module: "src".to_owned(),
+                call_site: "src/caller.ts:1".to_owned(),
+            }],
+            steps: vec![Step {
+                id: "step-1".to_owned(),
+                kind: StepKind::Return,
+                calls_fn_id: None,
+                title: "Return x + 1".to_owned(),
+                code: "return x + 1;".to_owned(),
+                inputs: vec!["x".to_owned()],
+                output: "number".to_owned(),
+                detail: String::new(),
+            }],
+            ..Default::default()
+        };
+        FnGraph {
+            tool: "fnscope".to_owned(),
+            schema_version: "1.0.0".to_owned(),
+            generated_at: "2026-12-03T00:00:00Z".to_owned(),
+            root_dir: "demo".to_owned(),
+            functions: vec![caller, target],
+        }
+    }
+
+    #[test]
+    fn context_always_includes_source_and_immediate_callers() {
+        let (prompt, summary) = build_context(&graph(), "Demo", "target", &[]).expect("context");
+        assert!(prompt.contains("export function target"));
+        assert!(prompt.contains("Callers (colors):"));
+        assert!(prompt.contains("caller"));
+        assert_eq!(summary.callers, 1);
+        assert_eq!(summary.callees, 0);
+        assert!(summary.source_included);
+        assert!(!summary.source_truncated);
+    }
+
+    #[test]
+    fn context_does_not_leak_unrelated_functions() {
+        let (prompt, _) = build_context(&graph(), "Demo", "target", &[]).expect("context");
+        assert!(!prompt.contains("src/caller.ts") || !prompt.contains("return target(1)"));
+        // Caller source is metadata-only by default.
+        assert!(!prompt.contains("export function caller"));
+    }
+
+    #[test]
+    fn requested_neighbour_is_added_only_when_direct() {
+        let (prompt, summary) =
+            build_context(&graph(), "Demo", "target", &["caller".to_owned()]).expect("context");
+        assert!(prompt.contains("Requested neighbour records"));
+        assert!(prompt.contains("export function caller"));
+        assert_eq!(summary.included, 1);
+    }
+
+    #[test]
+    fn source_is_trimmed_for_huge_functions() {
+        let mut graph = graph();
+        graph.functions[1].source_code = "x".repeat(MAX_SOURCE_CHARS + 100);
+        let (prompt, summary) = build_context(&graph, "Demo", "target", &[]).expect("context");
+        assert!(summary.source_truncated);
+        assert!(prompt.contains("[source trimmed]"));
+    }
+}

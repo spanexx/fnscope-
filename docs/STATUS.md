@@ -1,5 +1,13 @@
 # fnscope — Current state (updated 2026-12-03)
 
+> **Assistant update (2026-12-03).** A floating, bounded assistant now explains the selected
+> function from its record, source, immediate callers and callees, and its steps. Unrelated
+> functions never enter the prompt; a direct neighbour's source joins only when the user asks for
+> one hop, up to three per turn. "Colors" means callers, and the selected source is always
+> included. The UI shows a setup state when no model endpoint is configured; the server returns
+> HTTP 503 instead of inventing an answer. Evidence: `docs/features/assistant/` (GRILL, PRD-TRD,
+> IMPL, VERIFY). Version 0.3.0 is additive to 0.2.0.
+
 > **System store update (2026-12-03).** Scans now go into one local SQLite database instead of
 > writing `.fnscope/` into every repository. The store is normalized (projects, functions,
 > parameters, steps, callers, errors, return fields, enrichment cache), the DB is the default,
@@ -31,6 +39,7 @@ workspace-UI iterations), `docs/drift.md`,
 `docs/features/fnscope-base/{GRILL.txt,PRD-TRD.md,IMPL.md,VERIFY.md}`,
 `docs/features/workspace-ui/{GRILL-workspace-ui.txt,PRD-TRD-workspace-ui.md,IMPL-workspace-ui.md,VERIFY-workspace-ui.md,simulate.sh}`,
 `docs/features/system-store/{GRILL-system-store.txt,PRD-TRD-system-store.md,IMPL-system-store.md,VERIFY-system-store.md}`,
+`docs/features/assistant/{GRILL-assistant.txt,PRD-TRD-assistant.md,IMPL-assistant.md,VERIFY-assistant.md}`,
 `.reports/ui-workspace-audit.md`, `docs/concepts/language-adapter.md`,
 `docs/contract/{adapter-api,rust-api}.md`, `docs/workflows/reviewer-process.md`,
 `docs/ethics/lessons.md`, `.reports/reviews/*.md`, `.reports/ui-browser.md`,
@@ -60,13 +69,19 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.2.0 system-store tree: `cargo test --workspace` -> **278
-  passed, 0 failed**, of which 176 are parser tests, 30 CLI, 27 server, 3 store,
+- Final gate on the 0.3.0 assistant tree: `cargo test --workspace` -> **287
+  passed, 0 failed**, of which 176 are parser tests, 30 CLI, 36 server, 3 store,
   23 core, 9 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
   edges (`.reports/goal-build-fnscope.md`;
   `docs/features/fnscope-base/VERIFY.md`).
+- **Assistant:** a floating robot explains the selected function from a bounded
+  context — selected source always, immediate callers/callees, steps, and at
+  most three requested direct-neighbour sources. The model never receives the
+  rest of the project graph. With no model key or endpoint the panel shows a
+  setup state and the route returns 503; no answer is fabricated
+  (`docs/features/assistant/`).
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -81,7 +96,7 @@ WSL Debian while writing this file.
 - Recorded gate markers on the final workspace tree: `ALL_TESTS_OK`,
   `MANIFEST_OK: 9 functions, 8 call edges`, `SERVER_SMOKE_OK`,
   `WORKSPACE_SIM_OK`, `UI_CONTRACT_OK` (2 functions for the workspace fixture),
-  `UI_CHECK_OK (52 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
+  `UI_CHECK_OK (55 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
   `ENRICH_E2E_OK` and `ADAPTER_GATE_STATUS=0`
   (`docs/features/workspace-ui/VERIFY-workspace-ui.md`, `README.md`).
 - Real workspace browser audit: 12 scenarios PASS/PARTIAL, 1 deferred (deep
@@ -103,8 +118,9 @@ purity and permissions, throws, and a content hash per function
 truth comes from tree-sitter AST parsing; an LLM is only an optional,
 hash-cached enrichment pass (`PRD-TRD.md:11-19`). The graph is served through a
 local web explorer with isolated project scopes and four views — Story, 1-Hop,
-Split and Raw — plus a sandbox invoke drawer (`README.md:5`,
-`docs/features/workspace-ui/PRD-TRD-workspace-ui.md:21-124`).
+Split and Raw — plus a sandbox invoke drawer and a bounded in-UI assistant
+(`README.md:5`; `docs/features/workspace-ui/PRD-TRD-workspace-ui.md:21-124`;
+`docs/features/assistant/PRD-TRD-assistant.md`).
 
 The store is the default; `scan --out` is the portable-file path.
 
@@ -342,9 +358,11 @@ The server exposes the compatibility routes plus the additive workspace routes
 | `GET /api/scopes` | scope descriptors and `defaultScope` |
 | `GET /api/scopes/<id>/fn-graph.json` | that scope's validated manifest |
 | `POST /api/scopes/<id>/invoke` | scoped `InvokeRequest` -> `InvokeResponse` |
+| `POST /api/scopes/<id>/assistant` | scoped bounded assistant request -> answer + context summary |
 | `GET /api/fn-graph.json` | default-scope manifest, `404` if missing, never panic |
 | `POST /api/invoke` | default-scope invoke |
-| `GET /api/health` | `{"ok":true,"tool":"fnscope"}` |
+| `POST /api/assistant` | default-scope assistant; additive compatibility route |
+| `GET /api/health` | `{"ok":true,"tool":"fnscope","assistant":{"configured":bool}}` |
 
 `router(config)` is testable without binding; `serve(config)` binds and runs.
 The four UI assets are embedded with `include_str!`. The workspace explorer has
@@ -388,9 +406,11 @@ commands was re-run for this status file.
 | Full repo gate | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; `MANIFEST_OK: 9 functions, 8 call edges`; `SERVER_SMOKE_OK` | `docs/features/workspace-ui/VERIFY-workspace-ui.md`; `README.md` |
 | Workspace simulation | `bash docs/features/workspace-ui/simulate.sh` | `WORKSPACE_SIM_OK`; `UI_CONTRACT_OK (2 functions)` | `docs/features/workspace-ui/VERIFY-workspace-ui.md` |
 | Workspace tests | `cargo test --workspace` | 278 passed, 0 failed (parser 176, CLI 30, server 27, store 3) | 0.2.0 tree |
+| Workspace tests (assistant) | `cargo test --workspace` | **287 passed, 0 failed** (server 36) | `VERIFY-assistant.md` |
 | Store end to end | real `scan`/`open`/`projects`/`forget` with a temp DB | `STORE_E2E_OK`; no project `.fnscope` | `VERIFY-system-store.md` |
-| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (52 source files)` | final HEAD |
-| UI helper tests | `npm --prefix ui test` | 5 pass, 0 fail | final HEAD |
+| Assistant browser audit | real release binary + Chrome CDP; no-key and local-mock runs | setup state, 380/343px panel, one-hop chip, context disclosure; no console errors | `VERIFY-assistant.md` |
+| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (55 source files)` | final HEAD |
+| UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
 | Enrichment end to end | `bash scripts/enrich-e2e.sh` | `ENRICH_E2E_OK`: 9 first-run calls, 0 unchanged, 0 formatting-only, new call on semantic change | `VERIFY.md:14`; `README.md:156` |
 | Culture gate | `bash scripts/check-culture.sh --self-test` then `bash scripts/check-culture.sh` | `CULTURE_SELFTEST_OK`, then eight `[PASS]` lines and `CULTURE_OK` | `.reports/goal-build-fnscope.md:224` |
@@ -551,6 +571,12 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   state is source-reviewed. The caller-jump breadcrumb keeps the validated
   prototype behavior (prepend the caller, last crumb stays the previous
   function).
+- **Assistant limits.** It is off until an OpenAI-compatible endpoint is
+  configured, and it only sees the selected function plus direct neighbours.
+  Project-wide questions that need unrelated files are outside its context by
+  design. No real cloud model key was available during verification; the HTTP
+  path was exercised with a local mock, and the no-key UI state is covered by
+  the browser audit (`docs/features/assistant/VERIFY-assistant.md`).
 - **Only TS/JS are executed.** `--invoke node` is a TypeScript/JavaScript
   runner. The other languages are inspected and navigated but invoking one
   returns the simulated trace (`README.md:170`; `PRD-TRD.md:250-257`).
@@ -581,26 +607,31 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit.** The 2026-11-26 docs batch was committed; the workspace
   wave is committed through `cefc072`, plus this status refresh; the tree is clean.
-- **Gate results on this HEAD were re-run**, not only quoted: 270 workspace
-  tests, `ALL_TESTS_OK`, `UI_CHECK_OK`, `WORKSPACE_SIM_OK` and `CULTURE_OK`.
-  Older rows in the table above remain quoted base evidence.
+- **Gate results on this HEAD were re-run**, not only quoted: 287 workspace
+  tests, `ALL_TESTS_OK`, `UI_CHECK_OK (55 source files)`, `WORKSPACE_SIM_OK`
+  and `CULTURE_OK`. Older rows in the table above remain quoted base evidence.
 - **Browser evidence is current for the workspace UI.** The trace field is
   covered by the 2026-11-27 audit (simulate run with a real trace and duration);
   the older empty-`trace` observation remains historical.
 
 ## What remains / next steps
 
-1. **0.2.0 is published.** `fnscope --version` reports 0.2.0 on the installed
-   Windows and WSL binaries. The release workflow and checksums are unchanged.
-2. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
+1. **0.3.0 is the assistant release.** The code and docs are on `main` after
+   this batch; run `bash scripts/release.sh 0.3.0` and push the tag to publish
+   the four platform archives. The release workflow is unchanged from 0.2.0.
+2. **Configure a model for real answers.** Set `FNSCOPE_ASSISTANT_API_KEY`
+   (or `FNSCOPE_LLM_API_KEY` / `OPENAI_API_KEY`) or point
+   `FNSCOPE_LLM_BASE_URL` at a local OpenAI-compatible endpoint, then ask one
+   selected-function question and one "go one hop deeper" question.
+3. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
-3. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
+4. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
    browser Back, only if the core stays green.
-4. Optional capability work: add another adapter by implementing
+5. Optional capability work: add another adapter by implementing
    `LanguageAdapter`, registering it and adding fixtures/tests; no core/UI
    changes (`docs/concepts/language-adapter.md`,
    `docs/contract/adapter-api.md`).
-5. Store follow-ups: a pruning/history command, a schema migration path beyond
+6. Store follow-ups: a pruning/history command, a schema migration path beyond
    `meta.schema_version`, and batched graph loading if very large projects make
    the N+1 child queries visible.
 

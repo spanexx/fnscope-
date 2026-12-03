@@ -358,3 +358,67 @@ pub fn WorkspaceConfig::single_store(
 A scope with `projectRoot` is loaded from the store; a scope with `manifestPath` keeps the file
 path. Existing file configs deserialize unchanged. `scan --out` still writes `fn-graph.json` and
 `enrich-cache.json` for portable artifacts.
+
+## 10. Bounded assistant (0.3.0, additive)
+
+The assistant explains the selected function from a bounded context: its record, source, immediate
+callers and callees, and at most three explicitly requested direct-neighbour sources. It never
+receives the rest of the project graph.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct AssistantMessage { pub role: String, pub content: String }
+
+#[serde(rename_all = "camelCase")]
+pub struct AssistantRequest {
+    pub fn_id: String,
+    pub question: String,
+    #[serde(default)] pub history: Vec<AssistantMessage>,
+    #[serde(default)] pub include: Vec<String>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct AssistantContextSummary {
+    pub fn_id: String,
+    pub name: String,
+    pub source_included: bool,
+    pub source_truncated: bool,
+    pub callers: usize,
+    pub callees: usize,
+    pub steps: usize,
+    pub included: usize,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct AssistantResponse {
+    pub ok: bool,
+    pub answer: Option<String>,
+    pub error: Option<String>,
+    pub context: Option<AssistantContextSummary>,
+}
+
+pub trait AssistantBackend: Send + Sync {
+    fn answer(&self, system: &str, history: &[AssistantMessage], prompt: &str)
+        -> Result<String, String>;
+}
+pub struct OpenAiAssistant; // reads FNSCOPE_LLM_BASE_URL/MODEL and the key env vars
+```
+
+Routes:
+
+- `POST /api/scopes/{id}/assistant` -> `AssistantRequest` -> `AssistantResponse`. Unknown scope 404.
+- `POST /api/assistant` -> same request/response for the workspace default scope.
+- Empty question or unknown `fnId` -> HTTP 400 `{ok:false,error}` and no model call.
+- No configured backend -> HTTP 503 `{ok:false,error}` naming the setup variables.
+- Backend failure -> HTTP 502 `{ok:false,error}`.
+
+`GET /api/health` remains `{"ok":true,"tool":"fnscope"}` and gains
+`"assistant":{"configured":bool}`. Existing fields and routes are unchanged.
+
+Backend settings: `FNSCOPE_LLM_BASE_URL` (default `https://api.openai.com/v1`),
+`FNSCOPE_LLM_MODEL` (default `gpt-4o-mini`), and the first non-empty
+`FNSCOPE_ASSISTANT_API_KEY`, `FNSCOPE_LLM_API_KEY`, `OPENAI_API_KEY`. A loopback base URL may omit
+the key and sends `local`.
+
+Limits: 12,000 selected-source chars, 12 callers, 12 callees, 40 steps, 3 included neighbours,
+6,000 chars per included source, 12 history turns, 2,000 question chars.

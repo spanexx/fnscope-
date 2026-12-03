@@ -6,7 +6,7 @@ A local-first function inspector for 13 languages. Point it at a repository and 
 
 ## What it does
 
-fnscope reads 13 named languages — TypeScript, TSX, JavaScript, JSX, Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift — across 16 file suffixes, and builds a deterministic function graph: signatures, ordered execution steps, upstream callers and downstream calls. It stores every scanned project in one local SQLite database and serves a local web explorer with four views (Story, 1-Hop, Split and Raw), isolated project scopes and a sandbox invoke panel. An optional, hash-cached LLM pass can fill in plain-English descriptions and sample arguments. There is no account, no cloud service and no telemetry: it is a single local binary. The binary is built in Rust and the React UI is bundled into it, so there is no separate frontend to install or run.
+fnscope reads 13 named languages — TypeScript, TSX, JavaScript, JSX, Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift — across 16 file suffixes, and builds a deterministic function graph: signatures, ordered execution steps, upstream callers and downstream calls. It stores every scanned project in one local SQLite database and serves a local web explorer with four views (Story, 1-Hop, Split and Raw), isolated project scopes, a sandbox invoke panel and an optional bounded assistant that explains the selected function from its source and immediate callers. An optional, hash-cached LLM pass can fill in plain-English descriptions and sample arguments. There is no account, no cloud service and no telemetry: it is a single local binary. The binary is built in Rust and the React UI is bundled into it, so there is no separate frontend to install or run.
 
 ## A quick look
 
@@ -235,6 +235,34 @@ The explorer's invoke panel calls `POST /api/invoke`. How it runs depends on `--
 
 Real execution of TypeScript needs Node 24, which strips TypeScript types by default and resolves `.ts` specifiers as written. `FNSCOPE_NODE` selects which Node executable to use; if unset, fnscope uses `node` from PATH. Be warned: Node invocation is best effort. If the chosen Node is missing or incompatible (for example, an older Node that cannot import `.ts` files), fnscope falls back to the simulated trace and adds an `error` field explaining why. It does not fail the request.
 
+## Asking the assistant
+
+The floating robot button opens a bounded assistant for the selected function. It is not a
+project-wide chat: every request carries the selected record, its source, its immediate callers
+and callees, and its steps. The panel can include the source of up to three direct callers or
+callees when you ask it to go one hop deeper. Unrelated functions never enter the prompt, and each
+answer shows the context the server actually sent.
+
+The assistant is off until a model endpoint is configured. It uses an OpenAI-compatible
+chat-completions API:
+
+```bash
+export FNSCOPE_ASSISTANT_API_KEY=...        # or FNSCOPE_LLM_API_KEY / OPENAI_API_KEY
+export FNSCOPE_LLM_MODEL=gpt-4o-mini        # optional
+export FNSCOPE_LLM_BASE_URL=https://api.openai.com/v1   # optional
+```
+
+For a local model, point `FNSCOPE_LLM_BASE_URL` at Ollama, LM Studio or any OpenAI-compatible
+server; a loopback URL needs no key. With nothing configured, the panel shows a setup state and
+the server returns HTTP 503 instead of inventing an answer. Source leaves the machine only when a
+model endpoint is configured, so a local endpoint keeps the whole conversation local. The system
+prompt tells the model to say when the supplied context does not answer the question.
+
+The selected function and its source are always included. "Callers" are the colours: the
+assistant labels them that way so the project vocabulary stays consistent. The API is additive:
+`POST /api/scopes/<id>/assistant` and `POST /api/assistant`; see the contract for the exact
+request, response and context summary.
+
 ## Verification
 
 Run these in WSL. Neither script should be run while agents are still writing crate files.
@@ -251,9 +279,9 @@ Run these in WSL. Neither script should be run while agents are still writing cr
 - `fnscope-core` — the scanner: globs files, looks up one adapter per suffix, builds the graph and computes `astHash`; manifest read/write remains available for `--out`.
 - `fnscope-store` — the normalized SQLite store for every project, its revision and the enrichment cache.
 - `fnscope-enrich` — hash-cached LLM enrichment, cache read/write and the no-op offline fallback.
-- `fnscope-server` — the axum HTTP routes, the workspace scope registry, store-backed scopes, embedded UI assets and `/api/invoke` in simulate or node mode.
+- `fnscope-server` — the axum HTTP routes, the workspace scope registry, store-backed scopes, embedded UI assets, `/api/invoke` in simulate or node mode, and the bounded assistant routes.
 - `fnscope-cli` — the `fnscope` binary: clap parsing, `scan` / `open` / `projects` / `forget`, workspace configuration and the store watcher.
-- `ui/` — the React workspace UI (Story, 1-Hop, Split and Raw views, scope switcher, explorer and invoke drawer); built into `ui/dist` and embedded into the binary at compile time.
+- `ui/` — the React workspace UI (Story, 1-Hop, Split and Raw views, scope switcher, explorer, invoke drawer and bounded assistant); built into `ui/dist` and embedded into the binary at compile time.
 
 ## Limits
 
@@ -265,3 +293,4 @@ Run these in WSL. Neither script should be run while agents are still writing cr
 - **Cross-file type resolution is best effort.** Types declared inside the scanned set are unpacked into return fields; imported or external types fall back to their written names.
 - **Class constructors are listed as functions** alongside regular methods.
 - **Node invocation is best effort.** An incompatible Node version falls back to a simulated trace with an `error` field instead of executing the function.
+- **The assistant needs its own model endpoint.** It is off by default and never falls back to demo answers. Its context is deliberately bounded to the selected function and direct neighbours, so it cannot answer project-wide questions that need unrelated files.
