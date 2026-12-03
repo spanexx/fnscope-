@@ -10,7 +10,7 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release was **0.1.0**; **0.5.1** (provider diagnostics) is
+- The first public release was **0.1.0**; **0.5.2** (assistant presentation) is
   the current line.
 
 ## Published releases
@@ -18,7 +18,8 @@ version tag; GitHub Actions does the rest.
 The tag is the release. `v0.4.0`, `v0.5.0` and `v0.5.1` were tagged from their
 feature commits, CI and the Release workflow passed, and four archives plus
 `SHA256SUMS` were published for each. Those tags already exist, so do not run
-the script for them again. `v0.6.0` is the next release on this line.
+the script for them again. `v0.5.2` is the next patch; `v0.6.0` is the next
+minor release.
 
 ## Later releases
 

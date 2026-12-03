@@ -57,6 +57,20 @@ from the browser through the server to the backend:
 Desktop, mobile and answered-state screenshots were captured in the temporary audit directory
 outside the repo; they are audit artifacts, not product assets or demo data.
 
+## 0.5.2 presentation
+
+A local OpenAI-compatible mock returned bold text, inline code, an ordered list, an unordered list
+and a fenced block. Chrome DOM inspection after the answer reported:
+
+- Markdown elements present: `<strong>`, `<code>`, `<ol>`, `<ul>`;
+- raw markers such as `**Method guard**` absent from the rendered text;
+- the assistant turn computed to `background: rgba(0,0,0,0)`, `border-width: 0px`,
+  `border-radius: 0px`, `padding: 4px 0px` — no bubble or box;
+- the user turn kept its accent-tinted bubble;
+- no console errors.
+
+The rendered screenshot is a temporary audit artifact outside the repo.
+
 ## Model availability
 
 No real model credential was visible in Windows or WSL at verification time. The product therefore

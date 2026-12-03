@@ -52,7 +52,20 @@
 - **Server error shape stays small.** The assistant route uses `{ok,error}` for expected failures;
   scope lookup keeps the existing `{error}` 404 shape.
 
+## Presentation (0.5.2)
+
+- Assistant text renders as Markdown with `react-markdown` plus `remark-gfm`, so `**bold**`,
+  inline code, ordered/unordered lists, headings, links, tables and fenced code appear as
+  formatting instead of raw markers.
+- Only user turns keep a bubble. The assistant turn is a plain block on the panel: the old
+  bordered/background wrapper was removed, and the Markdown container has no background, border or
+  padding of its own.
+- `.assistant-markdown` in `ui/src/input.css` styles prose, lists, code and tables with the existing
+  Paper/Graphite tokens.
+- The context disclosure line stays below the prose with a thin separator, not a message box.
+
 ## Release
 
 Version `0.3.0`, additive to the 0.2.0 store and 0.1.0 workspace UI. No schema or existing route
-changes.
+changes. `0.5.2` only changes assistant presentation and stored-scope naming; the bounded context
+and API are unchanged.

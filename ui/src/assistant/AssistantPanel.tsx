@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
   Bot,
   CornerDownLeft,
@@ -275,12 +277,14 @@ export default function AssistantPanel({
                 <p className="whitespace-pre-wrap">{turn.content}</p>
               </div>
             ) : (
-              <div key={index} className="mr-2 rounded-md border border-line bg-bg px-2.5 py-2">
+              <div key={index} className="mr-2 py-1">
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
                   <Bot className="h-3 w-3 text-accent" aria-hidden="true" />
                   Assistant
                 </div>
-                <p className="whitespace-pre-wrap text-[12.5px] leading-5 text-ink">{turn.content}</p>
+                <div className="assistant-markdown">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+                </div>
                 {turn.context ? (
                   <p className="mt-2 border-t border-line/60 pt-1.5 font-mono text-[10.5px] leading-4 text-faint">
                     {assistantContextLine(turn.context)}
