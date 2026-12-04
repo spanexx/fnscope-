@@ -488,3 +488,38 @@ Stored scopes: `project-1`, `project-2`, ... in most-recent-scan order, with the
 default scope. Each has a canonical `project_root`, the stored display root/label/note and an
 empty manifest path. Stored mode serves a snapshot and does not watch; `scan` refreshes it.
 Live Node invoke still needs the root to exist.
+
+## 13. GitHub sources (0.6.0, additive)
+
+`scan` and `open` accept a public GitHub repository or folder URL as the target. No flag is
+required. The checkout is shallow (`--depth 1`), sparse for a folder, and kept under
+`<data dir>/repos` or `FNSCOPE_CACHE`.
+
+```text
+https://github.com/<owner>/<repo>
+https://github.com/<owner>/<repo>/tree/<ref>[/<folder>]
+```
+
+- `blob` file URLs, other hosts, traversal and unsafe segments are rejected.
+- Store display root/label: `owner/repo[/folder]`; note: the URL; project root: the cache path.
+- Existing caches are fetched and detached at `FETCH_HEAD`; rerunning refreshes.
+- System `git`, no shell, `GIT_TERMINAL_PROMPT=0`, 180-second bound.
+- Remote mode is a snapshot and does not start the watcher.
+- Private repositories need pre-existing Git credentials. No token is stored.
+
+Additive server constructor for a named single stored scope:
+
+```rust
+pub fn WorkspaceConfig::single_store_labeled(
+    db_path: PathBuf,
+    project_root: String,
+    scan_root: PathBuf,
+    bind: SocketAddr,
+    invoke_mode: InvokeMode,
+    label: String,
+    display_root: String,
+    note: String,
+) -> Self;
+```
+
+`single_store` keeps its signature and delegates with `Default`/`.`/empty note.

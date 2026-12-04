@@ -304,6 +304,7 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-server=fnscope-base
   crates/fnscope-store=system-store
   crates/fnscope-cli/src/launch.rs=open-stored
+  crates/fnscope-cli/src/source.rs=github-source
   crates/fnscope-server/src/assistant.rs=assistant
   crates/fnscope-server/src/ai_settings.rs=ai-settings
   crates/fnscope-server/src/lib.rs=assistant
@@ -361,6 +362,8 @@ changed_code_paths() {
         print "crates/fnscope-server/src/" $4;
       } else if ($2 == "fnscope-cli" && $3 == "src" && NF >= 4 && $4 == "launch.rs") {
         print "crates/fnscope-cli/src/launch.rs";
+      } else if ($2 == "fnscope-cli" && $3 == "src" && NF >= 4 && $4 == "source.rs") {
+        print "crates/fnscope-cli/src/source.rs";
       } else {
         print "crates/" $2;
       }

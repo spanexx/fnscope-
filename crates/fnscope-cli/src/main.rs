@@ -2,6 +2,7 @@
 
 mod cli;
 mod launch;
+mod source;
 mod watch;
 mod workspace;
 
@@ -32,7 +33,8 @@ pub fn run_scan(
     include: Vec<String>,
     excludes: Vec<String>,
 ) -> Result<()> {
-    let options = build_options(target_dir.clone(), include, excludes);
+    let source = source::resolve(&target_dir, db.as_deref())?;
+    let options = build_options(source.scan_dir.clone(), include, excludes);
     let ai = load_ai(db.as_deref());
     let enrich = enrich || (ai.enrich_scans && ai.configured());
     match out {
@@ -43,16 +45,12 @@ pub fn run_scan(
         }
         None => {
             let store = open_store(db)?;
-            let display_root = target_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(".");
             scan_into_store(
                 &store,
                 &options,
-                display_root,
-                "",
-                "",
+                &source.display_root,
+                &source.label,
+                &source.note,
                 enrich,
                 model.as_deref(),
                 &ai,
@@ -81,7 +79,7 @@ pub async fn run_open(
     let invoke_mode = invoke.into();
     let ai = load_ai(db.as_deref());
     let enrich = enrich || (ai.enrich_scans && ai.configured());
-    let store = open_store(db)?;
+    let store = open_store(db.clone())?;
 
     if workspace_request.is_configured() {
         let mut plan = workspace::load_plan(&workspace_request, Path::new("."), bind, invoke_mode)?;
@@ -113,27 +111,47 @@ pub async fn run_open(
         return launch::serve_with_browser(config).await;
     };
 
-    let options = build_options(target_dir.clone(), Vec::new(), Vec::new());
-    scan_into_store(&store, &options, ".", "", "", enrich, model.as_deref(), &ai)?;
-    let project_root = fnscope_store::canonical_root(&target_dir)?;
+    let source = source::resolve(&target_dir, db.as_deref())?;
+    let options = build_options(source.scan_dir.clone(), Vec::new(), Vec::new());
+    scan_into_store(
+        &store,
+        &options,
+        &source.display_root,
+        &source.label,
+        &source.note,
+        enrich,
+        model.as_deref(),
+        &ai,
+    )?;
+    let project_root = fnscope_store::canonical_root(&source.scan_dir)?;
 
-    if !no_watch {
+    if source.remote && !no_watch {
+        println!("GitHub source is a snapshot; rerun to refresh it");
+    }
+    if !no_watch && !source.remote {
         watch::spawn_store_watcher(vec![watch::StoreWatchScope {
             id: "default".to_owned(),
             options: options.clone(),
-            display_root: ".".to_owned(),
-            label: "Default".to_owned(),
-            note: String::new(),
+            display_root: source.display_root.clone(),
+            label: if source.label.is_empty() {
+                "Default".to_owned()
+            } else {
+                source.label.clone()
+            },
+            note: source.note.clone(),
             store: Arc::clone(&store),
         }])?;
     }
 
-    let config = fnscope_server::WorkspaceConfig::single_store(
+    let config = fnscope_server::WorkspaceConfig::single_store_labeled(
         store.path().to_path_buf(),
         project_root,
-        target_dir,
+        source.scan_dir,
         bind,
         invoke_mode,
+        source.label,
+        source.display_root,
+        source.note,
     );
     launch::serve_with_browser(config).await
 }

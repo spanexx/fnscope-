@@ -1,0 +1,70 @@
+# GRILL — GitHub repository and folder URLs (0.6.0)
+
+Status: Locked
+Date: 2026-12-04
+Owner: orchestrator + github-source feature pack
+
+## User request (verbatim)
+
+> yes i need it to do it under the hood if prompted to.
+
+Context: the user asked whether fnscope could point at a public GitHub repository or folder; the
+answer was that a manual clone works but there is no URL path. This pack adds the URL path under
+the hood.
+
+## Locked answers
+
+Q: Does this need a flag?
+A: No. Passing a GitHub URL to `scan` or `open` is enough:
+`fnscope scan https://github.com/owner/repo`,
+`fnscope open https://github.com/owner/repo/tree/main/src`.
+WHY: The user said "under the hood if prompted to"; a URL is the prompt.
+SOURCE: user request.
+
+Q: Where does the checkout live?
+A: A private app cache: `<data dir>/repos`, or `FNSCOPE_CACHE` when set. One directory per
+repository/ref/folder. It is not written into the scanned project.
+WHY: Keep the user's source tree and working directory untouched.
+SOURCE: project ethos; system store location.
+
+Q: How is the repository fetched?
+A: The system `git` executable with `clone --depth 1`. A folder URL adds a blobless sparse
+checkout and sets only that folder. Existing caches are fetched and reset to the remote commit.
+WHY: Shallow and sparse clones keep public repositories fast without another Rust dependency.
+SOURCE: user request; implementation constraint.
+
+Q: Which URLs work?
+A: `https://github.com/<owner>/<repo>`, an optional `.git`, and
+`https://github.com/<owner>/<repo>/tree/<ref>[/<folder>]`. A `blob` (file) URL is rejected.
+WHY: Repositories and folders are scannable; a single file is not a source tree.
+SOURCE: user request.
+
+Q: What about private repositories?
+A: They work only when the local Git already has credentials. fnscope never prompts for or stores
+a token, and `GIT_TERMINAL_PROMPT=0` prevents a hidden login prompt.
+WHY: Keep credentials in the user's existing Git setup.
+SOURCE: security rule.
+
+Q: What does the UI show?
+A: Stored label and root use `owner/repo[/folder]`; the note stores the URL. The cache path stays
+an implementation detail.
+WHY: The user needs to recognize the source, not a temporary directory.
+SOURCE: stored-scope naming work.
+
+Q: Does it run remote code?
+A: No. Scanning only parses files. `--invoke node` still has to be requested explicitly; the
+default is simulate.
+WHY: A public repository is untrusted input.
+SOURCE: existing invoke policy.
+
+Q: What is out of scope?
+A: GitHub API browsing, private token setup, commit URLs, submodule checkout, automatic polling,
+and branch names containing `/` in folder URLs.
+WHY: These add choices and failure modes without changing the requested workflow.
+SOURCE: single-change scope.
+
+Q: How are failures reported?
+A: A readable error for a missing `git`, a bad URL, a missing folder/ref, a clone failure, or a
+timeout. Git output is truncated to its useful tail.
+WHY: A remote fetch can fail for many reasons; the user needs the actual reason.
+SOURCE: user request; provider-diagnostic precedent.

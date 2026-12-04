@@ -154,6 +154,30 @@ before.
 
 `fnscope <TARGET>` is shorthand for `fnscope open <TARGET>`, and the `open` flags also work at the top level, so `fnscope ./src --port 4311` and `fnscope open ./src --port 4311` are the same. `fnscope` with no target is the database path: it opens the stored workspace.
 
+### GitHub repositories and folders
+
+A GitHub URL is a source; no flag is needed:
+
+```bash
+fnscope scan https://github.com/owner/repo
+fnscope open https://github.com/owner/repo/tree/main/src
+```
+
+fnscope clones the public repository under the app cache with a shallow checkout (sparse for a
+folder), scans it and stores it like a local project. The scope is labelled `owner/repo[/folder]`.
+Existing checkouts are refreshed on the next run. Private repositories work only when your local
+Git already has credentials; fnscope never prompts for or stores a token.
+
+```text
+%LOCALAPPDATA%\fnscope\repos          # Windows
+~/Library/Application Support/fnscope/repos
+$XDG_DATA_HOME/fnscope/repos          # or ~/.local/share/fnscope/repos
+```
+
+`FNSCOPE_CACHE` overrides the cache root. Remote mode is a snapshot: rerun the URL to refresh, and
+no watcher starts. Scanning never executes repository code; live Node invoke is still an explicit
+`--invoke node` choice.
+
 ### Workspace scopes
 
 One server can serve several independent project graphs without mixing their call edges or invoke

@@ -133,13 +133,46 @@ impl WorkspaceConfig {
         bind: SocketAddr,
         invoke_mode: InvokeMode,
     ) -> Self {
+        Self::single_store_labeled(
+            db_path,
+            project_root,
+            scan_root,
+            bind,
+            invoke_mode,
+            "Default".to_owned(),
+            ".".to_owned(),
+            String::new(),
+        )
+    }
+
+    /// Wraps one stored project with the labels shown for a remote checkout.
+    pub fn single_store_labeled(
+        db_path: PathBuf,
+        project_root: String,
+        scan_root: PathBuf,
+        bind: SocketAddr,
+        invoke_mode: InvokeMode,
+        label: String,
+        display_root: String,
+        note: String,
+    ) -> Self {
+        let label = if label.trim().is_empty() {
+            "Default".to_owned()
+        } else {
+            label
+        };
+        let display_root = if display_root.trim().is_empty() {
+            ".".to_owned()
+        } else {
+            display_root
+        };
         Self {
             scopes: vec![ScopeConfig {
                 id: DEFAULT_SCOPE.to_owned(),
-                label: "Default".to_owned(),
-                note: String::new(),
+                label,
+                note,
                 scan_root,
-                display_root: ".".to_owned(),
+                display_root,
                 manifest_path: PathBuf::new(),
                 project_root: Some(project_root),
                 default_function_id: None,
