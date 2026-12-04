@@ -20,7 +20,7 @@
 `crates/fnscope-cli/src/source.rs` covers:
 
 - `https://github.com/owner/repo` -> owner `owner`, repo `repo`;
-- `.git` suffix accepted; `blob` file URL rejected;
+- `.git` suffix accepted; a `blob` file URL maps to its containing folder;
 - `tree/main/src/lib` -> ref `main`, folder `src/lib`;
 - other hosts rejected;
 - `..` traversal in owner and folder rejected;
@@ -51,6 +51,17 @@ stored 47 functions in 5 files in /tmp/fnscope-gh-folder.db
 
 `fnscope open` on the same folder URL served one scope labelled
 `spanexx/fnscope-/crates/fnscope-cli`, with 47 functions and no console errors.
+
+A file URL from the user's repository:
+
+```text
+$ fnscope scan https://github.com/spanexx/meridian/blob/master/frontend/src/app/shell/shell.component.ts --db /tmp/fnscope-meridian.db
+scanned 5 functions in 2 files
+stored 5 functions in 1 files in /tmp/fnscope-meridian.db
+```
+
+The stored label is `spanexx/meridian/frontend/src/app/shell` — the containing folder — because
+fnscope scans a source tree rather than a single file.
 
 ## Known limits
 

@@ -488,3 +488,11 @@ Failure class: none.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47076588902` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.5.3`; the browser is open on the installed build.
+
+### 54a — 2026-12-04 (0.6.0 gate resource failure)
+Action: `bash scripts/test-all.sh` for 0.6.0 failed during `cargo test --workspace` with `error: failed to write file .../target/debug/incremental/fnscope_parser-.../dep-graph.part.bin: Cannot allocate memory (os error 12)` while compiling parser test code. This is a WSL/9p temporary-file memory failure, not a test assertion.
+Verification: no test ran; the build stopped. Retrying the same gate with `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=2` to avoid the incremental dep-graph writes.
+Verdict: infrastructure failure, retry pending.
+Failure class: environment (memory/9p incremental cache).
+Pivot: disable incremental compilation for the gate.
+Next: rerun `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 bash scripts/test-all.sh`.

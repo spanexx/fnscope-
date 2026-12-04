@@ -68,7 +68,22 @@ impl GithubSource {
                         path = Some(validate_folder(&folder)?);
                     }
                 }
-                "blob" => bail!("point at a repository or folder, not a file"),
+                "blob" => {
+                    // fnscope scans directories; a file URL maps to its containing folder.
+                    let ref_part = parts
+                        .next()
+                        .ok_or_else(|| anyhow!("GitHub file URL is missing a branch or tag"))?;
+                    validate_ref(ref_part)?;
+                    reference = Some(ref_part.to_owned());
+                    let file = parts.collect::<Vec<_>>();
+                    if file.is_empty() {
+                        bail!("GitHub file URL is missing a file path");
+                    }
+                    let folder = validate_folder(&file)?;
+                    if let Some(parent) = folder.rsplit_once('/').map(|(parent, _)| parent) {
+                        path = Some(parent.to_owned());
+                    }
+                }
                 _ => bail!("unsupported GitHub URL path; use /tree/<ref>/<folder>"),
             }
         }
@@ -422,10 +437,16 @@ mod tests {
     }
 
     #[test]
-    fn accepts_dot_git_and_rejects_files() {
+    fn accepts_dot_git_and_maps_a_file_to_its_folder() {
         let source = GithubSource::parse("https://github.com/owner/repo.git").expect("repo");
         assert_eq!(source.repo, "repo");
-        assert!(GithubSource::parse("https://github.com/owner/repo/blob/main/src/a.ts").is_err());
+        let file = GithubSource::parse(
+            "https://github.com/owner/repo/blob/main/frontend/src/app/shell/shell.component.ts",
+        )
+        .expect("file URL");
+        assert_eq!(file.reference.as_deref(), Some("main"));
+        assert_eq!(file.path.as_deref(), Some("frontend/src/app/shell"));
+        assert_eq!(file.display(), "owner/repo/frontend/src/app/shell");
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 > **GitHub source update (2026-12-04).** `scan` and `open` accept public GitHub repository and
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
-> it `owner/repo[/folder]`. No flag, no repository code execution, no token storage. Evidence:
-> `docs/features/github-source/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.6.0.
+> it `owner/repo[/folder]`. File (`blob`) URLs scan the containing folder. No flag, no repository
+> code execution, no token storage. Evidence: `docs/features/github-source/` (GRILL, PRD-TRD, IMPL,
+> VERIFY). Versions 0.6.0 and 0.6.1.
 
 > **Assistant presentation update (2026-12-03).** Assistant replies render Markdown and sit flat
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
@@ -137,11 +138,12 @@ WSL Debian while writing this file.
   callee or step. Versions 0.5.2 and 0.5.3.
 - **GitHub sources:** `fnscope scan/open https://github.com/owner/repo[/tree/<ref>/<folder>]` clones
   a shallow (sparse for a folder) checkout into the app cache, scans it and labels the scope
-  `owner/repo[/folder]`. Cache refreshes on rerun; private repos use existing Git credentials.
-  (`docs/features/github-source/`). Version 0.6.0.
-- **Release:** `v0.5.3` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+  `owner/repo[/folder]`. A `blob` file URL maps to its containing folder. Cache refreshes on rerun;
+  private repos use existing Git credentials. (`docs/features/github-source/`). Versions 0.6.0 and
+  0.6.1.
+- **Release:** `v0.6.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.5.3`. `v0.6.0` is the next feature release.
+  binaries report `fnscope 0.6.0`. `v0.6.1` is the next file-URL patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -477,6 +479,7 @@ commands was re-run for this status file.
 | Workspace tests (0.5.3) | `cargo test --workspace` | 307 passed, 0 failed (CLI 35, server 49) | `VERIFY-assistant.md` |
 | Workspace tests (0.6.0) | `cargo test --workspace` | **313 passed, 0 failed** (CLI 41) | `VERIFY-github-source.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
+| GitHub file URL | `spanexx/meridian` blob URL | 5 functions; label `spanexx/meridian/frontend/src/app/shell` | `VERIFY-github-source.md` |
 | GitHub source safety | parser + local clone/refresh tests | traversal/blob/host rejected; clone refreshed to a new commit | `VERIFY-github-source.md` |
 | Assistant presentation | Chrome DOM audit with Markdown mock | `<strong>/<code>/<ol>/<ul>` rendered; assistant turn transparent, 0 border, 0 radius; no raw `**` | `VERIFY-assistant.md` |
 | Open-stored smoke | `bash scripts/open-stored-smoke.sh` | `OPEN_STORED_SMOKE_OK`; two scopes and both graphs | `VERIFY-open-stored.md` |
@@ -707,10 +710,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.6.0 is the GitHub-source release.** `scan` and `open` accept public repository and folder
-   URLs, clone under the app cache, and store a named scope. Gates are green; run
-   `bash scripts/release.sh 0.6.0` and push the tag, then install both binaries. 0.5.3 remains the
-   previous published release.
+1. **0.6.1 is the file-URL patch.** `scan` and `open` accept repository, folder and file URLs;
+   a file URL scans its containing folder. Gates are green; run `bash scripts/release.sh 0.6.1` and
+   push the tag, then install both binaries. 0.6.0 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

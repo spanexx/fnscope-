@@ -34,9 +34,10 @@ WHY: Shallow and sparse clones keep public repositories fast without another Rus
 SOURCE: user request; implementation constraint.
 
 Q: Which URLs work?
-A: `https://github.com/<owner>/<repo>`, an optional `.git`, and
-`https://github.com/<owner>/<repo>/tree/<ref>[/<folder>]`. A `blob` (file) URL is rejected.
-WHY: Repositories and folders are scannable; a single file is not a source tree.
+A: `https://github.com/<owner>/<repo>`, an optional `.git`,
+`https://github.com/<owner>/<repo>/tree/<ref>[/<folder>]`, and a `blob` file URL. A file URL
+scans its containing folder, because fnscope scans source trees rather than single files.
+WHY: The user supplied a specific file URL and asked for it to open locally.
 SOURCE: user request.
 
 Q: What about private repositories?

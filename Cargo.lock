@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-enrich"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "fnscope-model",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-model"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-parser"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "fnscope-model",
  "serde",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "fnscope-store"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "chrono",

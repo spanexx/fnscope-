@@ -18,10 +18,12 @@ https://github.com/owner/repo
 https://github.com/owner/repo.git
 https://github.com/owner/repo/tree/<ref>
 https://github.com/owner/repo/tree/<ref>/<folder>
+https://github.com/owner/repo/blob/<ref>/<file>
 ```
 
 - `http://github.com/...` and `www.github.com` are accepted and cloned over HTTPS.
-- A `blob` URL is rejected: point at a repository or folder, not a file.
+- A `blob` URL maps to the file's containing folder. fnscope scans directories, so the file
+  appears inside that folder; a root-level file maps to the repository root.
 - Other hosts, missing owner/repo, traversal segments and separator characters are rejected.
 - A branch/tag with `/` in its name is not supported in a folder URL; use a simple ref.
 

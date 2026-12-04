@@ -7,7 +7,7 @@
 - `GithubSource::parse` handles repo, `.git`, `tree/<ref>`, `tree/<ref>/<folder>`, query/fragment
   stripping and host checks.
 - Validation rejects empty/traversal owner, repo and folder segments, separators, whitespace and
-  unsafe refs; `blob` URLs are rejected.
+  unsafe refs. A `blob` file URL maps to its containing folder (repository root for a root file).
 - `cache_key` combines a readable owner/repo slug with an FNV-1a hash of clone URL + ref + folder.
 - `cache_root` uses `FNSCOPE_CACHE`, else the data directory beside the selected DB, else the
   per-user data directory, and appends `repos`.
