@@ -505,3 +505,12 @@ Failure class: none after the environment retry.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47392181653` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.1`; the installed Windows binary serves the blob-derived folder scope and the browser is open on it.
+
+### 56 — 2026-12-04 (visible scan/fetch progress)
+Action: The user's `fnscope scan` appeared stuck after `scanned 32 functions`; the store already held the project. Cause: saved `enrichScans: true` made 32 provider calls with no output until the summary. Added stage output (`scanning`, `GitHub: cloning/refreshing`), a per-second terminal spinner while Git runs, an enrichment queue message, `enrich: done/total` progress every five functions, then the existing report and `stored` line.
+Verification: pseudo-terminal run showed `scanning …`, `GitHub: cloning …`, `cloning... Ns`, `selecting folder...`, `scanned 32 functions`, `stored 32 functions`. `cargo test -p fnscope` -> 41 passed; `cargo test -p fnscope-enrich` -> 11 passed; `cargo test --workspace` -> **313 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed.
+Verdict: pass; released as `v0.6.2`.
+Failure class: missing progress feedback.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47402427603` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.2`.
