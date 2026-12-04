@@ -3,8 +3,10 @@
 > **GitHub source update (2026-12-04).** `scan` and `open` accept public GitHub repository and
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
 > it `owner/repo[/folder]`. File (`blob`) URLs scan the containing folder. No flag, no repository
-> code execution, no token storage. Evidence: `docs/features/github-source/` (GRILL, PRD-TRD, IMPL,
-> VERIFY). Versions 0.6.0 and 0.6.1 are published with four platform archives and `SHA256SUMS` each.
+> code execution, no token storage. The CLI also shows fetching/cloning, a per-second spinner,
+> scan and enrichment progress, and the stored result. Evidence:
+> `docs/features/github-source/` (GRILL, PRD-TRD, IMPL, VERIFY). Versions 0.6.0–0.6.2 cover the
+> feature, file URLs and progress output.
 
 > **Assistant presentation update (2026-12-03).** Assistant replies render Markdown and sit flat
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
@@ -143,7 +145,7 @@ WSL Debian while writing this file.
   0.6.1.
 - **Release:** `v0.6.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.6.1`. `v0.6.0` remains the previous release.
+  binaries report `fnscope 0.6.1`. `v0.6.2` is the next progress-output patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -480,6 +482,7 @@ commands was re-run for this status file.
 | Workspace tests (0.6.0) | `cargo test --workspace` | **313 passed, 0 failed** (CLI 41) | `VERIFY-github-source.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
 | GitHub file URL | `spanexx/meridian` blob URL | 5 functions; label `spanexx/meridian/frontend/src/app/shell` | `VERIFY-github-source.md` |
+| GitHub progress | pseudo-terminal clone and scan | stage lines plus `cloning... Ns`; no silent gap | `VERIFY-github-source.md` |
 | GitHub source safety | parser + local clone/refresh tests | traversal/blob/host rejected; clone refreshed to a new commit | `VERIFY-github-source.md` |
 | Assistant presentation | Chrome DOM audit with Markdown mock | `<strong>/<code>/<ol>/<ul>` rendered; assistant turn transparent, 0 border, 0 radius; no raw `**` | `VERIFY-assistant.md` |
 | Open-stored smoke | `bash scripts/open-stored-smoke.sh` | `OPEN_STORED_SMOKE_OK`; two scopes and both graphs | `VERIFY-open-stored.md` |
@@ -712,10 +715,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.6.1 is published.** `scan` and `open` accept repository, folder and file URLs; a file URL
-   scans its containing folder. Release run `47392181653` is green, the four platform archives and
-   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.6.1. The browser is
-   open on `spanexx/meridian/frontend/src/app/shell`.
+1. **0.6.2 is the progress patch.** GitHub fetches show cloning/refreshing and a per-second
+   spinner; scans show enrichment progress and the stored result. Gates are green; run
+   `bash scripts/release.sh 0.6.2` and push the tag, then install both binaries. 0.6.1 remains the
+   previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

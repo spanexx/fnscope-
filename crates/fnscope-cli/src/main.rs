@@ -33,6 +33,7 @@ pub fn run_scan(
     include: Vec<String>,
     excludes: Vec<String>,
 ) -> Result<()> {
+    println!("scanning {} ...", target_dir.display());
     let source = source::resolve(&target_dir, db.as_deref())?;
     let options = build_options(source.scan_dir.clone(), include, excludes);
     let ai = load_ai(db.as_deref());
@@ -111,6 +112,7 @@ pub async fn run_open(
         return launch::serve_with_browser(config).await;
     };
 
+    println!("opening {} ...", target_dir.display());
     let source = source::resolve(&target_dir, db.as_deref())?;
     let options = build_options(source.scan_dir.clone(), Vec::new(), Vec::new());
     scan_into_store(
@@ -204,7 +206,15 @@ fn scan_graph(
             ScanCache::File(out_dir) => build_enricher(out_dir, model, ai)?,
             ScanCache::Store(store) => build_store_enricher(store, model, ai)?,
         };
-        let report = enricher.enrich(&mut graph)?;
+        println!(
+            "enrich: checking {} functions; cache hits need no API call",
+            graph.functions.len()
+        );
+        let report = enricher.enrich_with_progress(&mut graph, &mut |done, total| {
+            if done == total || done == 1 || done % 5 == 0 {
+                println!("enrich: {done}/{total} functions");
+            }
+        })?;
         println!(
             "enrich: {} cache hits, {} misses, {} API calls",
             report.cache_hits, report.cache_misses, report.api_calls

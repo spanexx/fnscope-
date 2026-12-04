@@ -6,6 +6,7 @@
 
 use std::{
     env, fs,
+    io::{IsTerminal, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -207,7 +208,13 @@ fn ensure_checkout(source: &GithubSource, root: &Path) -> Result<PathBuf> {
     fs::create_dir_all(root)
         .with_context(|| format!("could not create GitHub cache at {}", root.display()))?;
     let dest = root.join(source.cache_key());
-    if !dest.join(".git").is_dir() {
+    let cached = dest.join(".git").is_dir();
+    println!(
+        "GitHub: {} {} ...",
+        if cached { "refreshing" } else { "cloning" },
+        source.display()
+    );
+    if !cached {
         if dest.exists() {
             fs::remove_dir_all(&dest)
                 .with_context(|| format!("could not clear cache at {}", dest.display()))?;
@@ -291,6 +298,10 @@ fn run_git(args: &[String]) -> Result<()> {
         .spawn()
         .map_err(|error| anyhow!("git is required for GitHub URLs: {error}"))?;
     let started = Instant::now();
+    let interactive = std::io::stdout().is_terminal();
+    let label = git_label(args);
+    let mut shown_seconds = 0_u64;
+    let mut spinner_shown = false;
     loop {
         if child
             .try_wait()
@@ -300,6 +311,9 @@ fn run_git(args: &[String]) -> Result<()> {
             let output = child
                 .wait_with_output()
                 .context("could not read the git result")?;
+            if spinner_shown {
+                println!();
+            }
             if output.status.success() {
                 return Ok(());
             }
@@ -310,12 +324,40 @@ fn run_git(args: &[String]) -> Result<()> {
                 tail(&detail)
             );
         }
-        if started.elapsed() > GIT_TIMEOUT {
+        let elapsed = started.elapsed();
+        if interactive {
+            let seconds = elapsed.as_secs();
+            if seconds > shown_seconds {
+                print!("\r  {label}... {seconds}s");
+                let _ = std::io::stdout().flush();
+                shown_seconds = seconds;
+                spinner_shown = true;
+            }
+        }
+        if elapsed > GIT_TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
+            if spinner_shown {
+                println!();
+            }
             bail!("git timed out after {} seconds", GIT_TIMEOUT.as_secs());
         }
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Short activity label for the Git spinner.
+fn git_label(args: &[String]) -> &'static str {
+    if args.iter().any(|arg| arg == "clone") {
+        "cloning"
+    } else if args.iter().any(|arg| arg == "fetch") {
+        "fetching"
+    } else if args.iter().any(|arg| arg == "checkout") {
+        "checking out"
+    } else if args.iter().any(|arg| arg == "sparse-checkout") {
+        "selecting folder"
+    } else {
+        "git"
     }
 }
 

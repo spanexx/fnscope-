@@ -43,6 +43,15 @@ pub struct EnrichReport {
 pub trait Enricher {
     /// Enriches `graph` in place and reports cache and API usage.
     fn enrich(&self, graph: &mut FnGraph) -> Result<EnrichReport>;
+
+    /// Enriches with an optional progress callback; the default ignores progress.
+    fn enrich_with_progress(
+        &self,
+        graph: &mut FnGraph,
+        _progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<EnrichReport> {
+        self.enrich(graph)
+    }
 }
 
 /// A completion provider; kept object-safe so callers can inject a mock.
@@ -363,21 +372,28 @@ fn default_model() -> String {
     std::env::var("FNSCOPE_LLM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string())
 }
 
-impl Enricher for CachedEnricher {
-    fn enrich(&self, graph: &mut FnGraph) -> Result<EnrichReport> {
+impl CachedEnricher {
+    /// Shared enrichment loop; `progress` reports completed/total functions.
+    fn run(
+        &self,
+        graph: &mut FnGraph,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<EnrichReport> {
         let mut cache = self.cache.load()?;
         let mut report = EnrichReport {
             cache_hits: 0,
             cache_misses: 0,
             api_calls: 0,
         };
+        let total = graph.functions.len();
 
-        for function in graph.functions.iter_mut() {
+        for (index, function) in graph.functions.iter_mut().enumerate() {
             // Clone the entry so the immutable borrow of `function` ends before
             // the cached values are merged into it.
             if let Some(entry) = cache.entries.get(&function.ast_hash).cloned() {
                 apply_entry(function, &entry);
                 report.cache_hits += 1;
+                progress(index + 1, total);
                 continue;
             }
 
@@ -398,6 +414,7 @@ impl Enricher for CachedEnricher {
                 apply_entry(function, &entry);
             }
             cache.entries.insert(function.ast_hash.clone(), entry);
+            progress(index + 1, total);
         }
 
         if report.cache_misses > 0 {
@@ -405,6 +422,20 @@ impl Enricher for CachedEnricher {
             self.cache.save(&cache)?;
         }
         Ok(report)
+    }
+}
+
+impl Enricher for CachedEnricher {
+    fn enrich(&self, graph: &mut FnGraph) -> Result<EnrichReport> {
+        self.run(graph, &mut |_, _| {})
+    }
+
+    fn enrich_with_progress(
+        &self,
+        graph: &mut FnGraph,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<EnrichReport> {
+        self.run(graph, progress)
     }
 }
 

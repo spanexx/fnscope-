@@ -32,6 +32,9 @@
 - Remote opens use `WorkspaceConfig::single_store_labeled` so the top bar and scope list show
   `owner/repo[/folder]` rather than `Default`.
 - Remote mode prints a snapshot notice and does not start the file watcher.
+- The CLI prints stages: `scanning <target>`, `GitHub: cloning/refreshing …`, a per-second
+  spinner while Git runs, `scanned N functions in M files`, `enrich: checking N functions`,
+  `enrich: done/total functions`, and `stored …`.
 - Local `open <path>` behavior is unchanged.
 
 ## Server

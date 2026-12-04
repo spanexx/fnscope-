@@ -1,6 +1,6 @@
-# VERIFY — GitHub repository and folder URLs (0.6.0, file URLs in 0.6.1)
+# VERIFY — GitHub repository and folder URLs (0.6.0, file URLs in 0.6.1, progress in 0.6.2)
 
-**Status:** implemented, gated, and released as `v0.6.1`.
+**Status:** implemented and gated; 0.6.0 and 0.6.1 released, 0.6.2 progress patch pending.
 
 ## Evidence
 
@@ -62,6 +62,25 @@ stored 5 functions in 1 files in /tmp/fnscope-meridian.db
 
 The stored label is `spanexx/meridian/frontend/src/app/shell` — the containing folder — because
 fnscope scans a source tree rather than a single file.
+
+## Progress output
+
+A pseudo-terminal run showed each stage while cloning the user's repository:
+
+```text
+scanning https://github.com/spanexx/abp/tree/main/gateway/src ...
+GitHub: cloning spanexx/abp/gateway/src ...
+  cloning... 1s
+  cloning... 2s
+  ...
+  selecting folder... 1s
+scanned 32 functions in 12 files
+stored 32 functions in 11 files in /tmp/fnscope-progress.db
+```
+
+The spinner is per-second and only on a terminal. When enrichment is enabled, the same output adds
+`enrich: checking N functions; cache hits need no API call` and progress such as
+`enrich: 5/32 functions` before the cache/API summary.
 
 ## Known limits
 
