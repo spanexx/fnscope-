@@ -1,6 +1,6 @@
-# VERIFY — GitHub repository and folder URLs (0.6.0)
+# VERIFY — GitHub repository and folder URLs (0.6.0, file URLs in 0.6.1)
 
-**Status:** implemented and gated. Release publishing is the remaining step.
+**Status:** implemented, gated, and released as `v0.6.1`.
 
 ## Evidence
 
@@ -73,5 +73,10 @@ fnscope scans a source tree rather than a single file.
 
 ## Release
 
-Version `0.6.0`, additive to `0.5.3`. No graph/store schema, existing route, invoke default or
-assistant context changed. Publishing is pending.
+- `v0.6.0` (repositories and folders) and `v0.6.1` (file URLs) are published on the same base:
+  no graph/store schema, existing route, invoke default or assistant context changed.
+- CI and Release workflow passed; four archives plus `SHA256SUMS` were published for each.
+- Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.1`.
+- The installed Windows binary was run with the user's `blob` URL and served the folder scope
+  `spanexx/meridian/frontend/src/app/shell`; the browser audit showed 5 functions and no console
+  errors.

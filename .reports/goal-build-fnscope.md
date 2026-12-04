@@ -496,3 +496,12 @@ Verdict: infrastructure failure, retry pending.
 Failure class: environment (memory/9p incremental cache).
 Pivot: disable incremental compilation for the gate.
 Next: rerun `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 bash scripts/test-all.sh`.
+
+### 55 — 2026-12-04 (GitHub file URL and local open)
+Action: Extended the GitHub source parser so a `blob` URL scans the file's containing folder. Tested the user's URL `https://github.com/spanexx/meridian/blob/master/frontend/src/app/shell/shell.component.ts`: it cloned, scanned 5 functions in 2 files, stored label `spanexx/meridian/frontend/src/app/shell`, and served that scope locally.
+Verification: `cargo test -p fnscope source` -> 6 passed including file-to-folder mapping; `cargo test --workspace` -> **313 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed. A first gate attempt failed with a WSL incremental dep-graph out-of-memory error; rerun with `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2` was green and is recorded above.
+Verdict: pass; released as `v0.6.1` (0.6.0 was the repository/folder release).
+Failure class: none after the environment retry.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47392181653` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.1`; the installed Windows binary serves the blob-derived folder scope and the browser is open on it.

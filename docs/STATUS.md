@@ -4,7 +4,7 @@
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
 > it `owner/repo[/folder]`. File (`blob`) URLs scan the containing folder. No flag, no repository
 > code execution, no token storage. Evidence: `docs/features/github-source/` (GRILL, PRD-TRD, IMPL,
-> VERIFY). Versions 0.6.0 and 0.6.1.
+> VERIFY). Versions 0.6.0 and 0.6.1 are published with four platform archives and `SHA256SUMS` each.
 
 > **Assistant presentation update (2026-12-03).** Assistant replies render Markdown and sit flat
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
@@ -141,9 +141,9 @@ WSL Debian while writing this file.
   `owner/repo[/folder]`. A `blob` file URL maps to its containing folder. Cache refreshes on rerun;
   private repos use existing Git credentials. (`docs/features/github-source/`). Versions 0.6.0 and
   0.6.1.
-- **Release:** `v0.6.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.6.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.6.0`. `v0.6.1` is the next file-URL patch.
+  binaries report `fnscope 0.6.1`. `v0.6.0` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -494,7 +494,9 @@ commands was re-run for this status file.
 | Release `v0.5.1` | GitHub Actions Release run `47065917637` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.2` | GitHub Actions Release run `47074131025` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.5.3` | GitHub Actions Release run `47076588902` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.5.3) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.5.3` | release verification, 2026-12-03 |
+| Release `v0.6.0` | GitHub Actions Release run `47354157971` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release `v0.6.1` | GitHub Actions Release run `47392181653` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.6.1) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.6.1` | release verification, 2026-12-04 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
@@ -710,9 +712,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.6.1 is the file-URL patch.** `scan` and `open` accept repository, folder and file URLs;
-   a file URL scans its containing folder. Gates are green; run `bash scripts/release.sh 0.6.1` and
-   push the tag, then install both binaries. 0.6.0 remains the previous published release.
+1. **0.6.1 is published.** `scan` and `open` accept repository, folder and file URLs; a file URL
+   scans its containing folder. Release run `47392181653` is green, the four platform archives and
+   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.6.1. The browser is
+   open on `spanexx/meridian/frontend/src/app/shell`.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
