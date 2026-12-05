@@ -23,7 +23,7 @@ import {
 } from './explorer/trail';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
-import { fetchScopeGraph, fetchScopeList } from './api';
+import { fetchScopeGraph, fetchScopeList, removeScope as removeScopeRequest } from './api';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type { FnGraph, ScopeDescriptor, ScopeList, ShellStatus, ViewId } from './lib/types';
@@ -76,6 +76,7 @@ function WorkspaceApp() {
   const [runSignal, setRunSignal] = useState(0);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
+  const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
 
@@ -191,6 +192,29 @@ function WorkspaceApp() {
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
   const aiSettingsSaved = useCallback(() => setAiRevision((revision) => revision + 1), []);
+  const removeScope = useCallback(
+    async (target: ScopeDescriptor) => {
+      if (!target.removable || removingScopeId) return;
+      if (
+        !window.confirm(
+          `Remove ${target.label} from fnscope? The source files are not deleted.`
+        )
+      ) {
+        return;
+      }
+      setRemovingScopeId(target.id);
+      try {
+        await removeScopeRequest(target.id);
+        push(`Removed ${target.label}`, 'info');
+        requestReload();
+      } catch (error) {
+        push(errorMessage(error), 'error');
+      } finally {
+        setRemovingScopeId(null);
+      }
+    },
+    [push, removingScopeId, requestReload]
+  );
 
   const scopes = boot.status === 'ready' ? boot.list.scopes : [];
   const scope = scopes.find((entry) => entry.id === scopeId) || null;
@@ -387,6 +411,8 @@ function WorkspaceApp() {
           scopes={scopes}
           activeScope={scope}
           onSelectScope={selectScope}
+          onRemoveScope={removeScope}
+          removingScopeId={removingScopeId}
           scopeMenuDisabled={boot.status !== 'ready'}
           view={view}
           onChangeView={setView}

@@ -1,4 +1,9 @@
-# fnscope — Current state (updated 2026-12-04)
+# fnscope — Current state (updated 2026-12-05)
+
+> **Scope removal update (2026-12-05).** Every stored scope card in the **Scanned scopes** popover
+> has a trash icon. It confirms, deletes the project from SQLite, refreshes the list and never
+> deletes source files or the remote cache. Evidence: `docs/features/scope-removal/` (GRILL,
+> PRD-TRD, IMPL, VERIFY). Version 0.7.0.
 
 > **GitHub source update (2026-12-04).** `scan` and `open` accept public GitHub repository and
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
@@ -112,8 +117,8 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.6.3 resume tree: `cargo test --workspace` ->
-  **314 passed, 0 failed**, of which 176 are parser tests, 41 CLI, 49 server,
+- Final gate on the 0.7.0 scope-removal tree: `cargo test --workspace` ->
+  **315 passed, 0 failed**, of which 176 are parser tests, 41 CLI, 50 server,
   3 store, 23 core, 12 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
@@ -144,9 +149,12 @@ WSL Debian while writing this file.
   `owner/repo[/folder]`. A `blob` file URL maps to its containing folder. Cache refreshes on rerun;
   private repos use existing Git credentials. (`docs/features/github-source/`). Versions 0.6.0 and
   0.6.1.
+- **Scope removal:** stored scope cards have a trash icon; it asks for confirmation, deletes the
+  project from SQLite, refreshes the scope list and leaves source/cache files alone
+  (`docs/features/scope-removal/`). Version 0.7.0.
 - **Release:** `v0.6.3` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.6.3`. `v0.6.2` remains the previous release.
+  binaries report `fnscope 0.6.3`. `v0.7.0` is the next feature release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -481,7 +489,9 @@ commands was re-run for this status file.
 | Workspace tests (0.5.2) | `cargo test --workspace` | 306 passed, 0 failed (CLI 35, server 48) | `VERIFY-assistant.md`; `VERIFY-open-stored.md` |
 | Workspace tests (0.5.3) | `cargo test --workspace` | 307 passed, 0 failed (CLI 35, server 49) | `VERIFY-assistant.md` |
 | Workspace tests (0.6.0) | `cargo test --workspace` | 313 passed, 0 failed (CLI 41) | `VERIFY-github-source.md` |
-| Workspace tests (0.6.3) | `cargo test --workspace` | **314 passed, 0 failed** (enrich 12) | `VERIFY-github-source.md` |
+| Workspace tests (0.6.3) | `cargo test --workspace` | 314 passed, 0 failed (enrich 12) | `VERIFY-github-source.md` |
+| Workspace tests (0.7.0) | `cargo test --workspace` | **315 passed, 0 failed** (server 50) | `VERIFY-scope-removal.md` |
+| Scope removal | Chrome + two-project temp store | trash icon, remove alpha, API left beta, no console errors | `VERIFY-scope-removal.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
 | GitHub file URL | `spanexx/meridian` blob URL | 5 functions; label `spanexx/meridian/frontend/src/app/shell` | `VERIFY-github-source.md` |
 | GitHub progress | pseudo-terminal clone and scan | stage lines plus `cloning... Ns`; no silent gap | `VERIFY-github-source.md` |
@@ -709,7 +719,7 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit after the release notes.** The 0.6.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
-- **Gate results on this HEAD were re-run**, not only quoted: 314 workspace
+- **Gate results on this HEAD were re-run**, not only quoted: 315 workspace
   tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
   `WORKSPACE_SIM_OK` and `CULTURE_OK`. Older rows in the table above remain
   quoted base evidence.
@@ -719,10 +729,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.6.3 is published.** Enrichment checkpoints every ten completions and on a provider failure,
-   so a timeout resumes from completed entries instead of starting over. The request timeout is
-   120 seconds. Release run `47560615034` is green, the four platform archives and `SHA256SUMS` are
-   on the GitHub release, and both installed binaries report 0.6.3.
+1. **0.7.0 is the scope-removal release.** Stored scope cards have a confirmed trash action that
+   removes database rows only. Gates are green; run `bash scripts/release.sh 0.7.0` and push the
+   tag, then install both binaries. 0.6.3 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

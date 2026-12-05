@@ -20,7 +20,7 @@ One function, four ways to read it:
 | **Split** | **Raw** |
 | [![Split view: real source beside the story](docs/assets/ui/split.png)](docs/assets/ui/split.png) | [![Raw view: the complete FnRecord JSON](docs/assets/ui/raw.png)](docs/assets/ui/raw.png) |
 
-**Scopes keep projects isolated.** Each scanned project owns its manifest, call edges and invoke mode. Switching swaps the explorer, breadcrumb and canvas without mixing two repositories.
+**Scopes keep projects isolated.** Each scanned project owns its manifest, call edges and invoke mode. Switching swaps the explorer, breadcrumb and canvas without mixing two repositories. Stored scopes have a trash icon in the scope switcher; it removes the project from SQLite after confirmation and never deletes source files or the remote cache.
 
 [![Scope switcher with four scanned projects](docs/assets/ui/scopes.png)](docs/assets/ui/scopes.png)
 

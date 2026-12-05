@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Clock, Shield } from 'lucide-react';
+import { Check, ChevronDown, Clock, Loader2, Shield, Trash2 } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt } from '../lib/graph';
@@ -10,6 +10,8 @@ interface ScopeSwitcherProps {
   scopes: ScopeDescriptor[];
   activeScope: ScopeDescriptor | null;
   onSelect: (scopeId: string) => void;
+  onRemove?: (scope: ScopeDescriptor) => void;
+  removingId?: string | null;
   disabled?: boolean;
 }
 
@@ -18,6 +20,8 @@ export default function ScopeSwitcher({
   scopes,
   activeScope,
   onSelect,
+  onRemove,
+  removingId = null,
   disabled = false,
 }: ScopeSwitcherProps) {
   const [open, setOpen] = useState(false);
@@ -74,21 +78,32 @@ export default function ScopeSwitcher({
             </div>
             {scopes.map((scope) => {
               const active = scope.id === activeScope?.id;
+              const removing = removingId === scope.id;
               return (
-                <button
+                <div
                   key={scope.id}
-                  type="button"
-                  disabled={!scope.available}
+                  role="button"
+                  tabIndex={scope.available ? 0 : -1}
+                  aria-disabled={!scope.available}
                   onClick={() => {
+                    if (!scope.available) return;
                     onSelect(scope.id);
                     setOpen(false);
+                  }}
+                  onKeyDown={(event) => {
+                    if (!scope.available) return;
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSelect(scope.id);
+                      setOpen(false);
+                    }
                   }}
                   title={scope.available ? scope.note || scope.rootDir : scope.error || 'Scope unavailable'}
                   className={`mb-1 w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                     active
                       ? 'border-accent/40 bg-accent/[0.07]'
                       : 'border-line bg-panel hover:border-line-strong'
-                  } ${scope.available ? '' : 'cursor-not-allowed opacity-60'}`}
+                  } ${scope.available ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -100,9 +115,30 @@ export default function ScopeSwitcher({
                         {scope.note || scope.rootDir || 'No note'}
                       </div>
                     </div>
-                    <Badge tone={scope.available ? 'ok' : 'err'}>
-                      {scope.available ? 'ready' : 'unavailable'}
-                    </Badge>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Badge tone={scope.available ? 'ok' : 'err'}>
+                        {scope.available ? 'ready' : 'unavailable'}
+                      </Badge>
+                      {scope.removable && onRemove ? (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${scope.label}`}
+                          title="Remove this scanned project from the database"
+                          disabled={removing}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onRemove(scope);
+                          }}
+                          className="grid h-6 w-6 place-items-center rounded text-muted hover:bg-err/10 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
+                        >
+                          {removing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1">
                     <span className="font-mono text-[11px] text-faint">
@@ -133,7 +169,7 @@ export default function ScopeSwitcher({
                   {scope.error ? (
                     <p className="mt-1 break-words font-mono text-[11.5px] text-err">{scope.error}</p>
                   ) : null}
-                </button>
+                </div>
               );
             })}
             <div className="mt-2 flex items-start gap-2 rounded-md border border-line bg-bg px-2.5 py-2 text-[12px] leading-4 text-muted">

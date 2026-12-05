@@ -523,3 +523,17 @@ pub fn WorkspaceConfig::single_store_labeled(
 ```
 
 `single_store` keeps its signature and delegates with `Default`/`.`/empty note.
+
+## 14. Remove a stored scope (0.7.0, additive)
+
+`ScopeDescriptor` gains `removable: bool`; it is true only for store-backed scopes.
+`GET /api/scopes` hides store-backed scopes whose project row no longer exists.
+
+```text
+DELETE /api/scopes/{id}
+```
+
+- Valid scope id and store-backed scope required.
+- `200 {"ok":true,"removed":"<id>"}` after `Store::forget` removes the project row and its children.
+- Unknown/non-store scope: `400` or `404`; missing store: `503`; store error: `500`.
+- Source files and the GitHub cache checkout are never deleted.

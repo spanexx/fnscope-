@@ -20,7 +20,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use fnscope_model::{FnGraph, FnRecord, InvokeRequest, InvokeResponse, TraceEntry};
 use serde_json::{json, Value};
@@ -151,6 +151,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
         .route("/api/scopes", get(scopes))
+        .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
@@ -315,12 +316,72 @@ async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace::ScopeList
     let mut descriptors = Vec::with_capacity(state.registry.scopes().len());
     for index in 0..state.registry.scopes().len() {
         let scope = &state.registry.scopes()[index];
+        // A browser removal deletes the store row; hide the stale scope until restart.
+        if scope
+            .project_root
+            .as_deref()
+            .is_some_and(|root| !state.registry.project_exists(root))
+        {
+            continue;
+        }
         descriptors.push(state.registry.descriptor(scope).await);
     }
+    let default_scope = if descriptors
+        .iter()
+        .any(|scope| scope.id == state.registry.default_scope())
+    {
+        state.registry.default_scope().to_owned()
+    } else {
+        descriptors
+            .first()
+            .map(|scope| scope.id.clone())
+            .unwrap_or_else(|| state.registry.default_scope().to_owned())
+    };
     Json(workspace::ScopeList {
         scopes: descriptors,
-        default_scope: state.registry.default_scope().to_owned(),
+        default_scope,
     })
+}
+
+/// Removes one scanned project from the store; source files are untouched.
+async fn remove_scope(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id).cloned() else {
+        return unknown_scope(&id);
+    };
+    let Some(root) = scope.project_root.clone() else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "only scanned projects stored in the database can be removed".to_owned(),
+        );
+    };
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
+    match removed {
+        Ok(Ok(true)) => Json(json!({ "ok": true, "removed": id })).into_response(),
+        Ok(Ok(false)) => error_response(
+            StatusCode::NOT_FOUND,
+            "project is not in the store".to_owned(),
+        ),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not remove project: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("remove task failed: {error}"),
+        ),
+    }
 }
 
 /// Compatibility route: serves the workspace's default scope graph.

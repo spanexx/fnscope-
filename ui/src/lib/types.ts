@@ -139,6 +139,8 @@ export interface ScopeDescriptor {
   error?: string | null;
   /** True for the single-scope compatibility descriptor built from fn-graph.json. */
   compatibility?: boolean;
+  /** True when the browser may remove this stored project from the database. */
+  removable?: boolean;
 }
 
 export interface ScopeList {

@@ -214,6 +214,8 @@ pub struct ScopeDescriptor {
     pub default_function_id: Option<String>,
     /// Whether invocation replays steps or runs Node for this scope.
     pub invoke_mode: InvokeMode,
+    /// Whether this scope can be removed from the store by the browser.
+    pub removable: bool,
 }
 
 /// One language bucket in a scope descriptor.
@@ -403,6 +405,19 @@ impl ScopeRegistry {
         self.scopes.iter().find(|scope| scope.id == id)
     }
 
+    /// Store handle for removing a scanned project from the browser.
+    pub(crate) fn store(&self) -> Option<Arc<fnscope_store::Store>> {
+        self.store.clone()
+    }
+
+    /// True when a store-backed project still exists after a removal or forget.
+    pub(crate) fn project_exists(&self, root: &str) -> bool {
+        self.store
+            .as_ref()
+            .and_then(|store| store.revision(root).ok().flatten())
+            .is_some()
+    }
+
     /// Capability for one scope, falling back to the workspace-wide mode.
     pub(crate) fn invoke_mode(&self, scope: &ScopeConfig) -> InvokeMode {
         scope.invoke_mode.unwrap_or(self.workspace_invoke_mode)
@@ -448,6 +463,7 @@ impl ScopeRegistry {
                     error: None,
                     default_function_id,
                     invoke_mode,
+                    removable: scope.project_root.is_some(),
                 }
             }
             Err(error) => ScopeDescriptor {
@@ -463,6 +479,7 @@ impl ScopeRegistry {
                 error: Some(error.message()),
                 default_function_id: None,
                 invoke_mode,
+                removable: scope.project_root.is_some(),
             },
         }
     }
@@ -890,6 +907,14 @@ mod tests {
             .uri(uri)
             .body(Body::empty())
             .expect("valid request")
+    }
+
+    fn delete_request(uri: &str) -> Request<Body> {
+        Request::builder()
+            .method("DELETE")
+            .uri(uri)
+            .body(Body::empty())
+            .expect("valid delete request")
     }
 
     fn post_invoke(uri: &str, fn_id: &str) -> Request<Body> {
@@ -1534,5 +1559,44 @@ mod tests {
         let body = body_json(call(app, get("/api/scopes/demo/fn-graph.json")).await).await;
         assert_eq!(body["functions"][0]["description"], "changed description");
         assert_eq!(body["generatedAt"], "2026-12-02T00:05:00Z");
+    }
+
+    #[tokio::test]
+    async fn removing_a_scope_deletes_the_project_and_hides_the_card() {
+        let temp = TempDir::new();
+        let db = temp.path().join("fnscope.db");
+        let store = fnscope_store::Store::open(&db).expect("store opens");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let graph = graph(
+            "2026-12-02T00:00:00Z",
+            vec![record("alpha", "alpha()", "src/a.ts")],
+        );
+        let summary = store
+            .upsert_graph(&project, "demo", "Demo", "", &graph)
+            .expect("upsert");
+        let config = WorkspaceConfig {
+            scopes: vec![ScopeConfig {
+                id: "demo".to_owned(),
+                label: "Demo".to_owned(),
+                note: String::new(),
+                scan_root: project,
+                display_root: "demo".to_owned(),
+                manifest_path: PathBuf::new(),
+                project_root: Some(summary.root.clone()),
+                default_function_id: None,
+                invoke_mode: Some(InvokeMode::Simulate),
+            }],
+            default_scope: "demo".to_owned(),
+            bind: "127.0.0.1:0".parse().expect("bind"),
+            invoke_mode: InvokeMode::Simulate,
+            db_path: Some(db),
+        };
+        let app = workspace_router(config);
+        let response = call(app.clone(), delete_request("/api/scopes/demo")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(store.revision(&summary.root).expect("revision").is_none());
+        let body = body_json(call(app, get("/api/scopes")).await).await;
+        assert_eq!(body["scopes"].as_array().expect("scopes").len(), 0);
     }
 }

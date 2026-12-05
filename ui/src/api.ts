@@ -114,6 +114,7 @@ function normalizeScope(value: unknown): ScopeDescriptor | null {
     defaultFunctionId: asString(firstDefined(value.defaultFunctionId, value.defaultFunction)) || null,
     error: typeof value.error === 'string' ? value.error : null,
     compatibility: false,
+    removable: value.removable === true,
   };
 }
 
@@ -197,6 +198,14 @@ function isAbort(error: unknown): boolean {
  * Fetch /api/scopes, falling back to /api/fn-graph.json only when the route is
  * absent. Any other server error is surfaced rather than hidden by demo data.
  */
+/** Removes one scanned project from the store; source files are untouched. */
+export async function removeScope(scopeId: string, signal?: AbortSignal): Promise<void> {
+  await requestJsonDetailed(`${SCOPES_URL}/${encodeURIComponent(scopeId)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
 export async function fetchScopeList(signal?: AbortSignal): Promise<ScopeListResult> {
   try {
     const raw = await requestJson(SCOPES_URL, { signal });

@@ -1,0 +1,57 @@
+# GRILL — remove scanned repositories from the UI (0.7.0)
+
+Status: Locked
+Date: 2026-12-05
+Owner: orchestrator + scope-removal feature pack
+
+## User request (verbatim)
+
+> there should be a remove icon that removes scanned repos\
+
+## Locked answers
+
+Q: Where is the remove icon?
+A: On each stored scope card in the **Scanned scopes** popover in the top bar.
+WHY: That is where scanned repositories are already listed.
+SOURCE: user request.
+
+Q: What does removing do?
+A: Deletes the project and its rows from the SQLite store. It never deletes source files or the
+remote cache checkout.
+WHY: The user asked to remove scanned repos, not delete the repository on disk.
+SOURCE: user request; existing `fnscope forget` semantics.
+
+Q: Which scopes can be removed?
+A: Only store-backed scopes (`projectRoot`). Manifest/workspace-config scopes keep no remove icon.
+WHY: There is no stored project row to delete for a manifest-backed scope.
+SOURCE: existing store model.
+
+Q: Is there a confirmation?
+A: Yes; the browser asks before deleting.
+WHY: The action removes stored graph data.
+SOURCE: project safety rules.
+
+Q: What happens to the active scope?
+A: The scope list refreshes; if it was active, the first remaining available scope is selected.
+WHY: Keep the workspace usable after deletion.
+SOURCE: existing scope-selection behavior.
+
+Q: What if the last scope is removed?
+A: The list becomes empty and the UI shows its empty/error state until another scan is stored.
+WHY: There is nothing left to display; do not invent a project.
+SOURCE: existing empty-state behavior.
+
+Q: Does the source or GitHub cache get deleted?
+A: No. Only the store rows. The clone remains in the cache for a future scan.
+WHY: Avoid destructive filesystem actions from a UI button.
+SOURCE: user request; safety rule.
+
+Q: Is there a CLI change?
+A: No; `fnscope forget <path>` remains. The UI calls the store removal directly.
+WHY: Keep the existing CLI contract.
+SOURCE: existing command.
+
+Q: What is out of scope?
+A: Bulk delete, undo, deleting local source folders, or removing manifest-backed scopes.
+WHY: The request is one icon per scanned repo.
+SOURCE: single-change scope.

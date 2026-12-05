@@ -12,6 +12,8 @@ interface TopBarProps {
   scopes: ScopeDescriptor[];
   activeScope: ScopeDescriptor | null;
   onSelectScope: (scopeId: string) => void;
+  onRemoveScope: (scope: ScopeDescriptor) => void;
+  removingScopeId: string | null;
   scopeMenuDisabled: boolean;
   view: ViewId;
   onChangeView: (view: ViewId) => void;
@@ -32,6 +34,8 @@ export default function TopBar({
   scopes,
   activeScope,
   onSelectScope,
+  onRemoveScope,
+  removingScopeId,
   scopeMenuDisabled,
   view,
   onChangeView,
@@ -79,6 +83,8 @@ export default function TopBar({
         scopes={scopes}
         activeScope={activeScope}
         onSelect={onSelectScope}
+        onRemove={onRemoveScope}
+        removingId={removingScopeId}
         disabled={scopeMenuDisabled}
       />
 
