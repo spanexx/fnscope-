@@ -532,3 +532,12 @@ Failure class: none.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47563672026` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.0`; the browser is open on the installed build with trash icons on all three stored scopes.
+
+### 59 — 2026-12-05 (scope removal modal)
+Action: Replaced `window.confirm` for scope removal with `ui/src/components/ConfirmDialog.tsx`: a focus-trapped in-app modal naming the scope, stating that source files/cache are kept, with Cancel and destructive Remove scope actions and a busy state. The App now opens the modal, then calls the delete API and reloads.
+Verification: Chrome audit on the installed 0.7.1 build showed the in-app modal, no browser confirm, and Cancel left the scope in place. Earlier two-project audit confirmed removal. `cargo test --workspace` -> **315 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed; UI check 58 source files.
+Verdict: pass; released as `v0.7.1`.
+Failure class: browser-native confirmation UX.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47565988913` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.1`; the browser is open on the installed build.

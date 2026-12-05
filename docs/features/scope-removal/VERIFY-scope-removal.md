@@ -38,8 +38,10 @@ The source fixture directories were not touched. The audit used a temporary data
 
 ## Release
 
-- Version `0.7.0`, additive to `0.6.3`; no graph/store schema, invoke default or assistant context
-  changed.
-- Release run `47563672026` passed; four archives plus `SHA256SUMS` were published.
-- Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.0`.
-- The installed Windows binary serves the stored scopes with a trash icon on each card.
+- Version `0.7.0`, with the `0.7.1` in-app modal patch; no graph/store schema, invoke default or
+  assistant context changed.
+- Release runs `47563672026` (0.7.0) and `47565988913` (0.7.1) passed; four archives plus
+  `SHA256SUMS` were published for each.
+- Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.1`.
+- The installed Windows binary opens the in-app confirmation modal from the trash icon; Cancel
+  leaves the scope in place.
