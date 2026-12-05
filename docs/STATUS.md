@@ -6,8 +6,8 @@
 > code execution, no token storage. The CLI also shows fetching/cloning, a per-second spinner,
 > scan and enrichment progress, and the stored result. Evidence:
 > `docs/features/github-source/` (GRILL, PRD-TRD, IMPL, VERIFY). Versions 0.6.0–0.6.2 cover the
-> feature, file URLs and progress output; 0.6.2 is published with four platform archives and
-> `SHA256SUMS`.
+> feature, file URLs, progress output and resumable enrichment; 0.6.2 is published, 0.6.3 is the
+> resume patch.
 
 > **Assistant presentation update (2026-12-03).** Assistant replies render Markdown and sit flat
 > on the panel: only user turns keep a bubble. Stored scopes scanned from `.` now use the project
@@ -112,9 +112,9 @@ WSL Debian while writing this file.
   polyglot *scan that actually ran* — `.ts`, `.js`, `.rs`, `.py`, `.go`,
   `.java`, `.c`, `.cpp`, `.cs`, `.kt`, `.rb`, `.php`, `.swift`
   (`.reports/goal-build-fnscope.md:389`).
-- Final gate on the 0.6.0 GitHub-source tree: `cargo test --workspace` ->
-  **313 passed, 0 failed**, of which 176 are parser tests, 41 CLI, 49 server,
-  3 store, 23 core, 11 enrich and 10 model. The base 233-test figure below is the
+- Final gate on the 0.6.3 resume tree: `cargo test --workspace` ->
+  **314 passed, 0 failed**, of which 176 are parser tests, 41 CLI, 49 server,
+  3 store, 23 core, 12 enrich and 10 model. The base 233-test figure below is the
   2026-11-26 baseline. The 13-extension mixed scan still produced 78 functions,
   159 steps, 33 resolved calls, 38 caller edges, 23 error facts and 0 dangling
   edges (`.reports/goal-build-fnscope.md`;
@@ -146,7 +146,7 @@ WSL Debian while writing this file.
   0.6.1.
 - **Release:** `v0.6.2` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.6.2`. `v0.6.1` remains the previous release.
+  binaries report `fnscope 0.6.2`. `v0.6.3` is the next resume patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -480,7 +480,8 @@ commands was re-run for this status file.
 | Workspace tests (stored open) | `cargo test --workspace` | 299 passed, 0 failed (CLI 33, server 45) | `VERIFY-open-stored.md` |
 | Workspace tests (0.5.2) | `cargo test --workspace` | 306 passed, 0 failed (CLI 35, server 48) | `VERIFY-assistant.md`; `VERIFY-open-stored.md` |
 | Workspace tests (0.5.3) | `cargo test --workspace` | 307 passed, 0 failed (CLI 35, server 49) | `VERIFY-assistant.md` |
-| Workspace tests (0.6.0) | `cargo test --workspace` | **313 passed, 0 failed** (CLI 41) | `VERIFY-github-source.md` |
+| Workspace tests (0.6.0) | `cargo test --workspace` | 313 passed, 0 failed (CLI 41) | `VERIFY-github-source.md` |
+| Workspace tests (0.6.3) | `cargo test --workspace` | **314 passed, 0 failed** (enrich 12) | `VERIFY-github-source.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
 | GitHub file URL | `spanexx/meridian` blob URL | 5 functions; label `spanexx/meridian/frontend/src/app/shell` | `VERIFY-github-source.md` |
 | GitHub progress | pseudo-terminal clone and scan | stage lines plus `cloning... Ns`; no silent gap | `VERIFY-github-source.md` |
@@ -707,7 +708,7 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
   `docs:` / `refactor:`; the descriptive subjects live in the ledger.
 - **No pending commit after the release notes.** The 0.6.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
-- **Gate results on this HEAD were re-run**, not only quoted: 313 workspace
+- **Gate results on this HEAD were re-run**, not only quoted: 314 workspace
   tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
   `WORKSPACE_SIM_OK` and `CULTURE_OK`. Older rows in the table above remain
   quoted base evidence.
@@ -717,10 +718,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.6.2 is published.** GitHub fetches show cloning/refreshing and a per-second spinner; scans
-   show enrichment progress and the stored result. Release run `47402427603` is green, the four
-   platform archives and `SHA256SUMS` are on the GitHub release, and both installed binaries report
-   0.6.2. 0.6.1 remains the previous release.
+1. **0.6.3 is the resume patch.** Enrichment now checkpoints every ten completions and on a
+   provider failure, so a timeout resumes from completed entries instead of starting over. The
+   request timeout is 120 seconds. Gates are green; run `bash scripts/release.sh 0.6.3` and push
+   the tag, then install both binaries. 0.6.2 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

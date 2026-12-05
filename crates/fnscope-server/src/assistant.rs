@@ -596,7 +596,7 @@ impl OpenAiAssistant {
                 }
             })?;
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
             .build();
         Some(Self {

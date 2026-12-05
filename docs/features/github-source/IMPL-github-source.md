@@ -35,6 +35,8 @@
 - The CLI prints stages: `scanning <target>`, `GitHub: cloning/refreshing …`, a per-second
   spinner while Git runs, `scanned N functions in M files`, `enrich: checking N functions`,
   `enrich: done/total functions`, and `stored …`.
+- Enrichment checkpoints the cache every ten completed misses and whenever the provider fails, so
+  a timeout or restart resumes from the completed entries. The HTTP timeout is 120 seconds.
 - Local `open <path>` behavior is unchanged.
 
 ## Server

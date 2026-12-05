@@ -23,7 +23,7 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1/chat/completions";
 /// Default fast model; override with `FNSCOPE_LLM_MODEL`.
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 /// Upper bound on a single enrichment request, in seconds.
-const REQUEST_TIMEOUT_SECS: u64 = 30;
+const REQUEST_TIMEOUT_SECS: u64 = 120;
 /// Environment keys checked in order when locating an API key.
 const API_KEY_VARS: [&str; 3] = ["OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY"];
 
@@ -398,10 +398,28 @@ impl CachedEnricher {
             }
 
             let prompt = build_prompt(function);
-            let reply = self
-                .backend
-                .complete(&prompt)
-                .map_err(|err| anyhow!("model {} completion failed: {err}", self.model))?;
+            let reply = match self.backend.complete(&prompt) {
+                Ok(reply) => reply,
+                Err(err) => {
+                    let saved = report.cache_misses;
+                    if saved > 0 {
+                        cache.version = cache.version.saturating_add(1);
+                        self.cache.save(&cache).map_err(|save| {
+                            anyhow!(
+                                "model {} completion failed after {saved} functions: {err}; \
+                                 progress could not be saved: {save}",
+                                self.model
+                            )
+                        })?;
+                        return Err(anyhow!(
+                            "model {} completion failed after {saved} functions: {err}; \
+                             progress saved, rerun to resume",
+                            self.model
+                        ));
+                    }
+                    return Err(anyhow!("model {} completion failed: {err}", self.model));
+                }
+            };
             report.api_calls += 1;
             report.cache_misses += 1;
 
@@ -414,6 +432,12 @@ impl CachedEnricher {
                 apply_entry(function, &entry);
             }
             cache.entries.insert(function.ast_hash.clone(), entry);
+            // Keep completed work on disk every ten calls, so a timeout or
+            // crash does not throw away several minutes of provider work.
+            if report.cache_misses % 10 == 0 {
+                cache.version = cache.version.saturating_add(1);
+                self.cache.save(&cache)?;
+            }
             progress(index + 1, total);
         }
 
@@ -789,6 +813,28 @@ mod tests {
     use super::*;
     use fnscope_model::{Purity, ReturnShape};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Backend that succeeds up to `fail_at`, then simulates a provider timeout.
+    struct FailingBackend {
+        calls: AtomicUsize,
+        fail_at: usize,
+    }
+
+    impl LlmBackend for FailingBackend {
+        fn complete(&self, _prompt: &str) -> Result<Value> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call > self.fail_at {
+                return Err(anyhow!("simulated provider timeout"));
+            }
+            Ok(json!({
+                "description": "Completed before the failure.",
+                "stepTitles": [],
+                "stepDetails": [],
+                "defaults": {},
+                "tags": []
+            }))
+        }
+    }
 
     /// Isolated temp directory with a collision-free name and eager cleanup.
     struct TempDir {
@@ -1211,6 +1257,31 @@ mod tests {
             chat_url("https://api.openai.com/v1/chat/completions"),
             "https://api.openai.com/v1/chat/completions"
         );
+    }
+
+    #[test]
+    fn failed_completion_saves_completed_entries_for_resume() {
+        let directory = TempDir::new("partial-progress");
+        let mut graph = sample_graph();
+        let mut second = graph.functions[0].clone();
+        second.id = "src-second".to_owned();
+        second.name = "second".to_owned();
+        second.ast_hash = format!("sha256:{}", "b".repeat(64));
+        graph.functions.push(second);
+        let enricher = CachedEnricher::new(
+            directory.cache_path(),
+            Box::new(FailingBackend {
+                calls: AtomicUsize::new(0),
+                fail_at: 1,
+            }),
+            "mock".to_owned(),
+        );
+        let error = enricher
+            .enrich(&mut graph)
+            .expect_err("the second completion must fail");
+        assert!(error.to_string().contains("progress saved"));
+        let cache = load_cache(&directory.cache_path()).expect("saved cache");
+        assert_eq!(cache.entries.len(), 1);
     }
 
     #[test]

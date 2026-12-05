@@ -1,6 +1,6 @@
-# VERIFY — GitHub repository and folder URLs (0.6.0, file URLs in 0.6.1, progress in 0.6.2)
+# VERIFY — GitHub repository and folder URLs (0.6.0–0.6.3)
 
-**Status:** implemented and gated; 0.6.0 and 0.6.1 released, 0.6.2 progress patch pending.
+**Status:** implemented and gated; 0.6.0–0.6.2 released, 0.6.3 resume patch pending.
 
 ## Evidence
 
@@ -81,6 +81,11 @@ stored 32 functions in 11 files in /tmp/fnscope-progress.db
 The spinner is per-second and only on a terminal. When enrichment is enabled, the same output adds
 `enrich: checking N functions; cache hits need no API call` and progress such as
 `enrich: 5/32 functions` before the cache/API summary.
+
+Enrichment checkpoints every ten completed misses and on a provider failure. A unit test forces
+the second completion to fail and asserts the first entry is already in the cache and the error
+says `progress saved`. A rerun therefore starts with cache hits instead of redoing completed work.
+The request timeout is 120 seconds.
 
 ## Known limits
 
