@@ -514,3 +514,12 @@ Failure class: missing progress feedback.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47402427603` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.2`.
+
+### 57 — 2026-12-05 (resumable enrichment)
+Action: A 65-function scan timed out at 10/65 (`timeout: global`), and rerunning started from zero because the cache was only saved at the end. Enrichment now checkpoints every ten completed misses and on a provider failure; the error says progress was saved. The HTTP timeout is 120 seconds for enrichment and assistant requests. The progress line still reports cache hits and API calls.
+Verification: new unit test forces the second completion to fail, asserts the first entry is in the cache, and checks the `progress saved` message. `cargo test -p fnscope-enrich` -> 12 passed; `cargo test --workspace` -> **314 passed, 0 failed** (CLI 41, server 49, enrich 12); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed.
+Verdict: pass; released as `v0.6.3`.
+Failure class: lost partial work + short provider timeout.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47560615034` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.3`.
