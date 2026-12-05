@@ -3,7 +3,7 @@
 > **Scope removal update (2026-12-05).** Every stored scope card in the **Scanned scopes** popover
 > has a trash icon. It confirms, deletes the project from SQLite, refreshes the list and never
 > deletes source files or the remote cache. Evidence: `docs/features/scope-removal/` (GRILL,
-> PRD-TRD, IMPL, VERIFY). Version 0.7.0.
+> PRD-TRD, IMPL, VERIFY). Version 0.7.0 is published with four platform archives and `SHA256SUMS`.
 
 > **GitHub source update (2026-12-04).** `scan` and `open` accept public GitHub repository and
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
@@ -152,9 +152,9 @@ WSL Debian while writing this file.
 - **Scope removal:** stored scope cards have a trash icon; it asks for confirmation, deletes the
   project from SQLite, refreshes the scope list and leaves source/cache files alone
   (`docs/features/scope-removal/`). Version 0.7.0.
-- **Release:** `v0.6.3` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.7.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.6.3`. `v0.7.0` is the next feature release.
+  binaries report `fnscope 0.7.0`. `v0.6.3` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -513,7 +513,8 @@ commands was re-run for this status file.
 | Release `v0.6.1` | GitHub Actions Release run `47392181653` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.6.2` | GitHub Actions Release run `47402427603` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.6.3` | GitHub Actions Release run `47560615034` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.6.3) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.6.3` | release verification, 2026-12-05 |
+| Release `v0.7.0` | GitHub Actions Release run `47563672026` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.7.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.7.0` | release verification, 2026-12-05 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
@@ -729,9 +730,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.7.0 is the scope-removal release.** Stored scope cards have a confirmed trash action that
-   removes database rows only. Gates are green; run `bash scripts/release.sh 0.7.0` and push the
-   tag, then install both binaries. 0.6.3 remains the previous published release.
+1. **0.7.0 is published.** Stored scope cards have a confirmed trash action that removes database
+   rows only. Release run `47563672026` is green, the four platform archives and `SHA256SUMS` are on
+   the GitHub release, and both installed binaries report 0.7.0. 0.6.3 remains the previous release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

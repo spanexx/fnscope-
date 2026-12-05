@@ -1,6 +1,6 @@
 # VERIFY — remove scanned repositories from the UI (0.7.0)
 
-**Status:** implemented and gated. Release publishing is the remaining step.
+**Status:** implemented, gated, and released as `v0.7.0`.
 
 ## Evidence
 
@@ -36,5 +36,8 @@ The source fixture directories were not touched. The audit used a temporary data
 
 ## Release
 
-Version `0.7.0`, additive to `0.6.3`. No graph/store schema, invoke default or assistant context
-changed. Publishing is pending.
+- Version `0.7.0`, additive to `0.6.3`; no graph/store schema, invoke default or assistant context
+  changed.
+- Release run `47563672026` passed; four archives plus `SHA256SUMS` were published.
+- Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.0`.
+- The installed Windows binary serves the stored scopes with a trash icon on each card.

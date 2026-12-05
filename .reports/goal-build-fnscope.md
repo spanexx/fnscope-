@@ -523,3 +523,12 @@ Failure class: lost partial work + short provider timeout.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47560615034` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.6.3`.
+
+### 58 — 2026-12-05 (scope removal)
+Action: Added a trash icon to each stored scope card in the scope switcher. `DELETE /api/scopes/{id}` removes the store-backed project through `Store::forget`, `/api/scopes` hides removed rows, and the UI confirms, toasts, and reloads to a remaining scope. Manifest scopes have no remove control. `ScopeDescriptor.removable` tells the browser which cards qualify. Source files and the GitHub cache are never deleted.
+Verification: server test `removing_a_scope_deletes_the_project_and_hides_the_card` passed; Chrome audit with two fixture projects showed remove buttons, removed alpha, API left only beta, no console errors. `cargo test --workspace` -> **315 passed, 0 failed** (server 50); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed.
+Verdict: pass; released as `v0.7.0`.
+Failure class: none.
+Pivot: none.
+Next: none unless new work arrives.
+Outcome: Release run `47563672026` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.0`; the browser is open on the installed build with trash icons on all three stored scopes.
