@@ -3,7 +3,8 @@
 > **Scope removal update (2026-12-05).** Every stored scope card in the **Scanned scopes** popover
 > has a trash icon. It confirms, deletes the project from SQLite, refreshes the list and never
 > deletes source files or the remote cache. Evidence: `docs/features/scope-removal/` (GRILL,
-> PRD-TRD, IMPL, VERIFY). Version 0.7.0 is published with four platform archives and `SHA256SUMS`.
+> PRD-TRD, IMPL, VERIFY). Version 0.7.0 is published; 0.7.1 replaces the browser confirm with an
+> in-app modal.
 
 > **GitHub source update (2026-12-04).** `scan` and `open` accept public GitHub repository and
 > folder URLs. fnscope clones a shallow/sparse checkout into a private cache, scans it, and labels
@@ -154,7 +155,7 @@ WSL Debian while writing this file.
   (`docs/features/scope-removal/`). Version 0.7.0.
 - **Release:** `v0.7.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.7.0`. `v0.6.3` remains the previous release.
+  binaries report `fnscope 0.7.0`. `v0.7.1` is the next modal-confirmation patch.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -490,8 +491,9 @@ commands was re-run for this status file.
 | Workspace tests (0.5.3) | `cargo test --workspace` | 307 passed, 0 failed (CLI 35, server 49) | `VERIFY-assistant.md` |
 | Workspace tests (0.6.0) | `cargo test --workspace` | 313 passed, 0 failed (CLI 41) | `VERIFY-github-source.md` |
 | Workspace tests (0.6.3) | `cargo test --workspace` | 314 passed, 0 failed (enrich 12) | `VERIFY-github-source.md` |
-| Workspace tests (0.7.0) | `cargo test --workspace` | **315 passed, 0 failed** (server 50) | `VERIFY-scope-removal.md` |
+| Workspace tests (0.7.0) | `cargo test --workspace` | 315 passed, 0 failed (server 50) | `VERIFY-scope-removal.md` |
 | Scope removal | Chrome + two-project temp store | trash icon, remove alpha, API left beta, no console errors | `VERIFY-scope-removal.md` |
+| Scope modal | Chrome + `ConfirmDialog` | no browser confirm; in-app modal removes the card | `VERIFY-scope-removal.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
 | GitHub file URL | `spanexx/meridian` blob URL | 5 functions; label `spanexx/meridian/frontend/src/app/shell` | `VERIFY-github-source.md` |
 | GitHub progress | pseudo-terminal clone and scan | stage lines plus `cloning... Ns`; no silent gap | `VERIFY-github-source.md` |
@@ -730,9 +732,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.7.0 is published.** Stored scope cards have a confirmed trash action that removes database
-   rows only. Release run `47563672026` is green, the four platform archives and `SHA256SUMS` are on
-   the GitHub release, and both installed binaries report 0.7.0. 0.6.3 remains the previous release.
+1. **0.7.1 is the modal-confirmation patch.** Stored scope cards use an in-app confirmation dialog
+   instead of `window.confirm`. Gates are green; run `bash scripts/release.sh 0.7.1` and push the
+   tag, then install both binaries. 0.7.0 remains the previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

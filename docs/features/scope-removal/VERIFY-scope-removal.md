@@ -1,6 +1,6 @@
-# VERIFY — remove scanned repositories from the UI (0.7.0)
+# VERIFY — remove scanned repositories from the UI (0.7.0, modal in 0.7.1)
 
-**Status:** implemented, gated, and released as `v0.7.0`.
+**Status:** 0.7.0 released; the 0.7.1 in-app confirmation patch is gated and released.
 
 ## Evidence
 
@@ -20,7 +20,9 @@ A temporary store was scanned with the two workspace fixtures, served on 127.0.0
 in Chrome:
 
 - Both scope cards showed a trash icon and `aria-label="Remove <label>"`.
-- Clicking **Remove alpha** (confirm auto-accepted for the audit) removed the card.
+- Clicking a trash icon opened the in-app **Remove scanned scope?** modal; no browser confirm
+  dialog was shown.
+- Clicking **Remove scope** in that modal removed the card.
 - `/api/scopes` then returned only `beta`.
 - The active scope stayed usable and the removal toast appeared.
 - No console errors.

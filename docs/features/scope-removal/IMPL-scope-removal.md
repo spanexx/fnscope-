@@ -35,8 +35,14 @@
 
 `ui/src/App.tsx`
 
-- Owns `removingScopeId`, confirms, calls the API, shows a toast, and reloads the scope list.
+- Owns `removingScopeId` and `removeTarget`, calls the API, shows a toast, and reloads the list.
+- The confirmation is an in-app modal, not `window.confirm`.
 - The existing reload chooses the first available remaining scope.
+
+`ui/src/components/ConfirmDialog.tsx`
+
+- Small accessible dialog with title, body, Cancel and destructive confirm action.
+- Focus trap, Escape/overlay cancel, busy spinner, restore focus.
 - `ui/dist` rebuilt.
 
 ## Decisions

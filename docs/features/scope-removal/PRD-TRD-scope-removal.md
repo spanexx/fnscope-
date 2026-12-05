@@ -35,8 +35,9 @@ whose project row no longer exists, so a deleted card does not reappear unavaila
 - `ScopeSwitcher` shows a trash icon beside the readiness badge for `removable` scopes only.
 - The card is a keyboard-operable `role="button"`; the trash icon has its own accessible label and
   stops click propagation.
-- Clicking asks `window.confirm("Remove <label> from fnscope? The source files are not deleted.")`.
-- While the request is in flight the icon becomes a spinner and the button is disabled.
+- Clicking opens an in-app confirmation modal (not the browser `confirm`), naming the scope and
+  stating that source files and the remote cache are not deleted.
+- While the request is in flight the remove button becomes a spinner and controls are disabled.
 - Success shows a toast, reloads the scope list, and selects the first remaining available scope.
 - Failure shows the server message in a toast.
 - Manifest/workspace scopes have no trash icon.

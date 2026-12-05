@@ -3,6 +3,7 @@ import { Inbox } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantPanel } from './assistant';
 import AppShell from './components/AppShell';
+import ConfirmDialog from './components/ConfirmDialog';
 import type { Crumb } from './components/BreadcrumbBar';
 import EmptyState from './components/EmptyState';
 import ProvenanceStrip from './components/ProvenanceStrip';
@@ -77,6 +78,7 @@ function WorkspaceApp() {
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
 
@@ -192,29 +194,27 @@ function WorkspaceApp() {
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
   const aiSettingsSaved = useCallback(() => setAiRevision((revision) => revision + 1), []);
-  const removeScope = useCallback(
-    async (target: ScopeDescriptor) => {
-      if (!target.removable || removingScopeId) return;
-      if (
-        !window.confirm(
-          `Remove ${target.label} from fnscope? The source files are not deleted.`
-        )
-      ) {
-        return;
-      }
-      setRemovingScopeId(target.id);
-      try {
-        await removeScopeRequest(target.id);
-        push(`Removed ${target.label}`, 'info');
-        requestReload();
-      } catch (error) {
-        push(errorMessage(error), 'error');
-      } finally {
-        setRemovingScopeId(null);
-      }
-    },
-    [push, removingScopeId, requestReload]
-  );
+  const requestRemoveScope = useCallback((target: ScopeDescriptor) => {
+    if (target.removable) setRemoveTarget(target);
+  }, []);
+  const cancelRemoveScope = useCallback(() => {
+    if (!removingScopeId) setRemoveTarget(null);
+  }, [removingScopeId]);
+  const confirmRemoveScope = useCallback(async () => {
+    const target = removeTarget;
+    if (!target || removingScopeId) return;
+    setRemovingScopeId(target.id);
+    try {
+      await removeScopeRequest(target.id);
+      push(`Removed ${target.label}`, 'info');
+      requestReload();
+    } catch (error) {
+      push(errorMessage(error), 'error');
+    } finally {
+      setRemovingScopeId(null);
+      setRemoveTarget(null);
+    }
+  }, [push, removeTarget, removingScopeId, requestReload]);
 
   const scopes = boot.status === 'ready' ? boot.list.scopes : [];
   const scope = scopes.find((entry) => entry.id === scopeId) || null;
@@ -411,7 +411,7 @@ function WorkspaceApp() {
           scopes={scopes}
           activeScope={scope}
           onSelectScope={selectScope}
-          onRemoveScope={removeScope}
+          onRemoveScope={requestRemoveScope}
           removingScopeId={removingScopeId}
           scopeMenuDisabled={boot.status !== 'ready'}
           view={view}
@@ -505,6 +505,21 @@ function WorkspaceApp() {
         open={aiSettingsOpen}
         onClose={() => setAiSettingsOpen(false)}
         onSaved={aiSettingsSaved}
+      />
+      <ConfirmDialog
+        open={Boolean(removeTarget)}
+        title="Remove scanned scope?"
+        body={
+          <>
+            Remove <span className="font-medium text-ink">{removeTarget?.label}</span> from
+            fnscope? This deletes its stored graph. Source files and the remote cache are not
+            deleted.
+          </>
+        }
+        confirmLabel="Remove scope"
+        busy={Boolean(removeTarget && removingScopeId === removeTarget.id)}
+        onConfirm={() => void confirmRemoveScope()}
+        onCancel={cancelRemoveScope}
       />
     </>
   );
