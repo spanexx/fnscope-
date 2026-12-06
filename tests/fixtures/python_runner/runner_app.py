@@ -40,3 +40,13 @@ class Greeter:
     @classmethod
     def class_name(cls):
         return cls.__name__
+
+
+class NeedsFactor:
+    """A receiver whose constructor needs an argument; live calls must say so."""
+
+    def __init__(self, factor):
+        self.factor = factor
+
+    def scale(self, value):
+        return value * self.factor

@@ -132,9 +132,10 @@ Certified vulnerability testing needs a container or VM runner in a later pack.
 
 ## Fixtures and tests
 
-`tests/fixtures/python_app`:
+`tests/fixtures/python_runner` (separate from the parser fixture
+`tests/fixtures/python_app`):
 
-- `app.py`: sync `add`, `async greet`, `raises`, `unserializable`, `read_env`,
+- `runner_app.py`: sync `add`, `async greet`, `raises`, `unserializable`, `read_env`,
   and a `Greeter` with instance, static and class methods.
 - `noisy.py`: `print`, `sys.stdout.write` and `os.write(1, ...)`.
 - `missing_dep.py`: module-level import of a package that is not installed.

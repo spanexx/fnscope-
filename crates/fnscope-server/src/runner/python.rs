@@ -256,7 +256,7 @@ mod tests {
     /// Fixture root under the repository's `tests/fixtures`.
     fn fixture_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/python_app")
+            .join("../../tests/fixtures/python_runner")
             .canonicalize()
             .expect("python fixture must exist")
     }
@@ -298,7 +298,12 @@ mod tests {
             return;
         }
         let envelope = invoke(
-            &target("app.py", "add", &["a", "b"], json!({ "a": 2, "b": 5 })),
+            &target(
+                "runner_app.py",
+                "add",
+                &["a", "b"],
+                json!({ "a": 2, "b": 5 }),
+            ),
             RunLimits::default(),
         )
         .expect("sync call must run");
@@ -312,7 +317,12 @@ mod tests {
             return;
         }
         let envelope = invoke(
-            &target("app.py", "greet", &["name"], json!({ "name": "Ada" })),
+            &target(
+                "runner_app.py",
+                "greet",
+                &["name"],
+                json!({ "name": "Ada" }),
+            ),
             RunLimits::default(),
         )
         .expect("async call must run");
@@ -354,7 +364,7 @@ mod tests {
             return;
         }
         let envelope = invoke(
-            &target("app.py", "add", &["a", "b"], json!({ "a": 1 })),
+            &target("runner_app.py", "add", &["a", "b"], json!({ "a": 1 })),
             RunLimits::default(),
         )
         .expect("a bad signature is a target result, not a protocol failure");
@@ -414,7 +424,7 @@ mod tests {
             return;
         }
         let envelope = invoke(
-            &target("app.py", "raises", &[], json!({})),
+            &target("runner_app.py", "raises", &[], json!({})),
             RunLimits::default(),
         )
         .expect("an exception is a target result");
@@ -432,7 +442,7 @@ mod tests {
             return;
         }
         let envelope = invoke(
-            &target("app.py", "unserializable", &[], json!({})),
+            &target("runner_app.py", "unserializable", &[], json!({})),
             RunLimits::default(),
         )
         .expect("serialization failure is a target result");
@@ -451,7 +461,7 @@ mod tests {
         }
         let envelope = invoke(
             &target(
-                "app.py",
+                "runner_app.py",
                 "Greeter.hello",
                 &["name"],
                 json!({ "name": "Ada" }),
@@ -464,6 +474,44 @@ mod tests {
     }
 
     #[test]
+    fn bare_method_name_resolves_when_unique() {
+        if require_python().is_none() {
+            return;
+        }
+        // The manifest stores `Greeter.hello` as the bare name `hello`.
+        let envelope = invoke(
+            &target(
+                "runner_app.py",
+                "hello",
+                &["name"],
+                json!({ "name": "Ada" }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("a unique method must resolve");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!("hi Ada")));
+    }
+
+    #[test]
+    fn constructor_with_required_arguments_is_named() {
+        if require_python().is_none() {
+            return;
+        }
+        let envelope = invoke(
+            &target("runner_app.py", "scale", &["value"], json!({ "value": 2 })),
+            RunLimits::default(),
+        )
+        .expect("the receiver error is a target result");
+        assert!(!envelope.ok);
+        let error = envelope.error.unwrap_or_default();
+        assert!(
+            error.contains("cannot construct NeedsFactor") && error.contains("factor"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
     fn host_environment_is_not_forwarded() {
         if require_python().is_none() {
             return;
@@ -471,7 +519,7 @@ mod tests {
         let key = "FNSCOPE_TEST_SECRET_TOKEN";
         std::env::set_var(key, "do-not-leak");
         let envelope = invoke(
-            &target("app.py", "read_env", &["key"], json!({ "key": key })),
+            &target("runner_app.py", "read_env", &["key"], json!({ "key": key })),
             RunLimits::default(),
         )
         .expect("env probe must run");

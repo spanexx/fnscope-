@@ -100,7 +100,20 @@ def importable(name):
 
 
 def ast_has_function(tree, name):
-    """Best-effort static check for a top-level def or Class.method."""
+    """Best-effort static check for a top-level def, a bare method, or Class.method."""
+    if "." not in name:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name == name:
+                    return True
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for child in node.body:
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if child.name == name:
+                            return True
+        return False
+
     body = tree.body
     for part in name.split("."):
         found = None
@@ -179,11 +192,22 @@ def load_module(path, root):
 
 
 def resolve_function(module, name):
-    """Resolve a function, or bind a no-argument class instance for an instance method."""
+    """Resolve a function, or bind a no-argument class instance for an instance method.
+
+    The manifest stores a method as its bare name, so a missing module attribute
+    is retried as a unique method on a class defined in this module.
+    """
     parts = name.split(".")
     target = module
-    for part in parts:
-        target = getattr(target, part)
+    try:
+        for part in parts:
+            target = getattr(target, part)
+    except AttributeError:
+        if len(parts) == 1:
+            resolved = resolve_unique_method(module, name)
+            if resolved is not None:
+                return resolved
+        raise
 
     if len(parts) == 2:
         owner = getattr(module, parts[0])
@@ -198,14 +222,50 @@ def resolve_function(module, name):
                     receiver = owner()
                 except Exception as exc:
                     raise TypeError(
-                        f"cannot construct {owner.__name__} to call {name}: "
-                        f"{type(exc).__name__}: {exc}"
+                        f"cannot construct {owner.__name__} to call {name}: {exc}"
                     ) from exc
                 return getattr(receiver, parts[1])
 
     if not callable(target):
         raise TypeError(f"target '{name}' is not callable")
     return target
+
+
+def resolve_unique_method(module, name):
+    """Find one method by bare name when the manifest does not carry its class."""
+    matches = []
+    for value in vars(module).values():
+        if not inspect.isclass(value) or getattr(value, "__module__", None) != module.__name__:
+            continue
+        try:
+            raw = inspect.getattr_static(value, name)
+        except AttributeError:
+            continue
+        if inspect.isfunction(raw) or isinstance(raw, (staticmethod, classmethod)):
+            matches.append(value)
+
+    if not matches:
+        return None
+    if len(matches) > 1:
+        owners = ", ".join(owner.__name__ for owner in matches)
+        raise TypeError(
+            f"method '{name}' is defined on multiple classes ({owners}); "
+            "the manifest does not name the receiver"
+        )
+
+    owner = matches[0]
+    raw = inspect.getattr_static(owner, name)
+    if isinstance(raw, staticmethod):
+        return getattr(owner, name)
+    if isinstance(raw, classmethod):
+        return getattr(owner, name)
+    try:
+        receiver = owner()
+    except Exception as exc:
+        raise TypeError(
+            f"cannot construct {owner.__name__} to call {name}: {exc}"
+        ) from exc
+    return getattr(receiver, name)
 
 
 def call_function(fn, args, params):

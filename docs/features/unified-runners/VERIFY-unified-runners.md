@@ -7,8 +7,8 @@
 | Check | Command | Result |
 | --- | --- | --- |
 | Format | `cargo fmt --all -- --check` | clean |
-| Workspace tests | `cargo test --workspace` | **330 passed, 0 failed** (server 64) |
-| Python runner tests | `cargo test -p fnscope-server runner::python` | 11 passed |
+| Workspace tests | `cargo test --workspace` | **332 passed, 0 failed** (server 66) |
+| Python runner tests | `cargo test -p fnscope-server runner::python` | 12 passed |
 | Node runner tests (Windows Node 24) | `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server node_invocation` | 2 passed, including `trace.stdout` capture |
 | Handler fallbacks | `cargo test -p fnscope-server python_missing go_and_rust output_cap` | 3 passed |
 | UI tests | `npm --prefix ui test` | 7 passed |
@@ -20,7 +20,7 @@
 ## End-to-end API
 
 A temporary server was opened on `127.0.0.1:4321` with
-`--invoke python` against `tests/fixtures/python_app`:
+`--invoke python` against `tests/fixtures/python_runner`:
 
 | Request | Result |
 | --- | --- |

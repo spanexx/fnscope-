@@ -1323,7 +1323,7 @@ mod tests {
     /// Writes a one-function manifest that points at a fixture Python module.
     fn write_python_manifest(function: &str, file: &str, params: &[&str]) -> (PathBuf, PathBuf) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/python_app")
+            .join("../../tests/fixtures/python_runner")
             .canonicalize()
             .expect("python fixture must exist");
         let dir = std::env::current_dir()
@@ -1375,7 +1375,7 @@ mod tests {
         if !python_is_available() {
             return;
         }
-        let (dir, manifest) = write_python_manifest("add", "app.py", &["a", "b"]);
+        let (dir, manifest) = write_python_manifest("add", "runner_app.py", &["a", "b"]);
         let app = router(config(manifest, InvokeMode::Python));
         let response = call(app, invoke_request("add-fn", json!({ "a": 2, "b": 5 }))).await;
 
@@ -1413,7 +1413,7 @@ mod tests {
 
     #[tokio::test]
     async fn go_and_rust_fall_back_honestly() {
-        let (dir, manifest) = write_python_manifest("add", "app.py", &["a", "b"]);
+        let (dir, manifest) = write_python_manifest("add", "runner_app.py", &["a", "b"]);
 
         for (mode, label) in [(InvokeMode::Go, "Live Go"), (InvokeMode::Rust, "Live Rust")] {
             let app = router(config(manifest.clone(), mode));

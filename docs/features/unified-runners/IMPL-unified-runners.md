@@ -105,14 +105,16 @@
 
 ## Fixtures and tests
 
-`tests/fixtures/python_app/` adds `app.py`, `noisy.py`, `missing_dep.py`,
-`loop.py`.
+`tests/fixtures/python_runner/` adds `runner_app.py`, `noisy.py`, `missing_dep.py`,
+`loop.py`; it is separate from the parser fixture `tests/fixtures/python_app/` so
+the two do not share a top-level module name.
 
 New coverage:
 
-- `runner::python::tests`: sync, async, class method, noisy fd stdout, bad
-  signature, missing dependency, timeout, target exception, unserializable
-  return, environment scrub.
+- `runner::python::tests`: sync, async, `Class.method`, bare method-name
+  resolution, no-argument receiver, constructor-required receiver error, noisy
+  fd stdout, bad signature, missing dependency, timeout, target exception,
+  unserializable return, environment scrub.
 - `tests`: real Python handler run, missing-dependency handler fallback with the
   exact package name, Go/Rust honest fallback, output-cap kill.
 
