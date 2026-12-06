@@ -5,8 +5,8 @@
 > a private scratch cwd, a stripped environment, hard timeout/pipe caps, and exactly one JSON
 > envelope on stdout. Python is implemented with preflight, `async` support, fd-level stdout
 > capture and clean fallback wording; Go runs exported free functions with primitive parameters.
-> Rust refuses with `not yet implemented`. This is
-> process containment, not a filesystem/network sandbox. Instance methods accept optional
+> Rust runs public synchronous non-generic functions with simple parameters (Unix-only for now).
+> This is process containment, not a filesystem/network sandbox. Instance methods accept optional
 > `className`/`receiverArgs` (collapsed **Receiver** row in the invoke drawer) so stateful
 > receivers can run. Evidence:
 > `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL, VERIFY).

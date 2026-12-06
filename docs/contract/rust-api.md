@@ -547,9 +547,10 @@ DELETE /api/scopes/{id}
 ## 15. Unified language runners (2026-12-06, additive to 0.8.0)
 
 `InvokeMode` is `Simulate | Node | Python | Go | Rust`; serde uses lowercase wire
-values. Go executes exported free functions with primitive parameters; Rust is
-still selectable but refuses with `not yet implemented` and falls back to the
-simulated trace.
+values. Go executes exported free functions with primitive parameters. Rust
+executes public, synchronous, non-generic functions with simple primitive,
+`String` or `&str` parameters. Both fall back with an exact reason when the
+target is outside their supported subset.
 
 `InvokeRequest` gains two optional fields, serialized as `className` and
 `receiverArgs` and omitted when absent; the existing `fnId`/`args` shape is
@@ -583,6 +584,13 @@ Behavioral invariants:
   complex types, multiple returns and error returns in preflight. The generated
   harness is compiled with a 60s budget, then run under the request timeout; host
   Go caches are reused and `GOTOOLCHAIN=local` prevents a download.
+- Rust accepts public, synchronous, non-generic free functions with `i8..i64`,
+  `u8..u64`, `f32/f64`, `bool`, `String` or `&str` parameters and a serializable
+  single return. It refuses methods, private/`pub(crate)` functions, async,
+  unsafe, generics, `Result`/multiple returns and complex types in preflight. The
+  generated crate is compiled with a 120s budget, then run under the request
+  timeout. Live Rust is Unix-only for now because stdout isolation uses file
+  descriptors.
 - Each run gets a private scratch directory as its working directory; the
   directory is removed after the child tree is reaped.
 - The child environment is an allow-list. `HOME`, `TMPDIR`, `TEMP` and `TMP`

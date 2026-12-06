@@ -74,7 +74,7 @@ a class name and constructor JSON, so it does not add density until opened.
 | `node` | Existing Node 22+ harness, now with clean env and caps. |
 | `python` | New Python 3 harness. |
 | `go` | Go 1.20+ harness for exported free functions with primitive parameters. |
-| `rust` | Preflight refuses: `not yet implemented`; simulate payload returned. |
+| `rust` | Rust harness for public, synchronous, non-generic free functions with simple parameters. |
 
 The mode is a server-owned scope property (`--invoke` or workspace config). The
 browser cannot switch it per request and cannot raise limits. Node captures
@@ -140,6 +140,25 @@ error visible instead of replacing it with a fake success.
   becomes `trace.stdout`; panics return `ok:false`.
 - The host `GOCACHE`/`GOMODCACHE`/`GOPATH` are reused so a scratch HOME does not
   force a cold build; `GOTOOLCHAIN=local` prevents a toolchain download.
+
+## Rust harness
+
+- Preflight runs `cargo --version` and `rustc --version` (1.70+), finds the
+  nearest `Cargo.toml` with `[package]`, requires `src/lib.rs`, and parses the
+  target file without compiling it.
+- Only **public, synchronous, non-generic free functions** are accepted. Methods,
+  nested functions, `pub(crate)`, private, async, unsafe and generic functions are
+  refused with specific reasons.
+- Parameters may be `i8..i64`, `u8..u64`, `f32/f64`, `bool`, `String` or `&str`.
+  `Result`/multiple returns, `impl`/`dyn` and complex parameter types are refused.
+- A temporary crate depends on the target crate by path and includes a generated
+  `main.rs` that decodes JSON into typed locals, calls the function inside
+  `catch_unwind`, and emits the standard envelope.
+- The harness compiles with a 120s budget, then runs under the caller's deadline.
+  On Unix, stdout is redirected through a file descriptor and becomes
+  `trace.stdout`; panics return `ok:false`.
+- Host `CARGO_HOME`, `RUSTUP_HOME` and a shared target cache are reused;
+  `CARGO_NET_OFFLINE=true` avoids a network fetch. Live Rust is Unix-only for now.
 
 ## Security boundary
 

@@ -9,6 +9,7 @@ mod exec;
 mod go;
 mod node;
 mod python;
+mod rust;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -204,7 +205,7 @@ fn runner_for(mode: InvokeMode) -> Box<dyn Runner> {
         InvokeMode::Node => Box::new(node::NodeRunner),
         InvokeMode::Python => Box::new(python::PythonRunner),
         InvokeMode::Go => Box::new(go::GoRunner),
-        InvokeMode::Rust => Box::new(UnsupportedRunner::new(InvokeMode::Rust)),
+        InvokeMode::Rust => Box::new(rust::RustRunner),
         InvokeMode::Simulate => Box::new(UnsupportedRunner::new(InvokeMode::Simulate)),
     }
 }

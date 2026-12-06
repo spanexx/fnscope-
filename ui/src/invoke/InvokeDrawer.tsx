@@ -83,12 +83,11 @@ function modeView(scope: ScopeDescriptor, legacy: boolean): ModeView {
     };
   }
   if (scope.invokeMode === 'rust') {
-    const label = liveRunnerLabel(scope.invokeMode);
     return {
-      label,
-      tone: 'warn',
+      label: 'Live Rust',
+      tone: 'ok',
       runLabel: 'Run live',
-      note: `This scope is configured for ${label}, but that harness is not implemented yet. A run falls back to the simulated trace and names the reason.`,
+      note: 'This scope runs a public, synchronous, non-generic Rust function through a generated crate. Simple primitive, String and &str parameters only; unsupported signatures fall back with the exact reason.',
     };
   }
   if (scope.invokeMode === 'simulate') {

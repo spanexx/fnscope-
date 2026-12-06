@@ -26,7 +26,8 @@
 - `TempDirGuard` uses a private 0700 directory on Unix and removes it on drop.
 - `RunTarget` carries optional `class_name` and `receiver_args`, copied from the
   optional `InvokeRequest.className`/`receiverArgs` fields.
-- `UnsupportedRunner` refuses Rust/Simulate honestly; Go has a real runner now.
+- `UnsupportedRunner` now only covers the defensive Simulate path; Go and Rust
+  have real runners.
 
 `crates/fnscope-server/src/runner/exec.rs` (new)
 
@@ -90,6 +91,19 @@
   timeout. Host Go caches are passed; `GOTOOLCHAIN=local`.
 - Refuses methods, `package main`, generics, variadics, unsupported parameter
   types, multiple returns and error returns with exact reasons.
+
+`crates/fnscope-server/src/runner/rust.rs` (new)
+
+- `RustRunner` verifies cargo/rustc, finds the nearest crate manifest, requires a
+  library target, and statically validates a public synchronous non-generic free
+  function with simple parameters.
+- Generates a temporary crate with a path dependency on the target and a `main.rs`
+  that decodes typed JSON, calls the function inside `catch_unwind`, captures
+  stdout through Unix file descriptors, and emits the standard envelope.
+- Builds with a 120s budget and runs under the caller's timeout; host cargo/rustup
+  caches and a shared target directory are reused with `--offline`.
+- Refuses private/`pub(crate)`, methods, async, unsafe, generic, `Result`/multiple
+  returns and unsupported types. Live Rust is Unix-only for now.
 
 `crates/fnscope-server/src/lib.rs`
 
@@ -168,6 +182,10 @@ noisy `Noisy`, bool/int64 functions, an unexported function, an unsupported
 constructor that throws when its factor is missing, `Alpha`/`Beta` sharing
 `run`, and a noisy `shout`.
 
+`tests/fixtures/rust_runner/` adds a library crate with a public `add`, noisy
+`shout`, bool `flag`, private `hidden`, `Vec<i64>` `bad`, async `later`, generic
+`generic`, panicking `boom` and infinite `spin`.
+
 New coverage:
 
 - `runner::python::tests`: sync, async, `Class.method`, bare method-name
@@ -181,9 +199,12 @@ New coverage:
   name, output-cap kill.
 - `runner::go::tests`: exported Add, bool/int64, noisy stdout, unexported
   refusal, unsupported signature, panic, timeout.
+- `runner::rust::tests`: public Add, bool, noisy stdout, private, unsupported
+  `Vec<i64>`, async, generic, panic, timeout.
 - `runner::node::tests`: stateful Counter, static method, missing constructor,
   shared-method ambiguity, noisy stdout.
-- `tests`: Go/Rust honest fallback is now Rust-only; Go has a real runner.
+- `tests`: Python and receiver handler coverage; the old Go/Rust refusal test is
+  gone because both lanes now execute.
 - `runner_app.py` adds `NeedsFactor`, `Alpha` and `Beta` (the last two share
   `run`).
 
