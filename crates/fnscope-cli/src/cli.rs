@@ -175,6 +175,12 @@ pub enum InvokeKind {
     Simulate,
     /// Import and call the real function with `node`.
     Node,
+    /// Import and call the real function with a Python 3 interpreter.
+    Python,
+    /// Reserved for a Go harness; falls back with an honest reason today.
+    Go,
+    /// Reserved for a Rust harness; falls back with an honest reason today.
+    Rust,
 }
 
 impl From<InvokeKind> for fnscope_server::InvokeMode {
@@ -183,6 +189,9 @@ impl From<InvokeKind> for fnscope_server::InvokeMode {
         match kind {
             InvokeKind::Simulate => Self::Simulate,
             InvokeKind::Node => Self::Node,
+            InvokeKind::Python => Self::Python,
+            InvokeKind::Go => Self::Go,
+            InvokeKind::Rust => Self::Rust,
         }
     }
 }
@@ -319,9 +328,23 @@ mod tests {
     }
 
     #[test]
+    fn every_live_runner_mode_is_accepted() {
+        for mode in ["simulate", "node", "python", "go", "rust"] {
+            let cli = Cli::try_parse_from(["fnscope", "open", "--invoke", mode])
+                .unwrap_or_else(|err| panic!("{mode} must parse: {err}"));
+            match cli.resolved_command() {
+                Commands::Open { invoke, .. } => {
+                    assert_eq!(invoke.to_possible_value().unwrap().get_name(), mode)
+                }
+                other => panic!("expected Open, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn invalid_invoke_mode_is_rejected() {
-        assert!(Cli::try_parse_from(["fnscope", "open", "--invoke", "python"]).is_err());
-        assert!(Cli::try_parse_from(["fnscope", "./src", "--invoke", "python"]).is_err());
+        assert!(Cli::try_parse_from(["fnscope", "open", "--invoke", "ruby"]).is_err());
+        assert!(Cli::try_parse_from(["fnscope", "./src", "--invoke", "ruby"]).is_err());
     }
 
     #[test]

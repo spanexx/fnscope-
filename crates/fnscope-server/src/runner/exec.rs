@@ -1,0 +1,207 @@
+//! Bounded child-process execution shared by every live runner.
+//!
+//! A runner never reads a pipe without a cap: a noisy or hostile target must not
+//! be able to grow the server's memory. When a pipe exceeds its cap the whole
+//! process tree is killed before the error is returned.
+
+use std::io::Read;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+use super::RunLimits;
+
+/// Runs a command with captured output, a hard deadline and per-pipe byte caps.
+///
+/// The caller must not remove scratch files until this returns: a timeout path waits for the
+/// direct child to be reaped and signals the whole group before reporting the failure.
+pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Result<Output, String> {
+    configure_process_group(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not start: {err}"))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+
+    let stdout_flag = Arc::clone(&exceeded);
+    let stdout_limit = limits.max_output_bytes;
+    let stdout_reader = std::thread::spawn(move || {
+        let _ = stdout_tx.send(read_pipe_bounded(stdout, stdout_limit, stdout_flag));
+    });
+    let stderr_flag = Arc::clone(&exceeded);
+    let stderr_limit = limits.max_output_bytes;
+    let stderr_reader = std::thread::spawn(move || {
+        let _ = stderr_tx.send(read_pipe_bounded(stderr, stderr_limit, stderr_flag));
+    });
+
+    let deadline = Instant::now() + limits.timeout;
+    let status = loop {
+        // A reader that hit its cap stops draining; kill the tree so a blocked writer
+        // cannot keep the request open.
+        if exceeded.load(Ordering::Relaxed) {
+            terminate_process_tree(&mut child);
+            return Err(output_cap_error(limits.max_output_bytes));
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(err) => {
+                terminate_process_tree(&mut child);
+                return Err(format!("failed while waiting: {err}"));
+            }
+        }
+
+        if Instant::now() >= deadline {
+            terminate_process_tree(&mut child);
+            // Reader threads unblock when the killed tree closes its pipe handles; they are
+            // detached here so a stuck descendant cannot hold the request open.
+            return Err(format!(
+                "did not finish within {}s; its process tree was killed",
+                limits.timeout.as_secs_f32()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // The child exited, but a descendant may still be writing. Give the reader threads the
+    // same deadline, then stop waiting so a grandchild cannot pin the request forever.
+    let stdout = receive_pipe(&stdout_rx, deadline, &mut child, limits)?;
+    let stderr = receive_pipe(&stderr_rx, deadline, &mut child, limits)?;
+    let _ = stdout_reader.join();
+    let _ = stderr_reader.join();
+
+    if exceeded.load(Ordering::Relaxed) {
+        return Err(output_cap_error(limits.max_output_bytes));
+    }
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// One human-readable reason shared by both cap paths.
+fn output_cap_error(limit: usize) -> String {
+    format!("wrote more than {limit} bytes to stdout or stderr; its process tree was killed")
+}
+
+/// Receives one captured pipe before the shared deadline, killing the tree if it stalls.
+fn receive_pipe(
+    receiver: &mpsc::Receiver<Vec<u8>>,
+    deadline: Instant,
+    child: &mut Child,
+    limits: &RunLimits,
+) -> Result<Vec<u8>, String> {
+    let now = Instant::now();
+    if now < deadline {
+        match receiver.recv_timeout(deadline - now) {
+            Ok(data) => return Ok(data),
+            Err(_) => {}
+        }
+    }
+    terminate_process_tree(child);
+    Err(format!(
+        "did not close its output within {}s; its process tree was killed",
+        limits.timeout.as_secs_f32()
+    ))
+}
+
+/// Reads one captured pipe up to `limit` bytes, flagging the caller when it overflows.
+fn read_pipe_bounded<R: Read>(pipe: Option<R>, limit: usize, exceeded: Arc<AtomicBool>) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let Some(mut pipe) = pipe else {
+        return buffer;
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let room = limit.saturating_sub(buffer.len());
+                if read > room {
+                    buffer.extend_from_slice(&chunk[..room]);
+                    exceeded.store(true, Ordering::Relaxed);
+                    // Stop draining on purpose: the parent kills the tree as soon as it sees
+                    // the flag, and a blocked writer is exactly what the timeout path handles.
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            Err(_) => break,
+        }
+    }
+    buffer
+}
+
+/// Gives the child its own process group so a timeout can signal every descendant.
+#[cfg(unix)]
+fn configure_process_group(command: &mut Command) {
+    command.process_group(0);
+}
+
+/// Non-Unix platforms kill the tree through the platform helper instead.
+#[cfg(not(unix))]
+fn configure_process_group(_command: &mut Command) {}
+
+/// Kills the child and its descendants, then waits for the direct child to be reaped.
+fn terminate_process_tree(child: &mut Child) {
+    let pid = child.id();
+
+    #[cfg(unix)]
+    {
+        // The leading dash targets the group created in `configure_process_group`.
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    // Even if the group helper is unavailable, stop and reap the direct child.
+    let _ = child.kill();
+    let _ = child.wait();
+
+    #[cfg(unix)]
+    wait_for_process_group(pid, Duration::from_secs(1));
+}
+
+/// Waits briefly for the killed group to disappear so scratch files are not removed early.
+#[cfg(unix)]
+fn wait_for_process_group(pid: u32, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !alive || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

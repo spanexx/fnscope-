@@ -180,7 +180,7 @@ Cache key = `fn.ast_hash`. A cache hit must overwrite description, step titles/d
 ## 5. `fnscope-server` (J06 owns whole crate)
 
 ```rust
-pub enum InvokeMode { Simulate, Node }
+pub enum InvokeMode { Simulate, Node, Python, Go, Rust }
 pub struct ServerConfig { pub manifest_path: std::path::PathBuf, pub bind: std::net::SocketAddr, pub invoke_mode: InvokeMode }
 pub fn router(config: ServerConfig) -> axum::Router;  // testable without binding
 pub async fn serve(config: ServerConfig) -> anyhow::Result<()>;
@@ -198,14 +198,14 @@ Routes:
 - `GET /api/health` -> `{"ok":true,"tool":"fnscope"}`
 
 `Simulate` mode builds one `TraceEntry` per step with `status: "simulated"` and `output: step.output`, plus `data: { simulated: true, function, inputs, expectedReturnType }`.
-`Node` mode writes a temp runner script, spawns `node`, imports the target module by absolute file URL, calls the named export (class methods: `Class.method`), returns JSON `{ok,data,error,trace}`; on any failure falls back to Simulate and adds an `error` field describing why.
+`Node` and `Python` modes run the target in a bounded child process through the shared `Runner` contract in section 10. A runner emits exactly one JSON object `{ok,data,error,trace}` on stdout; on preflight or execution failure the handler returns the Simulate payload plus an `error` field naming the exact reason. `Go` and `Rust` are accepted modes that refuse with `not yet implemented` and fall back to Simulate.
 
 ## 6. `fnscope-cli` (J07 owns whole crate)
 
 Binary name `fnscope`. Clap derive (the derived top-level struct is named `FnScopeCli`):
 ```
 fnscope scan <TARGET_DIR> [--out DIR] [--enrich] [--model NAME] [--include GLOB]... [--exclude GLOB]...
-fnscope [TARGET_DIR] | fnscope open [TARGET_DIR] [--port 4310] [--host 127.0.0.1] [--no-watch] [--invoke node|simulate]
+fnscope [TARGET_DIR] | fnscope open [TARGET_DIR] [--port 4310] [--host 127.0.0.1] [--no-watch] [--invoke simulate|node|python|go|rust]
 ```
 Default out `.fnscope`, default port 4310. `open` scans first, then serves; watcher polls a directory fingerprint every 500ms and rescans on change. Print concise progress lines. Exit non-zero with a readable error on failure.
 
@@ -277,7 +277,8 @@ pub async fn serve_workspace(config: WorkspaceConfig) -> anyhow::Result<()>;
 ```
 
 `InvokeMode` keeps its variants and gains `Serialize`/`Deserialize` with lowercase wire
-values `"simulate"` and `"node"`.
+values. Since 2026-12-06 it also carries `"python"`, `"go"` and `"rust"`; `"go"` and
+`"rust"` are accepted modes that refuse with `not yet implemented` and fall back to simulate.
 
 Routes:
 
@@ -537,3 +538,46 @@ DELETE /api/scopes/{id}
 - `200 {"ok":true,"removed":"<id>"}` after `Store::forget` removes the project row and its children.
 - Unknown/non-store scope: `400` or `404`; missing store: `503`; store error: `500`.
 - Source files and the GitHub cache checkout are never deleted.
+
+## 15. Unified language runners (2026-12-06, additive to 0.8.0)
+
+`InvokeMode` is `Simulate | Node | Python | Go | Rust`; serde uses lowercase wire
+values. `Go` and `Rust` are selectable but refuse with `not yet implemented` and
+fall back to the simulated trace. No route or `InvokeRequest`/`InvokeResponse`
+field changes.
+
+Every live runner obeys one contract:
+
+```text
+input:  project_root, module_path (canonical, contained), function_name,
+        param_names, args (JSON), timeout, max_output_bytes, max_memory_bytes
+output: exactly one JSON object on stdout:
+        { "ok": bool, "data": any|null, "error": string|null, "trace": object }
+```
+
+Behavioral invariants:
+
+- The handler owns the limits; a browser request cannot raise them.
+- Each run gets a private scratch directory as its working directory; the
+  directory is removed after the child tree is reaped.
+- The child environment is an allow-list. `HOME`, `TMPDIR`, `TEMP` and `TMP`
+  point at scratch; `FNSCOPE_*`, API keys and other host variables are dropped.
+- Stdout and stderr are capped; overflow kills the process tree. A wall-clock
+  deadline also kills the tree. Unix Python additionally sets address-space and
+  CPU rlimits; Windows has no memory cap.
+- Python preflight parses the AST and resolves module-level imports with
+  `find_spec` without importing the target. Missing dependencies name the
+  top-level package: `module '<module>' imports '<package>', which is not
+  installed`.
+- Python captures fd 1 into a bounded pipe, writes the envelope to a saved
+  descriptor and exits with `os._exit`, so user output cannot corrupt the JSON.
+- A preflight or harness failure returns the simulated payload with
+  `Live Python unavailable: ...` or `Live Python execution failed: ...`.
+  A target exception is a real `ok:false` result, not a simulation fallback.
+- Node keeps its manifest-adjacent scratch directory and translates argv paths
+  with `wslpath -w` when it launches a Windows `.exe` from WSL. It captures
+  `console.*` and `process.stdout.write` into `trace.stdout`.
+
+Containment boundary: this is process containment, not a filesystem/network
+sandbox. It does not stop the target reading local files or using the network.
+Certified vulnerability testing requires a container/VM runner in a later pack.

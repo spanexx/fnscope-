@@ -19,7 +19,7 @@ export const VIEW_IDS: ViewId[] = ['story', 'map', 'split', 'raw'];
 export type ThemeName = 'paper' | 'graphite';
 
 /** Server capability; null means the legacy API did not report one. */
-export type InvokeMode = 'simulate' | 'node';
+export type InvokeMode = 'simulate' | 'node' | 'python' | 'go' | 'rust';
 
 /** Coarse shell state; placeholders render each state honestly. */
 export type ShellStatus = 'loading' | 'error' | 'empty' | 'ready';

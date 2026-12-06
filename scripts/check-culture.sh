@@ -308,6 +308,8 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-server/src/assistant.rs=assistant
   crates/fnscope-server/src/ai_settings.rs=ai-settings
   crates/fnscope-server/src/lib.rs=assistant
+  crates/fnscope-server/src/runner=unified-runners
+  crates/fnscope-server/src/runner.rs=unified-runners
   crates/fnscope-server/src/workspace.rs=workspace-ui
   crates/fnscope-server/src/scope.rs=workspace-ui
   ui/src/main.tsx=workspace-ui
@@ -358,7 +360,8 @@ changed_code_paths() {
     $1 == "crates" && NF >= 3 {
       if ($2 == "fnscope-server" && $3 == "src" && NF >= 4 &&
           ($4 == "workspace.rs" || $4 == "scope.rs" ||
-           $4 == "assistant.rs" || $4 == "ai_settings.rs" || $4 == "lib.rs")) {
+           $4 == "assistant.rs" || $4 == "ai_settings.rs" ||
+           $4 == "lib.rs" || $4 == "runner.rs" || $4 == "runner")) {
         print "crates/fnscope-server/src/" $4;
       } else if ($2 == "fnscope-cli" && $3 == "src" && NF >= 4 && $4 == "launch.rs") {
         print "crates/fnscope-cli/src/launch.rs";

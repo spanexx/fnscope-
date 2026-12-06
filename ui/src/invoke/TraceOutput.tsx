@@ -4,6 +4,7 @@ import Badge from '../components/Badge';
 import Button from '../components/Button';
 import CodeBlock from '../components/CodeBlock';
 import { ErrorState } from '../components/StatusState';
+import { responseLabel } from '../lib/invokeMode';
 import type { FnRecord, InvokeResponse, ScopeDescriptor, Step, TraceEntry } from '../lib/types';
 import type { InvokeOutcome } from './useInvoke';
 
@@ -39,12 +40,6 @@ function safeJson(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-function responseLabel(scope: ScopeDescriptor): string {
-  if (scope.invokeMode === 'node') return 'Live Node response';
-  if (scope.invokeMode === 'simulate') return 'Simulated response';
-  return 'Server response';
 }
 
 function TraceRow({
@@ -126,7 +121,7 @@ function ResponseView({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge tone={ok ? 'ok' : 'err'}>{ok ? 'ok' : 'failed'}</Badge>
-        <span className="text-[12px] text-muted">{responseLabel(scope)}</span>
+        <span className="text-[12px] text-muted">{responseLabel(scope.invokeMode)}</span>
         <span className="font-mono text-[11px] text-faint">
           {duration ?? 'duration not reported'}
         </span>

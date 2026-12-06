@@ -1,0 +1,152 @@
+# PRD-TRD — unified language runners (unreleased, target 0.9.0)
+
+## Problem
+
+Live execution is one hard-wired Node path. It inherits the host environment,
+has no pipe cap, reports a Node-specific fallback, and cannot grow to Python, Go
+or Rust without copying the same process plumbing. The UI also hard-codes the
+label "Live Node".
+
+## Goal
+
+One `Runner` contract behind `simulate | node | python | go | rust`. Python
+executes now; Go and Rust refuse honestly and fall back to the simulated trace.
+Every live runner is bounded, environment-clean and emits one strict JSON
+envelope.
+
+## Runner contract
+
+### Input
+
+| Field | Meaning |
+| --- | --- |
+| `project_root` | Canonical scope root; the harness may add it to its import path. |
+| `module_path` | Canonical target file, already contained by the scope root. |
+| `function_name` | Export name, optionally `Class.method`. |
+| `param_names` | Manifest parameter names for named binding. |
+| `args` | Parsed JSON arguments from `InvokeRequest`. |
+| `timeout` | Server-owned wall clock (default 5s). |
+| `max_output_bytes` | Server-owned per-pipe cap (default 256 KiB). |
+| `max_memory_bytes` | Best-effort address-space cap (default 512 MiB). |
+
+### Output
+
+Exactly one JSON object on stdout:
+
+```json
+{ "ok": true, "data": null, "error": null, "trace": {} }
+```
+
+- `trace` entries use the existing `{ "status": string, "output": string }` shape.
+- The Rust parser refuses trailing bytes, so a second write is a failure.
+- Python writes the envelope to a saved descriptor and exits with `os._exit` so
+  `atexit` handlers and background threads cannot append.
+
+## Modes
+
+| Mode | Behavior |
+| --- | --- |
+| `simulate` | Deterministic graph replay; no process. |
+| `node` | Existing Node 22+ harness, now with clean env and caps. |
+| `python` | New Python 3 harness. |
+| `go` | Preflight refuses: `not yet implemented`; simulate payload returned. |
+| `rust` | Preflight refuses: `not yet implemented`; simulate payload returned. |
+
+The mode is a server-owned scope property (`--invoke` or workspace config). The
+browser cannot switch it per request and cannot raise limits. Node captures
+`console.*` and `process.stdout.write` into `trace.stdout`, and translates its
+argv paths with `wslpath -w` when it launches a Windows `.exe` from WSL.
+
+## Preflight and fallback
+
+`preflight()` is a separate phase that does not import the target:
+
+1. Interpreter/runtime exists and is new enough.
+2. Target file is readable and the module path is contained.
+3. Python source parses (`ast.parse`).
+4. Module-level imports resolve (`importlib.util.find_spec`); the first missing
+   top-level package is named.
+5. A static `def` / `async def` / `Class.method` check is advisory, because a
+   re-export can be callable without a literal `def`.
+
+Fallback wording:
+
+- Preflight: `Live Python unavailable: <exact reason>`.
+- Harness/startup/timeout/protocol: `Live Python execution failed: <reason>`.
+- Node keeps `node '<exe>' invocation failed: <reason>`.
+- Go/Rust: `Live Go unavailable: not yet implemented for go...`.
+
+A target exception is not a fallback: it returns `ok:false` with the exception
+text and the simulated steps merged under the harness trace. This keeps the real
+error visible instead of replacing it with a fake success.
+
+## Python harness
+
+- `python3 -I -B -u` (or `FNSCOPE_PYTHON`), so host `PYTHON*` settings and user
+  site-packages do not leak in.
+- Loads by dotted module name when the file sits under the root and the imported
+  file matches; otherwise `importlib.util.spec_from_file_location`.
+- Adds `root`, `root/src` and the file directory to `sys.path` before import.
+- Resolves top-level functions, `async` functions, static/class methods, and
+  instance methods on a no-argument receiver.
+- Binds named arguments with `inspect.signature`; a single manifest parameter
+  falls back to the whole object, matching Node.
+- `inspect.isawaitable` plus `asyncio.run` for coroutines.
+- File-descriptor capture with a bounded in-memory pipe; stdout becomes a
+  `trace.stdout` entry.
+- Exceptions return `TypeName: message`; the bounded traceback goes to
+  `trace.exception`.
+- Non-JSON return values return `ok:false` with a clear serialization error.
+- Unix resource limits: address space and CPU. Windows has time/output caps only.
+
+## Security boundary
+
+Implemented:
+
+- Separate process tree, killed with the group on timeout or output overflow.
+- Private scratch directory (0700 on Unix) as the working directory.
+- Environment allow-list; secrets and `FNSCOPE_*` are dropped.
+- Per-pipe byte caps with a reader that stops and signals the parent.
+- Canonicalized module paths that cannot escape the scope root.
+- No shell interpolation; arguments are passed as separate `argv` entries.
+- Strict envelope parsing.
+
+**Not implemented and not claimed:**
+
+- Filesystem read/write confinement.
+- Network isolation.
+- seccomp/namespaces/container/VM isolation.
+- A Windows memory cap.
+- Defense against in-process tampering by the target itself.
+
+Certified vulnerability testing needs a container or VM runner in a later pack.
+
+## CLI and UI
+
+- `--invoke` accepts `simulate|node|python|go|rust`.
+- Workspace config `invoke` accepts the same strings through serde.
+- `ScopeDescriptor.invokeMode` keeps its wire name and now carries the new
+  lowercase values.
+- The invoke drawer shows `Live Node`, `Live Python`, `Live Go` or `Live Rust`
+  and states the containment limit in plain English.
+
+## Fixtures and tests
+
+`tests/fixtures/python_app`:
+
+- `app.py`: sync `add`, `async greet`, `raises`, `unserializable`, `read_env`,
+  and a `Greeter` with instance, static and class methods.
+- `noisy.py`: `print`, `sys.stdout.write` and `os.write(1, ...)`.
+- `missing_dep.py`: module-level import of a package that is not installed.
+- `loop.py`: an infinite loop for the timeout path.
+
+Coverage: sync, async, class method, noisy stdout, bad signature, missing
+dependency (unit + handler fallback), timeout, target exception,
+unserializable return, environment scrub, output-cap kill, Go/Rust refusal.
+
+## Non-goals
+
+- A generic Go/Rust harness.
+- Per-request mode switching.
+- A container runtime.
+- Changing `InvokeRequest`, `InvokeResponse`, `FnGraph` or `TraceEntry`.

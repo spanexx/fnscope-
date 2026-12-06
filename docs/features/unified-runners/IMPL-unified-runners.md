@@ -1,0 +1,135 @@
+# IMPL — unified language runners (unreleased, target 0.9.0)
+
+## Server
+
+`crates/fnscope-server/src/runner/mod.rs` (new)
+
+- `InvokeMode`-keyed `Runner` trait with `preflight` and `execute`.
+- `RunTarget` resolves one manifest function into a canonical, contained target.
+- `RunLimits` holds the server-owned timeout, pipe cap and memory cap.
+- `Envelope` is the only accepted stdout shape; `From<Envelope>` builds the
+  existing `InvokeResponse`.
+- `Failure { stage, reason }` distinguishes preflight from execution so the
+  handler can word the fallback correctly.
+- `invoke()` creates the scratch directory, runs preflight, then execution.
+- `apply_clean_env()` whitelists `PATH`, locale/timezone and the Windows loader
+  variables; `HOME`/`TMPDIR`/`TEMP`/`TMP` point at scratch.
+- `TempDirGuard` uses a private 0700 directory on Unix and removes it on drop.
+- `UnsupportedRunner` refuses Go/Rust/Simulate honestly.
+
+`crates/fnscope-server/src/runner/exec.rs` (new)
+
+- `execute_bounded()` moved from `lib.rs`.
+- Adds `max_output_bytes`: a reader stops at the cap, sets a flag, and the wait
+  loop kills the process tree. Both stdout and stderr share the same cap.
+- Keeps the process-group setup, timeout, and descendant kill.
+
+`crates/fnscope-server/src/runner/node.rs` (new)
+
+- Existing Node template and export/method calling moved here.
+- Preflight checks `node --version` and requires major 22+.
+- Uses `execute_bounded` and `apply_clean_env`; passes
+  `--max-old-space-size` from `max_memory_bytes`.
+- Captures `console.*` and `process.stdout.write` into a `trace.stdout` entry,
+  and emits the envelope through the saved original write.
+- When the executable is a Windows `.exe` on Unix, translates the runner, args
+  and module argv paths with `wslpath -w`; the Unix `current_dir` stays native.
+- Error and fallback wording is unchanged for Node.
+
+`crates/fnscope-server/src/runner/python.rs` (new)
+
+- `PythonRunner` selects `FNSCOPE_PYTHON`, then `python3`, then `python`, and
+  requires major version 3.
+- Writes `python_harness.py` into scratch, runs `preflight` then `run` with
+  `-I -B -u`, a clean environment, and `execute_bounded`.
+- Parses `PreflightReport` and `Envelope` strictly.
+
+`crates/fnscope-server/src/runner/python_harness.py` (new, embedded)
+
+- `preflight`: AST parse, module-level import resolution, advisory function
+  lookup. Does not import the target.
+- `run`: fd-level stdout capture through a bounded pipe, module loading by name
+  or file location, function/class-method resolution, signature-guided argument
+  binding, async support, JSON serialization check, bounded traceback.
+- Envelope is written to a saved fd and the process exits with `os._exit`.
+
+`crates/fnscope-server/src/lib.rs`
+
+- `InvokeMode` gains `Python`, `Go`, `Rust` (lowercase serde names).
+- The invoke handler dispatches every non-simulate mode through `runner::invoke`
+  on a blocking task, under the renamed `runner_slots` semaphore.
+- Fallbacks now use `runner::failure_message(mode, failure)`.
+- The simulated trace is always merged under the harness trace.
+- `resolve_module_path` becomes `pub(crate) resolve_module` returning
+  `(project_root, module_path)`.
+- Old Node-only helpers (`run_node`, `RUNNER_TEMPLATE`, `TempDirGuard`,
+  `run_bounded`, `js_string`, `node_executable`) were removed from `lib.rs`.
+
+`crates/fnscope-server/src/workspace.rs`
+
+- `MAX_NODE_RUNS` becomes `MAX_RUNNER_RUNS`; the limit is still four.
+
+## CLI
+
+`crates/fnscope-cli/src/cli.rs`
+
+- `InvokeKind` gains `Python`, `Go`, `Rust`; the mapping covers all five.
+- The rejection test now uses `ruby`; a new test proves every accepted value.
+- Workspace config needs no extra change because `InvokeMode` owns the serde
+  names.
+
+## UI
+
+`ui/src/lib/types.ts`, `ui/src/api.ts`
+
+- `InvokeMode` is `simulate | node | python | go | rust`; the normalizer accepts
+  all five lowercase values.
+
+`ui/src/lib/invokeMode.ts` (new)
+
+- `isLiveMode`, `liveRunnerLabel`, `responseLabel` replace the repeated
+  `=== 'node'` branches.
+
+`ui/src/invoke/InvokeDrawer.tsx`, `InvokeEmpty.tsx`, `TraceOutput.tsx`
+
+- The live button is enabled for every live mode and carries the right label.
+- Python copy says explicitly that the process is not a filesystem/network
+  sandbox.
+- Go/Rust copy says the harness is not implemented and a run falls back.
+
+`ui/src/components/ProvenanceStrip.tsx`
+
+- Footer mode label follows the shared helper.
+
+`ui/dist` rebuilt.
+
+## Fixtures and tests
+
+`tests/fixtures/python_app/` adds `app.py`, `noisy.py`, `missing_dep.py`,
+`loop.py`.
+
+New coverage:
+
+- `runner::python::tests`: sync, async, class method, noisy fd stdout, bad
+  signature, missing dependency, timeout, target exception, unserializable
+  return, environment scrub.
+- `tests`: real Python handler run, missing-dependency handler fallback with the
+  exact package name, Go/Rust honest fallback, output-cap kill.
+
+## Decisions
+
+- **Server-owned limits.** `timeoutMs`/`maxOutputBytes` live in `RunLimits`, not
+  `InvokeRequest`; a browser cannot raise them.
+- **Preflight does not import.** Static AST/import checks avoid running target
+  top-level code twice or before the deadline.
+- **Target errors stay target errors.** A `ValueError` is returned as `ok:false`
+  with the simulated trace, not disguised as a successful simulation.
+- **Honest containment wording.** The UI and docs say process containment, not
+  sandbox.
+- **Node parity.** Node keeps its scratch-adjacent location for the WSL/Windows
+  path constraint (D-1) and its existing error prefixes.
+
+## Version
+
+Unreleased on `main`; the next feature release is `0.9.0`. `InvokeRequest`,
+`InvokeResponse`, `FnGraph`, `TraceEntry` and the route shapes are unchanged.

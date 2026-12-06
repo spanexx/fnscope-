@@ -1,5 +1,13 @@
 # fnscope — Current state (updated 2026-12-06)
 
+> **Unified runners update (2026-12-06, unreleased).** `--invoke` now accepts
+> `simulate | node | python | go | rust`. Every live mode goes through one `Runner` contract:
+> a private scratch cwd, a stripped environment, hard timeout/pipe caps, and exactly one JSON
+> envelope on stdout. Python is implemented with preflight, `async` support, fd-level stdout
+> capture and clean fallback wording; Go and Rust refuse with `not yet implemented`. This is
+> process containment, not a filesystem/network sandbox. Evidence:
+> `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL).
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace
@@ -744,7 +752,11 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
+1. **0.9.0 is the unified-runners release.** The `Runner` trait, Python harness, Go/Rust
+   refusals, CLI values and UI labels are on `main` and unreleased. Run the full gate, bump the
+   version, then `bash scripts/release.sh 0.9.0` when the Python path is approved. 0.8.0 remains
+   the published release.
+2. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
    story surface are on `main`. Release run `47695144885` is green, the four platform archives and
    `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.8.0. 0.7.1 remains
    the previous release.

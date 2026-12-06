@@ -5,6 +5,7 @@ import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import IconButton from '../components/IconButton';
 import { LoadingState } from '../components/StatusState';
+import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
 import { runShortcutHint } from '../lib/shortcuts';
 import type { ScopeDescriptor, ShellStatus } from '../lib/types';
 
@@ -32,16 +33,19 @@ export default function InvokeEmpty({
       : `POST /api/scopes/${encodeURIComponent(scope.id)}/invoke`
     : 'POST /api/scopes/{id}/invoke';
 
-  const modeLabel =
-    scope?.invokeMode === 'node'
-      ? 'Live Node'
-      : scope?.invokeMode === 'simulate'
-        ? 'Simulate'
+  const modeLabel = scope
+    ? scope.invokeMode === 'simulate'
+      ? 'Simulate'
+      : isLiveMode(scope.invokeMode)
+        ? liveRunnerLabel(scope.invokeMode)
         : legacy
           ? 'Legacy API'
-          : 'Mode unknown';
+          : 'Mode unknown'
+    : legacy
+      ? 'Legacy API'
+      : 'Mode unknown';
   const modeTone =
-    scope?.invokeMode === 'node' ? 'ok' : scope?.invokeMode === 'simulate' ? 'neutral' : 'warn';
+    isLiveMode(scope?.invokeMode) ? 'ok' : scope?.invokeMode === 'simulate' ? 'neutral' : 'warn';
 
   const empty = (() => {
     if (status === 'loading') {
@@ -114,8 +118,8 @@ export default function InvokeEmpty({
         </div>
 
         <p className="mt-2 text-[12px] leading-4 text-muted">
-          {scope?.invokeMode === 'node'
-            ? 'This scope is configured for live Node execution; a run posts the real request.'
+          {isLiveMode(scope?.invokeMode)
+            ? `This scope is configured for ${liveRunnerLabel(scope?.invokeMode)} execution; a run posts the real request.`
             : scope?.invokeMode === 'simulate'
               ? 'This scope is simulate-only. A run returns the server’s simulated trace and says so.'
               : legacy

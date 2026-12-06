@@ -8,6 +8,7 @@ import type {
   FnGraph,
   FnRecord,
   HealthStatus,
+  InvokeMode,
   InvokeResponse,
   ScopeDescriptor,
   ScopeLanguage,
@@ -67,9 +68,12 @@ function firstDefined(...values: unknown[]): unknown {
   return values.find((value) => value !== undefined && value !== null);
 }
 
-function normalizeInvokeMode(value: unknown): 'simulate' | 'node' | null {
+function normalizeInvokeMode(value: unknown): InvokeMode | null {
   const mode = asString(value).toLowerCase();
   if (mode === 'node') return 'node';
+  if (mode === 'python') return 'python';
+  if (mode === 'go') return 'go';
+  if (mode === 'rust') return 'rust';
   if (mode === 'simulate') return 'simulate';
   return null;
 }

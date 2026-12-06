@@ -4,6 +4,7 @@ import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { runShortcutHint } from '../lib/shortcuts';
+import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
 import type { FnRecord, ScopeDescriptor } from '../lib/types';
 import ArgsEditor from './ArgsEditor';
 import TraceOutput from './TraceOutput';
@@ -41,6 +42,23 @@ function modeView(scope: ScopeDescriptor, legacy: boolean): ModeView {
       tone: 'ok',
       runLabel: 'Run live',
       note: 'This scope is configured for live Node execution. The trace below is the runner\u2019s real response.',
+    };
+  }
+  if (scope.invokeMode === 'python') {
+    return {
+      label: 'Live Python',
+      tone: 'ok',
+      runLabel: 'Run live',
+      note: 'This scope runs the function in a separate Python process with a stripped environment, a hard time limit and output caps. It is not a filesystem or network sandbox.',
+    };
+  }
+  if (scope.invokeMode === 'go' || scope.invokeMode === 'rust') {
+    const label = liveRunnerLabel(scope.invokeMode);
+    return {
+      label,
+      tone: 'warn',
+      runLabel: 'Run live',
+      note: `This scope is configured for ${label}, but that harness is not implemented yet. A run falls back to the simulated trace and names the reason.`,
     };
   }
   if (scope.invokeMode === 'simulate') {
@@ -140,20 +158,19 @@ export default function InvokeDrawer({
       ? 'A request is already in flight'
       : scope.invokeMode === 'simulate'
         ? 'Send the real invoke request; the server returns a simulated trace'
-        : scope.invokeMode === 'node'
-          ? 'Execute the function in the scope\u2019s Node runner'
+        : isLiveMode(scope.invokeMode)
+          ? `Execute the function in the scope\u2019s ${liveRunnerLabel(scope.invokeMode)} runner`
           : 'Send the invoke request';
 
-  const liveTitle =
-    scope.invokeMode === 'node'
-      ? 'This scope executes the function in its Node runtime.'
-      : scope.invokeMode === 'simulate'
-        ? 'This scope is simulate-only; the server never executes source, so a live run is not available.'
-        : 'The server did not report an invoke mode; live execution cannot be promised.';
+  const liveTitle = isLiveMode(scope.invokeMode)
+    ? `This scope executes the function in its ${liveRunnerLabel(scope.invokeMode)} runtime.`
+    : scope.invokeMode === 'simulate'
+      ? 'This scope is simulate-only; the server never executes source, so a live run is not available.'
+      : 'The server did not report an invoke mode; live execution cannot be promised.';
   const simulateTitle =
     scope.invokeMode === 'simulate'
       ? 'The server returns a simulated trace for this scope.'
-      : scope.invokeMode === 'node'
+      : isLiveMode(scope.invokeMode)
         ? 'This scope runs live source; the server does not offer a separate simulation route.'
         : 'The server did not report an invoke mode; simulation cannot be promised.';
 
@@ -215,17 +232,17 @@ export default function InvokeDrawer({
           <span title={liveTitle} className="flex-1">
             <button
               type="button"
-              disabled={scope.invokeMode !== 'node'}
-              aria-pressed={scope.invokeMode === 'node'}
+              disabled={!isLiveMode(scope.invokeMode)}
+              aria-pressed={isLiveMode(scope.invokeMode)}
               title={liveTitle}
               className={`flex w-full items-center justify-center gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
-                scope.invokeMode === 'node'
+                isLiveMode(scope.invokeMode)
                   ? 'bg-active text-ink shadow-sm'
                   : 'cursor-not-allowed text-faint'
               }`}
             >
               <Zap className="h-3 w-3" aria-hidden="true" />
-              Live Node
+              {liveRunnerLabel(scope.invokeMode)}
             </button>
           </span>
         </div>
@@ -286,8 +303,8 @@ export default function InvokeDrawer({
         </div>
 
         <div className="border-t border-line/70 pt-2 text-[11px] leading-4 text-faint">
-          {scope.invokeMode === 'node'
-            ? "Live runs execute source on this machine through the scope's Node runner."
+          {isLiveMode(scope.invokeMode)
+            ? `Live runs execute source on this machine through the scope's ${liveRunnerLabel(scope.invokeMode)} runner.`
             : scope.invokeMode === 'simulate'
               ? 'Simulate mode does not execute source; it builds the trace the server returns.'
               : 'The invoke mode is unknown until the server reports one.'}

@@ -1,0 +1,105 @@
+# GRILL — unified language runners (unreleased, target 0.9.0)
+
+Status: Locked
+Date: 2026-12-06
+Owner: orchestrator + unified-runners feature pack
+
+## User request (verbatim excerpt)
+
+> We need to refactor the existing Live Node execution path into a unified,
+> security-hardened `Runner` abstraction, and implement **Python** as our first
+> new language harness.
+>
+> Because we plan to use this for security vulnerability testing later,
+> **containment and strict JSON contracts** are top priorities.
+
+> So: live Node is real today, but limited to JS/TS and opt-in. ... A future
+> version could add more language runners or a per-run opt-in with a warning.
+
+## Locked answers
+
+Q: Which modes does the server accept?
+A: `simulate | node | python | go | rust`. `node` and `python` execute; `go` and
+`rust` refuse with an honest "not yet implemented" and fall back to `simulate`.
+WHY: The mode must stay a server-owned scope property, not a hidden fallback.
+SOURCE: user request; existing `--invoke` scope flag.
+
+Q: What is the runner input contract?
+A: `projectRoot`, `modulePath`, `functionName`, JSON `args`, `timeoutMs` and
+`maxOutputBytes`. The server builds these; the browser cannot raise them.
+WHY: Client-supplied limits are a denial-of-service lever.
+SOURCE: user request; security review.
+
+Q: What may a harness write to stdout?
+A: Exactly one JSON object: `{ "ok": bool, "data": any | null, "error": string |
+null, "trace": object }`. No other stdout text is allowed.
+WHY: The Rust side parses the whole stream; trailing text must be a hard error.
+SOURCE: user request.
+
+Q: How is user output kept out of the envelope?
+A: Python captures file descriptor 1 into a bounded in-memory pipe while the
+target imports and runs. Node redirects `console.*` to stderr. The captured
+Python text is a `trace` entry, not part of the envelope.
+WHY: `print`, `sys.stdout.write` and C-extension writes must not corrupt JSON.
+SOURCE: user request; harness design.
+
+Q: Where does the harness run?
+A: In a private scratch directory under the system temp directory (Node keeps
+its existing manifest-adjacent scratch so a Windows Node launched from WSL can
+read the paths). The working directory is that scratch directory.
+WHY: Relative writes must not land in the project tree.
+SOURCE: existing Node runner; cross-environment constraint D-1.
+
+Q: What environment reaches the target?
+A: A small allow-list: `PATH`, locale/timezone, and on Windows the system
+variables the loader needs. `HOME`, `TMPDIR`, `TEMP` and `TMP` point at the
+scratch directory. `FNSCOPE_*`, API keys and other host variables are dropped.
+WHY: Secrets in the parent process must not cross into repository code.
+SOURCE: user request; security review.
+
+Q: What are the hard limits?
+A: Five-second wall clock, 256 KiB per pipe, and a best-effort 512 MiB
+address-space cap plus CPU backstop inside the Python harness on Unix.
+Overflow or timeout kills the whole process tree.
+WHY: A noisy or hostile target must not pin the server or exhaust memory.
+SOURCE: user request; existing process-tree kill.
+
+Q: Is this a security sandbox?
+A: **No.** It is process containment: a separate process tree, a private cwd, a
+clean environment, time/output/memory limits, and a canonicalized module path.
+It does **not** block filesystem reads/writes or network access, and it does not
+isolate the kernel. Certified vulnerability testing needs a container, VM or
+namespace/seccomp follow-up.
+WHY: Calling this a sandbox would be false and dangerous.
+SOURCE: user request ("security hardening"), engineering honesty.
+
+Q: What happens when preflight or execution fails?
+A: The handler returns the deterministic `simulate` payload and an exact
+`error`: `Live Python unavailable: module 'missing_dep' imports 'x', which is
+not installed`, or `Live Python execution failed: ...`. A target exception
+(`ValueError`, bad signature, unserializable return) is a real result and is
+returned as `ok:false` with the simulated trace merged underneath.
+WHY: Keep the inspector useful while never pretending code ran.
+SOURCE: user request; existing Node fallback.
+
+Q: What does preflight check?
+A: Interpreter availability and major version, file readability, a static AST
+parse, module-level imports via `find_spec`, and a static function-name check.
+It does not import the target, so preflight cannot run project top-level code.
+WHY: A dependency check must not execute the repository.
+SOURCE: user request; containment review.
+
+Q: Which Python call shapes are supported?
+A: Top-level functions, `async` functions, static methods, class methods, and
+instance methods on a class that can be constructed with no arguments. Named
+JSON arguments bind by `inspect.signature`; a single manifest parameter falls
+back to passing the whole object, mirroring the Node runner.
+WHY: Cover the common callable shapes without inventing receivers.
+SOURCE: user request; existing Node behavior.
+
+Q: Is Go or Rust implemented now?
+A: No. Both are selectable and refuse honestly. A generated typed harness plus
+compilation is a separate pack.
+WHY: A fake success would be worse than a clear refusal.
+SOURCE: user request ("leave go and rust returning an honest not-yet-implemented
+fallback").

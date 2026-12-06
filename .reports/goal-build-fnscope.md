@@ -550,3 +550,12 @@ Failure class: crowded first-pass layout.
 Pivot: compact/docked direction after user feedback.
 Next: none unless new work arrives.
 Outcome: Release run `47695144885` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.8.0`; the installed Windows build is open on `:4310`.
+
+### 61 — 2026-12-06 (unified runners and Python harness)
+Action: Replaced the Node-only invoke path with `crates/fnscope-server/src/runner/`: a `Runner` trait, `RunTarget`/`RunLimits`/`Envelope`, `execute_bounded` with per-pipe caps, a clean environment, a private scratch cwd, and Node/Python implementations. Python is a preflight + run harness with AST import checks, fd-level stdout capture, async support, class/staticmethod methods, Unix address-space/CPU limits, and strict one-object JSON. Go/Rust are selectable and refuse honestly. `InvokeMode`, `--invoke`, the workspace serde values and the UI labels gained Python/Go/Rust. Node now captures `console.*`/`process.stdout.write` and translates argv paths with `wslpath -w` when launching a Windows Node from WSL.
+Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **330 passed, 0 failed** (server 64); Windows Node 24 via `FNSCOPE_NODE` ran both Node tests including `trace.stdout`; Python unit tests cover sync/async/class/noisy/bad signature/missing dependency/timeout/exception/unserializable/env scrub; handler tests cover Python, fallback wording, Go/Rust refusal and the output-cap kill; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 7 passed and `UI_CHECK_OK (60 source files)`. Live API at 4321: `add` -> 7, `greet` -> "hi Ada", noisy stdout preserved, missing dependency named exactly, infinite loop killed at 5.17s. Browser at 4312 showed Live Python, returned 7, no console errors.
+Verdict: pass; unreleased, target `0.9.0`.
+Failure class: language-specific execution plumbing with no shared containment.
+Pivot: one bounded process contract; Python first, Go/Rust honest refusals.
+Next: release `0.9.0`, then decide on a generated Go/Rust harness or a real container runner for certified testing.
+Outcome: pending release; the Linux release build is installed for preview, the Windows installed binary remains the published 0.8.0 because Rust is not installed on Windows.

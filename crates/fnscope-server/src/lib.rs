@@ -4,15 +4,15 @@
 //! becomes visible without restarting the server. All handlers are total: a missing
 //! or corrupt manifest produces a JSON error response instead of a panic.
 
-use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{mpsc, Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
+#[cfg(test)]
+use std::process::Command;
+#[cfg(test)]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 use axum::body::Body;
@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 pub mod ai_settings;
 pub mod assistant;
+mod runner;
 mod workspace;
 
 pub use workspace::{
@@ -50,7 +51,7 @@ pub const APP_JS: &str = include_str!("../../../ui/dist/app.js");
 /// Compiled stylesheet embedded at build time.
 pub const APP_CSS: &str = include_str!("../../../ui/dist/app.css");
 
-/// Chooses how `/api/invoke` answers: deterministic replay or a real Node process.
+/// Chooses how `/api/invoke` answers: deterministic replay or a live language harness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InvokeMode {
@@ -58,6 +59,12 @@ pub enum InvokeMode {
     Simulate,
     /// Execute the named export in Node and report the observed result.
     Node,
+    /// Execute the named function in Python and report the observed result.
+    Python,
+    /// Reserved for a Go harness; refuses honestly until one exists.
+    Go,
+    /// Reserved for a Rust harness; refuses honestly until one exists.
+    Rust,
 }
 
 /// Everything the orchestrating CLI hands to the server.
@@ -77,8 +84,8 @@ pub(crate) struct AppState {
     registry: workspace::ScopeRegistry,
     /// Address the listener was configured with, used by the Host/Origin guard.
     bind: SocketAddr,
-    /// Caps how many real Node processes one server may run concurrently.
-    node_slots: Arc<tokio::sync::Semaphore>,
+    /// Caps how many live language processes one server may run concurrently.
+    runner_slots: Arc<tokio::sync::Semaphore>,
     /// Effective AI provider settings and the backend built from them.
     ai: RwLock<AiRuntime>,
     /// Local `ai.json` path shared with the CLI.
@@ -104,7 +111,7 @@ impl AppState {
         Self {
             registry: workspace::ScopeRegistry::new(config),
             bind,
-            node_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_NODE_RUNS)),
+            runner_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_RUNNER_RUNS)),
             ai: RwLock::new(ai),
             ai_config_path,
         }
@@ -472,54 +479,81 @@ async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeReques
     };
 
     let simulated = simulate(&graph, &request);
-    let mut response = match state.registry.invoke_mode(scope) {
+    let mode = state.registry.invoke_mode(scope);
+    let mut response = match mode {
         InvokeMode::Simulate => simulated.clone(),
-        InvokeMode::Node => {
+        mode => {
             // The permit is moved into the blocking task so the slot is released only
-            // after the Node process tree has been waited for or timed out.
-            let permit = match Arc::clone(&state.node_slots).try_acquire_owned() {
+            // after the language process tree has been waited for or timed out.
+            let permit = match Arc::clone(&state.runner_slots).try_acquire_owned() {
                 Ok(permit) => permit,
                 Err(_) => {
-                    return Json(fallback(
-                        simulated,
-                        "too many concurrent Node invocations; try again",
-                    ))
-                    .into_response();
+                    let reason = runner::failure_message(
+                        mode,
+                        &runner::Failure::preflight(
+                            "too many concurrent live invocations; try again",
+                        ),
+                    );
+                    return Json(fallback_for(simulated, &reason)).into_response();
                 }
             };
-            let node_graph = Arc::clone(&graph);
-            let node_request = request.clone();
-            let scratch_base = scope
-                .manifest_path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| {
-                    std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
-                });
+            let scratch_base = scratch_base_for(mode, &scope.manifest_path);
             let scan_root = scope.scan_root.clone();
             match tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                run_node(&node_graph, &node_request, &scratch_base, &scan_root)
+                let target = runner::RunTarget::from_graph(&graph, &request, &scan_root)
+                    .map_err(runner::Failure::preflight)?;
+                runner::invoke(mode, &target, &runner::RunLimits::default(), &scratch_base)
             })
             .await
             {
-                Ok(Ok(result)) => result,
-                Ok(Err(reason)) => fallback(simulated.clone(), &reason),
+                Ok(Ok(envelope)) => envelope.into(),
+                Ok(Err(failure)) => {
+                    let reason = runner::failure_message(mode, &failure);
+                    fallback_for(simulated.clone(), &reason)
+                }
                 Err(join_error) => {
-                    fallback(simulated.clone(), &format!("task panicked: {join_error}"))
+                    let reason = runner::failure_message(
+                        mode,
+                        &runner::Failure::execution(format!("task panicked: {join_error}")),
+                    );
+                    fallback_for(simulated.clone(), &reason)
                 }
             }
         }
     };
 
-    // Node's runner reports no per-step trace, so reuse the deterministic one for the UI.
-    if response.trace.is_empty() {
-        response.trace = simulated.trace.clone();
-    }
+    // Keep the deterministic steps and overlay whatever the harness observed.
+    let mut trace = simulated.trace.clone();
+    trace.extend(response.trace);
+    response.trace = trace;
 
     response.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     Json(response).into_response()
+}
+
+/// Keeps the simulated payload but records why live execution was unavailable.
+fn fallback_for(mut simulated: InvokeResponse, reason: &str) -> InvokeResponse {
+    simulated.error = Some(reason.to_owned());
+    simulated
+}
+
+/// Node scratch must stay visible to a Windows Node launched from WSL; other
+/// harnesses get the system temp directory.
+fn scratch_base_for(mode: InvokeMode, manifest_path: &Path) -> PathBuf {
+    if let Some(value) = std::env::var_os("FNSCOPE_INVOKE_SCRATCH") {
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    match mode {
+        InvokeMode::Node => manifest_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())),
+        _ => std::env::temp_dir(),
+    }
 }
 
 /// Returns the effective AI settings with the key masked.
@@ -781,264 +815,15 @@ fn simulate(graph: &FnGraph, request: &InvokeRequest) -> InvokeResponse {
     response
 }
 
-/// Keeps the simulated payload but records why real execution was unavailable.
-fn fallback(mut simulated: InvokeResponse, reason: &str) -> InvokeResponse {
-    let label = node_executable().to_string_lossy().into_owned();
-    simulated.error = Some(format!("node '{label}' invocation failed: {reason}"));
-    simulated
-}
-
-/// Prefers an explicit Node override so a local tool can target another Node without hardcoding a path.
-fn node_executable() -> std::ffi::OsString {
-    match std::env::var_os("FNSCOPE_NODE") {
-        Some(value) if !value.is_empty() => value,
-        _ => std::ffi::OsString::from("node"),
-    }
-}
-
-/// Encodes text as a quoted JavaScript string literal for the generated runner.
-fn js_string(value: &str) -> String {
-    Value::String(value.to_owned()).to_string()
-}
-
-/// Removes its scratch directory on drop so failed Node runs never leak files.
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    /// Creates scratch files beside the manifest so a Windows Node launched from WSL can open the paths handed to it via argv.
-    fn create(base: &Path) -> std::io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = base.join(format!("fnscope-invoke-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        // A still-running child may hold a handle on Windows; best-effort is sufficient.
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
-/// JavaScript runner template; only the export name is embedded, paths arrive via argv.
-const RUNNER_TEMPLATE: &str = r#"
-import { pathToFileURL } from 'node:url';
-import { readFileSync } from 'node:fs';
-
-const MODULE_PATH = process.argv[3];
-const FN_NAME = __FN_NAME__;
-const ARGS_PATH = process.argv[2];
-const PARAM_NAMES = __PARAM_NAMES__;
-
-// Keep stdout reserved for the result envelope; all diagnostics go to stderr.
-console.log = (...parts) => console.error(...parts);
-console.info = (...parts) => console.error(...parts);
-
-function emit(payload) {
-  process.stdout.write(JSON.stringify(payload));
-}
-
-try {
-  const args = JSON.parse(readFileSync(ARGS_PATH, 'utf8'));
-  const imported = await import(pathToFileURL(MODULE_PATH).href);
-  let fn;
-  let receiver;
-  if (FN_NAME.includes('.')) {
-    const dot = FN_NAME.indexOf('.');
-    const className = FN_NAME.slice(0, dot);
-    const methodName = FN_NAME.slice(dot + 1);
-    const ctor = imported[className] ?? imported.default?.[className];
-    if (typeof ctor !== 'function') throw new Error('class export not found: ' + className);
-    fn = ctor.prototype?.[methodName];
-    if (typeof fn !== 'function') throw new Error('method not found: ' + FN_NAME);
-    receiver = new ctor();
-  } else {
-    fn = imported[FN_NAME] ?? imported.default?.[FN_NAME];
-    if (typeof fn !== 'function') throw new Error('export not found: ' + FN_NAME);
-  }
-  const values = PARAM_NAMES.map(name => (args && typeof args === 'object') ? args[name] : undefined);
-  let result;
-  if (PARAM_NAMES.length === 1) {
-    const single = values[0] !== undefined ? values[0] : args;
-    result = await fn.call(receiver, single);
-  } else if (PARAM_NAMES.length > 1 && values.every(v => v !== undefined)) {
-    result = await fn.apply(receiver, values);
-  } else {
-    result = await fn.call(receiver, args);
-  }
-  emit({ ok: true, data: result === undefined ? null : result, error: null, trace: {} });
-} catch (error) {
-  const message = error && error.message ? String(error.message) : String(error);
-  emit({ ok: false, data: null, error: message, trace: {} });
-}
-"#;
-
-/// Runs a command with captured output and a hard deadline, killing its process tree on timeout.
-///
-/// The caller must not remove scratch files until this returns: a timeout path waits for the
-/// direct child to be reaped and signals the whole group before reporting the failure.
-fn run_bounded(mut command: Command, timeout: Duration) -> Result<Output, String> {
-    configure_process_group(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("could not start: {err}"))?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (stdout_tx, stdout_rx) = mpsc::channel();
-    let (stderr_tx, stderr_rx) = mpsc::channel();
-    let stdout_reader = std::thread::spawn(move || {
-        let _ = stdout_tx.send(read_pipe(stdout));
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let _ = stderr_tx.send(read_pipe(stderr));
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(err) => {
-                terminate_process_tree(&mut child);
-                return Err(format!("failed while waiting: {err}"));
-            }
-        }
-
-        if Instant::now() >= deadline {
-            terminate_process_tree(&mut child);
-            // Reader threads unblock when the killed tree closes its pipe handles; they are
-            // detached here so a stuck descendant cannot hold the request open.
-            return Err(format!(
-                "did not finish within {}s; its process tree was killed",
-                timeout.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-
-    // A descendant that inherited a pipe can outlive the direct child, so the output wait
-    // shares the same deadline instead of joining reader threads without a bound.
-    let stdout = receive_pipe(&stdout_rx, deadline, &mut child, timeout)?;
-    let stderr = receive_pipe(&stderr_rx, deadline, &mut child, timeout)?;
-    let _ = stdout_reader.join();
-    let _ = stderr_reader.join();
-
-    Ok(Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-/// Receives one captured pipe before the shared deadline, killing the tree if it stalls.
-fn receive_pipe(
-    receiver: &mpsc::Receiver<Vec<u8>>,
-    deadline: Instant,
-    child: &mut Child,
-    timeout: Duration,
-) -> Result<Vec<u8>, String> {
-    let now = Instant::now();
-    if now < deadline {
-        match receiver.recv_timeout(deadline - now) {
-            Ok(data) => return Ok(data),
-            Err(_) => {}
-        }
-    }
-    terminate_process_tree(child);
-    Err(format!(
-        "did not close its output within {}s; its process tree was killed",
-        timeout.as_secs()
-    ))
-}
-
-/// Reads one captured pipe to end without ever panicking in a helper thread.
-fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut buffer);
-    }
-    buffer
-}
-
-/// Gives the child its own process group so a timeout can signal every descendant.
-#[cfg(unix)]
-fn configure_process_group(command: &mut Command) {
-    command.process_group(0);
-}
-
-/// Non-Unix platforms kill the tree through the platform helper instead.
-#[cfg(not(unix))]
-fn configure_process_group(_command: &mut Command) {}
-
-/// Kills the child and its descendants, then waits for the direct child to be reaped.
-fn terminate_process_tree(child: &mut Child) {
-    let pid = child.id();
-
-    #[cfg(unix)]
-    {
-        // The leading dash targets the group created in `configure_process_group`.
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
-    // Even if the group helper is unavailable, stop and reap the direct child.
-    let _ = child.kill();
-    let _ = child.wait();
-
-    #[cfg(unix)]
-    wait_for_process_group(pid, Duration::from_secs(1));
-}
-
-/// Waits briefly for the killed group to disappear so scratch files are not removed early.
-#[cfg(unix)]
-fn wait_for_process_group(pid: u32, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let alive = Command::new("kill")
-            .args(["-0", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if !alive || Instant::now() >= deadline {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Resolves a function's source file and refuses anything outside the scope root.
 ///
-/// Canonicalization follows symlinks, so a manifest cannot point Node at a file outside the
+/// Canonicalization follows symlinks, so a manifest cannot point a runner at a file outside the
 /// project even if it contains absolute paths, `..` segments or links.
-fn resolve_module_path(
+pub(crate) fn resolve_module(
     graph: &FnGraph,
     function: &FnRecord,
     scan_root: &Path,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, PathBuf), String> {
     let file_path = Path::new(&function.file_path);
     if file_path.is_absolute() {
         return Err("module path must be relative to the scope root".to_owned());
@@ -1067,92 +852,7 @@ fn resolve_module_path(
     if !module.is_file() {
         return Err("module path is not a file".to_owned());
     }
-    Ok(module)
-}
-
-/// Executes the target export in a Node child process and parses its JSON result.
-fn run_node(
-    graph: &FnGraph,
-    request: &InvokeRequest,
-    scratch_base: &Path,
-    scan_root: &Path,
-) -> Result<InvokeResponse, String> {
-    let function = graph
-        .functions
-        .iter()
-        .find(|function| function.id == request.fn_id)
-        .ok_or_else(|| format!("unknown fnId: {}", request.fn_id))?;
-
-    let module_path = resolve_module_path(graph, function, scan_root)?;
-
-    let temp = TempDirGuard::create(scratch_base)
-        .map_err(|err| format!("cannot create temp dir: {err}"))?;
-    let args_path = temp.path.join("args.json");
-    let runner_path = temp.path.join("runner.mjs");
-
-    let args_bytes =
-        serde_json::to_vec(&request.args).map_err(|err| format!("cannot encode args: {err}"))?;
-    std::fs::write(&args_path, args_bytes)
-        .map_err(|err| format!("cannot write args.json: {err}"))?;
-
-    let param_names: Vec<String> = function.parameters.iter().map(|p| p.name.clone()).collect();
-    let param_names_json = serde_json::to_string(&param_names).unwrap_or_else(|_| "[]".to_owned());
-    let runner = RUNNER_TEMPLATE
-        .replace("__FN_NAME__", &js_string(&function.name))
-        .replace("__PARAM_NAMES__", &param_names_json);
-    std::fs::write(&runner_path, runner)
-        .map_err(|err| format!("cannot write runner.mjs: {err}"))?;
-
-    let node = node_executable();
-    let shown = node.to_string_lossy().into_owned();
-    let mut command = Command::new(&node);
-    command
-        .arg("--experimental-strip-types")
-        .arg(&runner_path)
-        .arg(&args_path)
-        .arg(&module_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // `run_bounded` only returns after the child is reaped, so the scratch directory
-    // created above is never removed while the process tree can still read it.
-    let output = run_bounded(command, Duration::from_secs(5))
-        .map_err(|reason| format!("node '{shown}' {reason}"))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        return Err(format!(
-            "node '{shown}' exited with {} ({})",
-            output.status,
-            stderr.trim()
-        ));
-    }
-
-    // The runner emits only {ok,data,error,trace}, so supply the duration the
-    // response schema requires; the handler replaces it with the real measurement.
-    let mut envelope: Value = serde_json::from_str(&stdout).map_err(|err| {
-        format!(
-            "node '{shown}' returned invalid JSON ({err}): {}",
-            stdout.trim()
-        )
-    })?;
-    if envelope.get("durationMs").is_none() {
-        envelope["durationMs"] = json!(0.0);
-    }
-    let mut response: InvokeResponse = serde_json::from_value(envelope)
-        .map_err(|err| format!("node '{shown}' returned an invalid envelope: {err}"))?;
-
-    // Even a graceful failure from the runner must name the executable for diagnosis.
-    if !response.ok {
-        let detail = response
-            .error
-            .take()
-            .unwrap_or_else(|| "unknown error".to_owned());
-        response.error = Some(format!("node '{shown}': {detail}"));
-    }
-
-    Ok(response)
+    Ok((root, module))
 }
 
 /// Binds the listener and serves the router until the process is stopped.
@@ -1477,7 +1177,11 @@ mod tests {
         ));
 
         let started = Instant::now();
-        let error = run_bounded(command, Duration::from_millis(700))
+        let limits = runner::RunLimits {
+            timeout: Duration::from_millis(700),
+            ..runner::RunLimits::default()
+        };
+        let error = runner::execute_bounded(command, &limits)
             .expect_err("a 30-second tree must hit the 700ms deadline");
         assert!(
             error.contains("did not finish") && error.contains("process tree was killed"),
@@ -1531,7 +1235,7 @@ mod tests {
         let module_path = dir.join("echo.mjs");
         std::fs::write(
             &module_path,
-            "export function echo(args) { return { got: args.x }; }\n",
+            "export function echo(args) { console.log('noise'); return { got: args.x }; }\n",
         )
         .expect("module must be writable");
 
@@ -1585,10 +1289,168 @@ mod tests {
             !body["trace"].as_object().expect("trace object").is_empty(),
             "response: {text}"
         );
+        assert!(
+            body["trace"]["stdout"]["output"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("noise"),
+            "console output must be captured: {text}"
+        );
 
         let _ = std::fs::remove_file(&manifest_path);
         let _ = std::fs::remove_file(&module_path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reports whether a Python 3 interpreter is reachable for the live tests.
+    fn python_is_available() -> bool {
+        let python = std::env::var_os("FNSCOPE_PYTHON")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| std::ffi::OsString::from("python3"));
+        match Command::new(&python)
+            .arg("-c")
+            .arg("import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)")
+            .output()
+        {
+            Ok(output) if output.status.success() => true,
+            _ => {
+                eprintln!("SKIP python-mode test: no Python 3 (set FNSCOPE_PYTHON)");
+                false
+            }
+        }
+    }
+
+    /// Writes a one-function manifest that points at a fixture Python module.
+    fn write_python_manifest(function: &str, file: &str, params: &[&str]) -> (PathBuf, PathBuf) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/python_app")
+            .canonicalize()
+            .expect("python fixture must exist");
+        let dir = std::env::current_dir()
+            .expect("cwd")
+            .join("target")
+            .join(format!("fnscope-python-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(dir.parent().expect("target parent")).expect("target must exist");
+        std::fs::create_dir_all(&dir).expect("scratch dir must be creatable");
+
+        let graph = FnGraph {
+            tool: "fnscope".to_owned(),
+            schema_version: "1.0.0".to_owned(),
+            generated_at: "2026-12-06T12:00:00Z".to_owned(),
+            root_dir: root.to_string_lossy().into_owned(),
+            functions: vec![FnRecord {
+                id: format!("{function}-fn"),
+                name: function.to_owned(),
+                module: file.to_owned(),
+                file_path: file.to_owned(),
+                line: 1,
+                ast_hash: format!("sha256:{}", "b".repeat(64)),
+                runtime: "python3".to_owned(),
+                purity: Purity::Pure,
+                timeout_ms: 5000,
+                parameters: params
+                    .iter()
+                    .map(|name| Parameter {
+                        name: (*name).to_owned(),
+                        type_: "any".to_owned(),
+                        required: true,
+                        default_value: None,
+                        description: String::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+        };
+        let manifest_path = dir.join("fn-graph.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&graph).expect("graph serializes"),
+        )
+        .expect("manifest must be writable");
+        (dir, manifest_path)
+    }
+
+    #[tokio::test]
+    async fn python_invocation_runs_a_real_function() {
+        if !python_is_available() {
+            return;
+        }
+        let (dir, manifest) = write_python_manifest("add", "app.py", &["a", "b"]);
+        let app = router(config(manifest, InvokeMode::Python));
+        let response = call(app, invoke_request("add-fn", json!({ "a": 2, "b": 5 }))).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        let body: Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(body["ok"], true, "response: {text}");
+        assert_eq!(body["data"].as_i64(), Some(7), "response: {text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn python_missing_dependency_falls_back_with_the_package_name() {
+        if !python_is_available() {
+            return;
+        }
+        let (dir, manifest) = write_python_manifest("f", "missing_dep.py", &[]);
+        let app = router(config(manifest, InvokeMode::Python));
+        let response = call(app, invoke_request("f-fn", json!({}))).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        let body: Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(body["ok"], true, "the simulated trace must survive: {text}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("Live Python unavailable")
+                && error.contains("module 'missing_dep' imports 'fnscope_missing_dependency_xyz'"),
+            "unexpected fallback: {text}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn go_and_rust_fall_back_honestly() {
+        let (dir, manifest) = write_python_manifest("add", "app.py", &["a", "b"]);
+
+        for (mode, label) in [(InvokeMode::Go, "Live Go"), (InvokeMode::Rust, "Live Rust")] {
+            let app = router(config(manifest.clone(), mode));
+            let response = call(app, invoke_request("add-fn", json!({ "a": 1, "b": 2 }))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let text = body_text(response).await;
+            let body: Value = serde_json::from_str(&text).expect("valid JSON");
+            assert_eq!(body["ok"], true, "response: {text}");
+            let error = body["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains(label) && error.contains("not yet implemented"),
+                "unexpected fallback: {text}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_cap_kills_a_noisy_process() {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("while true; do printf x; done")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let limits = runner::RunLimits {
+            timeout: Duration::from_secs(5),
+            max_output_bytes: 1024,
+            ..runner::RunLimits::default()
+        };
+        let error = runner::execute_bounded(command, &limits)
+            .expect_err("an unbounded writer must hit the output cap");
+        assert!(
+            error.contains("wrote more than 1024 bytes"),
+            "unexpected cap error: {error}"
+        );
     }
 
     /// Records every prompt so a test can prove what context reached the model.
@@ -2144,6 +2006,7 @@ mod tests {
                 name: "shout".to_owned(),
                 module: "shout.mjs".to_owned(),
                 file_path: "shout.mjs".to_owned(),
+                ast_hash: format!("sha256:{}", "c".repeat(64)),
                 parameters: vec![Parameter {
                     name: "text".to_owned(),
                     type_: "string".to_owned(),

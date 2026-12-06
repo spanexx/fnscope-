@@ -96,6 +96,12 @@ D-12 closure requires an edge that the parser actually records, a test that the 
 
 **D-12 -> Resolved 2026-11-27.** Verified by: both fixtures now call the helper in a declaration (`const doubled = shared(x)`) and return the local value; `shared_call_edge_stays_inside_its_scope` passes with 26 fnscope tests, `docs/features/workspace-ui/simulate.sh` prints `WORKSPACE_SIM_OK`, and the browser 1-Hop view shows the callee with a working Jump. Parser step-kind semantics were not changed.
 
+    D-13 | 2026-12-06 | docs/contract/rust-api.md:183 said `pub enum InvokeMode { Simulate, Node }` and the workspace section limited wire values to `"simulate"` and `"node"` | The unified-runner pack adds `Python`, `Go` and `Rust` to the enum, the CLI `--invoke` value and the UI `InvokeMode` union | Resolved | unified-runners
+
+D-13 was a user-directed contract extension, not an accidental gap. The contract now lists all five modes in section 5, the workspace serde note and the new section 15; `go` and `rust` refuse with `not yet implemented` rather than pretending to execute.
+
+**D-13 -> Resolved 2026-12-06.** Verified by: `crates/fnscope-server/src/runner/` implements the shared `Runner` trait and Python harness; `crates/fnscope-cli/src/cli.rs` accepts all five values; `runner::python` unit tests and the handler fallback tests pass; `UI_CHECK_OK` covers the union and labels. The contract quote above records the pre-change text.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

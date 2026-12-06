@@ -3,6 +3,7 @@ import { Shield } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt, graphSummary } from '../lib/graph';
+import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
 import type { FnGraph, ScopeDescriptor, ShellStatus } from '../lib/types';
 
 interface ProvenanceStripProps {
@@ -20,14 +21,13 @@ export default function ProvenanceStrip({
   compatibility,
 }: ProvenanceStripProps) {
   const summary = graph ? graphSummary(graph) : null;
-  const invokeLabel =
-    scope?.invokeMode === 'node'
-      ? 'invoke: live Node'
-      : scope?.invokeMode === 'simulate'
-        ? 'invoke: simulate'
-        : scope
-          ? 'invoke: unknown'
-          : 'invoke: \u2014';
+  const invokeLabel = scope
+    ? scope.invokeMode === 'simulate'
+      ? 'invoke: simulate'
+      : isLiveMode(scope.invokeMode)
+        ? `invoke: ${liveRunnerLabel(scope.invokeMode).toLowerCase()}`
+        : 'invoke: unknown'
+    : 'invoke: \u2014';
 
   return (
     <footer className="ws-provenance" aria-label="Data provenance">

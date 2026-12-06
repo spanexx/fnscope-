@@ -27,8 +27,8 @@ pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_FUNCTIONS: usize = 100_000;
 /// Hard ceiling on distinct source files described from one manifest.
 pub(crate) const MAX_FILES: usize = 100_000;
-/// Most real Node invocations allowed to run at the same time.
-pub(crate) const MAX_NODE_RUNS: usize = 4;
+/// Most live language invocations allowed to run at the same time.
+pub(crate) const MAX_RUNNER_RUNS: usize = 4;
 /// Body ceiling for invoke requests; axum refuses larger bodies before parsing them.
 pub(crate) const MAX_INVOKE_BODY_BYTES: usize = 1024 * 1024;
 
