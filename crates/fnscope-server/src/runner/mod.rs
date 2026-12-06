@@ -292,8 +292,14 @@ pub(crate) fn failure_message(mode: InvokeMode, failure: &Failure) -> String {
             Stage::Preflight => format!("Live Python unavailable: {}", failure.reason),
             Stage::Execution => format!("Live Python execution failed: {}", failure.reason),
         },
-        InvokeMode::Go => format!("Live Go unavailable: {}", failure.reason),
-        InvokeMode::Rust => format!("Live Rust unavailable: {}", failure.reason),
+        InvokeMode::Go => match failure.stage {
+            Stage::Preflight => format!("Live Go unavailable: {}", failure.reason),
+            Stage::Execution => format!("Live Go execution failed: {}", failure.reason),
+        },
+        InvokeMode::Rust => match failure.stage {
+            Stage::Preflight => format!("Live Rust unavailable: {}", failure.reason),
+            Stage::Execution => format!("Live Rust execution failed: {}", failure.reason),
+        },
         InvokeMode::Simulate => format!("Simulation failed: {}", failure.reason),
     }
 }
