@@ -29,8 +29,8 @@
   --warn: 138 90 31;
   --err: 163 49 42;
   --shadow: 27 26 23;
-  --ws-header-h: 52px;
-  --ws-footer-h: 28px;
+  --ws-header-h: 46px;
+  --ws-footer-h: 26px;
   --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-serif: 'IBM Plex Serif', Georgia, 'Times New Roman', serif;
@@ -118,6 +118,20 @@
 
   ::-webkit-scrollbar-track {
     background: transparent;
+  }
+
+  /* Keep panes scrollable by wheel/touch, but do not paint scrollbar tracks. */
+  :is(.ws-canvas, .ws-sidebar-inner, .ws-drawer-inner, .ws-assistant-dock),
+  :is(.ws-canvas, .ws-sidebar-inner, .ws-drawer-inner, .ws-assistant-dock) * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  :is(.ws-canvas, .ws-sidebar-inner, .ws-drawer-inner, .ws-assistant-dock)::-webkit-scrollbar,
+  :is(.ws-canvas, .ws-sidebar-inner, .ws-drawer-inner, .ws-assistant-dock) *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 }
 
@@ -408,11 +422,13 @@ mark {
 
 .assistant-markdown pre {
   margin: 0.55rem 0;
-  overflow-x: auto;
+  overflow-x: hidden;
   border: 1px solid rgb(var(--line));
   border-radius: 5px;
   background: rgb(var(--bg));
   padding: 0.5rem 0.6rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .assistant-markdown pre code {

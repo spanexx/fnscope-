@@ -323,7 +323,7 @@ export default function AssistantPanel({
           ) : null}
         </div>
 
-        {neighbours.length > 0 && configured !== false ? (
+        {neighbours.length > 0 && configured !== false && turns.length > 0 ? (
           <div className="shrink-0 border-t border-line/70 px-3 py-2">
             <div className="mb-1 flex items-center justify-between gap-2">
               <span className="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">

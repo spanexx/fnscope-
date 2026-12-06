@@ -41,7 +41,7 @@ export default function CodeBlock({ code, language, copyable = false, className 
           ) : null}
         </div>
       ) : null}
-      <pre className="overflow-x-auto p-3 font-mono text-[13px] leading-5 text-ink">
+      <pre className="whitespace-pre-wrap break-words p-2.5 font-mono text-[12.5px] leading-5 text-ink">
         <code>{code}</code>
       </pre>
     </div>

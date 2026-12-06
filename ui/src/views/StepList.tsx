@@ -34,7 +34,7 @@ export function StepList({ fn, index, onCallee }: StepListProps) {
   const canCollapse = limit > INITIAL_STEPS;
 
   return (
-    <section className="rounded-xl border border-line bg-panel">
+    <section>
       <div className="flex items-center gap-2 border-b border-line/80 px-3 py-2">
         <Route className="h-4 w-4 text-accent" aria-hidden="true" />
         <span className="text-[14px] font-medium text-ink">Execution story</span>
@@ -110,7 +110,7 @@ function StepRow({
       >
         {position + 1}
       </span>
-      <div className="group rounded-lg border border-line bg-surface p-2.5">
+      <div className="group">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={meta.tone}>{meta.label}</Badge>
           <span className="font-mono text-[11px] text-faint" title={step.id}>

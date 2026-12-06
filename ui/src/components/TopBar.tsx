@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, MessageSquare, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Moon, PanelLeft, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import IconButton from './IconButton';
@@ -23,8 +23,6 @@ interface TopBarProps {
   backDisabled: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  drawerOpen: boolean;
-  onToggleDrawer: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
 }
@@ -45,8 +43,6 @@ export default function TopBar({
   backDisabled,
   sidebarOpen,
   onToggleSidebar,
-  drawerOpen,
-  onToggleDrawer,
   assistantOpen,
   onToggleAssistant,
 }: TopBarProps) {
@@ -72,9 +68,6 @@ export default function TopBar({
           </span>
         </div>
         <span className="ws-brand-text font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
-        <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-faint sm:inline">
-          / workspace
-        </span>
       </div>
 
       <span className="mx-1 hidden h-5 w-px bg-line sm:block" />
@@ -125,16 +118,6 @@ export default function TopBar({
         )}
       </IconButton>
 
-      <IconButton
-        label="Toggle invoke sandbox"
-        aria-expanded={drawerOpen}
-        aria-controls="fnscope-drawer"
-        active={drawerOpen}
-        onClick={onToggleDrawer}
-        title="Toggle invoke sandbox"
-      >
-        <PanelRight className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
     </header>
   );
 }

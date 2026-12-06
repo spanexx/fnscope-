@@ -42,9 +42,6 @@ export default function ScopeSwitcher({
   }, [open]);
 
   const label = activeScope ? activeScope.label : scopes.length ? 'Select scope' : 'Loading scopes\u2026';
-  const stats = activeScope
-    ? `${formatCount(activeScope.functionCount)} fns \u00b7 ${activeScope.languages.length} lang${activeScope.languages.length === 1 ? '' : 's'}`
-    : '';
 
   return (
     <div ref={rootRef} className="relative shrink-0">
@@ -58,10 +55,7 @@ export default function ScopeSwitcher({
         className="flex items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-        <span className="max-w-[120px] truncate text-[14px] font-medium text-ink">{label}</span>
-        {stats ? (
-          <span className="hidden font-mono text-[12px] text-faint lg:inline">{stats}</span>
-        ) : null}
+        <span className="max-w-[150px] truncate text-[14px] font-medium text-ink">{label}</span>
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
       </button>
 

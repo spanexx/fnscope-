@@ -447,13 +447,6 @@ function WorkspaceApp() {
           backDisabled={trail.length <= 1}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
-          drawerOpen={drawerOpen}
-          onToggleDrawer={() =>
-            setDrawerOpen((current) => {
-              if (!current) setAssistantOpen(false);
-              return !current;
-            })
-          }
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
         />
