@@ -1,6 +1,6 @@
 # VERIFY — contextual assistant mentions (prototype)
 
-**Status:** prototype verified in the isolated `feature/ai-context` worktree.
+**Status:** implemented, verified, merged to `main`, and released as `v0.8.0`.
 
 ## Evidence
 
@@ -32,4 +32,8 @@
 
 - The mention note is client-side; the server prompt is otherwise unchanged.
 - No on-demand retrieval or command palette yet.
-- Not merged or released.
+
+## Release
+
+Version `0.8.0`, additive to `0.7.1`. The dock, mentions, compact header and divided story surface
+are merged on `main`.

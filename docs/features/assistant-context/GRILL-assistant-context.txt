@@ -1,6 +1,6 @@
 # GRILL — contextual assistant mentions (prototype)
 
-Status: Locked for prototype
+Status: Locked
 Date: 2026-12-06
 Owner: orchestrator + assistant-context prototype
 

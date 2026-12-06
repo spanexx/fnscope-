@@ -1,4 +1,10 @@
-# fnscope — Current state (updated 2026-12-05)
+# fnscope — Current state (updated 2026-12-06)
+
+> **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
+> Function, input, caller and step actions add removable context chips instead of writing a
+> question; the user types the question once. Only one right panel is open at a time. The workspace
+> header and story surface were compacted, code wraps, and pane scrollbar tracks are hidden.
+> Evidence: `docs/features/assistant-context/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.8.0.
 
 > **Scope removal update (2026-12-05).** Every stored scope card in the **Scanned scopes** popover
 > has a trash icon. It confirms, deletes the project from SQLite, refreshes the list and never
@@ -153,9 +159,12 @@ WSL Debian while writing this file.
 - **Scope removal:** stored scope cards have a trash icon; it asks for confirmation, deletes the
   project from SQLite, refreshes the scope list and leaves source/cache files alone
   (`docs/features/scope-removal/`). Version 0.7.0.
+- **Contextual assistant:** function/input/caller/step actions add removable context chips; the
+  user writes the question once. The dock is closed by default, one right panel is open at a time,
+  and the header/story surface is compact. Version 0.8.0.
 - **Release:** `v0.7.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.7.1`. `v0.7.0` remains the previous release.
+  binaries report `fnscope 0.7.1`. `v0.8.0` is the next feature release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -170,7 +179,7 @@ WSL Debian while writing this file.
 - Recorded gate markers on the final workspace tree: `ALL_TESTS_OK`,
   `MANIFEST_OK: 9 functions, 8 call edges`, `SERVER_SMOKE_OK`,
   `WORKSPACE_SIM_OK`, `UI_CONTRACT_OK` (2 functions for the workspace fixture),
-  `UI_CHECK_OK (57 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
+  `UI_CHECK_OK (59 source files)`, `CULTURE_SELFTEST_OK`, `CULTURE_OK`,
   `ENRICH_E2E_OK` and `ADAPTER_GATE_STATUS=0`
   (`docs/features/workspace-ui/VERIFY-workspace-ui.md`, `README.md`).
 - Real workspace browser audit: 12 scenarios PASS/PARTIAL, 1 deferred (deep
@@ -521,7 +530,7 @@ commands was re-run for this status file.
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
-| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (57 source files)` | final HEAD |
+| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (59 source files)` | final HEAD |
 | UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
 | Enrichment end to end | `bash scripts/enrich-e2e.sh` | `ENRICH_E2E_OK`: 9 first-run calls, 0 unchanged, 0 formatting-only, new call on semantic change | `VERIFY.md:14`; `README.md:156` |
@@ -724,7 +733,7 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 - **No pending commit after the release notes.** The 0.6.0 feature and docs are
   committed on `main`; the tree is clean after this status refresh.
 - **Gate results on this HEAD were re-run**, not only quoted: 315 workspace
-  tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (57 source files)`,
+  tests, `ALL_TESTS_OK`, `OPEN_STORED_SMOKE_OK`, `UI_CHECK_OK (59 source files)`,
   `WORKSPACE_SIM_OK` and `CULTURE_OK`. Older rows in the table above remain
   quoted base evidence.
 - **Browser evidence is current for the workspace UI.** The trace field is
@@ -733,10 +742,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.7.1 is published.** Stored scope cards use an in-app confirmation dialog instead of
-   `window.confirm`. Release run `47565988913` is green, the four platform archives and
-   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.7.1. 0.7.0 remains
-   the previous release.
+1. **0.8.0 is the contextual-assistant release.** Mention chips, closed-by-default dock, compact
+   header and divided story surface are on `main`. Gates are green; run
+   `bash scripts/release.sh 0.8.0`, push the tag, then install both binaries. 0.7.1 remains the
+   previous published release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

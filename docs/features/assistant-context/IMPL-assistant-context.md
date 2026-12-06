@@ -23,4 +23,4 @@
 
 ## Scope
 
-Prototype only; not released. The next phase adds on-demand graph tools.
+Merged to `main` and released in `0.8.0`. The next phase adds on-demand graph tools.
