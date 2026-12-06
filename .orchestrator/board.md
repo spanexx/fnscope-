@@ -106,3 +106,20 @@ The user reported the UI was unreadable at 100% on a real coordinator project. T
 raised once across all 25 affected UI files, with the 375px wordmark/search/caller-name
 regressions fixed and the audit screenshots recaptured. Gates: `UI_CHECK_OK`, 5 UI tests, 270 Rust
 tests, `ALL_TESTS_OK`, `CULTURE_OK`. This is the last change before the PR gate.
+
+## Serial takeover — 2026-12-07
+
+Lane: one orchestrator in the integration worktree. `runner/mod.rs` is a shared serial lock, and the
+user asked for sequential delivery, so no parallel wave or worktree was used for this run.
+
+| ID | Job | Status |
+| --- | --- | --- |
+| N0 | Compact Invoke drawer, expand/collapse, live run replay | complete `85966b2` |
+| N1 | Node receiver/constructor support | complete `bcfacc1` |
+| N2 | Go harness, fixtures and tests | complete `e530c7b` |
+| N3 | Rust harness, fixtures and tests | complete `788c1c1` |
+| N4 | Docker/Podman sandbox architecture plan | complete; docs only |
+| N5 | Final full gate | in progress |
+
+All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
+registry, or the shared feature pack. No worker committed or pushed.

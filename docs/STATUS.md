@@ -762,21 +762,24 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.9.0 is the unified-runners release.** The `Runner` trait, Python harness, Go/Rust
-   refusals, CLI values and UI labels are on `main` and unreleased. Run the full gate, bump the
-   version, then `bash scripts/release.sh 0.9.0` when the Python path is approved. 0.8.0 remains
-   the published release.
-2. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
+1. **0.9.0 is the unified-runners release.** The `Runner` trait, Node/Python/Go/Rust harnesses,
+   receiver support, compact preview drawer and live run replay are on `main` and unreleased. Run
+   the full gate, bump the version, then `bash scripts/release.sh 0.9.0` when the UI is approved.
+   0.8.0 remains the published release.
+2. **Container sandbox plan.** `docs/features/container-sandbox/PLAN.md` specifies network
+   isolation, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits. It is not
+   implemented yet; current live execution is process containment only.
+3. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
    story surface are on `main`. Release run `47695144885` is green, the four platform archives and
    `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.8.0. 0.7.1 remains
    the previous release.
-2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
+4. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
-3. **Use the browser AI dialog.** Open **AI setup** in the top bar, enter the URL, model and key,
+5. **Use the browser AI dialog.** Open **AI setup** in the top bar, enter the URL, model and key,
    then **Save & test**. Tick **Use AI for scan enrichment** if the next scan should enrich
    automatically. With no provider, the assistant still shows the setup state.
-4. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
+6. Optional polish: bundle IBM Plex (OFL) as local WOFF2 assets and record the
    built-size/offline check; add a simulate/live two-scope fixture pair.
 5. Optional Scenario 13: hash deep links (`#/scope/<id>/fn/<fnId>/<view>`) with
    browser Back, only if the core stays green.

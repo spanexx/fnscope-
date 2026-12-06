@@ -568,3 +568,27 @@ Failure class: crowded drawer and disconnected execution feedback.
 Pivot: preview-first JSON blocks plus one shared visual run state.
 Next: release `0.9.0` when approved.
 Outcome: pending release.
+
+### 63 — 2026-12-07 (Node receiver support)
+Action: Passed `className`/`receiverArgs` to the Node harness; added explicit-class and unique-bare-method resolution, stateful construction, static-method handling, and clean ambiguity/constructor errors. Added `tests/fixtures/node_runner/classes.mjs` and six runner tests.
+Verification: `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server` -> **90 passed** including all Node receiver tests; Python + Go + Rust suites still green; `UI_CHECK_OK (65 source files)`.
+Verdict: pass; committed `bcfacc1`.
+Next: Go harness.
+
+### 64 — 2026-12-07 (Go harness)
+Action: Replaced the Go stub with `runner/go.rs`: Go 1.20+ detection, go.mod/import-path resolution, static exported free-function checks, typed JSON generation for string/int/int64/float64/bool, a temporary module with local replace, bounded stdout capture, panic recovery, 60s compile budget plus runtime deadline, and host Go cache reuse. Added `tests/fixtures/go_runner/` and seven tests.
+Verification: `cargo test -p fnscope-server runner::go` -> **7 passed** (Add, bool/int64, noisy stdout, unexported, map parameter, panic, timeout); `cargo test -p fnscope-server` -> **90 passed**; UI checks green.
+Verdict: pass; committed `e530c7b`.
+Next: Rust harness.
+
+### 65 — 2026-12-07 (Rust harness)
+Action: Replaced the Rust stub with `runner/rust.rs`: cargo/rustc checks, crate/package/library resolution, static public/sync/non-generic checks, supported primitive/String/&str parameters, a temporary crate with a path dependency, typed JSON decoding, `catch_unwind`, Unix fd stdout capture, 120s compile budget plus runtime deadline, and host cargo/rustup cache reuse. Added `tests/fixtures/rust_runner/` and seven tests. Live Rust is Unix-only for now.
+Verification: `cargo test -p fnscope-server runner::rust` -> **7 passed** (add, bool, noisy stdout, private, unsupported/async/generic, panic, timeout); `FNSCOPE_NODE=... cargo test -p fnscope-server` -> **90 passed**; UI checks green.
+Verdict: pass; committed `788c1c1`.
+Next: container sandbox plan.
+
+### 66 — 2026-12-07 (container sandbox plan)
+Action: Wrote `docs/features/container-sandbox/PLAN.md` covering Docker/Podman detection, image strategy, read-only project/root mounts, size-limited tmpfs, non-root UID, cap-drop/no-new-privileges, network none, CPU/memory/PID limits, container cleanup on timeout, path mapping, trace metadata, fallback rules, test plan and open decisions. No runner code was changed.
+Verification: documentation only; final full gate follows.
+Verdict: plan complete; implementation pending.
+Next: final verification and release decision.
