@@ -571,9 +571,10 @@ Behavioral invariants:
 - `className` selects an exact class for a bare method name. Without it, Python
   resolves a unique method on a class in the module; a shared name is an
   ambiguity error that names every candidate.
-- Python constructs an instance receiver from `receiverArgs`: an object is passed
-  as keyword arguments, a non-object value is passed positionally, and an absent
-  value calls the no-argument constructor. Static and class methods ignore it.
+- Python and Node construct an instance receiver from `receiverArgs`: Python
+  passes an object as keyword arguments, Node passes the object's values in key
+  order; a non-object value is positional, and an absent value calls the
+  no-argument constructor. Static and class methods ignore it.
 - A constructor or resolution failure returns `ok:false` with the exact
   `TypeError`/exception text; it never panics or silently substitutes a value.
 - Each run gets a private scratch directory as its working directory; the

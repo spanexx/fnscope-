@@ -43,8 +43,16 @@
   `--max-old-space-size` from `max_memory_bytes`.
 - Captures `console.*` and `process.stdout.write` into a `trace.stdout` entry,
   and emits the envelope through the saved original write.
-- When the executable is a Windows `.exe` on Unix, translates the runner, args
-  and module argv paths with `wslpath -w`; the Unix `current_dir` stays native.
+- Resolves an explicit `className` first, then a dotted `Class.method`, then a
+  bare exported function, then a unique exported class method. A shared bare
+  method is an ambiguity error that names every class.
+- Constructs an instance receiver from `receiverArgs`: an array is spread, an
+  object contributes its values in key order, a scalar is passed once, and an
+  absent value calls `new Class()`. Static methods run on the constructor and
+  ignore receiver arguments. Constructor failures are returned as `ok:false`.
+- When the executable is a Windows `.exe` on Unix, translates the runner, args,
+  receiver and module argv paths with `wslpath -w`; the Unix `current_dir` stays
+  native.
 - Error and fallback wording is unchanged for Node.
 
 `crates/fnscope-server/src/runner/python.rs` (new)

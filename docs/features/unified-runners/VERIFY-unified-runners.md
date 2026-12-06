@@ -10,7 +10,7 @@
 | Workspace tests | `cargo test --workspace` | **337 passed, 0 failed** (server 71) |
 | Python runner tests | `cargo test -p fnscope-server runner::python` | 16 passed |
 | Receiver tests | `cargo test -p fnscope-server receiver class_name` | stateful `12`, bad kwargs, ambiguity, unknown class all pass |
-| Node runner tests (Windows Node 24) | `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server node_invocation` | 2 passed, including `trace.stdout` capture |
+| Node runner tests (Windows Node 24) | `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server node_invocation runner::node` | 8 passed, including `trace.stdout` capture and receiver cases |
 | Handler fallbacks | `cargo test -p fnscope-server python_missing go_and_rust output_cap` | 3 passed |
 | UI tests | `npm --prefix ui test` | 7 passed |
 | UI source/dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (60 source files)` |
@@ -27,6 +27,8 @@ A temporary server was opened on `127.0.0.1:4321` with
 | --- | --- |
 | `add(2, 5)` | `ok:true`, `data:7` |
 | `NeedsFactor(factor=3).scale(4)` with `className`/`receiverArgs` | `ok:true`, `data:12` |
+| `Counter(start=10).add(5)` in Node with `className`/`receiverArgs` | `ok:true`, `data:15` |
+| Node bare `run()` shared by `Alpha`/`Beta` | ambiguity error; with `className: "Beta"` returns `"beta"` |
 | `scale(4)` without receiver args | `ok:false`, `cannot construct NeedsFactor ... factor` |
 | `run()` with two classes defining it | `ok:false`, ambiguity names `Alpha` and `Beta`; with `className` returns the chosen value |
 | `greet("Ada")` async | `ok:true`, `data:"hi Ada"` |

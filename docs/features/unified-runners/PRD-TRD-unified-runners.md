@@ -54,11 +54,14 @@ omitted when absent, so the old `{fnId,args}` shape stays valid.
 - Without `className`, a bare method name resolves to a unique class method; a
   shared name returns an ambiguity error naming every candidate.
 - `receiverArgs` constructs an instance-method receiver:
-  - object → keyword arguments (`owner(**receiver_args)`)
-  - non-object → one positional argument (`owner(value)`)
-  - absent → no-argument constructor (`owner()`)
-- `@staticmethod` and `@classmethod` ignore `receiverArgs`.
-- Constructor errors are returned with the exact `TypeError` text.
+  - object → keyword arguments in Python, values in key order in Node
+  - non-object → one positional argument
+  - absent → no-argument constructor
+- `@staticmethod` / `@classmethod` in Python and `static` methods in Node ignore
+  `receiverArgs`; Node calls them on the constructor without constructing.
+- Constructor errors are returned with the exact exception/`TypeError` text.
+- A bare method shared by several exported classes is an ambiguity error naming
+  every class, in both harnesses.
 
 The invoke drawer exposes this as a collapsed **Receiver (optional)** row with
 a class name and constructor JSON, so it does not add density until opened.
