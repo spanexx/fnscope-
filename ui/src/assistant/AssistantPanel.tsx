@@ -22,11 +22,18 @@ import type {
   ScopeDescriptor,
 } from '../lib/types';
 import { assistantContextLine, assistantNeighbours } from './context';
+import type { AssistantMention } from './askContext';
 
 export interface AssistantPanelProps {
   scope: ScopeDescriptor;
   fn: FnRecord;
   graph: FnGraph;
+  /** Whether the persistent right dock is visible. */
+  open: boolean;
+  /** Closes the dock. */
+  onClose: () => void;
+  /** Contextual mention from a function, input, caller or step. */
+  mention?: AssistantMention | null;
   /** Bumped when AI settings are saved, so capability is re-checked. */
   aiRevision?: number;
   /** Opens the shared browser AI setup dialog. */
@@ -37,6 +44,7 @@ interface Turn {
   role: 'user' | 'assistant';
   content: string;
   context?: AssistantContextSummary;
+  mentions?: AssistantMention[];
 }
 
 const MAX_INCLUDED = 3;
@@ -49,13 +57,16 @@ export default function AssistantPanel({
   scope,
   fn,
   graph,
+  open,
+  onClose,
+  mention,
   aiRevision = 0,
   onOpenSettings,
 }: AssistantPanelProps) {
-  const [open, setOpen] = useState(false);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
+  const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +81,7 @@ export default function AssistantPanel({
     requestRef.current?.abort();
     setTurns([]);
     setQuestion('');
+    setMentions([]);
     setInclude([]);
     setError(null);
     setBusy(false);
@@ -93,6 +105,16 @@ export default function AssistantPanel({
   }, [open]);
 
   useEffect(() => {
+    if (!open || !mention) return;
+    setMentions((previous) => {
+      if (previous.some((entry) => entry.id === mention.id)) return previous;
+      return [...previous, mention];
+    });
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, mention?.seq]);
+
+  useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [turns, busy]);
@@ -101,6 +123,13 @@ export default function AssistantPanel({
     async (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busy || configured === false) return;
+      const activeMentions = mentions;
+      const focus = activeMentions.length
+        ? `The user explicitly mentioned: ${activeMentions
+            .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
+            .join('; ')}. Treat these as the focus of the question.`
+        : '';
+      const serverQuestion = focus ? `${focus}\n\n${trimmed}` : trimmed;
       const history: AssistantMessage[] = turns
         .slice(-12)
         .map((turn) => ({ role: turn.role, content: turn.content }));
@@ -108,14 +137,18 @@ export default function AssistantPanel({
       const controller = new AbortController();
       requestRef.current = controller;
 
-      setTurns((previous) => [...previous, { role: 'user', content: trimmed }]);
+      setTurns((previous) => [
+        ...previous,
+        { role: 'user', content: trimmed, mentions: activeMentions },
+      ]);
       setQuestion('');
+      setMentions([]);
       setBusy(true);
       setError(null);
       try {
         const response = await askAssistant(
           scope,
-          { fnId: fn.id, question: trimmed, history, include },
+          { fnId: fn.id, question: serverQuestion, history, include },
           controller.signal
         );
         if (controller.signal.aborted) return;
@@ -140,7 +173,7 @@ export default function AssistantPanel({
         if (!controller.signal.aborted) setBusy(false);
       }
     },
-    [busy, configured, fn.id, include, scope, turns]
+    [busy, configured, fn.id, include, mentions, scope, turns]
   );
 
   const toggleNeighbour = useCallback((id: string) => {
@@ -153,37 +186,20 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
 
-  if (!open) {
-    return (
-      <div className="ws-assistant">
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-expanded={false}
-          aria-controls="fnscope-assistant-panel"
-          aria-label="Ask the fnscope assistant about this function"
-          title="Ask about this function"
-          className="grid h-12 w-12 place-items-center rounded-full border border-accent/40 bg-accent text-accent-ink shadow-lg transition-transform hover:scale-[1.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-        >
-          <Bot className="h-5 w-5" aria-hidden="true" />
-        </button>
-      </div>
-    );
-  }
+  if (!open) return null;
 
   return (
-    <div className="ws-assistant">
-      <section
-        id="fnscope-assistant-panel"
-        aria-label="fnscope assistant"
-        className="ws-assistant-panel flex flex-col overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            setOpen(false);
-          }
-        }}
-      >
+    <section
+      id="fnscope-assistant-panel"
+      aria-label="fnscope assistant"
+      className="flex h-full w-full flex-col overflow-hidden bg-surface"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
         <header className="flex shrink-0 items-start justify-between gap-2 border-b border-line px-3 py-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -208,7 +224,7 @@ export default function AssistantPanel({
                 <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
               </IconButton>
             ) : null}
-            <IconButton label="Close assistant" size="sm" onClick={() => setOpen(false)}>
+            <IconButton label="Close assistant" size="sm" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
           </div>
@@ -260,14 +276,10 @@ export default function AssistantPanel({
               </p>
             </div>
           ) : turns.length === 0 && !busy ? (
-            <div className="rounded-md border border-line bg-bg p-2.5 text-[12px] leading-5 text-muted">
-              <div className="mb-1 flex items-center gap-1.5 font-medium text-ink">
-                <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                Ask about {fn.name}()
-              </div>
-              The assistant sees this function&apos;s source and its immediate callers and
-              callees. It can read a neighbour&apos;s source only when you include it below.
-            </div>
+            <p className="flex items-center gap-1.5 px-1 text-[11.5px] text-faint">
+              <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
+              Ask about {fn.name}(); context stays local to this function.
+            </p>
           ) : null}
 
           {turns.map((turn, index) =>
@@ -275,6 +287,18 @@ export default function AssistantPanel({
               <div key={index} className="ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink">
                 <span className="sr-only">You asked</span>
                 <p className="whitespace-pre-wrap">{turn.content}</p>
+                {turn.mentions?.length ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {turn.mentions.map((entry) => (
+                      <span
+                        key={`${entry.id}-${entry.seq}`}
+                        className="rounded border border-accent/25 bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                      >
+                        {entry.label}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : (
               <div key={index} className="mr-2 py-1">
@@ -373,6 +397,32 @@ export default function AssistantPanel({
           </div>
         ) : null}
 
+        {mentions.length ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-line/70 bg-wash/40 px-3 py-1.5">
+            <span className="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">
+              Context
+            </span>
+            {mentions.map((entry) => (
+              <span
+                key={entry.id}
+                className="inline-flex items-center gap-1 rounded border border-accent/25 bg-accent/[0.07] px-1.5 py-0.5 font-mono text-[10.5px] text-accent"
+              >
+                {entry.label}
+                <button
+                  type="button"
+                  aria-label={`Remove ${entry.label} from context`}
+                  onClick={() =>
+                    setMentions((previous) => previous.filter((item) => item.id !== entry.id))
+                  }
+                  className="rounded p-0.5 hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  <X className="h-2.5 w-2.5" aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
         <form
           className="shrink-0 border-t border-line bg-surface px-2.5 py-2"
           onSubmit={(event) => {
@@ -424,7 +474,6 @@ export default function AssistantPanel({
             <span>only the selected context is sent</span>
           </p>
         </form>
-      </section>
-    </div>
+    </section>
   );
 }

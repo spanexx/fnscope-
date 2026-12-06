@@ -7,9 +7,11 @@ interface AppShellProps {
   topBar: React.ReactNode;
   sidebar: React.ReactNode;
   canvas: React.ReactNode;
+  assistant: React.ReactNode;
   drawer: React.ReactNode;
   provenance: React.ReactNode;
   sidebarOpen: boolean;
+  assistantOpen: boolean;
   drawerOpen: boolean;
   onCloseSidebar: () => void;
   onCloseDrawer: () => void;
@@ -24,9 +26,11 @@ export default function AppShell({
   topBar,
   sidebar,
   canvas,
+  assistant,
   drawer,
   provenance,
   sidebarOpen,
+  assistantOpen,
   drawerOpen,
   onCloseSidebar,
   onCloseDrawer,
@@ -81,6 +85,16 @@ export default function AppShell({
         <main id="fnscope-canvas" ref={mainRef} tabIndex={-1} className="ws-canvas">
           {canvas}
         </main>
+
+        <aside
+          id="fnscope-assistant-dock"
+          aria-label="Assistant"
+          className="ws-assistant-dock"
+          data-open={assistantOpen ? 'true' : 'false'}
+          aria-hidden={!assistantOpen}
+        >
+          {assistant}
+        </aside>
 
         {overlayDrawer && drawerOpen ? (
           <button

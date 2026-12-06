@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
-import { AssistantPanel } from './assistant';
+import { AssistantActionsProvider, AssistantPanel } from './assistant';
+import type { AssistantMention } from './assistant';
 import AppShell from './components/AppShell';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { Crumb } from './components/BreadcrumbBar';
@@ -70,13 +71,14 @@ function WorkspaceApp() {
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window === 'undefined' ? true : window.innerWidth >= 980
   );
-  const [drawerOpen, setDrawerOpen] = useState(() =>
-    typeof window === 'undefined' ? false : window.innerWidth >= 1280
-  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantMention, setAssistantMention] = useState<AssistantMention | null>(null);
+  const assistantSeq = useRef(0);
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -193,6 +195,26 @@ function WorkspaceApp() {
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
+  const mention = useCallback((id: string, label: string, detail: string) => {
+    assistantSeq.current += 1;
+    setAssistantMention({ seq: assistantSeq.current, id, label, detail });
+    setDrawerOpen(false);
+    setAssistantOpen(true);
+  }, []);
+  const openAssistant = useCallback(() => {
+    setDrawerOpen(false);
+    setAssistantOpen(true);
+  }, []);
+  const toggleAssistant = useCallback(() => {
+    setAssistantOpen((current) => {
+      if (!current) setDrawerOpen(false);
+      return !current;
+    });
+  }, []);
+  const assistantActions = useMemo(
+    () => ({ mention, openAssistant }),
+    [mention, openAssistant]
+  );
   const aiSettingsSaved = useCallback(() => setAiRevision((revision) => revision + 1), []);
   const requestRemoveScope = useCallback((target: ScopeDescriptor) => {
     if (target.removable) setRemoveTarget(target);
@@ -304,6 +326,7 @@ function WorkspaceApp() {
       push('Select a function in the explorer, then open the invoke sandbox.', 'info');
       return;
     }
+    setAssistantOpen(false);
     setDrawerOpen(true);
   }, [selectedFn, push]);
 
@@ -313,6 +336,7 @@ function WorkspaceApp() {
       return;
     }
     if (!drawerOpen) {
+      setAssistantOpen(false);
       setDrawerOpen(true);
       return;
     }
@@ -404,7 +428,8 @@ function WorkspaceApp() {
   );
 
   return (
-    <>
+    <AssistantActionsProvider value={assistantActions}>
+      <>
       <AppShell
         topBar={
         <TopBar
@@ -423,9 +448,16 @@ function WorkspaceApp() {
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           drawerOpen={drawerOpen}
-          onToggleDrawer={() => setDrawerOpen((open) => !open)}
+          onToggleDrawer={() =>
+            setDrawerOpen((current) => {
+              if (!current) setAssistantOpen(false);
+              return !current;
+            })
+          }
           aiSettingsOpen={aiSettingsOpen}
           onOpenAiSettings={openAiSettings}
+          assistantOpen={assistantOpen}
+          onToggleAssistant={toggleAssistant}
         />
       }
       sidebar={
@@ -459,6 +491,25 @@ function WorkspaceApp() {
           <CanvasStatus status={status} scope={scope} error={error} onRetry={requestReload} />
         )
       }
+      assistant={
+        scope && selectedFn && graph ? (
+          <AssistantPanel
+            key={scope.id}
+            scope={scope}
+            fn={selectedFn}
+            graph={graph}
+            open={assistantOpen}
+            onClose={() => {
+              setAssistantOpen(false);
+              setAssistantMention(null);
+            }}
+            mention={assistantMention}
+            aiRevision={aiRevision}
+            onOpenSettings={openAiSettings}
+          />
+        ) : null
+      }
+      assistantOpen={assistantOpen && Boolean(scope && selectedFn && graph)}
       drawer={
         scope && selectedFn ? (
           <InvokeDrawer
@@ -491,16 +542,6 @@ function WorkspaceApp() {
         onCloseSidebar={() => setSidebarOpen(false)}
         onCloseDrawer={() => setDrawerOpen(false)}
       />
-      {scope && selectedFn && graph ? (
-        <AssistantPanel
-          key={scope.id}
-          scope={scope}
-          fn={selectedFn}
-          graph={graph}
-          aiRevision={aiRevision}
-          onOpenSettings={openAiSettings}
-        />
-      ) : null}
       <AiSettingsDialog
         open={aiSettingsOpen}
         onClose={() => setAiSettingsOpen(false)}
@@ -521,7 +562,8 @@ function WorkspaceApp() {
         onConfirm={() => void confirmRemoveScope()}
         onCancel={cancelRemoveScope}
       />
-    </>
+      </>
+    </AssistantActionsProvider>
   );
 }
 

@@ -8,8 +8,10 @@ import {
   ChevronDown,
   CircleSlash,
   CornerDownRight,
+  Sparkles,
 } from 'lucide-react';
 import Badge from '../components/Badge';
+import { useAssistantActions } from '../assistant';
 import type { CallerRef, FnRecord } from '../lib/types';
 import { callerTarget, paramLabel } from './helpers';
 
@@ -37,8 +39,9 @@ export function CallerCard({
   onCaller: (fnId: string) => void;
 }) {
   const target = callerTarget(caller, index);
+  const assistant = useAssistantActions();
   return (
-    <div className="flex items-start gap-2.5 rounded-lg border border-line bg-surface p-2.5">
+    <div className="group flex items-start gap-2.5 rounded-lg border border-line bg-surface p-2.5">
       <div className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-info/20 bg-info/10">
         <ArrowUpRight className="h-3 w-3 text-info" aria-hidden="true" />
       </div>
@@ -58,6 +61,23 @@ export function CallerCard({
           </pre>
         ) : null}
       </div>
+      {assistant ? (
+        <button
+          type="button"
+          aria-label={`Ask about caller ${caller.name}`}
+          title={`Ask about caller ${caller.name}()`}
+          onClick={() =>
+            assistant.mention(
+              `caller-${caller.fnId || caller.name}`,
+              `Caller ${caller.name}`,
+              caller.callSite || 'direct caller'
+            )
+          }
+          className="grid h-6 w-6 shrink-0 place-items-center rounded border border-line text-muted opacity-0 transition-all hover:border-accent/40 hover:bg-accent/10 hover:text-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 group-hover:opacity-100"
+        >
+          <Sparkles className="h-3 w-3" aria-hidden="true" />
+        </button>
+      ) : null}
       {target ? (
         <button
           type="button"
@@ -119,6 +139,7 @@ export function TriggeredBySection({
 /** Inputs: real parameters with defaults, required flag and description. */
 export function InputsSection({ fn }: { fn: FnRecord }) {
   const params = fn.parameters || [];
+  const assistant = useAssistantActions();
   return (
     <section className="rounded-xl border border-line bg-panel p-4">
       <div className="mb-3 flex items-center gap-2">
@@ -136,10 +157,29 @@ export function InputsSection({ fn }: { fn: FnRecord }) {
           {params.map((param, i) => {
             const hasDefault = param.defaultValue !== null && param.defaultValue !== undefined;
             return (
-              <div key={`${param.name}-${i}`} className="rounded-lg border border-line bg-surface px-3 py-2">
+              <div key={`${param.name}-${i}`} className="group rounded-lg border border-line bg-surface px-3 py-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-[13.5px] text-ink">{paramLabel(param)}</span>
-                  <Badge tone="info">{param.type}</Badge>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Badge tone="info">{param.type}</Badge>
+                    {assistant ? (
+                      <button
+                        type="button"
+                        aria-label={`Ask about input ${param.name}`}
+                        title={`Ask about input ${param.name}`}
+                        onClick={() =>
+                          assistant.mention(
+                            `input-${param.name}`,
+                            `Input ${param.name}`,
+                            `${param.type}${param.required ? ', required' : ', optional'}`
+                          )
+                        }
+                        className="grid h-6 w-6 place-items-center rounded border border-line text-muted opacity-0 transition-all hover:border-accent/40 hover:bg-accent/10 hover:text-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 group-hover:opacity-100"
+                      >
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="mt-1 flex items-center gap-2 text-[11.5px] text-muted">
                   <span className={param.required ? 'text-err/80' : 'text-muted'}>

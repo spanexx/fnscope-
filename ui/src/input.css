@@ -257,6 +257,37 @@
   max-height: min(660px, calc(100dvh - 2rem));
 }
 
+.ws-assistant-dock {
+  display: flex;
+  width: 360px;
+  flex: 0 0 360px;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid rgb(var(--line));
+  background: rgb(var(--surface));
+}
+
+.ws-assistant-dock[data-open='false'] {
+  display: none;
+}
+
+@media (max-width: 1179px) {
+  .ws-assistant-dock {
+    position: fixed;
+    right: 0;
+    top: var(--ws-header-h);
+    bottom: var(--ws-footer-h);
+    z-index: 47;
+    box-shadow: -20px 0 60px rgb(var(--shadow) / 0.18);
+  }
+}
+
+@media (max-width: 639px) {
+  .ws-assistant-dock {
+    width: 100vw;
+  }
+}
+
 .ws-toasts {
   position: fixed;
   right: 1rem;

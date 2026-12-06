@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Bot, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
+import { ArrowLeft, Bot, MessageSquare, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import IconButton from './IconButton';
@@ -27,6 +27,8 @@ interface TopBarProps {
   onToggleDrawer: () => void;
   aiSettingsOpen: boolean;
   onOpenAiSettings: () => void;
+  assistantOpen: boolean;
+  onToggleAssistant: () => void;
 }
 
 /** 52px workspace header: brand, scopes, call path, views, palette, drawer. */
@@ -49,6 +51,8 @@ export default function TopBar({
   onToggleDrawer,
   aiSettingsOpen,
   onOpenAiSettings,
+  assistantOpen,
+  onToggleAssistant,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
@@ -100,6 +104,17 @@ export default function TopBar({
       <div className="flex-1 md:hidden" />
 
       <ViewSwitcher view={view} onChange={onChangeView} />
+
+      <IconButton
+        label="Assistant"
+        aria-expanded={assistantOpen}
+        aria-controls="fnscope-assistant-dock"
+        active={assistantOpen}
+        onClick={onToggleAssistant}
+        title="Ask about the function, input or step you are looking at"
+      >
+        <MessageSquare className="h-4 w-4" aria-hidden="true" />
+      </IconButton>
 
       <IconButton
         label="AI setup"

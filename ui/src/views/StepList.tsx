@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowRight, ChevronsDown, ChevronsUp, Route } from 'lucide-react';
+import { ArrowRight, ChevronsDown, ChevronsUp, Route, Sparkles } from 'lucide-react';
 import Badge from '../components/Badge';
 import CodeBlock from '../components/CodeBlock';
+import { useAssistantActions } from '../assistant';
 import type { FnRecord, Step } from '../lib/types';
 import { kindMeta, stepCallee } from './helpers';
 import { InlineEmpty } from './Panels';
@@ -97,6 +98,7 @@ function StepRow({
 }) {
   const meta = kindMeta(step.kind);
   const callee = stepCallee(step, index);
+  const assistant = useAssistantActions();
   const unresolved = Boolean(step.callsFnId && !callee);
   const inputs = step.inputs || [];
 
@@ -108,13 +110,30 @@ function StepRow({
       >
         {position + 1}
       </span>
-      <div className="rounded-lg border border-line bg-surface p-3">
+      <div className="group rounded-lg border border-line bg-surface p-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={meta.tone}>{meta.label}</Badge>
           <span className="font-mono text-[11px] text-faint" title={step.id}>
             {step.id}
           </span>
           <span className="text-[13.5px] leading-5 text-ink">{step.title}</span>
+          {assistant ? (
+            <button
+              type="button"
+              aria-label={`Ask about step ${position + 1}`}
+              title={`Ask about step ${position + 1}`}
+              onClick={() =>
+                assistant.mention(
+                  `step-${step.id || position + 1}`,
+                  `Step ${position + 1}`,
+                  step.title
+                )
+              }
+              className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded border border-line text-muted opacity-0 transition-all hover:border-accent/40 hover:bg-accent/10 hover:text-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 group-hover:opacity-100"
+            >
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
         {step.code ? <CodeBlock code={step.code} className="mt-2" /> : null}
         {inputs.length || step.output ? (

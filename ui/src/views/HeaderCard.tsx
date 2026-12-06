@@ -1,8 +1,9 @@
 import React from 'react';
-import { CornerUpLeft, FileCode, Hash, ListOrdered, Play, Copy } from 'lucide-react';
+import { CornerUpLeft, FileCode, Hash, ListOrdered, Play, Copy, Sparkles } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import { useToast } from '../components/Toast';
+import { useAssistantActions } from '../assistant';
 import { isEntryPointCandidate, languageForPath } from '../lib/graph';
 import type { FnRecord } from '../lib/types';
 import { moduleLabel, signature } from './helpers';
@@ -15,6 +16,7 @@ interface HeaderCardProps {
 /** Story header: every badge, signature and count comes from the selected record. */
 export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
   const { push } = useToast();
+  const assistant = useAssistantActions();
   const language = languageForPath(fn.filePath);
   const pure = fn.purity === 'pure';
   const entry = isEntryPointCandidate(fn);
@@ -74,6 +76,23 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
             <Copy className="h-3 w-3" aria-hidden="true" />
             Copy signature
           </Button>
+          {assistant ? (
+            <button
+              type="button"
+              aria-label="Ask AI about this function"
+              title="Ask AI about this function"
+              onClick={() =>
+                assistant.mention(
+                  `function-${fn.id}`,
+                  `Function ${fn.name}`,
+                  'the selected function'
+                )
+              }
+              className="grid h-8 w-8 place-items-center rounded-md border border-line bg-panel text-muted transition-colors hover:border-accent/40 hover:bg-accent/10 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </div>
     </section>

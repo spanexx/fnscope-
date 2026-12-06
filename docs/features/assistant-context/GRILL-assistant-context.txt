@@ -1,0 +1,46 @@
+# GRILL — contextual assistant mentions (prototype)
+
+Status: Locked for prototype
+Date: 2026-12-06
+Owner: orchestrator + assistant-context prototype
+
+## User request (verbatim)
+
+> Okay, so when I click on the Ask about one step one, ask about. 2. I don't want to text. I just wanted to mention that particular step. Doesn't have to write a text. The user can write a text when they want to. I just. We just like using open code. You can add and then you can mention what you want to bring into the context. You know, I want you to be the same here. You can mention art, you can bring it into the context, or you can click. Click on the ask about that and then it just adds it. That brings it into context. So it's better this way because then it is easier to. To write text. What if the user don't want an explanation and they want something else? What does it. The one to ask a specific question about that step. Then what? So I need it to be. Just like bringing something into context.
+
+## Locked answers
+
+Q: What does clicking Ask about do?
+A: Adds a removable context chip. It does not prefill or send a question.
+WHY: The user wants mention-style context, then writes their own question.
+SOURCE: user request.
+
+Q: Can several items be mentioned?
+A: Yes; function, inputs, callers and steps can be added together.
+WHY: The user compared it to adding mentions in OpenCode.
+SOURCE: user request.
+
+Q: Where does context appear?
+A: A compact Context row above the composer, and as chips under the sent user message.
+WHY: The user must see what was attached and what was sent.
+SOURCE: user request.
+
+Q: What does the model receive?
+A: The normal bounded function context plus a short note naming the mentioned items.
+WHY: The server contract stays unchanged while the model knows the focus.
+SOURCE: prototype scope.
+
+Q: Is the assistant always visible?
+A: No. The dock is closed by default; opening it or mentioning an item shows it.
+WHY: The user said the UI is too crowded.
+SOURCE: user request.
+
+Q: Can Assistant and Invoke be open together?
+A: No. Opening one closes the other.
+WHY: One right-side panel keeps the canvas wide.
+SOURCE: user request.
+
+Q: What is not in this prototype?
+A: On-demand graph tools, multi-hop retrieval, and a command palette.
+WHY: Those are the next phase after the interaction is approved.
+SOURCE: single-change scope.
