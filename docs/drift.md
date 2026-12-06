@@ -102,6 +102,12 @@ D-13 was a user-directed contract extension, not an accidental gap. The contract
 
 **D-13 -> Resolved 2026-12-06.** Verified by: `crates/fnscope-server/src/runner/` implements the shared `Runner` trait and Python harness; `crates/fnscope-cli/src/cli.rs` accepts all five values; `runner::python` unit tests and the handler fallback tests pass; `UI_CHECK_OK` covers the union and labels. The contract quote above records the pre-change text.
 
+    D-14 | 2026-12-06 | docs/contract/rust-api.md section 15 said "No route or `InvokeRequest`/`InvokeResponse` field changes" and the runner input had no receiver fields | `InvokeRequest` now carries optional `className`/`receiverArgs`, `RunTarget` carries `class_name`/`receiver_args`, and Python constructs stateful receivers from them | Resolved | unified-runners
+
+D-14 was a user-directed additive extension. The old `{fnId,args}` payload still decodes because both fields are optional and omitted when absent. The contract now documents the fields, the explicit-class behavior and constructor-only receiver semantics.
+
+**D-14 -> Resolved 2026-12-06.** Verified by: `crates/fnscope-model/src/lib.rs` has the optional fields with camelCase serde; `runner::python::tests::receiver_arguments_run_a_stateful_method` returns 12; `bad_receiver_arguments_name_the_constructor_error` and `class_name_disambiguates_a_shared_method_name` pass; the handler test `python_receiver_arguments_run_a_stateful_method` sends `className`/`receiverArgs` through `/api/invoke`; `UI_CHECK_OK` covers the collapsed Receiver row.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

@@ -5,8 +5,10 @@
 > a private scratch cwd, a stripped environment, hard timeout/pipe caps, and exactly one JSON
 > envelope on stdout. Python is implemented with preflight, `async` support, fd-level stdout
 > capture and clean fallback wording; Go and Rust refuse with `not yet implemented`. This is
-> process containment, not a filesystem/network sandbox. Evidence:
-> `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL).
+> process containment, not a filesystem/network sandbox. Instance methods accept optional
+> `className`/`receiverArgs` (collapsed **Receiver** row in the invoke drawer) so stateful
+> receivers can run. Evidence:
+> `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL, VERIFY).
 
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a

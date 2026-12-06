@@ -104,6 +104,16 @@ export interface TraceEntry {
 export interface InvokeRequest {
   fnId: string;
   args: unknown;
+  /** Optional class name for a bare method target. */
+  className?: string;
+  /** Optional constructor arguments for an instance-method receiver. */
+  receiverArgs?: unknown;
+}
+
+/** Optional receiver data a caller can attach to an invoke request. */
+export interface InvokeReceiver {
+  className?: string;
+  receiverArgs?: unknown;
 }
 
 export interface InvokeResponse {

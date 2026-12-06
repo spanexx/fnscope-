@@ -914,6 +914,29 @@ mod tests {
             .expect("valid invoke request")
     }
 
+    /// Sends an invoke request with an explicit method receiver.
+    fn invoke_request_with_receiver(
+        fn_id: &str,
+        args: Value,
+        class_name: &str,
+        receiver_args: Value,
+    ) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/invoke")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "fnId": fn_id,
+                    "args": args,
+                    "className": class_name,
+                    "receiverArgs": receiver_args,
+                })
+                .to_string(),
+            ))
+            .expect("valid invoke request")
+    }
+
     /// Creates a two-step manifest in a unique temp file.
     fn write_sample_manifest() -> PathBuf {
         let graph = FnGraph {
@@ -1384,6 +1407,33 @@ mod tests {
         let body: Value = serde_json::from_str(&text).expect("valid JSON");
         assert_eq!(body["ok"], true, "response: {text}");
         assert_eq!(body["data"].as_i64(), Some(7), "response: {text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn python_receiver_arguments_run_a_stateful_method() {
+        if !python_is_available() {
+            return;
+        }
+        let (dir, manifest) = write_python_manifest("scale", "runner_app.py", &["value"]);
+        let app = router(config(manifest, InvokeMode::Python));
+        let response = call(
+            app,
+            invoke_request_with_receiver(
+                "scale-fn",
+                json!({ "value": 4 }),
+                "NeedsFactor",
+                json!({ "factor": 3 }),
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        let body: Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(body["ok"], true, "response: {text}");
+        assert_eq!(body["data"].as_i64(), Some(12), "response: {text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

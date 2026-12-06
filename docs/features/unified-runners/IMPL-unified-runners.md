@@ -1,5 +1,14 @@
 # IMPL — unified language runners (unreleased, target 0.9.0)
 
+## Model
+
+`crates/fnscope-model/src/lib.rs`
+
+- `InvokeRequest` gains optional `class_name` and `receiver_args`, serialized as
+  `className` and `receiverArgs` and skipped when absent.
+- The existing `fnId`/`args` wire shape stays valid; older requests decode with
+  both new fields as `None`.
+
 ## Server
 
 `crates/fnscope-server/src/runner/mod.rs` (new)
@@ -15,6 +24,8 @@
 - `apply_clean_env()` whitelists `PATH`, locale/timezone and the Windows loader
   variables; `HOME`/`TMPDIR`/`TEMP`/`TMP` point at scratch.
 - `TempDirGuard` uses a private 0700 directory on Unix and removes it on drop.
+- `RunTarget` carries optional `class_name` and `receiver_args`, copied from the
+  optional `InvokeRequest.className`/`receiverArgs` fields.
 - `UnsupportedRunner` refuses Go/Rust/Simulate honestly.
 
 `crates/fnscope-server/src/runner/exec.rs` (new)
@@ -42,6 +53,8 @@
   requires major version 3.
 - Writes `python_harness.py` into scratch, runs `preflight` then `run` with
   `-I -B -u`, a clean environment, and `execute_bounded`.
+- Writes `receiver.json` when constructor arguments are present and passes
+  `--class-name` / `--receiver` only when supplied.
 - Parses `PreflightReport` and `Envelope` strictly.
 
 `crates/fnscope-server/src/runner/python_harness.py` (new, embedded)
@@ -51,6 +64,10 @@
 - `run`: fd-level stdout capture through a bounded pipe, module loading by name
   or file location, function/class-method resolution, signature-guided argument
   binding, async support, JSON serialization check, bounded traceback.
+- `resolve_function` honors an explicit `--class-name`, falls back to a unique
+  bare method, and reports ambiguity by class names.
+- `construct_receiver` uses `inspect.signature(cls.__init__).bind` for object
+  arguments, passes a non-object value positionally, and defaults to `cls()`.
 - Envelope is written to a saved fd and the process exits with `os._exit`.
 
 `crates/fnscope-server/src/lib.rs`
@@ -84,6 +101,19 @@
 
 - `InvokeMode` is `simulate | node | python | go | rust`; the normalizer accepts
   all five lowercase values.
+- `InvokeRequest` gains optional `className`/`receiverArgs`; `invokeFunction`
+  only adds them when supplied.
+- `InvokeReceiver` names the optional class/constructor pair.
+
+`ui/src/invoke/InvokeDrawer.tsx`
+
+- A collapsed **Receiver (optional)** row holds the class name and constructor
+  JSON. Invalid JSON is a local error and never reaches the server.
+- The row is closed by default and resets with the function.
+
+`ui/src/invoke/useInvoke.ts`
+
+- `run` accepts an optional receiver and forwards it to `invokeFunction`.
 
 `ui/src/lib/invokeMode.ts` (new)
 
@@ -112,11 +142,16 @@ the two do not share a top-level module name.
 New coverage:
 
 - `runner::python::tests`: sync, async, `Class.method`, bare method-name
-  resolution, no-argument receiver, constructor-required receiver error, noisy
-  fd stdout, bad signature, missing dependency, timeout, target exception,
+  resolution, no-argument receiver, constructor-required receiver error,
+  `NeedsFactor(factor=3).scale(4) -> 12`, bad constructor kwargs, shared-method
+  ambiguity with `class_name` disambiguation, unknown class name, noisy fd
+  stdout, bad signature, missing dependency, timeout, target exception,
   unserializable return, environment scrub.
-- `tests`: real Python handler run, missing-dependency handler fallback with the
-  exact package name, Go/Rust honest fallback, output-cap kill.
+- `tests`: real Python handler run, stateful receiver through `className` /
+  `receiverArgs`, missing-dependency handler fallback with the exact package
+  name, Go/Rust honest fallback, output-cap kill.
+- `runner_app.py` adds `NeedsFactor`, `Alpha` and `Beta` (the last two share
+  `run`).
 
 ## Decisions
 
@@ -126,6 +161,10 @@ New coverage:
   top-level code twice or before the deadline.
 - **Target errors stay target errors.** A `ValueError` is returned as `ok:false`
   with the simulated trace, not disguised as a successful simulation.
+- **Explicit class wins.** `className` bypasses bare-method guessing; without it,
+  a shared method name is an error naming every candidate.
+- **Receiver args are constructor-only.** They are never merged into the called
+  function's arguments, and static/class methods ignore them.
 - **Honest containment wording.** The UI and docs say process containment, not
   sandbox.
 - **Node parity.** Node keeps its scratch-adjacent location for the WSL/Windows

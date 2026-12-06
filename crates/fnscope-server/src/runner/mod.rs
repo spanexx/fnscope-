@@ -38,6 +38,10 @@ pub(crate) struct RunTarget {
     pub(crate) module_path: PathBuf,
     /// Exported name, optionally `Class.method`.
     pub(crate) function_name: String,
+    /// Optional class name for a bare method target.
+    pub(crate) class_name: Option<String>,
+    /// Optional constructor arguments for an instance-method receiver.
+    pub(crate) receiver_args: Option<Value>,
     /// Manifest parameter names, used for named binding.
     pub(crate) param_names: Vec<String>,
     /// Parsed JSON arguments from the request.
@@ -61,6 +65,8 @@ impl RunTarget {
             project_root,
             module_path,
             function_name: function.name.clone(),
+            class_name: request.class_name.clone(),
+            receiver_args: request.receiver_args.clone(),
             param_names: function.parameters.iter().map(|p| p.name.clone()).collect(),
             args: request.args.clone(),
         })

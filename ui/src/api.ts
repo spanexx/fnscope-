@@ -9,6 +9,8 @@ import type {
   FnRecord,
   HealthStatus,
   InvokeMode,
+  InvokeReceiver,
+  InvokeRequest,
   InvokeResponse,
   ScopeDescriptor,
   ScopeLanguage,
@@ -255,13 +257,17 @@ export async function invokeFunction(
   scope: ScopeDescriptor,
   fnId: string,
   args: unknown,
+  receiver?: InvokeReceiver,
   signal?: AbortSignal
 ): Promise<InvokeResponse> {
   const url = invokeUrl(scope);
+  const payload: InvokeRequest = { fnId, args };
+  if (receiver?.className) payload.className = receiver.className;
+  if (receiver?.receiverArgs !== undefined) payload.receiverArgs = receiver.receiverArgs;
   const raw = await requestJson(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fnId, args }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!isRecord(raw) || typeof raw.ok !== 'boolean') {

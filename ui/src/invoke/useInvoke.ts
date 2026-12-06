@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invokeFunction, repairArgsForFn } from '../api';
-import type { FnRecord, InvokeResponse, ScopeDescriptor } from '../lib/types';
+import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../lib/types';
 
 export type InvokeOutcome =
   | { status: 'idle' }
@@ -15,7 +15,7 @@ export type InvokeOutcome =
 export interface InvokeController {
   outcome: InvokeOutcome;
   running: boolean;
-  run: (parsed: Record<string, unknown>) => Promise<void>;
+  run: (parsed: Record<string, unknown>, receiver?: InvokeReceiver) => Promise<void>;
   reset: () => void;
 }
 
@@ -50,7 +50,7 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
   useEffect(() => cancel, [cancel]);
 
   const run = useCallback(
-    async (parsed: Record<string, unknown>) => {
+    async (parsed: Record<string, unknown>, receiver?: InvokeReceiver) => {
       const controller = new AbortController();
       cancel();
       controllerRef.current = controller;
@@ -59,7 +59,7 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
 
       const { args, repaired } = repairArgsForFn(fn, parsed);
       try {
-        const response = await invokeFunction(scope, fn.id, args, controller.signal);
+        const response = await invokeFunction(scope, fn.id, args, receiver, controller.signal);
         if (token !== tokenRef.current) return;
         setOutcome({ status: 'done', response, repaired });
       } catch (error) {

@@ -65,6 +65,9 @@ impl Runner for PythonRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(class_name) = &target.class_name {
+            command.arg("--class-name").arg(class_name);
+        }
         apply_clean_env(&mut command, scratch);
 
         let short_limits = RunLimits {
@@ -128,6 +131,7 @@ impl Runner for PythonRunner {
 
         let args_path = scratch.join("args.json");
         let params_path = scratch.join("params.json");
+        let receiver_path = scratch.join("receiver.json");
         let args_bytes =
             serde_json::to_vec(&target.args).map_err(|err| format!("cannot encode args: {err}"))?;
         let params_bytes = serde_json::to_vec(&target.param_names)
@@ -136,6 +140,15 @@ impl Runner for PythonRunner {
             .map_err(|err| format!("cannot write args.json: {err}"))?;
         std::fs::write(&params_path, params_bytes)
             .map_err(|err| format!("cannot write params.json: {err}"))?;
+
+        let mut has_receiver = false;
+        if let Some(receiver) = &target.receiver_args {
+            let receiver_bytes = serde_json::to_vec(receiver)
+                .map_err(|err| format!("cannot encode receiver: {err}"))?;
+            std::fs::write(&receiver_path, receiver_bytes)
+                .map_err(|err| format!("cannot write receiver.json: {err}"))?;
+            has_receiver = true;
+        }
 
         let timeout_ms = limits.timeout.as_millis().min(u128::from(u64::MAX)) as u64;
         let mut command = Command::new(&python);
@@ -165,6 +178,12 @@ impl Runner for PythonRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(class_name) = &target.class_name {
+            command.arg("--class-name").arg(class_name);
+        }
+        if has_receiver {
+            command.arg("--receiver").arg(&receiver_path);
+        }
         apply_clean_env(&mut command, scratch);
 
         let output = execute_bounded(command, limits)
@@ -268,9 +287,26 @@ mod tests {
             module_path: root.join(module),
             project_root: root,
             function_name: function.to_owned(),
+            class_name: None,
+            receiver_args: None,
             param_names: params.iter().map(|name| (*name).to_owned()).collect(),
             args,
         }
+    }
+
+    /// Builds a method target with an explicit receiver.
+    fn target_with_receiver(
+        module: &str,
+        function: &str,
+        class_name: &str,
+        receiver_args: Value,
+        params: &[&str],
+        args: Value,
+    ) -> RunTarget {
+        let mut target = target(module, function, params, args);
+        target.class_name = Some(class_name.to_owned());
+        target.receiver_args = Some(receiver_args);
+        target
     }
 
     /// Skips cleanly when the build lane has no Python 3.
@@ -507,6 +543,106 @@ mod tests {
         let error = envelope.error.unwrap_or_default();
         assert!(
             error.contains("cannot construct NeedsFactor") && error.contains("factor"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn receiver_arguments_run_a_stateful_method() {
+        if require_python().is_none() {
+            return;
+        }
+        let envelope = invoke(
+            &target_with_receiver(
+                "runner_app.py",
+                "scale",
+                "NeedsFactor",
+                json!({ "factor": 3 }),
+                &["value"],
+                json!({ "value": 4 }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("a constructed receiver must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!(12)));
+    }
+
+    #[test]
+    fn bad_receiver_arguments_name_the_constructor_error() {
+        if require_python().is_none() {
+            return;
+        }
+        let envelope = invoke(
+            &target_with_receiver(
+                "runner_app.py",
+                "scale",
+                "NeedsFactor",
+                json!({ "factor": 3, "extra": 1 }),
+                &["value"],
+                json!({ "value": 4 }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("a bad constructor is a target result");
+        assert!(!envelope.ok);
+        let error = envelope.error.unwrap_or_default();
+        assert!(
+            error.contains("cannot construct NeedsFactor")
+                && error.contains("unexpected keyword argument 'extra'"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn class_name_disambiguates_a_shared_method_name() {
+        if require_python().is_none() {
+            return;
+        }
+        let ambiguous = invoke(
+            &target("runner_app.py", "run", &[], json!({})),
+            RunLimits::default(),
+        )
+        .expect("ambiguity is a target result");
+        assert!(!ambiguous.ok);
+        let error = ambiguous.error.unwrap_or_default();
+        assert!(
+            error.contains("defined on multiple classes")
+                && error.contains("Alpha")
+                && error.contains("Beta"),
+            "unexpected error: {error}"
+        );
+
+        let chosen = invoke(
+            &target_with_receiver("runner_app.py", "run", "Beta", json!({}), &[], json!({})),
+            RunLimits::default(),
+        )
+        .expect("an explicit class must resolve");
+        assert!(chosen.ok, "error: {:?}", chosen.error);
+        assert_eq!(chosen.data, Some(json!("beta")));
+    }
+
+    #[test]
+    fn unknown_class_name_is_reported_exactly() {
+        if require_python().is_none() {
+            return;
+        }
+        let envelope = invoke(
+            &target_with_receiver(
+                "runner_app.py",
+                "run",
+                "MissingClass",
+                json!({}),
+                &[],
+                json!({}),
+            ),
+            RunLimits::default(),
+        )
+        .expect("a missing class is a target result");
+        assert!(!envelope.ok);
+        let error = envelope.error.unwrap_or_default();
+        assert!(
+            error.contains("class 'MissingClass' was not found"),
             "unexpected error: {error}"
         );
     }

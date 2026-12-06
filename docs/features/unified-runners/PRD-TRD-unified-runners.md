@@ -23,6 +23,8 @@ envelope.
 | `project_root` | Canonical scope root; the harness may add it to its import path. |
 | `module_path` | Canonical target file, already contained by the scope root. |
 | `function_name` | Export name, optionally `Class.method`. |
+| `class_name` | Optional exact class for a bare method target. |
+| `receiver_args` | Optional constructor JSON for an instance-method receiver. |
 | `param_names` | Manifest parameter names for named binding. |
 | `args` | Parsed JSON arguments from `InvokeRequest`. |
 | `timeout` | Server-owned wall clock (default 5s). |
@@ -41,6 +43,25 @@ Exactly one JSON object on stdout:
 - The Rust parser refuses trailing bytes, so a second write is a failure.
 - Python writes the envelope to a saved descriptor and exits with `os._exit` so
   `atexit` handlers and background threads cannot append.
+
+### Receiver
+
+`InvokeRequest` gains optional `className` and `receiverArgs` fields; both are
+omitted when absent, so the old `{fnId,args}` shape stays valid.
+
+- `className` selects that exact class on the module. A wrong name is a clear
+  error, not a guess.
+- Without `className`, a bare method name resolves to a unique class method; a
+  shared name returns an ambiguity error naming every candidate.
+- `receiverArgs` constructs an instance-method receiver:
+  - object → keyword arguments (`owner(**receiver_args)`)
+  - non-object → one positional argument (`owner(value)`)
+  - absent → no-argument constructor (`owner()`)
+- `@staticmethod` and `@classmethod` ignore `receiverArgs`.
+- Constructor errors are returned with the exact `TypeError` text.
+
+The invoke drawer exposes this as a collapsed **Receiver (optional)** row with
+a class name and constructor JSON, so it does not add density until opened.
 
 ## Modes
 

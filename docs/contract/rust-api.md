@@ -76,7 +76,12 @@ pub struct EnrichEntry {
 }
 
 // Invoke API
-pub struct InvokeRequest { pub fn_id: String, pub args: serde_json::Value } // serde "fnId"
+pub struct InvokeRequest {
+    pub fn_id: String,                          // serde "fnId"
+    pub args: serde_json::Value,
+    pub class_name: Option<String>,             // serde "className", optional
+    pub receiver_args: Option<serde_json::Value>, // serde "receiverArgs", optional
+}
 pub struct InvokeResponse {
     pub ok: bool,
     pub data: Option<serde_json::Value>,
@@ -543,14 +548,19 @@ DELETE /api/scopes/{id}
 
 `InvokeMode` is `Simulate | Node | Python | Go | Rust`; serde uses lowercase wire
 values. `Go` and `Rust` are selectable but refuse with `not yet implemented` and
-fall back to the simulated trace. No route or `InvokeRequest`/`InvokeResponse`
-field changes.
+fall back to the simulated trace.
+
+`InvokeRequest` gains two optional fields, serialized as `className` and
+`receiverArgs` and omitted when absent; the existing `fnId`/`args` shape is
+unchanged. A request may therefore name a bare method's class and supply the
+constructor JSON for its receiver.
 
 Every live runner obeys one contract:
 
 ```text
 input:  project_root, module_path (canonical, contained), function_name,
-        param_names, args (JSON), timeout, max_output_bytes, max_memory_bytes
+        class_name?, receiver_args?, param_names, args (JSON), timeout,
+        max_output_bytes, max_memory_bytes
 output: exactly one JSON object on stdout:
         { "ok": bool, "data": any|null, "error": string|null, "trace": object }
 ```
@@ -558,6 +568,14 @@ output: exactly one JSON object on stdout:
 Behavioral invariants:
 
 - The handler owns the limits; a browser request cannot raise them.
+- `className` selects an exact class for a bare method name. Without it, Python
+  resolves a unique method on a class in the module; a shared name is an
+  ambiguity error that names every candidate.
+- Python constructs an instance receiver from `receiverArgs`: an object is passed
+  as keyword arguments, a non-object value is passed positionally, and an absent
+  value calls the no-argument constructor. Static and class methods ignore it.
+- A constructor or resolution failure returns `ok:false` with the exact
+  `TypeError`/exception text; it never panics or silently substitutes a value.
 - Each run gets a private scratch directory as its working directory; the
   directory is removed after the child tree is reaped.
 - The child environment is an allow-list. `HOME`, `TMPDIR`, `TEMP` and `TMP`

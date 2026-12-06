@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlaskConical, Loader2, Play, RotateCcw, SquareTerminal, X, Zap } from 'lucide-react';
+import { Boxes, ChevronDown, FlaskConical, Loader2, Play, RotateCcw, SquareTerminal, X, Zap } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { runShortcutHint } from '../lib/shortcuts';
 import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
-import type { FnRecord, ScopeDescriptor } from '../lib/types';
+import type { FnRecord, InvokeReceiver, ScopeDescriptor } from '../lib/types';
 import ArgsEditor from './ArgsEditor';
 import TraceOutput from './TraceOutput';
 import { buildArgsTemplate, formatSignature, parameterSummary, parseArgsInput } from './args';
@@ -101,12 +101,20 @@ export default function InvokeDrawer({
 
   const [text, setText] = useState(template.text);
   const [error, setError] = useState<ArgsError | null>(null);
+  const [receiverOpen, setReceiverOpen] = useState(false);
+  const [receiverClass, setReceiverClass] = useState('');
+  const [receiverText, setReceiverText] = useState('');
+  const [receiverError, setReceiverError] = useState<string | null>(null);
   const { outcome, running, run, reset } = useInvoke(scope, fn);
 
   // A new function or scope owns a fresh template and an empty trace.
   useEffect(() => {
     setText(template.text);
     setError(null);
+    setReceiverOpen(false);
+    setReceiverClass('');
+    setReceiverText('');
+    setReceiverError(null);
   }, [template]);
 
   const handleChange = useCallback((next: string) => {
@@ -121,13 +129,38 @@ export default function InvokeDrawer({
       setError(parsed.error);
       return;
     }
+
+    let receiver: InvokeReceiver | undefined;
+    if (receiverOpen) {
+      const className = receiverClass.trim();
+      const rawReceiver = receiverText.trim();
+      let receiverArgs: unknown;
+      if (rawReceiver) {
+        try {
+          receiverArgs = JSON.parse(rawReceiver);
+        } catch (parseError) {
+          const message = parseError instanceof Error ? parseError.message : String(parseError);
+          setReceiverError(`Invalid receiver JSON: ${message}`);
+          return;
+        }
+      }
+      if (className || receiverArgs !== undefined) {
+        receiver = { className: className || undefined, receiverArgs };
+      }
+    }
+
     setError(null);
-    await run(parsed.value);
-  }, [running, text, run]);
+    setReceiverError(null);
+    await run(parsed.value, receiver);
+  }, [running, text, receiverOpen, receiverClass, receiverText, run]);
 
   const handleReset = useCallback(() => {
     setText(template.text);
     setError(null);
+    setReceiverOpen(false);
+    setReceiverClass('');
+    setReceiverText('');
+    setReceiverError(null);
     reset();
   }, [template, reset]);
 
@@ -255,6 +288,72 @@ export default function InvokeDrawer({
           summary={summary}
           onChange={handleChange}
         />
+
+        <div className="rounded-md border border-line bg-bg">
+          <button
+            type="button"
+            aria-expanded={receiverOpen}
+            aria-controls="invoke-receiver"
+            onClick={() => setReceiverOpen((open) => !open)}
+            className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
+              Receiver (optional)
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${receiverOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+          {receiverOpen ? (
+            <div id="invoke-receiver" className="space-y-2 border-t border-line px-2.5 py-2">
+              <label
+                className="block text-[11px] font-medium uppercase tracking-[0.1em] text-faint"
+                htmlFor="receiver-class"
+              >
+                Class name
+              </label>
+              <input
+                id="receiver-class"
+                value={receiverClass}
+                onChange={(event) => {
+                  setReceiverClass(event.target.value);
+                  setReceiverError(null);
+                }}
+                placeholder="Calculator"
+                spellCheck={false}
+                className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[12px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              />
+              <label
+                className="block text-[11px] font-medium uppercase tracking-[0.1em] text-faint"
+                htmlFor="receiver-args"
+              >
+                Constructor JSON
+              </label>
+              <textarea
+                id="receiver-args"
+                value={receiverText}
+                onChange={(event) => {
+                  setReceiverText(event.target.value);
+                  setReceiverError(null);
+                }}
+                placeholder={'{\n  "factor": 2\n}'}
+                rows={2}
+                spellCheck={false}
+                className="w-full resize-y rounded border border-line bg-surface px-2 py-1 font-mono text-[12px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              />
+              {receiverError ? (
+                <p role="alert" className="text-[12px] leading-4 text-err">
+                  {receiverError}
+                </p>
+              ) : null}
+              <p className="text-[11px] leading-4 text-faint">
+                Used only for instance methods. Leave both blank to construct with no arguments.
+              </p>
+            </div>
+          ) : null}
+        </div>
 
         <div className="flex gap-2">
           <Button

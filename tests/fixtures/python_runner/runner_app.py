@@ -50,3 +50,17 @@ class NeedsFactor:
 
     def scale(self, value):
         return value * self.factor
+
+
+class Alpha:
+    """Shares the method name `run` with Beta; class_name disambiguates."""
+
+    def run(self):
+        return "alpha"
+
+
+class Beta:
+    """Shares the method name `run` with Alpha; class_name disambiguates."""
+
+    def run(self):
+        return "beta"

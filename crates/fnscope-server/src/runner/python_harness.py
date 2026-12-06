@@ -99,8 +99,24 @@ def importable(name):
         return False
 
 
-def ast_has_function(tree, name):
-    """Best-effort static check for a top-level def, a bare method, or Class.method."""
+def ast_has_class(tree, name):
+    """Best-effort static check for a top-level class declaration."""
+    return any(isinstance(node, ast.ClassDef) and node.name == name for node in tree.body)
+
+
+def ast_has_function(tree, name, class_name=""):
+    """Best-effort static check for a def, a method, or Class.method."""
+    if class_name:
+        method = name.rsplit(".", 1)[-1]
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == class_name:
+                return any(
+                    isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and child.name == method
+                    for child in node.body
+                )
+        return False
+
     if "." not in name:
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -157,7 +173,17 @@ def preflight(args):
             }
 
     warnings = []
-    if not ast_has_function(tree, args.function):
+    if args.class_name:
+        method = args.function.rsplit(".", 1)[-1]
+        if not ast_has_class(tree, args.class_name):
+            warnings.append(
+                f"class '{args.class_name}' was not found by static analysis; execution will decide"
+            )
+        elif not ast_has_function(tree, args.function, args.class_name):
+            warnings.append(
+                f"method '{args.class_name}.{method}' was not found by static analysis; execution will decide"
+            )
+    elif not ast_has_function(tree, args.function):
         warnings.append(
             f"function '{args.function}' was not found by static analysis; execution will decide"
         )
@@ -191,47 +217,49 @@ def load_module(path, root):
     return module
 
 
-def resolve_function(module, name):
-    """Resolve a function, or bind a no-argument class instance for an instance method.
+def resolve_function(module, name, class_name="", receiver_args=None):
+    """Resolve a callable, binding a class receiver when the target is a method.
 
-    The manifest stores a method as its bare name, so a missing module attribute
-    is retried as a unique method on a class defined in this module.
+    An explicit class name wins. Otherwise a dotted ``Class.method`` is used, and
+    a bare method name is retried as a unique method on a class in this module.
     """
+    if class_name:
+        try:
+            owner = getattr(module, class_name)
+        except AttributeError as exc:
+            raise AttributeError(
+                f"class '{class_name}' was not found in module '{module.__name__}'"
+            ) from exc
+        if not inspect.isclass(owner):
+            raise TypeError(
+                f"'{class_name}' is not a class in module '{module.__name__}'"
+            )
+        method = name.rsplit(".", 1)[-1]
+        return bind_method(owner, method, f"{class_name}.{method}", receiver_args)
+
     parts = name.split(".")
+    if len(parts) == 2:
+        owner = getattr(module, parts[0], None)
+        if inspect.isclass(owner):
+            return bind_method(owner, parts[1], name, receiver_args)
+
     target = module
     try:
         for part in parts:
             target = getattr(target, part)
     except AttributeError:
         if len(parts) == 1:
-            resolved = resolve_unique_method(module, name)
+            resolved = resolve_unique_method(module, name, receiver_args)
             if resolved is not None:
                 return resolved
         raise
-
-    if len(parts) == 2:
-        owner = getattr(module, parts[0])
-        if inspect.isclass(owner):
-            raw = inspect.getattr_static(owner, parts[1])
-            if isinstance(raw, staticmethod):
-                return getattr(owner, parts[1])
-            if isinstance(raw, classmethod):
-                return getattr(owner, parts[1])
-            if inspect.isfunction(raw):
-                try:
-                    receiver = owner()
-                except Exception as exc:
-                    raise TypeError(
-                        f"cannot construct {owner.__name__} to call {name}: {exc}"
-                    ) from exc
-                return getattr(receiver, parts[1])
 
     if not callable(target):
         raise TypeError(f"target '{name}' is not callable")
     return target
 
 
-def resolve_unique_method(module, name):
+def resolve_unique_method(module, name, receiver_args=None):
     """Find one method by bare name when the manifest does not carry its class."""
     matches = []
     for value in vars(module).values():
@@ -252,20 +280,50 @@ def resolve_unique_method(module, name):
             f"method '{name}' is defined on multiple classes ({owners}); "
             "the manifest does not name the receiver"
         )
+    return bind_method(matches[0], name, name, receiver_args)
 
-    owner = matches[0]
-    raw = inspect.getattr_static(owner, name)
-    if isinstance(raw, staticmethod):
-        return getattr(owner, name)
-    if isinstance(raw, classmethod):
-        return getattr(owner, name)
+
+def bind_method(owner, method_name, display_name, receiver_args):
+    """Return a callable bound to a receiver, or the static/class method itself."""
     try:
-        receiver = owner()
+        raw = inspect.getattr_static(owner, method_name)
+    except AttributeError as exc:
+        raise AttributeError(
+            f"class '{owner.__name__}' has no method '{method_name}'"
+        ) from exc
+
+    if isinstance(raw, (staticmethod, classmethod)):
+        return getattr(owner, method_name)
+    if inspect.isfunction(raw):
+        receiver = construct_receiver(owner, display_name, receiver_args)
+        return getattr(receiver, method_name)
+
+    target = getattr(owner, method_name)
+    if callable(target):
+        return target
+    raise TypeError(f"target '{display_name}' is not callable")
+
+
+def construct_receiver(owner, display_name, receiver_args):
+    """Instantiate a receiver, using constructor JSON when supplied."""
+    try:
+        if receiver_args is None:
+            return owner()
+        if isinstance(receiver_args, dict):
+            try:
+                signature = inspect.signature(owner.__init__)
+            except (TypeError, ValueError):
+                signature = None
+            if signature is not None:
+                # Bind first so a missing or extra constructor argument is named
+                # before any constructor side effect runs.
+                signature.bind(None, **receiver_args)
+            return owner(**receiver_args)
+        return owner(receiver_args)
     except Exception as exc:
         raise TypeError(
-            f"cannot construct {owner.__name__} to call {name}: {exc}"
+            f"cannot construct {owner.__name__} to call {display_name}: {exc}"
         ) from exc
-    return getattr(receiver, name)
 
 
 def call_function(fn, args, params):
@@ -387,7 +445,8 @@ def run(args):
     capture.start()
     try:
         module = load_module(args.module, args.root)
-        fn = resolve_function(module, args.function)
+        receiver_args = read_json_file(args.receiver, None)
+        fn = resolve_function(module, args.function, args.class_name or "", receiver_args)
         params = read_json_file(args.params, [])
         call_args = read_json_file(args.args, {})
         result = call_function(fn, call_args, params)
@@ -440,11 +499,14 @@ def build_parser():
     check.add_argument("--module", required=True)
     check.add_argument("--root", required=True)
     check.add_argument("--function", required=True)
+    check.add_argument("--class-name", default="")
 
     execute = sub.add_parser("run")
     execute.add_argument("--module", required=True)
     execute.add_argument("--root", required=True)
     execute.add_argument("--function", required=True)
+    execute.add_argument("--class-name", default="")
+    execute.add_argument("--receiver", default="")
     execute.add_argument("--args", default="")
     execute.add_argument("--params", default="")
     execute.add_argument("--max-output", type=int, default=262144)

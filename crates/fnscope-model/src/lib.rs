@@ -391,6 +391,12 @@ pub struct InvokeRequest {
     pub fn_id: String,
     /// JSON object of named arguments passed to the function.
     pub args: serde_json::Value,
+    /// Optional class name for a bare method target; disambiguates shared names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_name: Option<String>,
+    /// Optional constructor arguments for an instance method receiver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver_args: Option<serde_json::Value>,
 }
 
 /// Response body of `POST /api/invoke`, carrying data, trace and timing.
@@ -741,10 +747,14 @@ mod tests {
         let request = InvokeRequest {
             fn_id: "src-grades-evaluateGrammarRole".to_owned(),
             args: json!({ "input": "hello" }),
+            class_name: Some("Grader".to_owned()),
+            receiver_args: Some(json!({ "factor": 2 })),
         };
         let request_json = serde_json::to_value(&request).expect("request must serialize");
         assert_eq!(request_json["fnId"], "src-grades-evaluateGrammarRole");
         assert!(request_json.get("fn_id").is_none());
+        assert_eq!(request_json["className"], "Grader");
+        assert_eq!(request_json["receiverArgs"]["factor"], 2);
         let decoded_request: InvokeRequest =
             serde_json::from_value(request_json).expect("request must deserialize");
         assert_eq!(decoded_request, request);

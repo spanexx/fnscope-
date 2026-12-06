@@ -7,8 +7,9 @@
 | Check | Command | Result |
 | --- | --- | --- |
 | Format | `cargo fmt --all -- --check` | clean |
-| Workspace tests | `cargo test --workspace` | **332 passed, 0 failed** (server 66) |
-| Python runner tests | `cargo test -p fnscope-server runner::python` | 12 passed |
+| Workspace tests | `cargo test --workspace` | **337 passed, 0 failed** (server 71) |
+| Python runner tests | `cargo test -p fnscope-server runner::python` | 16 passed |
+| Receiver tests | `cargo test -p fnscope-server receiver class_name` | stateful `12`, bad kwargs, ambiguity, unknown class all pass |
 | Node runner tests (Windows Node 24) | `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server node_invocation` | 2 passed, including `trace.stdout` capture |
 | Handler fallbacks | `cargo test -p fnscope-server python_missing go_and_rust output_cap` | 3 passed |
 | UI tests | `npm --prefix ui test` | 7 passed |
@@ -25,6 +26,9 @@ A temporary server was opened on `127.0.0.1:4321` with
 | Request | Result |
 | --- | --- |
 | `add(2, 5)` | `ok:true`, `data:7` |
+| `NeedsFactor(factor=3).scale(4)` with `className`/`receiverArgs` | `ok:true`, `data:12` |
+| `scale(4)` without receiver args | `ok:false`, `cannot construct NeedsFactor ... factor` |
+| `run()` with two classes defining it | `ok:false`, ambiguity names `Alpha` and `Beta`; with `className` returns the chosen value |
 | `greet("Ada")` async | `ok:true`, `data:"hi Ada"` |
 | `shout("hi")` with `print`, `sys.stdout.write`, `os.write(1)` | `ok:true`, `data:"HI"`, `trace.stdout` holds all three lines, envelope stays valid |
 | `f()` in `missing_dep.py` | `ok:true` (simulated), `error:"Live Python unavailable: module 'missing_dep' imports 'fnscope_missing_dependency_xyz', which is not installed"` |
@@ -49,4 +53,8 @@ The installed Linux build was served on `127.0.0.1:4312` with the Python fixture
   blocked, and Windows has no memory cap. A container/VM runner is a later pack.
 - Preflight resolves module-level imports statically; a guarded or dynamic import can
   still fail at execution and is reported with the same missing-package wording.
-- Instance methods require a no-argument constructor; otherwise the error says so.
+- Instance methods construct a receiver from `receiverArgs`; without it, a
+  constructor that needs state fails with the exact `TypeError`. Static and class
+  methods ignore receiver arguments.
+- The UI receiver row is optional and collapsed; a caller that needs a class can
+  name it, otherwise a bare method must be unique in its module.
