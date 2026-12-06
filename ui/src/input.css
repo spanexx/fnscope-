@@ -259,8 +259,8 @@
 
 .ws-assistant-dock {
   display: flex;
-  width: 360px;
-  flex: 0 0 360px;
+  width: 340px;
+  flex: 0 0 340px;
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid rgb(var(--line));

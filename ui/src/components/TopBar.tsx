@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Bot, MessageSquare, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Moon, PanelLeft, PanelRight, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import IconButton from './IconButton';
@@ -25,8 +25,6 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
-  aiSettingsOpen: boolean;
-  onOpenAiSettings: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
 }
@@ -49,8 +47,6 @@ export default function TopBar({
   onToggleSidebar,
   drawerOpen,
   onToggleDrawer,
-  aiSettingsOpen,
-  onOpenAiSettings,
   assistantOpen,
   onToggleAssistant,
 }: TopBarProps) {
@@ -114,17 +110,6 @@ export default function TopBar({
         title="Ask about the function, input or step you are looking at"
       >
         <MessageSquare className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
-
-      <IconButton
-        label="AI setup"
-        aria-expanded={aiSettingsOpen}
-        aria-controls="fnscope-ai-settings"
-        active={aiSettingsOpen}
-        onClick={onOpenAiSettings}
-        title="Set up the AI assistant and scan enrichment"
-      >
-        <Bot className="h-4 w-4" aria-hidden="true" />
       </IconButton>
 
       <IconButton

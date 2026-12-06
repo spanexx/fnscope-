@@ -35,7 +35,7 @@ export function StepList({ fn, index, onCallee }: StepListProps) {
 
   return (
     <section className="rounded-xl border border-line bg-panel">
-      <div className="flex items-center gap-2 border-b border-line/80 px-4 py-3">
+      <div className="flex items-center gap-2 border-b border-line/80 px-3 py-2">
         <Route className="h-4 w-4 text-accent" aria-hidden="true" />
         <span className="text-[14px] font-medium text-ink">Execution story</span>
         <span className="font-mono text-[12px] text-muted">
@@ -43,7 +43,7 @@ export function StepList({ fn, index, onCallee }: StepListProps) {
         </span>
         <span className="ml-auto hidden text-[12px] text-faint sm:inline">ordered by execution</span>
       </div>
-      <div className="p-4">
+      <div className="p-3">
         {steps.length === 0 ? (
           <InlineEmpty title="No steps extracted" detail="The parser found no body facts for this function." />
         ) : (
@@ -110,7 +110,7 @@ function StepRow({
       >
         {position + 1}
       </span>
-      <div className="group rounded-lg border border-line bg-surface p-3">
+      <div className="group rounded-lg border border-line bg-surface p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={meta.tone}>{meta.label}</Badge>
           <span className="font-mono text-[11px] text-faint" title={step.id}>

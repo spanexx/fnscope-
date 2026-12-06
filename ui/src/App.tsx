@@ -454,8 +454,6 @@ function WorkspaceApp() {
               return !current;
             })
           }
-          aiSettingsOpen={aiSettingsOpen}
-          onOpenAiSettings={openAiSettings}
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
         />

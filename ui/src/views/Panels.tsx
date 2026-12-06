@@ -41,7 +41,7 @@ export function CallerCard({
   const target = callerTarget(caller, index);
   const assistant = useAssistantActions();
   return (
-    <div className="group flex items-start gap-2.5 rounded-lg border border-line bg-surface p-2.5">
+    <div className="group flex items-start gap-2 rounded-lg border border-line bg-surface p-2">
       <div className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-info/20 bg-info/10">
         <ArrowUpRight className="h-3 w-3 text-info" aria-hidden="true" />
       </div>
@@ -109,7 +109,7 @@ export function TriggeredBySection({
   const callers = fn.calledBy || [];
   return (
     <details open className="group rounded-xl border border-line bg-panel">
-      <summary className="flex cursor-pointer select-none items-center gap-2 px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+      <summary className="flex cursor-pointer select-none items-center gap-2 px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
         <ArrowDownLeft className="h-4 w-4 text-info" aria-hidden="true" />
         <span className="text-[14px] font-medium text-ink">Triggered by</span>
         <span className="font-mono text-[12px] text-muted">{callers.length}</span>
@@ -118,7 +118,7 @@ export function TriggeredBySection({
           aria-hidden="true"
         />
       </summary>
-      <div className="space-y-2 px-4 pb-4">
+      <div className="space-y-1.5 px-3 pb-3">
         {callers.length === 0 ? (
           <InlineEmpty title="No callers in this scope" detail="This is where execution can begin." />
         ) : (
@@ -141,8 +141,8 @@ export function InputsSection({ fn }: { fn: FnRecord }) {
   const params = fn.parameters || [];
   const assistant = useAssistantActions();
   return (
-    <section className="rounded-xl border border-line bg-panel p-4">
-      <div className="mb-3 flex items-center gap-2">
+    <section className="rounded-xl border border-line bg-panel p-3">
+      <div className="mb-2 flex items-center gap-2">
         <ArrowRightLeft className="h-4 w-4 text-muted" aria-hidden="true" />
         <span className="text-[14px] font-medium text-ink">Inputs</span>
         <span className="font-mono text-[12px] text-muted">{params.length}</span>
@@ -153,11 +153,11 @@ export function InputsSection({ fn }: { fn: FnRecord }) {
           detail="This function reads only shared state, or nothing at all."
         />
       ) : (
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-1.5 sm:grid-cols-2">
           {params.map((param, i) => {
             const hasDefault = param.defaultValue !== null && param.defaultValue !== undefined;
             return (
-              <div key={`${param.name}-${i}`} className="group rounded-lg border border-line bg-surface px-3 py-2">
+              <div key={`${param.name}-${i}`} className="group rounded-lg border border-line bg-surface px-2.5 py-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-[13.5px] text-ink">{paramLabel(param)}</span>
                   <div className="flex shrink-0 items-center gap-1">
@@ -211,7 +211,7 @@ export function OutputsSection({ fn }: { fn: FnRecord }) {
   const errors = fn.errors || [];
   return (
     <div className="grid gap-3 md:grid-cols-2">
-      <section className="rounded-xl border border-line bg-panel p-4">
+      <section className="rounded-xl border border-line bg-panel p-3">
         <div className="mb-2 flex items-center gap-2">
           <CornerDownRight className="h-4 w-4 text-ok" aria-hidden="true" />
           <span className="text-[14px] font-medium text-ink">Returns</span>
@@ -233,7 +233,7 @@ export function OutputsSection({ fn }: { fn: FnRecord }) {
           </div>
         ) : null}
       </section>
-      <section className="rounded-xl border border-line bg-panel p-4">
+      <section className="rounded-xl border border-line bg-panel p-3">
         <div className="mb-2 flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 text-err" aria-hidden="true" />
           <span className="text-[14px] font-medium text-ink">Declared errors</span>

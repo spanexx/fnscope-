@@ -21,6 +21,9 @@
   it, then a Markdown answer and the bounded context line.
 - Opening the Assistant toggle closes Invoke; opening Invoke closes Assistant.
 - Hover-only mention icons stay out of the default visual surface.
+- Compact pass: the top bar dropped the separate AI-setup icon, the function action is sparkle-only,
+  the dock is 340px with no badge row or quick-prompt chips, and canvas cards use tighter padding
+  and spacing.
 
 ## Limits
 

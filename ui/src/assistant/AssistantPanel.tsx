@@ -11,7 +11,6 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import Badge from '../components/Badge';
 import IconButton from '../components/IconButton';
 import { askAssistant, fetchHealth } from '../api';
 import type {
@@ -207,7 +206,6 @@ export default function AssistantPanel({
                 <Bot className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
               <span className="text-[13.5px] font-medium text-ink">fnscope assistant</span>
-              <Badge tone="accent">bounded</Badge>
             </div>
             <p className="mt-1 truncate font-mono text-[11.5px] text-muted" title={`${scope.label} \u00b7 ${fn.filePath}:${fn.line}`}>
               {fn.name}() {'\u00b7'} {scope.label}
@@ -229,22 +227,6 @@ export default function AssistantPanel({
             </IconButton>
           </div>
         </header>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line/70 bg-wash/60 px-3 py-1.5">
-          <Badge tone="info" title="The selected function source is always included">
-            source first
-          </Badge>
-          <Badge title="Callers are the colours: who reaches this function">
-            {fn.calledBy.length} caller{fn.calledBy.length === 1 ? '' : 's'}
-          </Badge>
-          <Badge>
-            {neighbours.filter((entry) => entry.kind === 'callee').length} callee
-            {neighbours.filter((entry) => entry.kind === 'callee').length === 1 ? '' : 's'}
-          </Badge>
-          <Badge>
-            {fn.steps.length} step{fn.steps.length === 1 ? '' : 's'}
-          </Badge>
-        </div>
 
         <div
           ref={listRef}
@@ -340,26 +322,6 @@ export default function AssistantPanel({
             </div>
           ) : null}
         </div>
-
-        {turns.length === 0 && configured !== false ? (
-          <div className="flex shrink-0 flex-wrap gap-1 border-t border-line/70 px-3 py-2">
-            {[
-              'Explain this function in plain English.',
-              'How does data flow through it?',
-              fn.calledBy.length > 0 ? 'Who calls it, and why?' : 'What returns or throws here?',
-            ].map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                disabled={busy}
-                onClick={() => void ask(prompt)}
-                className="rounded-full border border-line bg-panel px-2 py-1 text-[11.5px] text-muted transition-colors hover:border-line-strong hover:text-ink disabled:opacity-50"
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
-        ) : null}
 
         {neighbours.length > 0 && configured !== false ? (
           <div className="shrink-0 border-t border-line/70 px-3 py-2">

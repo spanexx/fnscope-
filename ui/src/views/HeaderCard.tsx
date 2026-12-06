@@ -34,7 +34,7 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
   return (
     <section className="overflow-hidden rounded-xl border border-line bg-panel">
       <div className="h-[3px] bg-accent" />
-      <div className="p-4 lg:p-5">
+      <div className="p-3 lg:p-4">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone="neutral" title={fn.module}>
             {moduleLabel(fn.module)}
@@ -43,13 +43,13 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
           <Badge tone={pure ? 'ok' : 'warn'}>{pure ? 'pure' : 'side-effect'}</Badge>
           {entry ? <Badge tone="accent">entry point</Badge> : null}
         </div>
-        <h1 className="mt-3 break-words font-mono text-[19px] leading-7 text-ink lg:text-[22px]">
+        <h1 className="mt-2 break-words font-mono text-[19px] leading-7 text-ink lg:text-[22px]">
           {signature(fn)}
         </h1>
-        <p className="mt-2 max-w-[78ch] text-[15px] leading-6 text-muted">
+        <p className="mt-1.5 max-w-[78ch] text-[14.5px] leading-6 text-muted">
           {fn.description || 'No description in the manifest.'}
         </p>
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[12.5px] text-muted">
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[12px] text-muted">
           <span className="inline-flex items-center gap-1">
             <FileCode className="h-3 w-3" aria-hidden="true" />
             {fn.filePath}:{fn.line}
@@ -67,7 +67,7 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
             {callerCount} callers
           </span>
         </div>
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="primary" onClick={onInvoke}>
             <Play className="h-3 w-3" aria-hidden="true" />
             Invoke

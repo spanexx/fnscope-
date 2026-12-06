@@ -17,9 +17,9 @@ export default function StoryView({
   const index = indexFunctions(graph);
 
   return (
-    <div className="mx-auto w-full max-w-[1020px] px-5 py-5 sm:px-7">
+    <div className="mx-auto w-full max-w-[1020px] px-4 py-4 sm:px-5">
       <HeaderCard fn={fn} onInvoke={onInvoke} />
-      <div className="mt-4 space-y-3">
+      <div className="mt-3 space-y-2.5">
         <TriggeredBySection fn={fn} index={index} onCaller={onCaller} />
         <InputsSection fn={fn} />
         <StepList fn={fn} index={index} onCallee={onCallee} />
