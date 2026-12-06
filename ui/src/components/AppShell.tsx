@@ -13,6 +13,7 @@ interface AppShellProps {
   sidebarOpen: boolean;
   assistantOpen: boolean;
   drawerOpen: boolean;
+  drawerExpanded: boolean;
   onCloseSidebar: () => void;
   onCloseDrawer: () => void;
 }
@@ -32,6 +33,7 @@ export default function AppShell({
   sidebarOpen,
   assistantOpen,
   drawerOpen,
+  drawerExpanded,
   onCloseSidebar,
   onCloseDrawer,
 }: AppShellProps) {
@@ -111,6 +113,7 @@ export default function AppShell({
           aria-label="Invoke sandbox"
           className="ws-drawer"
           data-open={drawerOpen ? 'true' : 'false'}
+          data-expanded={drawerExpanded ? 'true' : 'false'}
           aria-hidden={!drawerOpen}
         >
           <div className="ws-drawer-inner">{drawer}</div>

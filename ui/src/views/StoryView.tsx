@@ -12,17 +12,18 @@ export default function StoryView({
   onCaller,
   onCallee,
   onInvoke,
+  run,
 }: CanvasViewProps) {
   if (!fn) return null;
   const index = indexFunctions(graph);
 
   return (
     <div className="mx-auto w-full max-w-[1020px] px-4 py-4 sm:px-5">
-      <HeaderCard fn={fn} onInvoke={onInvoke} />
+      <HeaderCard fn={fn} onInvoke={onInvoke} run={run} />
       <div className="mt-3 divide-y divide-line rounded-xl border border-line bg-panel">
         <TriggeredBySection fn={fn} index={index} onCaller={onCaller} />
         <InputsSection fn={fn} />
-        <StepList fn={fn} index={index} onCallee={onCallee} />
+        <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
         <OutputsSection fn={fn} />
       </div>
     </div>

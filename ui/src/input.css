@@ -215,6 +215,12 @@
   overflow: hidden;
   border-left: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
+  transition: width 0.18s ease, flex-basis 0.18s ease;
+}
+
+.ws-drawer[data-expanded='true'] {
+  width: 560px;
+  flex-basis: 560px;
 }
 
 .ws-drawer[data-open='false'] {
@@ -224,7 +230,7 @@
 .ws-drawer-inner {
   display: flex;
   height: 100%;
-  width: 320px;
+  width: 100%;
   flex-direction: column;
   overflow: hidden;
 }
@@ -532,6 +538,11 @@ mark {
     z-index: 46;
     box-shadow: -20px 0 60px rgb(var(--shadow) / 0.18);
   }
+
+  .ws-drawer[data-expanded='true'] {
+    width: min(680px, calc(100vw - 1rem));
+    flex-basis: min(680px, calc(100vw - 1rem));
+  }
 }
 
 @media (max-width: 979px) {
@@ -553,6 +564,131 @@ mark {
 
   .ws-sidebar[data-open='true'] {
     transform: translateX(0);
+  }
+}
+
+/* Flashcards-style JSON preview: read-only, wrapped, and quiet inside a pane. */
+.json-preview {
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: rgb(var(--ink));
+}
+
+.json-key {
+  color: rgb(var(--info));
+}
+
+.json-string {
+  color: rgb(var(--warn));
+}
+
+.json-bool {
+  color: rgb(var(--err));
+}
+
+.json-num {
+  color: rgb(var(--accent));
+}
+
+.json-null {
+  color: rgb(var(--faint));
+}
+
+/* Live run states: a ring on the container, a pulse on the active step. */
+.run-active {
+  border-color: rgb(var(--accent) / 0.55) !important;
+  box-shadow:
+    0 0 0 1px rgb(var(--accent) / 0.12),
+    0 0 24px rgb(var(--accent) / 0.1);
+  animation: run-pulse 1.8s ease-in-out infinite;
+}
+
+.run-done {
+  border-color: rgb(var(--ok) / 0.5) !important;
+}
+
+.run-failed {
+  border-color: rgb(var(--err) / 0.55) !important;
+}
+
+.run-callee-active {
+  box-shadow:
+    0 0 0 1px rgb(var(--accent) / 0.14),
+    0 0 18px rgb(var(--accent) / 0.12);
+  animation: run-pulse 1.5s ease-in-out infinite;
+}
+
+.step-spine::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 24px;
+  bottom: 0;
+  width: 1px;
+  background: rgb(var(--line));
+}
+
+.step-spine:last-child::before {
+  display: none;
+}
+
+.step-spine[data-run-state='pending'] {
+  opacity: 0.62;
+}
+
+.step-spine[data-run-state='active'] {
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgb(var(--accent) / 0.065), transparent 72%);
+}
+
+.step-spine[data-run-state='active']::before {
+  background: rgb(var(--accent) / 0.4);
+}
+
+.step-spine[data-run-state='active'] .step-dot {
+  animation: run-dot 1.2s ease-in-out infinite;
+}
+
+.step-spine[data-run-state='failed'] {
+  border-radius: 8px;
+  background: rgb(var(--err) / 0.045);
+}
+
+@keyframes run-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgb(var(--accent) / 0.1),
+      0 0 14px rgb(var(--accent) / 0.06);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgb(var(--accent) / 0.2),
+      0 0 28px rgb(var(--accent) / 0.14);
+  }
+}
+
+@keyframes run-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(var(--accent) / 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgb(var(--accent) / 0.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .run-active,
+  .run-callee-active,
+  .step-spine[data-run-state='active'] .step-dot {
+    animation: none;
   }
 }
 

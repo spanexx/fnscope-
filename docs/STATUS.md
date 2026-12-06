@@ -10,6 +10,13 @@
 > receivers can run. Evidence:
 > `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL, VERIFY).
 
+> **Invoke drawer update (2026-12-07, unreleased).** The drawer is preview-first: arguments,
+> receiver constructor and payload/raw output use compact highlighted JSON previews with one
+> Edit/Preview toggle, and the receiver is a single collapsed row. The drawer expands from 320px
+> to 560px. A run replays on the canvas: the header rings and pulses, each real step moves from
+> pending to active to done, the map centre/callee highlight, and done/failed are shown in the
+> same status pill. Evidence: `docs/features/workspace-ui/` IMPL/VERIFY sections.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

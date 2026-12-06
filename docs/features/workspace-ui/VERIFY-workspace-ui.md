@@ -64,3 +64,13 @@ at 375/768/1016/1440 with no horizontal overflow; screenshots were recaptured.
 No `FnGraph`/`FnRecord`/`InvokeRequest`/`InvokeResponse` field was renamed or
 removed. The workspace routes are additive; the legacy routes keep serving the
 default scope. The no-workspace CLI path keeps the single-scope behaviour.
+
+## Invoke drawer and run replay (2026-12-07)
+
+- `npm --prefix ui test` -> 10 passed, including the JSON summary/highlighter and run-step state
+  helpers.
+- `node ui/scripts/check-ui.mjs` -> `UI_CHECK_OK (65 source files)`.
+- Browser on the installed Python fixture: `shout` replayed 5/5 steps with the header ring and
+  status; `scale` with `NeedsFactor` / `{"factor":3}` returned `12`; the drawer expanded to 560px;
+  no console errors.
+- No Rust or API change; the full Rust suite remains 337 passed.

@@ -30,6 +30,7 @@ import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type { FnGraph, ScopeDescriptor, ScopeList, ShellStatus, ViewId } from './lib/types';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
+import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
 import CanvasViews from './views';
 
@@ -72,8 +73,11 @@ function WorkspaceApp() {
     typeof window === 'undefined' ? true : window.innerWidth >= 980
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
+  const { visual: runVisual, begin: beginRun, settle: settleRun, reset: resetRun } =
+    useInvocationVisual();
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -195,6 +199,11 @@ function WorkspaceApp() {
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    // A finished run stays on the canvas; an in-flight one is cancelled and cleared.
+    if (runVisual?.phase === 'running' || runVisual?.phase === 'revealing') resetRun();
+  }, [runVisual, resetRun]);
   const mention = useCallback((id: string, label: string, detail: string) => {
     assistantSeq.current += 1;
     setAssistantMention({ seq: assistantSeq.current, id, label, detail });
@@ -248,6 +257,12 @@ function WorkspaceApp() {
 
   const graphIndex = useMemo(() => (graph ? indexFunctions(graph) : null), [graph]);
   const selectedFn = selectedId && graphIndex ? (graphIndex.get(selectedId) ?? null) : null;
+
+  // The visual replay belongs to the function that was run; a new selection
+  // owns a fresh canvas.
+  useEffect(() => {
+    resetRun();
+  }, [selectedId, scopeId, resetRun]);
 
   // A loaded manifest owns a fresh default selection and a one-crumb trail.
   useEffect(() => {
@@ -370,7 +385,7 @@ function WorkspaceApp() {
       if (event.key === 'Escape') {
         if (drawerOpen) {
           event.preventDefault();
-          setDrawerOpen(false);
+          closeDrawer();
           return;
         }
         if (searchRef.current && document.activeElement === searchRef.current) {
@@ -401,7 +416,7 @@ function WorkspaceApp() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, sidebarOpen, narrowSidebar, focusSearch, requestRun, goBack]);
+  }, [drawerOpen, closeDrawer, sidebarOpen, narrowSidebar, focusSearch, requestRun, goBack]);
 
   const selectScope = useCallback(
     (nextId: string) => {
@@ -477,6 +492,7 @@ function WorkspaceApp() {
             onSelect={selectFunction}
             onInvoke={openInvoke}
             trail={trail}
+            run={runVisual}
           />
         ) : (
           <CanvasStatus status={status} scope={scope} error={error} onRetry={requestReload} />
@@ -509,14 +525,20 @@ function WorkspaceApp() {
             fn={selectedFn}
             compatibility={compatibility}
             runSignal={runSignal}
-            onClose={() => setDrawerOpen(false)}
+            expanded={drawerExpanded}
+            onToggleExpanded={() => setDrawerExpanded((value) => !value)}
+            runVisual={runVisual}
+            onRunStart={beginRun}
+            onRunSettled={settleRun}
+            onRunReset={resetRun}
+            onClose={closeDrawer}
           />
         ) : (
           <InvokeEmpty
             scope={scope}
             compatibility={compatibility}
             status={status}
-            onClose={() => setDrawerOpen(false)}
+            onClose={closeDrawer}
           />
         )
       }
@@ -530,8 +552,9 @@ function WorkspaceApp() {
       }
         sidebarOpen={sidebarOpen}
         drawerOpen={drawerOpen}
+        drawerExpanded={drawerExpanded}
         onCloseSidebar={() => setSidebarOpen(false)}
-        onCloseDrawer={() => setDrawerOpen(false)}
+        onCloseDrawer={closeDrawer}
       />
       <AiSettingsDialog
         open={aiSettingsOpen}

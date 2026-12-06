@@ -2,10 +2,11 @@ import React from 'react';
 import { Copy } from 'lucide-react';
 import CodeBlock from '../components/CodeBlock';
 import { useToast } from '../components/Toast';
+import RunStatus from './RunStatus';
 import type { CanvasViewProps } from './props';
 
 /** Raw canvas: the complete, untrimmed FnRecord serialized as pretty JSON. */
-export default function RawView({ fn }: CanvasViewProps) {
+export default function RawView({ fn, run }: CanvasViewProps) {
   const { push } = useToast();
 
   if (!fn) return null;
@@ -27,7 +28,10 @@ export default function RawView({ fn }: CanvasViewProps) {
           <span className="text-[12px] font-semibold uppercase tracking-[0.14em] text-muted">
             Raw manifest record
           </span>
-          <div className="mt-1 font-mono text-[18px] text-ink">{fn.name}()</div>
+          <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[18px] text-ink">
+            {fn.name}()
+            <RunStatus run={run} fn={fn} />
+          </div>
         </div>
         <span className="font-mono text-[11.5px] text-muted">{fn.id}</span>
       </div>

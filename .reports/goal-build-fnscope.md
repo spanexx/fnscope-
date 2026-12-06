@@ -559,3 +559,12 @@ Failure class: language-specific execution plumbing with no shared containment.
 Pivot: one bounded process contract; Python first, Go/Rust honest refusals.
 Next: release `0.9.0`, then decide on a generated Go/Rust harness or a real container runner for certified testing.
 Outcome: pending release; the Linux release build is installed for preview, the Windows installed binary remains the published 0.8.0 because Rust is not installed on Windows.
+
+### 62 — 2026-12-07 (compact invoke drawer and live run replay)
+Action: Adopted the flashcards mode-editor pattern for the Invoke drawer. Added `JsonBlock` (highlighted read-only preview, one Edit/Preview toggle, copy, bounded height, error focus) and applied it to arguments, receiver constructor, payload and raw response. The receiver is a collapsed summary row; the mode note moved to a tooltip plus one containment line. Added a header expand/collapse control: 320px normal, 560px desktop, `min(680px, 100vw - 1rem)` in the overlay. Lifted run state to `useInvocationVisual`: the returned trace replays at a visible pace (380ms hold, 140–300ms per step) and drives a header ring/status, step pending/active/done/failed markers, map centre and active-callee highlights, and split/raw status. `stdout`/`exception` are excluded from step replay; reduced motion disables pulses.
+Verification: `npm test --prefix ui` -> 10 passed; `UI_CHECK_OK (65 source files)`; browser at 4312 showed the compact preview, `shout` replay at 5/5 with header ring/status and done checks, `scale` receiver call returned 12, expand reached 560px, no console errors. No Rust/API change; the full Rust suite remains 337 passed.
+Verdict: pass; unreleased, target `0.9.0`.
+Failure class: crowded drawer and disconnected execution feedback.
+Pivot: preview-first JSON blocks plus one shared visual run state.
+Next: release `0.9.0` when approved.
+Outcome: pending release.

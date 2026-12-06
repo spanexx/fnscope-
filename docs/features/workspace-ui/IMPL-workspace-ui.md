@@ -257,3 +257,22 @@ opensrc entry and IMPL update.
 - Node invoke is RCE; security checks are must-ship, not polish.
 - The UI is a near-total rewrite; keep the object-arg repair and single asset bundle to avoid
   breaking TS/JS invocation.
+
+## Invoke drawer compact preview and run replay (2026-12-07)
+
+- `ui/src/lib/jsonPreview.ts` owns the escaped syntax highlighter, shape summary and safe parse
+  used by every preview.
+- `ui/src/invoke/JsonBlock.tsx` replaces the permanent textarea: highlighted read-only preview by
+  default, one `Edit`/`Preview` toggle, copy, max height, and error focus/caret.
+- `InvokeDrawer` now uses `JsonBlock` for Arguments and Constructor. The receiver is one collapsed
+  row with a shape summary; the long mode note is a tooltip plus a one-line containment note.
+- The drawer is expandable from the header: 320px normal, 560px desktop, `min(680px, 100vw - 1rem)`
+  in the overlay breakpoint; `ws-drawer-inner` follows at `width: 100%`.
+- `ui/src/lib/invocation.ts` and `ui/src/state/useInvocationVisual.ts` replay the returned trace:
+  running hold 380ms, 140–300ms per step, 1.1s budget. `stdout`/`exception` are trace details, not
+  replay steps; a failed trace maps to the last manifest step when needed.
+- `HeaderCard` gets the run ring and status pill; `StepList` marks pending/active/done/failed and
+  scrolls the active step into view; `MapView` rings the centre and pulses the active callee;
+  `SplitView`/`RawView` show the same status. Reduced motion turns off the pulse.
+- No server, route or response-schema change. UI helpers gained tests; `UI_CHECK_OK` covers 65
+  source files.

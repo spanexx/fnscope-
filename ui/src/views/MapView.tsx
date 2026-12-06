@@ -4,14 +4,28 @@ import Badge from '../components/Badge';
 import { indexFunctions, isEntryPointCandidate, languageForPath } from '../lib/graph';
 import type { CallerRef, FnRecord, Step } from '../lib/types';
 import { callerTarget, moduleLabel, signature } from './helpers';
+import RunStatus from './RunStatus';
 import type { CanvasViewProps } from './props';
 
 /** 1-Hop canvas: real callers on the left, the record in the centre, real callees right. */
-export default function MapView({ graph, fn, onCaller, onCallee, trail }: CanvasViewProps) {
+export default function MapView({ graph, fn, onCaller, onCallee, trail, run }: CanvasViewProps) {
   if (!fn) return null;
   const index = indexFunctions(graph);
   const language = languageForPath(fn.filePath);
   const callers = fn.calledBy || [];
+  const activeStep =
+    run && run.fnId === fn.id && run.phase === 'revealing'
+      ? (fn.steps || [])[run.stepIndex]
+      : null;
+  const runPhase = run && run.fnId === fn.id ? run.phase : null;
+  const runClass =
+    runPhase === 'running' || runPhase === 'revealing'
+      ? 'run-active'
+      : runPhase === 'done'
+        ? 'run-done'
+        : runPhase === 'failed'
+          ? 'run-failed'
+          : '';
 
   // One callee per distinct real callsFnId, preserving first appearance order.
   const calleeMap = new Map<string, Step>();
@@ -29,6 +43,7 @@ export default function MapView({ graph, fn, onCaller, onCallee, trail }: Canvas
               1-Hop call neighborhood
             </span>
             <Badge tone="neutral">{language}</Badge>
+            <RunStatus run={run} fn={fn} />
           </div>
           <div className="mt-1 font-mono text-[18px] text-ink">{fn.name}()</div>
           {trail && trail.length ? (
@@ -73,7 +88,10 @@ export default function MapView({ graph, fn, onCaller, onCallee, trail }: Canvas
             <Crosshair className="h-3 w-3" aria-hidden="true" />
             Current function
           </div>
-          <div className="rounded-xl border border-accent/40 bg-accent/[0.06] p-4">
+          <div
+            className={`rounded-xl border border-accent/40 bg-accent/[0.06] p-4 ${runClass}`}
+            data-run-phase={runPhase ?? undefined}
+          >
             <div className="flex flex-wrap gap-1">
               <Badge tone="neutral" title={fn.module}>
                 {moduleLabel(fn.module)}
@@ -113,6 +131,7 @@ export default function MapView({ graph, fn, onCaller, onCallee, trail }: Canvas
                   step={step}
                   index={index}
                   onCallee={onCallee}
+                  active={activeStep?.callsFnId === id}
                 />
               ))
             ) : (
@@ -168,11 +187,13 @@ function MapCalleeCard({
   step,
   index,
   onCallee,
+  active = false,
 }: {
   id: string;
   step: Step;
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
+  active?: boolean;
 }) {
   const target = index.get(id);
   if (!target) {
@@ -187,11 +208,16 @@ function MapCalleeCard({
     <button
       type="button"
       onClick={() => onCallee(target.id)}
-      className="w-full rounded-lg border border-line bg-panel p-2.5 text-left transition-colors hover:border-ok/30 hover:bg-ok/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      data-run-active={active || undefined}
+      className={`w-full rounded-lg border bg-panel p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+        active
+          ? 'run-callee-active border-accent/50 bg-accent/[0.06]'
+          : 'border-line hover:border-ok/30 hover:bg-ok/[0.04]'
+      }`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-mono text-[13px] text-ink">{target.name}()</span>
-        <ArrowRight className="h-3 w-3 shrink-0 text-ok/70" aria-hidden="true" />
+        <ArrowRight className={`h-3 w-3 shrink-0 ${active ? 'text-accent' : 'text-ok/70'}`} aria-hidden="true" />
       </div>
       <div className="mt-0.5 truncate text-[11px] text-muted">{step.title}</div>
     </button>

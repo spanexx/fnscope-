@@ -5,22 +5,34 @@ import Button from '../components/Button';
 import { useToast } from '../components/Toast';
 import { useAssistantActions } from '../assistant';
 import { isEntryPointCandidate, languageForPath } from '../lib/graph';
+import type { InvocationVisual } from '../lib/invocation';
 import type { FnRecord } from '../lib/types';
 import { moduleLabel, signature } from './helpers';
+import RunStatus from './RunStatus';
 
 interface HeaderCardProps {
   fn: FnRecord;
   onInvoke: () => void;
+  run?: InvocationVisual | null;
 }
 
 /** Story header: every badge, signature and count comes from the selected record. */
-export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
+export default function HeaderCard({ fn, onInvoke, run }: HeaderCardProps) {
   const { push } = useToast();
   const assistant = useAssistantActions();
   const language = languageForPath(fn.filePath);
   const pure = fn.purity === 'pure';
   const entry = isEntryPointCandidate(fn);
   const callerCount = (fn.calledBy || []).length;
+  const runPhase = run && run.fnId === fn.id ? run.phase : null;
+  const runClass =
+    runPhase === 'running' || runPhase === 'revealing'
+      ? 'run-active'
+      : runPhase === 'done'
+        ? 'run-done'
+        : runPhase === 'failed'
+          ? 'run-failed'
+          : '';
 
   async function copySignature() {
     try {
@@ -32,7 +44,10 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
   }
 
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-panel">
+    <section
+      className={`overflow-hidden rounded-xl border border-line bg-panel ${runClass}`}
+      data-run-phase={runPhase ?? undefined}
+    >
       <div className="p-3 lg:p-4">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone="neutral" title={fn.module}>
@@ -41,6 +56,7 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
           <Badge tone="neutral">{language}</Badge>
           <Badge tone={pure ? 'ok' : 'warn'}>{pure ? 'pure' : 'side-effect'}</Badge>
           {entry ? <Badge tone="accent">entry point</Badge> : null}
+          <RunStatus run={run} fn={fn} className="ml-auto" />
         </div>
         <h1 className="mt-2 break-words font-mono text-[19px] leading-7 text-ink lg:text-[22px]">
           {signature(fn)}

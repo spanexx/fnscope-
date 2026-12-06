@@ -1,4 +1,5 @@
 import type { Crumb } from '../components/BreadcrumbBar';
+import type { InvocationVisual } from '../lib/invocation';
 import type { FnGraph, FnRecord, ViewId } from '../lib/types';
 
 /**
@@ -22,4 +23,6 @@ export interface CanvasViewProps {
   onInvoke: () => void;
   /** Optional call path; views read it but never mutate it. */
   trail?: Crumb[];
+  /** Visual state of the current live run; null when no run is being shown. */
+  run?: InvocationVisual | null;
 }

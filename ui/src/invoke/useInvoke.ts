@@ -15,7 +15,10 @@ export type InvokeOutcome =
 export interface InvokeController {
   outcome: InvokeOutcome;
   running: boolean;
-  run: (parsed: Record<string, unknown>, receiver?: InvokeReceiver) => Promise<void>;
+  run: (
+    parsed: Record<string, unknown>,
+    receiver?: InvokeReceiver
+  ) => Promise<InvokeResponse | null>;
   reset: () => void;
 }
 
@@ -60,13 +63,15 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
       const { args, repaired } = repairArgsForFn(fn, parsed);
       try {
         const response = await invokeFunction(scope, fn.id, args, receiver, controller.signal);
-        if (token !== tokenRef.current) return;
+        if (token !== tokenRef.current) return null;
         setOutcome({ status: 'done', response, repaired });
+        return response;
       } catch (error) {
         if (token !== tokenRef.current || controller.signal.aborted || isAbortError(error)) {
-          return;
+          return null;
         }
         setOutcome({ status: 'failed', message: errorMessage(error) });
+        return null;
       } finally {
         if (token === tokenRef.current) controllerRef.current = null;
       }

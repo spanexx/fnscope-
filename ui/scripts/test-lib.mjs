@@ -34,6 +34,11 @@ const { assistantContextLine, assistantNeighbours } = await bundle(
   'src/assistant/context.ts',
   'assistant-context'
 );
+const { highlightJson, jsonSummary, parseJsonText } = await bundle(
+  'src/lib/jsonPreview.ts',
+  'json-preview'
+);
+const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -190,6 +195,50 @@ test('assistant context disclosure names every included part', () => {
     }),
     'Context sent: selected source \u00b7 2 callers \u00b7 0 callees \u00b7 6 steps \u00b7 1 neighbour source'
   );
+});
+
+test('JSON preview summaries stay short and honest', () => {
+  assert.equal(jsonSummary({ a: 1, b: 2 }), 'object \u00b7 2 keys');
+  assert.equal(jsonSummary([1, 2, 3]), 'array \u00b7 3 items');
+  assert.equal(jsonSummary('abc'), 'string \u00b7 3 chars');
+  assert.equal(jsonSummary(null), 'null');
+  assert.equal(jsonSummary(4), 'number');
+  assert.equal(jsonSummary(true), 'boolean');
+  assert.deepEqual(parseJsonText('{"a":1}'), { ok: true, value: { a: 1 } });
+  assert.equal(parseJsonText('{').ok, false);
+});
+
+test('JSON highlight escapes markup and colours keys, strings and literals', () => {
+  const html = highlightJson('{ "a": "<x>", "b": true, "c": 2 }');
+  assert.ok(html.includes('json-key'));
+  assert.ok(html.includes('json-string'));
+  assert.ok(html.includes('json-bool'));
+  assert.ok(html.includes('json-num'));
+  assert.ok(html.includes('&lt;x&gt;'));
+  assert.ok(!html.includes('<x>'));
+});
+
+test('run step states follow the replay index and failure marker', () => {
+  const base = {
+    fnId: 'f',
+    phase: 'revealing',
+    stepIndex: 1,
+    stepIds: ['a', 'b', 'c'],
+    failedStepId: null,
+    startedAt: 0,
+    finishedAt: null,
+    ok: null,
+  };
+  assert.equal(runStepState(base, 'f', 0, 'a'), 'done');
+  assert.equal(runStepState(base, 'f', 1, 'b'), 'active');
+  assert.equal(runStepState(base, 'f', 2, 'c'), 'pending');
+  assert.equal(runStepState({ ...base, phase: 'done' }, 'f', 2, 'c'), 'done');
+  assert.equal(runStepState({ ...base, phase: 'failed', failedStepId: 'b' }, 'f', 0, 'a'), 'done');
+  assert.equal(runStepState({ ...base, phase: 'failed', failedStepId: 'b' }, 'f', 1, 'b'), 'failed');
+  assert.equal(runStepState({ ...base, phase: 'failed', failedStepId: 'b' }, 'f', 2, 'c'), 'pending');
+  assert.equal(runStepState(base, 'other', 1, 'b'), 'idle');
+  assert.equal(runStatusText(base, 3), 'Step 2/3');
+  assert.equal(runStatusText({ ...base, phase: 'done' }, 3), 'Completed');
 });
 
 rmSync(outDir, { recursive: true, force: true });

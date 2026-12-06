@@ -1,12 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Boxes, ChevronDown, FlaskConical, Loader2, Play, RotateCcw, SquareTerminal, X, Zap } from 'lucide-react';
+import {
+  Boxes,
+  ChevronDown,
+  FlaskConical,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Play,
+  RotateCcw,
+  SquareTerminal,
+  X,
+  Zap,
+} from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
-import { runShortcutHint } from '../lib/shortcuts';
 import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
-import type { FnRecord, InvokeReceiver, ScopeDescriptor } from '../lib/types';
-import ArgsEditor from './ArgsEditor';
+import type { InvocationVisual } from '../lib/invocation';
+import { jsonSummary, parseJsonText } from '../lib/jsonPreview';
+import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../lib/types';
+import RunStatus from '../views/RunStatus';
+import JsonBlock from './JsonBlock';
 import TraceOutput from './TraceOutput';
 import { buildArgsTemplate, formatSignature, parameterSummary, parseArgsInput } from './args';
 import type { ArgsError } from './args';
@@ -20,6 +34,14 @@ export interface InvokeDrawerProps {
   compatibility?: boolean;
   /** Increment from the shell to run with the current arguments (Ctrl/Cmd+Enter). */
   runSignal?: number;
+  /** Wider layout for focused inspection. */
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
+  /** Shared visual replay state owned by the workspace. */
+  runVisual?: InvocationVisual | null;
+  onRunStart?: (fn: FnRecord) => void;
+  onRunSettled?: (fn: FnRecord, response: InvokeResponse | null) => void;
+  onRunReset?: () => void;
 }
 
 type ModeTone = 'neutral' | 'ok' | 'warn';
@@ -91,6 +113,12 @@ export default function InvokeDrawer({
   onClose,
   compatibility = false,
   runSignal,
+  expanded = false,
+  onToggleExpanded,
+  runVisual = null,
+  onRunStart,
+  onRunSettled,
+  onRunReset,
 }: InvokeDrawerProps) {
   const legacy = compatibility || Boolean(scope.compatibility);
   const mode = modeView(scope, legacy);
@@ -107,7 +135,7 @@ export default function InvokeDrawer({
   const [receiverError, setReceiverError] = useState<string | null>(null);
   const { outcome, running, run, reset } = useInvoke(scope, fn);
 
-  // A new function or scope owns a fresh template and an empty trace.
+  // A new function or scope owns a fresh template, receiver and trace.
   useEffect(() => {
     setText(template.text);
     setError(null);
@@ -120,6 +148,11 @@ export default function InvokeDrawer({
   const handleChange = useCallback((next: string) => {
     setText(next);
     setError(null);
+  }, []);
+
+  const handleReceiverChange = useCallback((next: string) => {
+    setReceiverText(next);
+    setReceiverError(null);
   }, []);
 
   const handleRun = useCallback(async () => {
@@ -151,8 +184,20 @@ export default function InvokeDrawer({
 
     setError(null);
     setReceiverError(null);
-    await run(parsed.value, receiver);
-  }, [running, text, receiverOpen, receiverClass, receiverText, run]);
+    onRunStart?.(fn);
+    const response = await run(parsed.value, receiver);
+    onRunSettled?.(fn, response);
+  }, [
+    running,
+    text,
+    receiverOpen,
+    receiverClass,
+    receiverText,
+    run,
+    fn,
+    onRunStart,
+    onRunSettled,
+  ]);
 
   const handleReset = useCallback(() => {
     setText(template.text);
@@ -162,7 +207,8 @@ export default function InvokeDrawer({
     setReceiverText('');
     setReceiverError(null);
     reset();
-  }, [template, reset]);
+    onRunReset?.();
+  }, [template, reset, onRunReset]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -207,40 +253,70 @@ export default function InvokeDrawer({
         ? 'This scope runs live source; the server does not offer a separate simulation route.'
         : 'The server did not report an invoke mode; simulation cannot be promised.';
 
+  const receiverPreview = receiverText.trim();
+  let receiverShape = receiverClass || 'none';
+  if (receiverPreview) {
+    const parsed = parseJsonText(receiverPreview);
+    receiverShape = `${receiverClass || 'receiver'} \u00b7 ${
+      parsed.ok ? jsonSummary(parsed.value) : 'invalid JSON'
+    }`;
+  }
+
+  const activeStepId =
+    runVisual && runVisual.fnId === fn.id && runVisual.stepIndex >= 0
+      ? runVisual.stepIds[runVisual.stepIndex]
+      : undefined;
+
   return (
     <div className="flex h-full min-h-0 flex-col" onKeyDown={handleKeyDown}>
       <div className="shrink-0 border-b border-line px-3 pb-2">
-        <div className="flex h-11 items-center justify-between gap-2">
+        <div className="flex h-10 items-center justify-between gap-1">
           <div className="flex min-w-0 items-center gap-2">
             <SquareTerminal className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
             <span className="truncate text-[14px] font-medium text-ink">Invoke sandbox</span>
-            <Badge tone={mode.tone}>{mode.label}</Badge>
+            <span title={mode.note}>
+              <Badge tone={mode.tone}>{mode.label}</Badge>
+            </span>
           </div>
-          <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </IconButton>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onToggleExpanded ? (
+              <IconButton
+                label={expanded ? 'Collapse invoke sandbox' : 'Expand invoke sandbox'}
+                size="sm"
+                active={expanded}
+                onClick={onToggleExpanded}
+                title={expanded ? 'Collapse invoke sandbox' : 'Expand invoke sandbox'}
+              >
+                {expanded ? (
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </IconButton>
+            ) : null}
+            <IconButton label="Close invoke sandbox" size="sm" onClick={onClose}>
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
+          </div>
         </div>
 
         <div className="flex min-w-0 items-baseline gap-1.5">
           <span className="truncate font-mono text-[13.5px] text-ink" title={signature}>
             {fn.name}()
           </span>
-          <span className="shrink-0 font-mono text-[11px] text-faint">
+          <span className="shrink-0 font-mono text-[10.5px] text-faint">
             {fn.runtime || 'runtime unknown'}
           </span>
         </div>
         <p
-          className="truncate font-mono text-[11.5px] text-muted"
-          title={`${scope.label} \u00b7 ${fn.module}`}
+          className="truncate font-mono text-[11px] text-muted"
+          title={`${scope.label} \u00b7 ${fn.module} \u00b7 ${route}`}
         >
           {scope.label} {'\u00b7'} {fn.module}
         </p>
-        <p className="mt-0.5 truncate font-mono text-[11px] text-faint" title={signature}>
-          {signature}
-        </p>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
         <div
           role="group"
           aria-label="Server invoke mode"
@@ -280,13 +356,20 @@ export default function InvokeDrawer({
           </span>
         </div>
 
-        <p className="text-[12px] leading-4 text-muted">{mode.note}</p>
+        {isLiveMode(scope.invokeMode) ? (
+          <p className="text-[10.5px] leading-4 text-faint">
+            Bounded process with a stripped environment; not a filesystem or network sandbox.
+          </p>
+        ) : null}
 
-        <ArgsEditor
+        <JsonBlock
+          label="Arguments"
           text={text}
-          error={error}
-          summary={summary}
           onChange={handleChange}
+          error={error}
+          rows={expanded ? 6 : 4}
+          maxPreviewHeight={expanded ? 220 : 110}
+          hint={summary}
         />
 
         <div className="rounded-md border border-line bg-bg">
@@ -297,19 +380,20 @@ export default function InvokeDrawer({
             onClick={() => setReceiverOpen((open) => !open)}
             className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
-              Receiver (optional)
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Boxes className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="shrink-0">Receiver</span>
+              <span className="truncate font-mono text-[10.5px] text-faint">{receiverShape}</span>
             </span>
             <ChevronDown
-              className={`h-3.5 w-3.5 transition-transform ${receiverOpen ? 'rotate-180' : ''}`}
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${receiverOpen ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
           </button>
           {receiverOpen ? (
             <div id="invoke-receiver" className="space-y-2 border-t border-line px-2.5 py-2">
               <label
-                className="block text-[11px] font-medium uppercase tracking-[0.1em] text-faint"
+                className="block text-[10.5px] font-medium uppercase tracking-[0.12em] text-faint"
                 htmlFor="receiver-class"
               >
                 Class name
@@ -325,32 +409,15 @@ export default function InvokeDrawer({
                 spellCheck={false}
                 className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[12px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
               />
-              <label
-                className="block text-[11px] font-medium uppercase tracking-[0.1em] text-faint"
-                htmlFor="receiver-args"
-              >
-                Constructor JSON
-              </label>
-              <textarea
-                id="receiver-args"
-                value={receiverText}
-                onChange={(event) => {
-                  setReceiverText(event.target.value);
-                  setReceiverError(null);
-                }}
-                placeholder={'{\n  "factor": 2\n}'}
-                rows={2}
-                spellCheck={false}
-                className="w-full resize-y rounded border border-line bg-surface px-2 py-1 font-mono text-[12px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              <JsonBlock
+                label="Constructor"
+                text={receiverText}
+                onChange={handleReceiverChange}
+                error={receiverError ? { message: receiverError, position: null } : null}
+                rows={expanded ? 5 : 3}
+                maxPreviewHeight={expanded ? 160 : 90}
+                hint="Leave blank to construct with no arguments."
               />
-              {receiverError ? (
-                <p role="alert" className="text-[12px] leading-4 text-err">
-                  {receiverError}
-                </p>
-              ) : null}
-              <p className="text-[11px] leading-4 text-faint">
-                Used only for instance methods. Leave both blank to construct with no arguments.
-              </p>
             </div>
           ) : null}
         </div>
@@ -361,7 +428,7 @@ export default function InvokeDrawer({
             block
             onClick={() => void handleRun()}
             disabled={runDisabled}
-            title={runTitle}
+            title={`${runTitle} (Ctrl/Cmd+Enter)`}
           >
             {running ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -373,22 +440,21 @@ export default function InvokeDrawer({
           <Button
             variant="secondary"
             onClick={handleReset}
-            title="Restore the manifest template and clear the trace"
+            title="Restore the manifest template, receiver and clear the trace"
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
             Reset
           </Button>
         </div>
-        <p className="text-[11px] leading-4 text-faint">
-          {runShortcutHint()} runs {'\u00b7'} blank arguments send {'{}'}
-        </p>
+
+        <RunStatus run={runVisual} fn={fn} />
 
         <div>
           <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium uppercase tracking-[0.12em] text-muted">
-              Trace output
+            <span className="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">
+              Trace
             </span>
-            <span className="truncate font-mono text-[11px] text-faint" title={route}>
+            <span className="truncate font-mono text-[10.5px] text-faint" title={route}>
               {route}
             </span>
           </div>
@@ -398,15 +464,8 @@ export default function InvokeDrawer({
             outcome={outcome}
             route={route}
             onRetry={() => void handleRun()}
+            activeStepId={activeStepId}
           />
-        </div>
-
-        <div className="border-t border-line/70 pt-2 text-[11px] leading-4 text-faint">
-          {isLiveMode(scope.invokeMode)
-            ? `Live runs execute source on this machine through the scope's ${liveRunnerLabel(scope.invokeMode)} runner.`
-            : scope.invokeMode === 'simulate'
-              ? 'Simulate mode does not execute source; it builds the trace the server returns.'
-              : 'The invoke mode is unknown until the server reports one.'}
         </div>
       </div>
     </div>

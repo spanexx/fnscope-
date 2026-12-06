@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { ArrowRight, ChevronsDown, ChevronsUp, Route, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowRight, Check, ChevronsDown, ChevronsUp, Loader2, Route, Sparkles, X } from 'lucide-react';
 import Badge from '../components/Badge';
 import CodeBlock from '../components/CodeBlock';
 import { useAssistantActions } from '../assistant';
+import { runStepState } from '../lib/invocation';
+import type { InvocationVisual, RunStepState } from '../lib/invocation';
 import type { FnRecord, Step } from '../lib/types';
 import { kindMeta, stepCallee } from './helpers';
 import { InlineEmpty } from './Panels';
@@ -23,15 +25,24 @@ interface StepListProps {
   fn: FnRecord;
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
+  run?: InvocationVisual | null;
 }
 
 /** Full execution story: six real steps first, expand on demand, real step ids. */
-export function StepList({ fn, index, onCallee }: StepListProps) {
+export function StepList({ fn, index, onCallee, run }: StepListProps) {
   const [limit, setLimit] = useState(INITIAL_STEPS);
   const steps = fn.steps || [];
   const shown = steps.slice(0, limit);
   const canExpand = steps.length > shown.length;
   const canCollapse = limit > INITIAL_STEPS;
+
+  // Keep the step currently replaying visible even when the list starts compact.
+  useEffect(() => {
+    if (!run || run.fnId !== fn.id || run.stepIndex < 0) return;
+    if (run.stepIndex >= limit) {
+      setLimit(Math.min(steps.length, run.stepIndex + 1));
+    }
+  }, [run, fn.id, limit, steps.length]);
 
   return (
     <section>
@@ -55,6 +66,7 @@ export function StepList({ fn, index, onCallee }: StepListProps) {
                 position={i}
                 index={index}
                 onCallee={onCallee}
+                runState={runStepState(run, fn.id, i, step.id)}
               />
             ))}
           </ol>
@@ -90,25 +102,56 @@ function StepRow({
   position,
   index,
   onCallee,
+  runState,
 }: {
   step: Step;
   position: number;
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
+  runState: RunStepState;
 }) {
   const meta = kindMeta(step.kind);
   const callee = stepCallee(step, index);
   const assistant = useAssistantActions();
   const unresolved = Boolean(step.callsFnId && !callee);
   const inputs = step.inputs || [];
+  const rowRef = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    if (runState !== 'active' || !rowRef.current) return;
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    rowRef.current.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+  }, [runState]);
 
   return (
-    <li className="step-spine relative pb-3 pl-8 last:pb-0" data-step-id={step.id}>
+    <li
+      ref={rowRef}
+      className="step-spine relative pb-3 pl-8 last:pb-0"
+      data-step-id={step.id}
+      data-run-state={runState === 'idle' ? undefined : runState}
+      aria-current={runState === 'active' ? 'step' : undefined}
+    >
       <span
-        className="absolute left-0 top-0 grid h-[22px] w-[22px] place-items-center rounded-full border border-line bg-raised font-mono text-[11px] text-muted"
+        className={`step-dot absolute left-0 top-0 grid h-[22px] w-[22px] place-items-center rounded-full border font-mono text-[11px] transition-colors ${
+          runState === 'active'
+            ? 'border-accent bg-accent/15 text-accent'
+            : runState === 'done'
+              ? 'border-ok/50 bg-ok/10 text-ok'
+              : runState === 'failed'
+                ? 'border-err/60 bg-err/10 text-err'
+                : 'border-line bg-raised text-muted'
+        }`}
         title={step.id}
       >
-        {position + 1}
+        {runState === 'active' ? (
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        ) : runState === 'done' ? (
+          <Check className="h-3 w-3" aria-hidden="true" />
+        ) : runState === 'failed' ? (
+          <X className="h-3 w-3" aria-hidden="true" />
+        ) : (
+          position + 1
+        )}
       </span>
       <div className="group">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -189,10 +232,12 @@ export function CompactStepList({
   fn,
   index,
   onSelect,
+  run,
 }: {
   fn: FnRecord;
   index: Map<string, FnRecord>;
   onSelect: (fnId: string) => void;
+  run?: InvocationVisual | null;
 }) {
   const steps = fn.steps || [];
   if (!steps.length) {
@@ -204,17 +249,44 @@ export function CompactStepList({
       {steps.map((step, i) => {
         const meta = kindMeta(step.kind);
         const callee = stepCallee(step, index);
+        const state = runStepState(run, fn.id, i, step.id);
         return (
           <div
             key={step.id || i}
-            className="flex items-start gap-2 rounded-lg border border-line bg-surface p-2"
+            className={`flex items-start gap-2 rounded-lg border bg-surface p-2 ${
+              state === 'active'
+                ? 'border-accent/45 bg-accent/[0.04]'
+                : state === 'failed'
+                  ? 'border-err/45 bg-err/[0.04]'
+                  : state === 'done'
+                    ? 'border-ok/25'
+                    : 'border-line'
+            }`}
             data-step-id={step.id}
+            data-run-state={state === 'idle' ? undefined : state}
+            aria-current={state === 'active' ? 'step' : undefined}
           >
             <span
-              className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line bg-raised font-mono text-[10px] text-muted"
+              className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border font-mono text-[10px] ${
+                state === 'active'
+                  ? 'border-accent bg-accent/15 text-accent'
+                  : state === 'done'
+                    ? 'border-ok/50 bg-ok/10 text-ok'
+                    : state === 'failed'
+                      ? 'border-err/60 bg-err/10 text-err'
+                      : 'border-line bg-raised text-muted'
+              }`}
               title={step.id}
             >
-              {i + 1}
+              {state === 'active' ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : state === 'done' ? (
+                <Check className="h-3 w-3" aria-hidden="true" />
+              ) : state === 'failed' ? (
+                <X className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                i + 1
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">

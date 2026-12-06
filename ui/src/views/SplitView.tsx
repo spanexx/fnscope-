@@ -4,11 +4,12 @@ import Badge from '../components/Badge';
 import CodeBlock from '../components/CodeBlock';
 import { indexFunctions, languageForPath } from '../lib/graph';
 import { signature } from './helpers';
+import RunStatus from './RunStatus';
 import { CompactStepList } from './StepList';
 import type { CanvasViewProps } from './props';
 
 /** Split canvas: the full real source beside the compact execution story. */
-export default function SplitView({ graph, fn, onSelect }: CanvasViewProps) {
+export default function SplitView({ graph, fn, onSelect, run }: CanvasViewProps) {
   if (!fn) return null;
   const index = indexFunctions(graph);
   const language = languageForPath(fn.filePath);
@@ -22,6 +23,7 @@ export default function SplitView({ graph, fn, onSelect }: CanvasViewProps) {
               Split &middot; source + story
             </span>
             <Badge tone="neutral">{language}</Badge>
+            <RunStatus run={run} fn={fn} />
           </div>
           <div className="mt-1 break-words font-mono text-[18px] text-ink">{signature(fn)}</div>
         </div>
@@ -58,7 +60,7 @@ export default function SplitView({ graph, fn, onSelect }: CanvasViewProps) {
             <span className="ml-auto font-mono text-[11px] text-faint">{fn.steps.length} steps</span>
           </div>
           <div className="p-3">
-            <CompactStepList fn={fn} index={index} onSelect={onSelect} />
+            <CompactStepList fn={fn} index={index} onSelect={onSelect} run={run} />
           </div>
         </section>
       </div>
