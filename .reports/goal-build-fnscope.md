@@ -541,3 +541,12 @@ Failure class: browser-native confirmation UX.
 Pivot: none.
 Next: none unless new work arrives.
 Outcome: Release run `47565988913` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.7.1`; the browser is open on the installed build.
+
+### 60 — 2026-12-06 (contextual assistant and compact UI)
+Action: Merged the `feature/ai-context` worktree into `main`. The assistant is a closed-by-default right dock; function/input/caller/step actions add removable mention chips and never prefill a question. Assistant and Invoke are mutually exclusive. Compacted the header (single view menu, no drawer toggle, no workspace label, no scope stats), merged the story sections into one divided surface, wrapped code instead of horizontal scrolling, hid pane scrollbar tracks, and removed the story header glow.
+Verification: UI build and 7 helper tests passed; `UI_CHECK_OK (59 source files)`; Chrome audit at 4312 showed no default panels, mention chips `Step 1`/`Input x`, a typed question retaining its chips, no console errors, no visible scrollbars and no glow; `cargo test --workspace` -> **315 passed, 0 failed**; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`.
+Verdict: pass; released as `v0.8.0`.
+Failure class: crowded first-pass layout.
+Pivot: compact/docked direction after user feedback.
+Next: none unless new work arrives.
+Outcome: Release run `47695144885` green; four archives plus `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.8.0`; the installed Windows build is open on `:4310`.

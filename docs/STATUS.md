@@ -4,7 +4,8 @@
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace
 > header and story surface were compacted, code wraps, and pane scrollbar tracks are hidden.
-> Evidence: `docs/features/assistant-context/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.8.0.
+> Evidence: `docs/features/assistant-context/` (GRILL, PRD-TRD, IMPL, VERIFY). Version 0.8.0 is
+> published with four platform archives and `SHA256SUMS`.
 
 > **Scope removal update (2026-12-05).** Every stored scope card in the **Scanned scopes** popover
 > has a trash icon. It confirms, deletes the project from SQLite, refreshes the list and never
@@ -162,9 +163,9 @@ WSL Debian while writing this file.
 - **Contextual assistant:** function/input/caller/step actions add removable context chips; the
   user writes the question once. The dock is closed by default, one right panel is open at a time,
   and the header/story surface is compact. Version 0.8.0.
-- **Release:** `v0.7.1` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Release:** `v0.8.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.7.1`. `v0.8.0` is the next feature release.
+  binaries report `fnscope 0.8.0`. `v0.7.1` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -526,7 +527,8 @@ commands was re-run for this status file.
 | Release `v0.6.3` | GitHub Actions Release run `47560615034` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.7.0` | GitHub Actions Release run `47563672026` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.7.1` | GitHub Actions Release run `47565988913` | four archives + `SHA256SUMS`; all jobs green | GitHub |
-| Release install (0.7.1) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.7.1` | release verification, 2026-12-05 |
+| Release `v0.8.0` | GitHub Actions Release run `47695144885` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.8.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.8.0` | release verification, 2026-12-06 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
@@ -742,10 +744,10 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.8.0 is the contextual-assistant release.** Mention chips, closed-by-default dock, compact
-   header and divided story surface are on `main`. Gates are green; run
-   `bash scripts/release.sh 0.8.0`, push the tag, then install both binaries. 0.7.1 remains the
-   previous published release.
+1. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
+   story surface are on `main`. Release run `47695144885` is green, the four platform archives and
+   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.8.0. 0.7.1 remains
+   the previous release.
 2. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
