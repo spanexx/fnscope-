@@ -33,7 +33,6 @@ export default function HeaderCard({ fn, onInvoke }: HeaderCardProps) {
 
   return (
     <section className="overflow-hidden rounded-xl border border-line bg-panel">
-      <div className="h-[3px] bg-accent" />
       <div className="p-3 lg:p-4">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone="neutral" title={fn.module}>
