@@ -10,6 +10,7 @@
 | Workspace tests | `cargo test --workspace` | **337 passed, 0 failed** (server 71) |
 | Python runner tests | `cargo test -p fnscope-server runner::python` | 16 passed |
 | Receiver tests | `cargo test -p fnscope-server receiver class_name` | stateful `12`, bad kwargs, ambiguity, unknown class all pass |
+| Go runner tests | `cargo test -p fnscope-server runner::go` | 7 passed: Add, bool/int64, noisy stdout, unexported, map param, panic, timeout |
 | Node runner tests (Windows Node 24) | `FNSCOPE_NODE=/tmp/fnscope-node24 cargo test -p fnscope-server node_invocation runner::node` | 8 passed, including `trace.stdout` capture and receiver cases |
 | Handler fallbacks | `cargo test -p fnscope-server python_missing go_and_rust output_cap` | 3 passed |
 | UI tests | `npm --prefix ui test` | 7 passed |
@@ -29,6 +30,8 @@ A temporary server was opened on `127.0.0.1:4321` with
 | `NeedsFactor(factor=3).scale(4)` with `className`/`receiverArgs` | `ok:true`, `data:12` |
 | `Counter(start=10).add(5)` in Node with `className`/`receiverArgs` | `ok:true`, `data:15` |
 | Node bare `run()` shared by `Alpha`/`Beta` | ambiguity error; with `className: "Beta"` returns `"beta"` |
+| Go `Add(2,3)` | `ok:true`, `data:5` |
+| Go `Noisy("hi")` | `ok:true`, `data:"HI"`, `trace.stdout` holds `go noise` |
 | `scale(4)` without receiver args | `ok:false`, `cannot construct NeedsFactor ... factor` |
 | `run()` with two classes defining it | `ok:false`, ambiguity names `Alpha` and `Beta`; with `className` returns the chosen value |
 | `greet("Ada")` async | `ok:true`, `data:"hi Ada"` |
@@ -50,6 +53,13 @@ The installed Linux build was served on `127.0.0.1:4312` with the Python fixture
 ## Limits
 
 - Go and Rust are selectable and refuse with `not yet implemented`; they return the
+  simulated trace with an error.
+- Go runs exported free functions with `string`, `int`, `int64`, `float64` or
+  `bool` parameters. Methods, generics, variadics, complex types, multiple returns
+  and `package main` are refused in preflight with exact reasons.
+- Go builds the generated harness with a 60s compile budget, then runs it under
+  the caller's timeout. It reuses the host Go caches.
+- Rust is still selectable but refuses with `not yet implemented`; it returns the
   simulated trace with an error.
 - This is process containment, not a sandbox: filesystem and network access are not
   blocked, and Windows has no memory cap. A container/VM runner is a later pack.

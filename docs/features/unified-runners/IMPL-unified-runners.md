@@ -26,7 +26,7 @@
 - `TempDirGuard` uses a private 0700 directory on Unix and removes it on drop.
 - `RunTarget` carries optional `class_name` and `receiver_args`, copied from the
   optional `InvokeRequest.className`/`receiverArgs` fields.
-- `UnsupportedRunner` refuses Go/Rust/Simulate honestly.
+- `UnsupportedRunner` refuses Rust/Simulate honestly; Go has a real runner now.
 
 `crates/fnscope-server/src/runner/exec.rs` (new)
 
@@ -77,6 +77,19 @@
 - `construct_receiver` uses `inspect.signature(cls.__init__).bind` for object
   arguments, passes a non-object value positionally, and defaults to `cls()`.
 - Envelope is written to a saved fd and the process exits with `os._exit`.
+
+`crates/fnscope-server/src/runner/go.rs` (new)
+
+- `GoRunner` verifies `go version` and statically analyses the target file:
+  module root, package import path, exported free function, grouped primitive
+  parameters, single return.
+- Generates a temporary module with `require` + local `replace` and a `main.go`
+  that decodes JSON into typed locals, calls the function, captures `os.Stdout`
+  through a bounded pipe, and emits the standard envelope.
+- Builds the harness with a 60s budget, then runs the binary under the caller's
+  timeout. Host Go caches are passed; `GOTOOLCHAIN=local`.
+- Refuses methods, `package main`, generics, variadics, unsupported parameter
+  types, multiple returns and error returns with exact reasons.
 
 `crates/fnscope-server/src/lib.rs`
 
@@ -147,6 +160,14 @@
 `loop.py`; it is separate from the parser fixture `tests/fixtures/python_app/` so
 the two do not share a top-level module name.
 
+`tests/fixtures/go_runner/` adds `go.mod` and `math.go` with a working `Add`,
+noisy `Noisy`, bool/int64 functions, an unexported function, an unsupported
+`map[string]int` parameter, a panicking function and an infinite loop.
+
+`tests/fixtures/node_runner/` adds `classes.mjs` with a stateful `Counter`, a
+constructor that throws when its factor is missing, `Alpha`/`Beta` sharing
+`run`, and a noisy `shout`.
+
 New coverage:
 
 - `runner::python::tests`: sync, async, `Class.method`, bare method-name
@@ -157,7 +178,12 @@ New coverage:
   unserializable return, environment scrub.
 - `tests`: real Python handler run, stateful receiver through `className` /
   `receiverArgs`, missing-dependency handler fallback with the exact package
-  name, Go/Rust honest fallback, output-cap kill.
+  name, output-cap kill.
+- `runner::go::tests`: exported Add, bool/int64, noisy stdout, unexported
+  refusal, unsupported signature, panic, timeout.
+- `runner::node::tests`: stateful Counter, static method, missing constructor,
+  shared-method ambiguity, noisy stdout.
+- `tests`: Go/Rust honest fallback is now Rust-only; Go has a real runner.
 - `runner_app.py` adds `NeedsFactor`, `Alpha` and `Beta` (the last two share
   `run`).
 

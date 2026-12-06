@@ -6,6 +6,7 @@
 //! refuse honestly until a harness exists.
 
 mod exec;
+mod go;
 mod node;
 mod python;
 
@@ -202,7 +203,7 @@ fn runner_for(mode: InvokeMode) -> Box<dyn Runner> {
     match mode {
         InvokeMode::Node => Box::new(node::NodeRunner),
         InvokeMode::Python => Box::new(python::PythonRunner),
-        InvokeMode::Go => Box::new(UnsupportedRunner::new(InvokeMode::Go)),
+        InvokeMode::Go => Box::new(go::GoRunner),
         InvokeMode::Rust => Box::new(UnsupportedRunner::new(InvokeMode::Rust)),
         InvokeMode::Simulate => Box::new(UnsupportedRunner::new(InvokeMode::Simulate)),
     }

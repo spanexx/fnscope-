@@ -74,7 +74,15 @@ function modeView(scope: ScopeDescriptor, legacy: boolean): ModeView {
       note: 'This scope runs the function in a separate Python process with a stripped environment, a hard time limit and output caps. It is not a filesystem or network sandbox.',
     };
   }
-  if (scope.invokeMode === 'go' || scope.invokeMode === 'rust') {
+  if (scope.invokeMode === 'go') {
+    return {
+      label: 'Live Go',
+      tone: 'ok',
+      runLabel: 'Run live',
+      note: 'This scope runs an exported free function in a generated Go harness. Primitive parameters only; methods and complex types fall back with an exact reason.',
+    };
+  }
+  if (scope.invokeMode === 'rust') {
     const label = liveRunnerLabel(scope.invokeMode);
     return {
       label,

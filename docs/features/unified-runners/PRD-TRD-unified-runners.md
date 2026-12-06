@@ -73,7 +73,7 @@ a class name and constructor JSON, so it does not add density until opened.
 | `simulate` | Deterministic graph replay; no process. |
 | `node` | Existing Node 22+ harness, now with clean env and caps. |
 | `python` | New Python 3 harness. |
-| `go` | Preflight refuses: `not yet implemented`; simulate payload returned. |
+| `go` | Go 1.20+ harness for exported free functions with primitive parameters. |
 | `rust` | Preflight refuses: `not yet implemented`; simulate payload returned. |
 
 The mode is a server-owned scope property (`--invoke` or workspace config). The
@@ -122,6 +122,24 @@ error visible instead of replacing it with a fake success.
   `trace.exception`.
 - Non-JSON return values return `ok:false` with a clear serialization error.
 - Unix resource limits: address space and CPU. Windows has time/output caps only.
+
+## Go harness
+
+- Preflight runs `go version` (1.20+), walks up to `go.mod`, derives the package
+  import path, and parses the target file without compiling it.
+- Only **exported free functions** are accepted. Methods and `package main` are
+  refused with specific reasons.
+- Parameters may be `string`, `int`, `int64`, `float64` or `bool`; grouped names
+  like `a, b int` are supported. Variadic, pointer, map and other types are
+  refused in preflight with the exact type.
+- A temporary module imports the target package through a local `replace`, and a
+  generated `main.go` decodes the JSON file into typed locals, calls the
+  function, and emits the standard envelope.
+- The harness is built with a 60s compile budget, then the binary runs under the
+  caller's wall-clock deadline. `os.Stdout` is drained into a bounded buffer and
+  becomes `trace.stdout`; panics return `ok:false`.
+- The host `GOCACHE`/`GOMODCACHE`/`GOPATH` are reused so a scratch HOME does not
+  force a cold build; `GOTOOLCHAIN=local` prevents a toolchain download.
 
 ## Security boundary
 

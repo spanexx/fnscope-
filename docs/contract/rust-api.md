@@ -547,8 +547,9 @@ DELETE /api/scopes/{id}
 ## 15. Unified language runners (2026-12-06, additive to 0.8.0)
 
 `InvokeMode` is `Simulate | Node | Python | Go | Rust`; serde uses lowercase wire
-values. `Go` and `Rust` are selectable but refuse with `not yet implemented` and
-fall back to the simulated trace.
+values. Go executes exported free functions with primitive parameters; Rust is
+still selectable but refuses with `not yet implemented` and falls back to the
+simulated trace.
 
 `InvokeRequest` gains two optional fields, serialized as `className` and
 `receiverArgs` and omitted when absent; the existing `fnId`/`args` shape is
@@ -577,6 +578,11 @@ Behavioral invariants:
   no-argument constructor. Static and class methods ignore it.
 - A constructor or resolution failure returns `ok:false` with the exact
   `TypeError`/exception text; it never panics or silently substitutes a value.
+- Go accepts exported free functions with `string`, `int`, `int64`, `float64` or
+  `bool` parameters. It refuses methods, `package main`, generics, variadics,
+  complex types, multiple returns and error returns in preflight. The generated
+  harness is compiled with a 60s budget, then run under the request timeout; host
+  Go caches are reused and `GOTOOLCHAIN=local` prevents a download.
 - Each run gets a private scratch directory as its working directory; the
   directory is removed after the child tree is reaped.
 - The child environment is an allow-list. `HOME`, `TMPDIR`, `TEMP` and `TMP`

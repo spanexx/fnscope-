@@ -1462,22 +1462,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn go_and_rust_fall_back_honestly() {
+    async fn rust_falls_back_honestly() {
         let (dir, manifest) = write_python_manifest("add", "runner_app.py", &["a", "b"]);
 
-        for (mode, label) in [(InvokeMode::Go, "Live Go"), (InvokeMode::Rust, "Live Rust")] {
-            let app = router(config(manifest.clone(), mode));
-            let response = call(app, invoke_request("add-fn", json!({ "a": 1, "b": 2 }))).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let text = body_text(response).await;
-            let body: Value = serde_json::from_str(&text).expect("valid JSON");
-            assert_eq!(body["ok"], true, "response: {text}");
-            let error = body["error"].as_str().unwrap_or_default();
-            assert!(
-                error.contains(label) && error.contains("not yet implemented"),
-                "unexpected fallback: {text}"
-            );
-        }
+        let app = router(config(manifest.clone(), InvokeMode::Rust));
+        let response = call(app, invoke_request("add-fn", json!({ "a": 1, "b": 2 }))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        let body: Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(body["ok"], true, "response: {text}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("Live Rust") && error.contains("not yet implemented"),
+            "unexpected fallback: {text}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
