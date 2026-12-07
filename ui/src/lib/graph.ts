@@ -1,4 +1,5 @@
 import type { FnGraph, FnRecord, GraphSummary, ScopeLanguage, ViewId } from './types';
+import { VIEW_IDS } from './types';
 
 /** Extension map used only to summarize real manifest files. */
 const LANGUAGE_BY_EXTENSION: Record<string, string> = {
@@ -100,7 +101,7 @@ export function formatGeneratedAt(value: string): string {
   return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-/** Display order for the four canvas views. */
+/** Display order for the five canvas views. */
 export function viewIndex(view: ViewId): number {
-  return ['story', 'map', 'split', 'raw'].indexOf(view) + 1;
+  return VIEW_IDS.indexOf(view) + 1;
 }

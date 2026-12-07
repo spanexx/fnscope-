@@ -9,11 +9,11 @@ export type Purity = 'pure' | 'side-effect';
 /** Step kinds come straight from the scanner. */
 export type StepKind = 'call' | 'branch' | 'transform' | 'return';
 
-/** The four canvas views, in keyboard order 1-4. */
-export type ViewId = 'story' | 'map' | 'split' | 'raw';
+/** The five canvas views, in keyboard order 1-5. */
+export type ViewId = 'story' | 'map' | 'split' | 'raw' | 'node';
 
 /** Canvas views in switcher order; index + 1 is the shortcut digit. */
-export const VIEW_IDS: ViewId[] = ['story', 'map', 'split', 'raw'];
+export const VIEW_IDS: ViewId[] = ['story', 'map', 'split', 'raw', 'node'];
 
 /** Palette names persisted in localStorage. */
 export type ThemeName = 'paper' | 'graphite';
@@ -33,6 +33,8 @@ export interface CallerRef {
 
 export interface Parameter {
   name: string;
+  /** Stable input id; absent on older manifests. */
+  inputId?: string;
   type: string;
   required: boolean;
   defaultValue?: unknown;
@@ -46,6 +48,8 @@ export interface Step {
   title: string;
   code: string;
   inputs: string[];
+  /** Stable input ids read by this step; absent on older manifests. */
+  inputIds?: string[];
   output: string;
   detail: string;
 }
@@ -101,6 +105,12 @@ export interface FnGraph {
 export interface TraceEntry {
   status: string;
   output: string;
+  /** Function that owns this trace entry. */
+  fnId?: string;
+  /** Global step id, `fnId:stepId`. */
+  stepId?: string;
+  /** Input ids read by the step. */
+  inputIds?: string[];
 }
 
 export interface InvokeRequest {
@@ -120,6 +130,8 @@ export interface InvokeReceiver {
 
 export interface InvokeResponse {
   ok: boolean;
+  /** Function this response belongs to. */
+  fnId?: string;
   data?: unknown;
   error?: string | null;
   trace: Record<string, TraceEntry>;

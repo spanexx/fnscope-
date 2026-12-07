@@ -2,6 +2,7 @@ import React from 'react';
 import { CircleSlash } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
 import MapView from './MapView';
+import NodeView from './NodeView';
 import RawView from './RawView';
 import SplitView from './SplitView';
 import StoryView from './StoryView';
@@ -29,11 +30,13 @@ export default function CanvasViews(props: CanvasViewProps) {
       return <SplitView {...props} />;
     case 'raw':
       return <RawView {...props} />;
+    case 'node':
+      return <NodeView {...props} />;
     case 'story':
     default:
       return <StoryView {...props} />;
   }
 }
 
-export { StoryView, MapView, SplitView, RawView };
+export { StoryView, MapView, SplitView, RawView, NodeView };
 export type { CanvasViewProps } from './props';

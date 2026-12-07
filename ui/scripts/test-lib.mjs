@@ -48,6 +48,7 @@ const {
   setAt,
   treeRowsFor,
 } = await bundle('src/lib/jsonTree.ts', 'json-tree');
+const { buildNodeView, globalStepId } = await bundle('src/lib/nodeView.ts', 'node-view');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
@@ -293,6 +294,55 @@ test('JSON explorer scalar parsing keeps null, booleans, numbers and text distin
   assert.equal(parseScalarText('hello'), 'hello');
   assert.deepEqual(parseScalarText('{"x":1}'), { x: 1 });
   assert.deepEqual(parseScalarText('[1,2]'), [1, 2]);
+});
+
+test('node view walks forward and backward from the anchor only', () => {
+  const graph = graphOf([
+    fnRecord({
+      id: 'a',
+      name: 'a',
+      steps: [{ id: 'step-1', callsFnId: 'b' }],
+    }),
+    fnRecord({
+      id: 'b',
+      name: 'b',
+      steps: [{ id: 'step-1', callsFnId: 'c' }],
+    }),
+    fnRecord({ id: 'c', name: 'c', steps: [] }),
+    fnRecord({
+      id: 'x',
+      name: 'x',
+      steps: [{ id: 'step-1', callsFnId: 'a' }],
+    }),
+  ]);
+
+  const forward = buildNodeView(graph, 'a', 'forward');
+  assert.deepEqual(
+    forward.nodes.map((fn) => fn.id),
+    ['a', 'b', 'c']
+  );
+  assert.deepEqual(
+    forward.edges.map((edge) => `${edge.from}->${edge.to}:${edge.stepId}`),
+    ['a->b:step-1', 'b->c:step-1']
+  );
+
+  const backward = buildNodeView(graph, 'a', 'backward');
+  assert.deepEqual(
+    backward.nodes.map((fn) => fn.id),
+    ['a', 'x']
+  );
+  assert.deepEqual(
+    backward.edges.map((edge) => `${edge.from}->${edge.to}:${edge.stepId}`),
+    ['x->a:step-1']
+  );
+
+  const limited = buildNodeView(graph, 'a', 'forward', 2);
+  assert.deepEqual(
+    limited.nodes.map((fn) => fn.id),
+    ['a', 'b']
+  );
+  assert.equal(limited.truncated, true);
+  assert.equal(globalStepId('a', 'step-1'), 'a:step-1');
 });
 
 rmSync(outDir, { recursive: true, force: true });
