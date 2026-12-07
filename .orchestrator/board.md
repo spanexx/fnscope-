@@ -126,7 +126,8 @@ user asked for sequential delivery, so no parallel wave or worktree was used for
 | N9 | Flashcards JSON explorer replaces text previews | complete `0ee9516` on `main` |
 | N10 | Explicit input/trace IDs + Node reachability view | complete `ae4aedb`, `6598ff3`; merged `cb1801f` |
 | N11 | Node canvas refinement: full height, zoom/pan, compact cards, focusable hover details, Story button/leaf double-click | complete on `main` |
-| N12 | Collision-free hover placement and scroll/focus isolation | complete on `main` |
+| N12 | Collision-free hover placement and scroll/focus isolation | complete on `main`; shipped in `0.11.1` |
+| N13 | Release `0.11.0` + `0.11.1` | complete; runs `47770185822` and `47770990292` green |
 
 All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
 registry, or the shared feature pack. No worker committed or pushed. The 0.10.0 branch is merged

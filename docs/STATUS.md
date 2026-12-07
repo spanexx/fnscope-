@@ -28,7 +28,7 @@
 > stages. Evidence: `docs/features/container-sandbox/` and
 > `docs/features/unified-runners/` VERIFY.
 >
-> **Node view and explicit IDs (2026-12-07, unreleased).** The graph now carries stable
+> **Node view and explicit IDs (2026-12-07, 0.11.1).** The graph now carries stable
 > `inputId` values and each step links the inputs it reads; invoke responses and every trace
 > entry carry `fnId`/`stepId`/`inputIds`. A fifth **Node** canvas anchors on the selected
 > function, shows sharp rectangular blocks and directed SVG edges, defaults to downstream
@@ -593,6 +593,9 @@ commands was re-run for this status file.
 | Release `v0.8.0` | GitHub Actions Release run `47695144885` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.9.0` | GitHub Actions Release run `47739150676` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.10.0` | GitHub Actions Release run `47748959972` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release `v0.11.0` | GitHub Actions Release run `47770185822` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release `v0.11.1` | GitHub Actions Release run `47770990292` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.11.1) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.11.1` | release verification, 2026-12-07 |
 | Release install (0.10.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.10.0` | release verification, 2026-12-07 |
 | Release install (0.9.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.9.0` | release verification, 2026-12-07 |
 | Release install (0.8.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.8.0` | release verification, 2026-12-06 |
@@ -811,20 +814,17 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.10.0 is published from `release/0.10.0`.** Merge that branch into `main` to bring the
-   container sandbox and the remaining limit mitigations onto the main line. The tag `v0.10.0`
-   is published; 0.9.0 remains the previous release.
+1. **0.11.1 is published from `main`.** It carries the Node view, explicit input/trace IDs, the
+   row JSON explorer, full-height zoom/pan canvas, compact cards, focusable hover details and the
+   near-card placement fix. `v0.11.0` was the initial feature release; `v0.11.1` is the hover
+   patch. Release runs `47770185822` / `47770990292` are green and both installed binaries report
+   `fnscope 0.11.1`. `v0.10.0` remains the previous line.
 2. **Container sandbox is opt-in.** `FNSCOPE_SANDBOX=docker` wraps every live runner with network
    none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits.
    `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process lane;
    Docker shares the host kernel, so this is not VM-grade isolation.
-3. **Node view is implemented on `feature/node-view`.** It is additive to 0.10.0: explicit
-   input/trace IDs, sharp rectangular blocks, forward/backward reachability and live run
-   highlighting. Merge that branch after review; no version tag has been cut yet.
-3. **0.9.0 is published.** Merge `release/0.9.0` into `main` to bring the unified runners,
-   receiver support and compact invoke drawer onto the main line. Release run `47739150676` is
-   green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both
-   installed binaries report 0.9.0. 0.8.0 remains the previous release.
+3. **0.10.0 remains the previous published line.** Merge `release/0.10.0` already happened at
+   `ae62d84`; its tag and archives remain available.
 4. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

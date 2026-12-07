@@ -651,4 +651,14 @@ Next: keep the canvas controls and hover details in the next release notes.
 Action: Replaced the fixed below-card popover placement with `placePopover`, which searches a small ring around the hovered card, prefers the nearest zero-overlap slot, and only falls back to the least-overlapping near slot when the ring is fully covered.
 Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five `sample_app` cards showed **zero overlaps** and **3–69px** gaps from each card (no distant jumps); focus/scroll still worked and wheel over the popover left zoom at 100%.
 Verdict: pass; UI-only change.
-Next: no release tag; keep on `main`.
+Next: shipped in `0.11.1`.
+
+### 77 — 2026-12-07 (release 0.11.0)
+Action: Ran the full gate on `main`, bumped the workspace to `0.11.0`, tagged and pushed `main`, and published the first Node-view/explorer release. It included explicit IDs, the row JSON explorer, the node canvas, zoom/pan, compact cards, Story actions and the focusable hover popover.
+Verification: `ALL_TESTS_OK`; `cargo test --workspace` -> 370 passed; UI 16 passed; `UI_CHECK_OK (69 source files)`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; Release run `47770185822` green with four archives and `SHA256SUMS`.
+Verdict: released as `v0.11.0`; the near-card hover fix landed after the tag.
+
+### 78 — 2026-12-07 (release 0.11.1, near-card hover patch)
+Action: Cut `0.11.1` so the published binary includes the near-ring popover placement, pushed `main` and the tag, and verified the release.
+Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five cards showed zero overlaps and 3–69px gaps; Release run `47770990292` green; Linux and Windows checksums matched; both binaries report `fnscope 0.11.1`.
+Verdict: released as `v0.11.1` from `main`; no remaining merge step.
