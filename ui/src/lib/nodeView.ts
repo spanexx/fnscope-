@@ -34,6 +34,81 @@ export const NODE_LIMIT = 30;
 /** How many call hops the default view follows before it stops. */
 export const NODE_DEPTH = 4;
 
+/** Zoom bounds for the canvas controls and wheel. */
+export const MIN_ZOOM = 0.35;
+/** Upper zoom bound; blocks stay legible without turning into giant cards. */
+export const MAX_ZOOM = 2.5;
+
+/** A pan/zoom transform in viewport pixels. */
+export interface CanvasTransform {
+  zoom: number;
+  x: number;
+  y: number;
+}
+
+/** Keep a zoom factor inside the supported range. */
+export function clampZoom(value: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+}
+
+/**
+ * Zoom around one viewport point. The world point under the cursor stays put,
+ * which is what makes wheel/pinch zoom feel anchored instead of jumping.
+ */
+export function zoomAtPoint(
+  current: CanvasTransform,
+  nextZoom: number,
+  pointX: number,
+  pointY: number
+): CanvasTransform {
+  const zoom = clampZoom(nextZoom);
+  return {
+    zoom,
+    x: pointX - ((pointX - current.x) / current.zoom) * zoom,
+    y: pointY - ((pointY - current.y) / current.zoom) * zoom,
+  };
+}
+
+/** Fit a world into a viewport with padding, never zooming past 100%. */
+export function fitCanvas(
+  viewportWidth: number,
+  viewportHeight: number,
+  worldWidth: number,
+  worldHeight: number,
+  padding = 24
+): CanvasTransform {
+  if (viewportWidth <= 0 || viewportHeight <= 0 || worldWidth <= 0 || worldHeight <= 0) {
+    return { zoom: 1, x: 0, y: 0 };
+  }
+  const zoom = clampZoom(
+    Math.min(1, (viewportWidth - padding * 2) / worldWidth, (viewportHeight - padding * 2) / worldHeight)
+  );
+  return {
+    zoom,
+    x: (viewportWidth - worldWidth * zoom) / 2,
+    y: (viewportHeight - worldHeight * zoom) / 2,
+  };
+}
+
+/** A function is a downstream leaf when no resolved step calls another function. */
+export function isLeafFunction(fn: FnRecord): boolean {
+  return !(fn.steps || []).some((step) => Boolean(step.callsFnId));
+}
+
+/** Compact badge text: constructor, class method, or free function. */
+export function nodeKindLabel(fn: FnRecord): 'CTOR' | 'CLASS' | 'FN' {
+  if (fn.name === 'constructor') return 'CTOR';
+  if (fn.className) return 'CLASS';
+  return 'FN';
+}
+
+/** Human-readable kind used by the hover preview. */
+export function nodeKindText(fn: FnRecord): string {
+  if (fn.name === 'constructor') return 'Constructor';
+  if (fn.className) return `Class method${fn.className ? ` · ${fn.className}` : ''}`;
+  return 'Function';
+}
+
 /**
  * Build a bounded, anchored reachability graph. Forward walks resolved
  * `callsFnId` edges; backward reverses the same edges, so both directions show

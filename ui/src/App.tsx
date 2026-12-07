@@ -319,6 +319,14 @@ function WorkspaceApp() {
     [graphIndex]
   );
 
+  const openStory = useCallback(
+    (id: string) => {
+      selectFunction(id);
+      setView('story');
+    },
+    [selectFunction]
+  );
+
   const selectTrail = useCallback(
     (index: number) => {
       const trimmed = truncateTrail(trail, index);
@@ -490,6 +498,7 @@ function WorkspaceApp() {
             onCaller={followCaller}
             onCallee={followCallee}
             onSelect={selectFunction}
+            onOpenStory={openStory}
             onInvoke={openInvoke}
             trail={trail}
             run={runVisual}

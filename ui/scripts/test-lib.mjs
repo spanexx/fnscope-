@@ -49,6 +49,14 @@ const {
   treeRowsFor,
 } = await bundle('src/lib/jsonTree.ts', 'json-tree');
 const { buildNodeView, globalStepId } = await bundle('src/lib/nodeView.ts', 'node-view');
+const {
+  clampZoom,
+  fitCanvas,
+  isLeafFunction,
+  MAX_ZOOM,
+  nodeKindLabel,
+  zoomAtPoint,
+} = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
@@ -343,6 +351,26 @@ test('node view walks forward and backward from the anchor only', () => {
   );
   assert.equal(limited.truncated, true);
   assert.equal(globalStepId('a', 'step-1'), 'a:step-1');
+});
+
+test('node canvas fits and zooms around a point', () => {
+  assert.deepEqual(fitCanvas(1000, 800, 400, 200), { zoom: 1, x: 300, y: 300 });
+  const fitted = fitCanvas(400, 300, 800, 600);
+  assert.ok(fitted.zoom < 1);
+  assert.ok(fitted.x > 0 && fitted.y > 0);
+
+  assert.equal(clampZoom(99), MAX_ZOOM);
+  const zoomed = zoomAtPoint({ zoom: 1, x: 0, y: 0 }, 2, 100, 100);
+  assert.equal(zoomed.zoom, 2);
+  assert.deepEqual({ x: zoomed.x, y: zoomed.y }, { x: -100, y: -100 });
+});
+
+test('node blocks label kind and detect downstream leaves', () => {
+  assert.equal(nodeKindLabel({ name: 'constructor', className: undefined }), 'CTOR');
+  assert.equal(nodeKindLabel({ name: 'add', className: 'Counter' }), 'CLASS');
+  assert.equal(nodeKindLabel({ name: 'add', className: undefined }), 'FN');
+  assert.equal(isLeafFunction({ steps: [] }), true);
+  assert.equal(isLeafFunction({ steps: [{ id: 's', callsFnId: 'next' }] }), false);
 });
 
 rmSync(outDir, { recursive: true, force: true });

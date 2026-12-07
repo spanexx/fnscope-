@@ -1,119 +1,133 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { BookOpen, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import {
   buildNodeView,
+  clampZoom,
+  fitCanvas,
+  isLeafFunction,
+  nodeKindLabel,
+  nodeKindText,
   NODE_DEPTH,
   NODE_LIMIT,
+  zoomAtPoint,
+  type CanvasTransform,
   type NodeDirection,
 } from '../lib/nodeView';
 import type { FnRecord } from '../lib/types';
 import RunStatus from './RunStatus';
 import type { CanvasViewProps } from './props';
 
-const CARD_W = 280;
-const CARD_H = 156;
-const COL_GAP = 76;
-const ROW_GAP = 20;
-const PAD = 22;
+const CARD_W = 212;
+const CARD_H = 68;
+const COL_GAP = 68;
+const ROW_GAP = 16;
+const PAD = 24;
+const ZOOM_STEP = 1.22;
 
 interface NodeCardProps {
   fn: FnRecord;
   selected: boolean;
   active: boolean;
   activeStepId: string | null;
+  leaf: boolean;
   onSelect: (fnId: string) => void;
+  onStory: (fnId: string) => void;
+  onHover: (fn: FnRecord) => void;
+  onLeave: () => void;
 }
 
-/** One sharp rectangular function block with its fnId, inputs and steps. */
-function NodeCard({ fn, selected, active, activeStepId, onSelect }: NodeCardProps) {
+/** One compact function block; details live in the hover preview. */
+function NodeCard({
+  fn,
+  selected,
+  active,
+  activeStepId,
+  leaf,
+  onSelect,
+  onStory,
+  onHover,
+  onLeave,
+}: NodeCardProps) {
   const activeStep = activeStepId
     ? (fn.steps || []).find((step) => step.id === activeStepId) ?? null
     : null;
-  const activeInputs = new Set(activeStep?.inputIds ?? []);
-  const parameters = fn.parameters || [];
+  const inputCount = (fn.parameters || []).length;
+  const stepCount = (fn.steps || []).length;
 
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(fn.id)}
+    <div
+      data-node-card
       data-node-fn={fn.id}
-      title={`Select ${fn.name}`}
-      className={`absolute overflow-hidden rounded-none border-2 bg-surface p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+      className={`absolute border-2 bg-surface transition-colors ${
         selected ? 'border-accent' : 'border-line-strong hover:border-muted'
       } ${active ? 'ring-2 ring-accent/30' : ''}`}
-      style={{ left: 0, top: 0, width: CARD_W, height: CARD_H }}
+      style={{ width: CARD_W, height: CARD_H }}
+      onMouseEnter={() => onHover(fn)}
+      onMouseLeave={onLeave}
+      onFocus={() => onHover(fn)}
+      onBlur={onLeave}
     >
-      <div className="flex items-start justify-between gap-2">
-        <span className="truncate font-mono text-[13px] font-semibold text-ink" title={fn.name}>
-          {fn.name}()
-        </span>
-        <span className="shrink-0 border border-line px-1 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-faint">
-          fn
-        </span>
-      </div>
-      <div className="mt-0.5 truncate font-mono text-[9.5px] text-faint" title={fn.id}>
-        {fn.id}
-      </div>
-
-      <div className="mt-2 flex min-h-[18px] flex-wrap gap-1">
-        {parameters.length ? (
-          parameters.slice(0, 4).map((parameter, index) => {
-            const inputId = parameter.inputId || `${fn.id}:input:${parameter.name}:${index}`;
-            const highlighted = activeInputs.has(inputId);
-            return (
-              <span
-                key={inputId}
-                title={inputId}
-                data-input-id={inputId}
-                className={`border px-1 py-0.5 font-mono text-[9.5px] ${
-                  highlighted
-                    ? 'border-accent bg-accent/10 text-accent'
-                    : 'border-line text-muted'
-                }`}
-              >
-                {parameter.name}
-              </span>
-            );
-          })
-        ) : (
-          <span className="text-[10px] text-faint">no inputs</span>
-        )}
-        {parameters.length > 4 ? (
-          <span className="px-1 py-0.5 font-mono text-[9.5px] text-faint">
-            +{parameters.length - 4}
+      <button
+        type="button"
+        onClick={() => onSelect(fn.id)}
+        onDoubleClick={() => {
+          if (leaf) onStory(fn.id);
+        }}
+        title={`${fn.name} · click to select${leaf ? ' · double-click for Story' : ''}`}
+        className="flex h-full w-full flex-col justify-center gap-1.5 p-2 pr-7 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-mono text-[12px] font-semibold text-ink">
+            {fn.name}()
           </span>
-        ) : null}
-      </div>
-
-      <div className="mt-2 space-y-0.5">
-        {(fn.steps || []).slice(0, 3).map((step) => (
-          <div
-            key={step.id}
-            className={`flex items-baseline gap-1 font-mono text-[9.5px] ${
-              step.id === activeStepId ? 'text-accent' : 'text-muted'
-            }`}
-            data-step-id={step.id}
-          >
-            <span className="shrink-0 text-faint">{step.id}</span>
-            <span className="truncate">{step.title}</span>
-          </div>
-        ))}
-        {(fn.steps || []).length > 3 ? (
-          <div className="font-mono text-[9px] text-faint">
-            +{(fn.steps || []).length - 3} steps
-          </div>
-        ) : null}
-        {!(fn.steps || []).length ? (
-          <div className="font-mono text-[9px] text-faint">no steps</div>
-        ) : null}
-      </div>
-    </button>
+          <span className="shrink-0 border border-line px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em] text-faint">
+            {nodeKindLabel(fn)}
+          </span>
+        </span>
+        <span className="flex min-w-0 items-center gap-1.5 font-mono text-[9.5px] text-faint">
+          <span>{inputCount} in</span>
+          <span aria-hidden="true">·</span>
+          <span>{stepCount} steps</span>
+          {activeStep ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-accent">{activeStep.id}</span>
+            </>
+          ) : null}
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onStory(fn.id);
+        }}
+        title={`Open ${fn.name} in Story`}
+        aria-label={`Open ${fn.name} in Story`}
+        className="absolute right-1 top-1 grid h-5 w-5 place-items-center border border-transparent text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <BookOpen className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 
-/** Node canvas: anchored reachability as sharp blocks and directed edges. */
-export default function NodeView({ graph, fn, run, onSelect }: CanvasViewProps) {
+/** Node canvas: anchored reachability as compact blocks and directed edges. */
+export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: CanvasViewProps) {
   const [direction, setDirection] = useState<NodeDirection>('forward');
+  const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [hover, setHover] = useState<{ fn: FnRecord; x: number; y: number } | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const pinchRef = useRef<{
+    distance: number;
+    transform: CanvasTransform;
+    centerX: number;
+    centerY: number;
+  } | null>(null);
   const markerId = useId().replace(/:/g, '');
   const view = useMemo(
     () => buildNodeView(graph, fn?.id ?? '', direction),
@@ -146,9 +160,143 @@ export default function NodeView({ graph, fn, run, onSelect }: CanvasViewProps) 
     : null;
   const activeEdgeKey = activeStep ? `${fn.id}:${activeStep.id}` : null;
 
+  const fit = useCallback(() => {
+    setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
+  }, [viewportSize.height, viewportSize.width, width, height]);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const update = () =>
+      setViewportSize({ width: element.clientWidth, height: element.clientHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // Re-fit when the anchor or direction changes, not on every run update.
+  useEffect(() => {
+    if (viewportSize.width > 0 && viewportSize.height > 0) {
+      setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
+    }
+  }, [view.rootId, direction, viewportSize.width, viewportSize.height, width, height]);
+
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setHover(null);
+      const rect = element.getBoundingClientRect();
+      setTransform((current) =>
+        zoomAtPoint(
+          current,
+          current.zoom * Math.exp(-event.deltaY * 0.0015),
+          event.clientX - rect.left,
+          event.clientY - rect.top
+        )
+      );
+    };
+    element.addEventListener('wheel', onWheel, { passive: false });
+    return () => element.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const zoomBy = (factor: number) => {
+    const element = viewportRef.current;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    setHover(null);
+    setTransform((current) =>
+      zoomAtPoint(current, current.zoom * factor, rect.width / 2, rect.height / 2)
+    );
+  };
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-node-card]') || target.closest('[data-zoom-controls]')) return;
+    dragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      x: transform.x,
+      y: transform.y,
+    };
+    setDragging(true);
+    setHover(null);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    setTransform((current) => ({
+      ...current,
+      x: drag.x + event.clientX - drag.startX,
+      y: drag.y + event.clientY - drag.startY,
+    }));
+  };
+
+  const stopDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const onTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (event.touches.length !== 2) return;
+    const element = viewportRef.current;
+    if (!element) return;
+    const rect = element.getBoundingClientRect();
+    const [a, b] = [event.touches[0], event.touches[1]];
+    pinchRef.current = {
+      distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      transform,
+      centerX: (a.clientX + b.clientX) / 2 - rect.left,
+      centerY: (a.clientY + b.clientY) / 2 - rect.top,
+    };
+    setHover(null);
+  };
+
+  const onTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const pinch = pinchRef.current;
+    if (!pinch || event.touches.length !== 2) return;
+    event.preventDefault();
+    const [a, b] = [event.touches[0], event.touches[1]];
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinch.distance <= 0) return;
+    setTransform(
+      zoomAtPoint(
+        pinch.transform,
+        pinch.transform.zoom * (distance / pinch.distance),
+        pinch.centerX,
+        pinch.centerY
+      )
+    );
+  };
+
+  const onTouchEnd = () => {
+    pinchRef.current = null;
+  };
+
+  const handleHover = (hovered: FnRecord) => {
+    const position = positions.get(hovered.id);
+    if (!position) return;
+    setHover({
+      fn: hovered,
+      x: position.x * transform.zoom + transform.x,
+      y: position.y * transform.zoom + transform.y + CARD_H * transform.zoom + 8,
+    });
+  };
+
+  const tooltipLeft = hover ? Math.max(8, Math.min(hover.x, viewportSize.width - 332)) : 0;
+  const tooltipTop = hover ? Math.max(8, Math.min(hover.y, viewportSize.height - 250)) : 0;
+
   return (
-    <div className="mx-auto w-full max-w-[1240px] px-5 py-5 sm:px-7">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex h-full min-h-0 w-full flex-col px-5 py-4 sm:px-7">
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] font-semibold uppercase tracking-[0.14em] text-muted">
@@ -196,14 +344,35 @@ export default function NodeView({ graph, fn, run, onSelect }: CanvasViewProps) 
       </div>
 
       {view.truncated ? (
-        <p className="mt-2 border border-warn/35 bg-warn/10 px-2 py-1 text-[11.5px] text-warn">
+        <p className="mt-2 shrink-0 border border-warn/35 bg-warn/10 px-2 py-1 text-[11.5px] text-warn">
           Showing the first {NODE_LIMIT} reachable functions or {NODE_DEPTH} hops. Narrow the
           selection to see the rest.
         </p>
       ) : null}
 
-      <div className="mt-3 overflow-auto border border-line bg-bg" style={{ maxHeight: '70vh' }}>
-        <div className="relative" style={{ width, height }}>
+      <div
+        ref={viewportRef}
+        data-node-canvas
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={stopDrag}
+        onPointerCancel={stopDrag}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        className={`relative mt-3 min-h-0 flex-1 overflow-hidden border border-line bg-bg ${
+          dragging ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
+        style={{ touchAction: 'none' }}
+      >
+        <div
+          className="absolute left-0 top-0 origin-top-left"
+          style={{
+            width,
+            height,
+            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
+          }}
+        >
           <svg
             className="pointer-events-none absolute inset-0"
             width={width}
@@ -232,7 +401,7 @@ export default function NodeView({ graph, fn, run, onSelect }: CanvasViewProps) 
               const x2 = to.x;
               const y2 = to.y + CARD_H / 2;
               const active = activeEdgeKey === `${edge.fnId}:${edge.stepId}`;
-              const path = `M ${x1} ${y1} C ${x1 + 46} ${y1}, ${x2 - 46} ${y2}, ${x2} ${y2}`;
+              const path = `M ${x1} ${y1} C ${x1 + 42} ${y1}, ${x2 - 42} ${y2}, ${x2} ${y2}`;
               return (
                 <g
                   key={`${edge.from}\u0000${edge.to}\u0000${edge.stepId}`}
@@ -279,21 +448,122 @@ export default function NodeView({ graph, fn, run, onSelect }: CanvasViewProps) 
                       (run.phase === 'running' || run.phase === 'revealing')
                   )}
                   activeStepId={run && run.fnId === node.id ? activeStepId : null}
+                  leaf={isLeafFunction(node)}
                   onSelect={onSelect}
+                  onStory={onOpenStory}
+                  onHover={handleHover}
+                  onLeave={() => setHover(null)}
                 />
               </div>
             );
           })}
         </div>
-      </div>
 
-      {view.nodes.length <= 1 ? (
-        <p className="mt-2 text-[12px] text-muted">
-          {direction === 'forward'
-            ? 'No resolved downstream calls in this scan.'
-            : 'No resolved callers in this scan.'}
-        </p>
-      ) : null}
+        {hover ? (
+          <div
+            role="tooltip"
+            className="pointer-events-none absolute z-30 max-h-[240px] w-[324px] overflow-hidden border border-line-strong bg-panel p-2.5 shadow-2xl"
+            style={{ left: tooltipLeft, top: tooltipTop }}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[12px] font-semibold text-ink">
+                {hover.fn.name}()
+              </span>
+              <span className="border border-line px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em] text-faint">
+                {nodeKindLabel(hover.fn)}
+              </span>
+              <span className="text-[10.5px] text-muted">{nodeKindText(hover.fn)}</span>
+            </div>
+            <div className="mt-1 break-all font-mono text-[9.5px] text-faint">{hover.fn.id}</div>
+            <p className="mt-1.5 text-[11.5px] leading-4 text-muted">
+              {hover.fn.description || 'No description in the manifest.'}
+            </p>
+            <div className="mt-2 text-[9.5px] uppercase tracking-[0.12em] text-faint">Inputs</div>
+            <div className="mt-0.5 space-y-0.5">
+              {(hover.fn.parameters || []).length ? (
+                (hover.fn.parameters || []).slice(0, 5).map((parameter, index) => (
+                  <div
+                    key={parameter.inputId || `${hover.fn.id}:input:${parameter.name}:${index}`}
+                    className="flex items-baseline gap-1 font-mono text-[10px] text-muted"
+                  >
+                    <span className="truncate text-ink">{parameter.name}</span>
+                    <span className="shrink-0 text-faint">
+                      {parameter.type || 'unknown'} · {parameter.inputId || 'no inputId'}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="font-mono text-[10px] text-faint">none</div>
+              )}
+            </div>
+            <div className="mt-2 text-[9.5px] uppercase tracking-[0.12em] text-faint">Steps</div>
+            <div className="mt-0.5 space-y-0.5">
+              {(hover.fn.steps || []).length ? (
+                (hover.fn.steps || []).slice(0, 5).map((step) => (
+                  <div
+                    key={step.id}
+                    className="flex items-baseline gap-1 font-mono text-[10px] text-muted"
+                  >
+                    <span className="shrink-0 text-faint">{step.id}</span>
+                    <span className="truncate">{step.title}</span>
+                  </div>
+                ))
+              ) : (
+                <div className="font-mono text-[10px] text-faint">none</div>
+              )}
+              {(hover.fn.steps || []).length > 5 ? (
+                <div className="font-mono text-[9px] text-faint">
+                  +{(hover.fn.steps || []).length - 5} more
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div
+          data-zoom-controls
+          className="absolute bottom-3 right-3 z-20 flex items-center gap-0.5 border border-line-strong bg-panel/95 p-0.5 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+            title="Zoom out"
+            aria-label="Zoom out"
+            className="grid h-7 w-7 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <span className="w-11 text-center font-mono text-[10.5px] tabular-nums text-faint">
+            {Math.round(transform.zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => zoomBy(ZOOM_STEP)}
+            title="Zoom in"
+            aria-label="Zoom in"
+            className="grid h-7 w-7 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={fit}
+            title="Fit the graph"
+            aria-label="Fit the graph"
+            className="grid h-7 w-7 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {view.nodes.length <= 1 ? (
+          <p className="pointer-events-none absolute bottom-3 left-3 max-w-[420px] bg-bg/90 px-2 py-1 text-[12px] text-muted">
+            {direction === 'forward'
+              ? 'No resolved downstream calls in this scan. Double-click this leaf to open its Story.'
+              : 'No resolved callers in this scan.'}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }

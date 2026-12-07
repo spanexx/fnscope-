@@ -19,6 +19,8 @@ export interface CanvasViewProps {
   onCallee: (fnId: string) => void;
   /** Plain selection, used by compact step inspection. */
   onSelect: (fnId: string) => void;
+  /** Open a function directly in Story mode (Node view). */
+  onOpenStory: (fnId: string) => void;
   /** Open the invoke sandbox for the selected function. */
   onInvoke: () => void;
   /** Optional call path; views read it but never mutate it. */
