@@ -95,6 +95,21 @@ export function isLeafFunction(fn: FnRecord): boolean {
   return !(fn.steps || []).some((step) => Boolean(step.callsFnId));
 }
 
+/** Clamp a hover popover inside the visible canvas. */
+export function popoverPosition(
+  anchorX: number,
+  anchorY: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  width = 324,
+  height = 260
+): { left: number; top: number } {
+  return {
+    left: Math.max(8, Math.min(anchorX, viewportWidth - width - 8)),
+    top: Math.max(8, Math.min(anchorY, viewportHeight - height - 8)),
+  };
+}
+
 /** Compact badge text: constructor, class method, or free function. */
 export function nodeKindLabel(fn: FnRecord): 'CTOR' | 'CLASS' | 'FN' {
   if (fn.name === 'constructor') return 'CTOR';

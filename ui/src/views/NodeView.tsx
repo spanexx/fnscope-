@@ -10,6 +10,7 @@ import {
   nodeKindText,
   NODE_DEPTH,
   NODE_LIMIT,
+  popoverPosition,
   zoomAtPoint,
   type CanvasTransform,
   type NodeDirection,
@@ -122,6 +123,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   const [hover, setHover] = useState<{ fn: FnRecord; x: number; y: number } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const closeTimer = useRef<number | null>(null);
   const pinchRef = useRef<{
     distance: number;
     transform: CanvasTransform;
@@ -164,6 +166,26 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
     setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
   }, [viewportSize.height, viewportSize.width, width, height]);
 
+  const cancelClose = useCallback(() => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
+
+  const scheduleClose = useCallback(() => {
+    cancelClose();
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      setHover(null);
+    }, 180);
+  }, [cancelClose]);
+
+  useEffect(() => cancelClose, [cancelClose]);
+  useEffect(() => {
+    setHover(null);
+  }, [direction, view.rootId]);
+
   useEffect(() => {
     const element = viewportRef.current;
     if (!element) return;
@@ -186,6 +208,8 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
     const element = viewportRef.current;
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.closest('[data-node-popover]')) return;
       event.preventDefault();
       setHover(null);
       const rect = element.getBoundingClientRect();
@@ -215,7 +239,13 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest('[data-node-card]') || target.closest('[data-zoom-controls]')) return;
+    if (
+      target.closest('[data-node-card]') ||
+      target.closest('[data-node-popover]') ||
+      target.closest('[data-zoom-controls]')
+    ) {
+      return;
+    }
     dragRef.current = {
       startX: event.clientX,
       startY: event.clientY,
@@ -284,6 +314,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   const handleHover = (hovered: FnRecord) => {
     const position = positions.get(hovered.id);
     if (!position) return;
+    cancelClose();
     setHover({
       fn: hovered,
       x: position.x * transform.zoom + transform.x,
@@ -291,8 +322,9 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
     });
   };
 
-  const tooltipLeft = hover ? Math.max(8, Math.min(hover.x, viewportSize.width - 332)) : 0;
-  const tooltipTop = hover ? Math.max(8, Math.min(hover.y, viewportSize.height - 250)) : 0;
+  const tooltip = hover
+    ? popoverPosition(hover.x, hover.y, viewportSize.width, viewportSize.height)
+    : { left: 0, top: 0 };
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col px-5 py-4 sm:px-7">
@@ -452,7 +484,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
                   onSelect={onSelect}
                   onStory={onOpenStory}
                   onHover={handleHover}
-                  onLeave={() => setHover(null)}
+                  onLeave={scheduleClose}
                 />
               </div>
             );
@@ -462,8 +494,22 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
         {hover ? (
           <div
             role="tooltip"
-            className="pointer-events-none absolute z-30 max-h-[240px] w-[324px] overflow-hidden border border-line-strong bg-panel p-2.5 shadow-2xl"
-            style={{ left: tooltipLeft, top: tooltipTop }}
+            data-node-popover
+            tabIndex={0}
+            aria-label={`${hover.fn.name} details`}
+            className="pointer-events-auto absolute z-30 max-h-[260px] w-[324px] overflow-y-auto overscroll-contain border border-line-strong bg-panel p-2.5 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            style={{ left: tooltip.left, top: tooltip.top }}
+            onMouseEnter={cancelClose}
+            onMouseLeave={scheduleClose}
+            onFocus={cancelClose}
+            onBlur={scheduleClose}
+            onWheel={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                setHover(null);
+                event.stopPropagation();
+              }
+            }}
           >
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-mono text-[12px] font-semibold text-ink">
@@ -481,7 +527,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
             <div className="mt-2 text-[9.5px] uppercase tracking-[0.12em] text-faint">Inputs</div>
             <div className="mt-0.5 space-y-0.5">
               {(hover.fn.parameters || []).length ? (
-                (hover.fn.parameters || []).slice(0, 5).map((parameter, index) => (
+                (hover.fn.parameters || []).map((parameter, index) => (
                   <div
                     key={parameter.inputId || `${hover.fn.id}:input:${parameter.name}:${index}`}
                     className="flex items-baseline gap-1 font-mono text-[10px] text-muted"
@@ -499,7 +545,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
             <div className="mt-2 text-[9.5px] uppercase tracking-[0.12em] text-faint">Steps</div>
             <div className="mt-0.5 space-y-0.5">
               {(hover.fn.steps || []).length ? (
-                (hover.fn.steps || []).slice(0, 5).map((step) => (
+                (hover.fn.steps || []).map((step) => (
                   <div
                     key={step.id}
                     className="flex items-baseline gap-1 font-mono text-[10px] text-muted"
@@ -511,11 +557,6 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
               ) : (
                 <div className="font-mono text-[10px] text-faint">none</div>
               )}
-              {(hover.fn.steps || []).length > 5 ? (
-                <div className="font-mono text-[9px] text-faint">
-                  +{(hover.fn.steps || []).length - 5} more
-                </div>
-              ) : null}
             </div>
           </div>
         ) : null}
