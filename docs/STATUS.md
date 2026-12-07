@@ -19,7 +19,7 @@
 > pending to active to done, the map centre/callee highlight, and done/failed are shown in the
 > same status pill. Evidence: `docs/features/workspace-ui/` IMPL/VERIFY sections.
 
-> **Limits mitigation update (2026-12-07, unreleased 0.10.0).** The container sandbox and the
+> **Limits mitigation update (2026-12-07, 0.10.0).** The container sandbox and the
 > remaining feasible limits are implemented: Node maps named constructor keys to parameter order,
 > the manifest carries `className` and the drawer prefills/resets from it, invoke drafts persist
 > per scope+function, Go runs exported methods with JSON receiver state and the wide primitive set,
@@ -28,7 +28,7 @@
 > stages. Evidence: `docs/features/container-sandbox/` and
 > `docs/features/unified-runners/` VERIFY.
 >
-> **Container sandbox update (2026-12-07, unreleased).** `FNSCOPE_SANDBOX=docker`
+> **Container sandbox update (2026-12-07, 0.10.0).** `FNSCOPE_SANDBOX=docker`
 > wraps every live runner in `docker run --network=none` with a read-only project mount,
 > a bounded `/tmp`, non-root/cap-drop/no-new-privileges and CPU/memory/PID limits. The
 > generated Rust image vendors `serde_json`/`libc`; `scripts/sandbox-images.sh` prepares
@@ -201,9 +201,14 @@ WSL Debian while writing this file.
 - **Unified runners:** Node, Python, Go and Rust execute behind one bounded runner contract;
   `className`/`receiverArgs` build stateful receivers; the invoke drawer is preview-first and
   expandable; runs replay on the canvas. Version 0.9.0.
-- **Release:** `v0.9.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Container sandbox and limit mitigations:** `FNSCOPE_SANDBOX=docker` wraps every live runner
+  with network none, read-only mounts, bounded tmpfs, non-root, cap-drop and CPU/memory/PID
+  limits. Go runs methods with receiver state, Rust captures stdout on Windows, Windows children
+  get a Job Object cap, Node maps named constructor keys, and the drawer persists drafts and
+  renders real run stages. Version 0.10.0.
+- **Release:** `v0.10.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.9.0`. `v0.8.0` remains the previous release.
+  binaries report `fnscope 0.10.0`. `v0.9.0` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -575,6 +580,8 @@ commands was re-run for this status file.
 | Release `v0.7.1` | GitHub Actions Release run `47565988913` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.8.0` | GitHub Actions Release run `47695144885` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.9.0` | GitHub Actions Release run `47739150676` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release `v0.10.0` | GitHub Actions Release run `47748959972` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.10.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.10.0` | release verification, 2026-12-07 |
 | Release install (0.9.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.9.0` | release verification, 2026-12-07 |
 | Release install (0.8.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.8.0` | release verification, 2026-12-06 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
@@ -792,13 +799,13 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.10.0 is prepared from `release/0.10.0`.** It carries the container sandbox and the
-   remaining feasible limit mitigations. Merge that branch into `main` after the tag; `v0.9.0`
-   remains the previous published release until the new release workflow completes.
-2. **Container sandbox is implemented and opt-in.** `FNSCOPE_SANDBOX=docker` wraps every live
-   runner with network none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID
-   limits. `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process
-   lane; Docker shares the host kernel, so this is not VM-grade isolation.
+1. **0.10.0 is published from `release/0.10.0`.** Merge that branch into `main` to bring the
+   container sandbox and the remaining limit mitigations onto the main line. The tag `v0.10.0`
+   is published; 0.9.0 remains the previous release.
+2. **Container sandbox is opt-in.** `FNSCOPE_SANDBOX=docker` wraps every live runner with network
+   none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits.
+   `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process lane;
+   Docker shares the host kernel, so this is not VM-grade isolation.
 3. **0.9.0 is published.** Merge `release/0.9.0` into `main` to bring the unified runners,
    receiver support and compact invoke drawer onto the main line. Release run `47739150676` is
    green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both

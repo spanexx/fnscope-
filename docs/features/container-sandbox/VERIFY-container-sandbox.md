@@ -1,6 +1,6 @@
 # VERIFY — container sandbox (0.10.0)
 
-**Status:** implemented on `feature/container-sandbox`; opt-in via
+**Status:** implemented and released as `0.10.0` from `release/0.10.0`; opt-in via
 `FNSCOPE_SANDBOX=docker`.
 
 ## Evidence

@@ -89,3 +89,7 @@ The installed Linux build was served on `127.0.0.1:4312` with the Python fixture
 `v0.9.0`, release run `47739150676` green. Four platform archives plus
 `SHA256SUMS`; Linux and Windows checksums matched and both installed binaries
 report `fnscope 0.9.0`.
+
+`v0.10.0`, release run `47748959972` green, carries the container sandbox and the
+wider runner limits above. Four archives plus `SHA256SUMS`; Linux and Windows
+checksums matched and both binaries report `fnscope 0.10.0`.

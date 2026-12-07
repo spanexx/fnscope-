@@ -616,3 +616,9 @@ Action: The drawer prefills/resets the receiver class from `FnRecord.className`,
 Verification: `workspace::tests::invoke_stream_emits_stages_then_the_response`; `cargo test -p fnscope-server` -> 102 passed; UI 10 passed; `UI_CHECK_OK`; build `app.js` 473,871 bytes.
 Verdict: pass; committed `ea1c8c5`.
 Next: final gate and 0.10.0.
+
+### 71 — 2026-12-07 (release 0.10.0)
+Action: Merged the feature stack onto `release/0.10.0`, ran `scripts/release.sh 0.10.0` (workspace bump to 0.10.0, `Cargo.lock` refresh, `chore(release): v0.10.0`, annotated tag), pushed the branch and tag, and let the Release workflow publish the four platform archives plus `SHA256SUMS`.
+Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **369 passed, 0 failed** (server 102, store 4); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 10 passed; `UI_CHECK_OK (65 source files)`; Release run `47748959972` green; Linux and Windows archive checksums matched; both extracted binaries report `fnscope 0.10.0`.
+Verdict: released as `v0.10.0` from `release/0.10.0`; merge into `main` is the remaining integration step.
+Next: run the merge command below, then keep `main` as the single published line.

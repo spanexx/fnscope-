@@ -1,6 +1,6 @@
 # Container sandbox — architecture and implementation plan
 
-**Status:** implemented on `feature/container-sandbox`; the plan below remains the
+**Status:** implemented and released as `0.10.0`; the plan below remains the
 architecture reference. See `IMPL-container-sandbox.md` and
 `VERIFY-container-sandbox.md`.
 

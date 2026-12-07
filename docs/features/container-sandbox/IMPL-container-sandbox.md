@@ -83,4 +83,4 @@ pulls the official images and builds the Rust image with vendored
 
 ## Version
 
-Additive to `0.9.0`; target `0.10.0`.
+Additive to `0.9.0`; released as `0.10.0`.

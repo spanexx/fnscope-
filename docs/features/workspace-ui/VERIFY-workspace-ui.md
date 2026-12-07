@@ -75,7 +75,7 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   no console errors.
 - No Rust or API change; the full Rust suite remains 337 passed.
 
-## Limits mitigation (2026-12-07, unreleased 0.10.0)
+## Limits mitigation (2026-12-07, 0.10.0)
 
 - `FnRecord.className` is optional and additive; a discovered method prefills the
   receiver class without a manual rename. Older manifests without the field still load.
