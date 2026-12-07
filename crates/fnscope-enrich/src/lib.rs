@@ -885,6 +885,7 @@ mod tests {
                 id: "src-evaluate-grammar-role".to_owned(),
                 name: "evaluateGrammarRole".to_owned(),
                 module: "src/roles.ts".to_owned(),
+                class_name: None,
                 file_path: "src/roles.ts".to_owned(),
                 line: 10,
                 ast_hash: sample_hash(),

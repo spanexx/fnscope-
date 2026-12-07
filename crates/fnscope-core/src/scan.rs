@@ -476,6 +476,7 @@ pub fn scan_with_registry(
                 id: item.id.clone(),
                 name: item.found.name.clone(),
                 module: item.module.clone(),
+                class_name: item.found.class_name.clone(),
                 file_path: item.relative.clone(),
                 line: item.found.line.max(1),
                 ast_hash: ast_hash(&item.found.source_code),

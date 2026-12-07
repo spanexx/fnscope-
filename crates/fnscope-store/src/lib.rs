@@ -21,7 +21,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 1;
+pub const STORE_SCHEMA_VERSION: i64 = 2;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -118,6 +118,7 @@ impl Store {
                 position INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 module TEXT NOT NULL,
+                class_name TEXT,
                 file_path TEXT NOT NULL,
                 line INTEGER NOT NULL,
                 ast_hash TEXT NOT NULL,
@@ -195,6 +196,17 @@ impl Store {
             );
             "#,
         )?;
+        // Stores created before schema 2 lack the owning-class column; add it in
+        // place so existing project history survives the upgrade.
+        let has_class_name = connection
+            .prepare("PRAGMA table_info(functions)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|name| name == "class_name");
+        if !has_class_name {
+            connection.execute("ALTER TABLE functions ADD COLUMN class_name TEXT", [])?;
+        }
         connection.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -281,16 +293,17 @@ impl Store {
         for (position, function) in graph.functions.iter().enumerate() {
             transaction.execute(
                 "INSERT INTO functions
-                 (project_id, id, position, name, module, file_path, line, ast_hash, version,
-                  runtime, purity, timeout_ms, description, source_code, returns_type,
+                 (project_id, id, position, name, module, class_name, file_path, line, ast_hash,
+                  version, runtime, purity, timeout_ms, description, source_code, returns_type,
                   permissions_json, tags_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     project_id,
                     function.id,
                     position as i64,
                     function.name,
                     function.module,
+                    function.class_name,
                     function.file_path,
                     function.line as i64,
                     function.ast_hash,
@@ -442,8 +455,9 @@ impl Store {
         };
 
         let mut statement = connection.prepare(
-            "SELECT id, name, module, file_path, line, ast_hash, version, runtime, purity,
-                    timeout_ms, description, source_code, returns_type, permissions_json, tags_json
+            "SELECT id, name, module, class_name, file_path, line, ast_hash, version, runtime,
+                    purity, timeout_ms, description, source_code, returns_type, permissions_json,
+                    tags_json
              FROM functions WHERE project_id = (SELECT id FROM projects WHERE root = ?1)
              ORDER BY position",
         )?;
@@ -452,18 +466,19 @@ impl Store {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
-                row.get::<_, i64>(9)?,
-                row.get::<_, String>(10)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
                 row.get::<_, String>(11)?,
                 row.get::<_, String>(12)?,
                 row.get::<_, String>(13)?,
                 row.get::<_, String>(14)?,
+                row.get::<_, String>(15)?,
             ))
         })?;
 
@@ -473,6 +488,7 @@ impl Store {
                 id,
                 name,
                 module,
+                class_name,
                 file_path,
                 line,
                 ast_hash,
@@ -495,6 +511,7 @@ impl Store {
                 id,
                 name,
                 module,
+                class_name,
                 file_path,
                 line: line.max(0) as usize,
                 ast_hash,
@@ -941,6 +958,7 @@ mod tests {
                 id: "demo-parse".to_owned(),
                 name: "parse".to_owned(),
                 module: "src".to_owned(),
+                class_name: Some("Parser".to_owned()),
                 file_path: "src/lib.rs".to_owned(),
                 line: 12,
                 ast_hash: format!("sha256:{}", "a".repeat(64)),
@@ -1027,6 +1045,55 @@ mod tests {
             .expect("second upsert");
         assert_eq!(second.revision, 2);
         assert_eq!(store.list_projects().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn schema_one_store_gains_the_class_name_column() {
+        let dir = TestDir::new("migrate-class-name");
+        let path = dir.path().join("fnscope.db");
+        {
+            let connection = Connection::open(&path).expect("open raw connection");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE functions (
+                        project_id INTEGER NOT NULL,
+                        id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        module TEXT NOT NULL,
+                        file_path TEXT NOT NULL,
+                        line INTEGER NOT NULL,
+                        ast_hash TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        runtime TEXT NOT NULL,
+                        purity TEXT NOT NULL,
+                        timeout_ms INTEGER NOT NULL,
+                        description TEXT NOT NULL,
+                        source_code TEXT NOT NULL,
+                        returns_type TEXT NOT NULL,
+                        permissions_json TEXT NOT NULL,
+                        tags_json TEXT NOT NULL,
+                        PRIMARY KEY (project_id, id)
+                    );
+                    "#,
+                )
+                .expect("create schema-one functions table");
+        }
+
+        let store = Store::open(&path).expect("migrate the store");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let graph = sample_graph();
+        store
+            .upsert_graph(&target, "demo", "Demo", "", &graph)
+            .expect("upsert after migration");
+        let loaded = store.load_graph(&target).expect("load").expect("present");
+        assert_eq!(
+            loaded.functions[0].class_name.as_deref(),
+            Some("Parser"),
+            "the new column must survive insert and select"
+        );
     }
 
     #[test]
