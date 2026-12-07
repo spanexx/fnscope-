@@ -564,6 +564,7 @@ commands was re-run for this status file.
 | Workspace tests (node view) | `cargo test --workspace` | **370 passed, 0 failed** (server 102, store 4) | `VERIFY-node-view.md` |
 | Workspace tests (Tauri wrapper) | `cargo test --workspace` | **372 passed, 0 failed** (server 104, store 4) | `VERIFY-tauri-desktop.md` |
 | Tauri config / workflows | `tauri info`; `actionlint` | config parses; CI/desktop/release YAML clean | `VERIFY-tauri-desktop.md` |
+| Desktop workflow | GitHub Actions `Desktop` run `47930104702` | Linux deb/AppImage, Windows MSI/NSIS and both macOS DMGs built; publish correctly skipped for manual dispatch | `VERIFY-tauri-desktop.md` |
 | Tauri local compile (Linux) | `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` | blocked locally: WebKitGTK 4.1 absent; CI installs it | `VERIFY-tauri-desktop.md` |
 | Tauri Windows target | `CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 cargo check ... --target x86_64-pc-windows-gnu` | **green**; full crate compiled | `VERIFY-tauri-desktop.md` |
 | Full gate (node view) | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; release build + both smokes green | `VERIFY-node-view.md` |

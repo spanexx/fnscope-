@@ -51,6 +51,18 @@
   `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml`.
 - The existing CLI `release.yml` is unchanged.
 
+## Workflow evidence
+
+- Main CI run `47930070703` is green, including `desktop-check` (WebKitGTK 4.1 installed, Tauri
+  crate checked) and the four CLI builds.
+- Manual Desktop run `47930104702` is green:
+  - Linux x64 built deb + AppImage in 5m59s;
+  - Windows built MSI + NSIS in 7m54s;
+  - macOS Intel and Apple Silicon built DMGs;
+  - all four installer artifacts uploaded.
+  The publish job was skipped because this was a manual run, not a tag; on a `v*` tag the same
+  job attaches the bundles to the release.
+
 ## Limits
 
 - This machine has neither WebKitGTK 4.1 nor a Windows Rust toolchain, so a local Linux desktop
