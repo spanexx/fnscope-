@@ -26,6 +26,22 @@ func Big(value int64) int64 {
 	return value * 2
 }
 
+// Wide exercises the expanded primitive set.
+func Wide(a uint8, b int32, c float32) float64 {
+	return float64(a) + float64(b) + float64(c)
+}
+
+// Counter is a pointer-receiver method target with JSON-decodable state.
+type Counter struct {
+	Total int
+}
+
+// Increment mutates the receiver and returns the new total.
+func (c *Counter) Increment(n int) int {
+	c.Total += n
+	return c.Total
+}
+
 // hidden is intentionally unexported.
 func hidden(value int) int {
 	return value

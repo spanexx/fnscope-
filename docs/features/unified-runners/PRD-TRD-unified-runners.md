@@ -98,7 +98,7 @@ Fallback wording:
 - Preflight: `Live Python unavailable: <exact reason>`.
 - Harness/startup/timeout/protocol: `Live Python execution failed: <reason>`.
 - Node keeps `node '<exe>' invocation failed: <reason>`.
-- Go/Rust: `Live Go unavailable: not yet implemented for go...`.
+- Go/Rust: `Live Go unavailable: <reason>` / `Live Rust unavailable: <reason>`.
 
 A target exception is not a fallback: it returns `ok:false` with the exception
 text and the simulated steps merged under the harness trace. This keeps the real
@@ -149,16 +149,18 @@ error visible instead of replacing it with a fake success.
 - Only **public, synchronous, non-generic free functions** are accepted. Methods,
   nested functions, `pub(crate)`, private, async, unsafe and generic functions are
   refused with specific reasons.
-- Parameters may be `i8..i64`, `u8..u64`, `f32/f64`, `bool`, `String` or `&str`.
+- Parameters may be `i8..i128`, `u8..u128`, `isize/usize`, `f32/f64`, `bool`,
+  `char`, `String` or `&str`.
   `Result`/multiple returns, `impl`/`dyn` and complex parameter types are refused.
 - A temporary crate depends on the target crate by path and includes a generated
   `main.rs` that decodes JSON into typed locals, calls the function inside
   `catch_unwind`, and emits the standard envelope.
 - The harness compiles with a 120s budget, then runs under the caller's deadline.
-  On Unix, stdout is redirected through a file descriptor and becomes
-  `trace.stdout`; panics return `ok:false`.
+  On Unix, stdout is redirected through a file descriptor; on Windows, the stdout
+  handle is swapped for a file and restored before the envelope is emitted. Both
+  become `trace.stdout`; panics return `ok:false`.
 - Host `CARGO_HOME`, `RUSTUP_HOME` and a shared target cache are reused;
-  `CARGO_NET_OFFLINE=true` avoids a network fetch. Live Rust is Unix-only for now.
+  `CARGO_NET_OFFLINE=true` avoids a network fetch.
 
 ## Security boundary
 
@@ -174,13 +176,14 @@ Implemented:
 
 **Not implemented and not claimed:**
 
-- Filesystem read/write confinement.
-- Network isolation.
-- seccomp/namespaces/container/VM isolation.
-- A Windows memory cap.
+- Filesystem read/write confinement or network isolation in the default process lane.
+- seccomp/namespaces/VM isolation.
+- A hard Windows memory cap; the Job Object ceiling is best-effort after spawn.
 - Defense against in-process tampering by the target itself.
 
-Certified vulnerability testing needs a container or VM runner in a later pack.
+`FNSCOPE_SANDBOX=docker|podman|auto` provides opt-in container containment; see
+`docs/features/container-sandbox/`. Certified vulnerability testing still needs a
+VM-grade runner.
 
 ## CLI and UI
 

@@ -108,6 +108,12 @@ D-14 was a user-directed additive extension. The old `{fnId,args}` payload still
 
 **D-14 -> Resolved 2026-12-06.** Verified by: `crates/fnscope-model/src/lib.rs` has the optional fields with camelCase serde; `runner::python::tests::receiver_arguments_run_a_stateful_method` returns 12; `bad_receiver_arguments_name_the_constructor_error` and `class_name_disambiguates_a_shared_method_name` pass; the handler test `python_receiver_arguments_run_a_stateful_method` sends `className`/`receiverArgs` through `/api/invoke`; `UI_CHECK_OK` covers the collapsed Receiver row.
 
+    D-15 | 2026-12-07 | docs/contract/rust-api.md still described Go/Rust as refusing with `not yet implemented`, Node constructor objects as positional by key order, and Windows as having no memory cap | The 0.10 limit mitigations execute Go methods and Rust on Windows, map Node constructor keys by parameter name, add a Job Object memory cap, expose `FnRecord.className`, and add NDJSON invoke stages | Resolved | limits mitigation
+
+D-15 was additive: the old `InvokeRequest`/`InvokeResponse` shapes and every fallback path remain. The contract now documents the wider callable surface, named constructor mapping, Windows capture/cap and both (`/invoke` and `/invoke/stream`) routes. The older D-13 sentence is historical context, not current behavior.
+
+**D-15 -> Resolved 2026-12-07.** Verified by: `runner::node::tests::named_constructor_arguments_map_by_parameter`, `runner::go::tests::pointer_method_receives_json_state`, `runner::rust::tests::wide_primitive_parameters_run`, `workspace::tests::invoke_stream_emits_stages_then_the_response`, the Windows cross-check `cargo check -p fnscope-server --target x86_64-pc-windows-gnu`, and the full suite recorded in `docs/STATUS.md`.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

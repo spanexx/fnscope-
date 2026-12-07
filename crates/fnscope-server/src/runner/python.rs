@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::{apply_clean_env, execute_bounded, Envelope, Preflight, RunLimits, RunTarget, Runner};
+use crate::InvokeMode;
 
 /// The embedded harness; written into the private scratch directory per run.
 const PYTHON_HARNESS: &str = include_str!("python_harness.py");
@@ -186,8 +187,9 @@ impl Runner for PythonRunner {
         }
         apply_clean_env(&mut command, scratch);
 
-        let output = execute_bounded(command, limits)
-            .map_err(|reason| format!("python '{label}' {reason}"))?;
+        let output =
+            super::sandbox::run_bounded(InvokeMode::Python, command, limits, target, scratch)
+                .map_err(|reason| format!("python '{label}' {reason}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
@@ -644,6 +646,46 @@ mod tests {
         assert!(
             error.contains("class 'MissingClass' was not found"),
             "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn sandbox_blocks_network_and_project_writes() {
+        if super::super::sandbox::active().is_none() {
+            eprintln!("SKIP sandbox probes: FNSCOPE_SANDBOX is not enabled");
+            return;
+        }
+        if require_python().is_none() {
+            return;
+        }
+
+        let tmp = invoke(
+            &target("sandbox.py", "write_tmp", &[], json!({})),
+            RunLimits::default(),
+        )
+        .expect("tmp write must run");
+        assert!(tmp.ok, "error: {:?}", tmp.error);
+        assert_eq!(tmp.data, Some(json!("wrote")));
+
+        let project = invoke(
+            &target("sandbox.py", "write_project", &[], json!({})),
+            RunLimits::default(),
+        )
+        .expect("project probe must run");
+        assert!(project.ok, "error: {:?}", project.error);
+        let project_result = project.data.unwrap_or_default();
+        assert_ne!(project_result, json!("wrote"), "project mount was writable");
+
+        let network = invoke(
+            &target("sandbox.py", "network", &[], json!({})),
+            RunLimits::default(),
+        )
+        .expect("network probe must run");
+        assert!(network.ok, "error: {:?}", network.error);
+        assert_ne!(
+            network.data,
+            Some(json!("connected")),
+            "network was reachable"
         );
     }
 

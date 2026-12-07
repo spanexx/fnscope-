@@ -29,6 +29,17 @@ export class NeedsFactor {
   }
 }
 
+export class Box {
+  constructor(width, height) {
+    this.width = width;
+    this.height = height;
+  }
+
+  describe() {
+    return `${this.width}x${this.height}`;
+  }
+}
+
 export class Alpha {
   run() {
     return 'alpha';

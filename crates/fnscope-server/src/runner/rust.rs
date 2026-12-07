@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::sandbox;
 use super::{apply_clean_env, execute_bounded, Envelope, Preflight, RunLimits, RunTarget, Runner};
+use crate::InvokeMode;
 
 /// Rust live execution; free functions only for now.
 pub(crate) struct RustRunner;
@@ -38,29 +40,19 @@ struct RustAnalysis {
 
 impl Runner for RustRunner {
     fn preflight(&self, target: &RunTarget, _limits: &RunLimits, _scratch: &Path) -> Preflight {
-        #[cfg(windows)]
-        {
-            let _ = target;
-            return Preflight::refused(
-                "live Rust execution is not supported on Windows yet; stdout isolation needs Unix file descriptors",
-            );
+        let cargo = cargo_executable();
+        let rustc = rustc_executable();
+        let cargo_label = cargo.to_string_lossy().into_owned();
+        let rustc_label = rustc.to_string_lossy().into_owned();
+        if let Err(reason) = tool_version(&cargo, "cargo") {
+            return Preflight::refused(format!("cargo '{cargo_label}' {reason}"));
         }
-        #[cfg(not(windows))]
-        {
-            let cargo = cargo_executable();
-            let rustc = rustc_executable();
-            let cargo_label = cargo.to_string_lossy().into_owned();
-            let rustc_label = rustc.to_string_lossy().into_owned();
-            if let Err(reason) = tool_version(&cargo, "cargo") {
-                return Preflight::refused(format!("cargo '{cargo_label}' {reason}"));
-            }
-            if let Err(reason) = tool_version(&rustc, "rustc") {
-                return Preflight::refused(format!("rustc '{rustc_label}' {reason}"));
-            }
-            match analyze(target) {
-                Ok(_) => Preflight::ready(),
-                Err(reason) => Preflight::refused(reason),
-            }
+        if let Err(reason) = tool_version(&rustc, "rustc") {
+            return Preflight::refused(format!("rustc '{rustc_label}' {reason}"));
+        }
+        match analyze(target) {
+            Ok(_) => Preflight::ready(),
+            Err(reason) => Preflight::refused(reason),
         }
     }
 
@@ -70,15 +62,6 @@ impl Runner for RustRunner {
         limits: &RunLimits,
         scratch: &Path,
     ) -> Result<Envelope, String> {
-        #[cfg(windows)]
-        {
-            let _ = (target, limits, scratch);
-            return Err(
-                "live Rust execution is not supported on Windows yet; stdout isolation needs Unix file descriptors"
-                    .to_owned(),
-            );
-        }
-        #[cfg(not(windows))]
         {
             let cargo = cargo_executable();
             let label = cargo.to_string_lossy().into_owned();
@@ -95,7 +78,11 @@ impl Runner for RustRunner {
             let package = unique_package();
             std::fs::write(
                 harness_dir.join("Cargo.toml"),
-                harness_manifest(&analysis, &package),
+                harness_manifest(
+                    &analysis,
+                    &package,
+                    &sandbox::project_path(target, &analysis.crate_root),
+                ),
             )
             .map_err(|err| format!("cannot write Cargo.toml: {err}"))?;
             std::fs::write(harness_dir.join("main.rs"), harness_main(target, &analysis))
@@ -105,8 +92,21 @@ impl Runner for RustRunner {
             let main_path = harness_dir.join("src").join("main.rs");
             std::fs::rename(harness_dir.join("main.rs"), &main_path)
                 .map_err(|err| format!("cannot place main.rs: {err}"))?;
+            if sandbox::active().is_some() {
+                std::fs::create_dir_all(harness_dir.join(".cargo"))
+                    .map_err(|err| format!("cannot create .cargo: {err}"))?;
+                std::fs::write(
+                    harness_dir.join(".cargo").join("config.toml"),
+                    "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"/opt/fnscope/vendor\"\n",
+                )
+                .map_err(|err| format!("cannot write cargo config: {err}"))?;
+            }
 
-            let target_dir = rust_target_dir();
+            let target_dir = if sandbox::active().is_some() {
+                scratch.join("rust-target")
+            } else {
+                rust_target_dir()
+            };
             std::fs::create_dir_all(&target_dir)
                 .map_err(|err| format!("cannot create the cargo target dir: {err}"))?;
             let mut build = Command::new(&cargo);
@@ -125,8 +125,9 @@ impl Runner for RustRunner {
                 max_output_bytes: 1024 * 1024,
                 ..*limits
             };
-            let build_output = execute_bounded(build, &build_limits)
-                .map_err(|reason| format!("cargo '{label}' build {reason}"))?;
+            let build_output =
+                sandbox::run_bounded(InvokeMode::Rust, build, &build_limits, target, scratch)
+                    .map_err(|reason| format!("cargo '{label}' build {reason}"))?;
             if !build_output.status.success() {
                 return Err(format!(
                     "cargo '{label}' build failed with {} ({})",
@@ -146,7 +147,7 @@ impl Runner for RustRunner {
                 .stderr(Stdio::piped());
             apply_clean_env(&mut run, scratch);
             apply_rust_env(&mut run, scratch, &target_dir);
-            let output = execute_bounded(run, limits)
+            let output = sandbox::run_bounded(InvokeMode::Rust, run, limits, target, scratch)
                 .map_err(|reason| format!("cargo '{label}' {reason}"))?;
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -495,19 +496,24 @@ fn parse_params(text: &str) -> Result<Vec<RustParam>, String> {
             "i8" | "i16"
                 | "i32"
                 | "i64"
+                | "i128"
+                | "isize"
                 | "u8"
                 | "u16"
                 | "u32"
                 | "u64"
+                | "u128"
+                | "usize"
                 | "f32"
                 | "f64"
                 | "bool"
+                | "char"
                 | "String"
                 | "&str"
         );
         if !supported {
             return Err(format!(
-                "parameter '{name}' has unsupported type '{ty}'; supported: i8..i64, u8..u64, f32, f64, bool, String, &str"
+                "parameter '{name}' has unsupported type '{ty}'; supported: i8..i128, isize, u8..u128, usize, f32, f64, bool, char, String, &str"
             ));
         }
         out.push(RustParam {
@@ -579,19 +585,12 @@ fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 }
 
 /// Build the harness manifest with a path dependency on the target crate.
-fn harness_manifest(analysis: &RustAnalysis, package: &str) -> String {
+fn harness_manifest(analysis: &RustAnalysis, package: &str, crate_path: &str) -> String {
     format!(
         "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ path = \"{}\" }}\nserde_json = \"1\"\nlibc = \"0.2\"\n\n[workspace]\n",
         analysis.package_name,
-        cargo_path(&analysis.crate_root)
+        crate_path.replace('\\', "/")
     )
-}
-
-/// Cargo accepts forward-slash paths on every platform.
-fn cargo_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .replace('"', "\\\"")
 }
 
 /// Generate main.rs with typed decoding, panic capture and bounded stdout capture.
@@ -641,16 +640,16 @@ fn main() {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    main.push_str("    #[cfg(unix)]\n    let capture = capture_start();\n    #[cfg(not(unix))]\n    let capture = ();\n");
+    main.push_str("    #[cfg(any(unix, windows))]\n    let capture = capture_start();\n    #[cfg(not(any(unix, windows)))]\n    let capture = ();\n");
     let _ = writeln!(
         main,
         "    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}({call_args})));",
         analysis.fn_path
     );
     main.push_str(
-        r#"    #[cfg(unix)]
+        r#"    #[cfg(any(unix, windows))]
     let stdout = capture_stop(capture);
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let stdout = { let _ = capture; String::new() };
     match outcome {
         Ok(result) => match serde_json::to_value(result) {
@@ -711,12 +710,54 @@ fn capture_stop(capture: Option<(i32, std::fs::File)>) -> String {
     std::fs::read_to_string("stdout.log").unwrap_or_default()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+type Capture = (*mut std::ffi::c_void, std::fs::File);
+
+#[cfg(windows)]
+fn capture_start() -> Option<Capture> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    let file = std::fs::File::create("stdout.log").ok()?;
+    unsafe {
+        let saved = GetStdHandle(STD_OUTPUT_HANDLE);
+        if SetStdHandle(STD_OUTPUT_HANDLE, file.as_raw_handle() as *mut std::ffi::c_void) == 0 {
+            return None;
+        }
+        Some((saved, file))
+    }
+}
+
+#[cfg(windows)]
+fn capture_stop(capture: Option<Capture>) -> String {
+    use std::io::Write;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    let Some((saved, file)) = capture else {
+        return String::new();
+    };
+    let _ = std::io::stdout().flush();
+    // Restore the real handle before reading, so emit() never lands in the file.
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, saved);
+    }
+    drop(file);
+    std::fs::read_to_string("stdout.log").unwrap_or_default()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn capture_start() -> Option<()> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn capture_stop(_capture: Option<()>) -> String {
     String::new()
 }
@@ -818,6 +859,24 @@ mod tests {
         .expect("flag must run");
         assert!(envelope.ok, "error: {:?}", envelope.error);
         assert_eq!(envelope.data, Some(json!(false)));
+    }
+
+    #[test]
+    fn wide_primitive_parameters_run() {
+        if !require_rust() {
+            return;
+        }
+        let envelope = run(
+            &target(
+                "wide",
+                &["a", "b", "c", "d", "e"],
+                json!({ "a": -2, "b": 3, "c": 4, "d": -5, "e": "x" }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("wide must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!("-2:3:4:-5:x")));
     }
 
     #[test]

@@ -16,6 +16,11 @@ pub fn flag(value: bool) -> bool {
     !value
 }
 
+/// Exercise the wider integer, usize/isize and char types.
+pub fn wide(a: i128, b: u128, c: usize, d: isize, e: char) -> String {
+    format!("{a}:{b}:{c}:{d}:{e}")
+}
+
 /// Private on purpose; preflight must refuse it.
 fn hidden(value: i64) -> i64 {
     value

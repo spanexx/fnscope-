@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use super::sandbox;
 use super::{apply_clean_env, execute_bounded, Envelope, Preflight, RunLimits, RunTarget, Runner};
+use crate::InvokeMode;
 
 /// Go live execution; free functions only for now.
 pub(crate) struct GoRunner;
@@ -20,7 +22,13 @@ pub(crate) struct GoRunner;
 struct GoParam {
     /// Source parameter name, used only when the manifest names disagree.
     name: String,
-    /// One of string, int, int64, float64, bool.
+    /// A JSON-decodable primitive, such as `string`, `int64` or `float32`.
+    ty: String,
+}
+
+/// Method receiver resolved from `func (r *Type) Name(...)`.
+struct GoReceiver {
+    /// Receiver type name without the pointer marker.
     ty: String,
 }
 
@@ -38,6 +46,8 @@ struct GoAnalysis {
     params: Vec<GoParam>,
     /// One return type, or None for a void function.
     returns: Option<String>,
+    /// Present when the target is a method rather than a free function.
+    receiver: Option<GoReceiver>,
 }
 
 impl Runner for GoRunner {
@@ -78,9 +88,30 @@ impl Runner for GoRunner {
             serde_json::to_vec(&target.args).map_err(|err| format!("cannot encode args: {err}"))?;
         std::fs::write(&args_path, args_bytes)
             .map_err(|err| format!("cannot write args.json: {err}"))?;
+        let receiver_path = scratch.join("receiver.json");
+        let has_receiver = match target
+            .receiver_args
+            .as_ref()
+            .filter(|value| !value.is_null())
+        {
+            Some(receiver) => {
+                let receiver_bytes = serde_json::to_vec(receiver)
+                    .map_err(|err| format!("cannot encode receiver: {err}"))?;
+                std::fs::write(&receiver_path, receiver_bytes)
+                    .map_err(|err| format!("cannot write receiver.json: {err}"))?;
+                true
+            }
+            None => false,
+        };
 
-        std::fs::write(harness_dir.join("go.mod"), harness_go_mod(&analysis))
-            .map_err(|err| format!("cannot write go.mod: {err}"))?;
+        std::fs::write(
+            harness_dir.join("go.mod"),
+            harness_go_mod(
+                &analysis,
+                &sandbox::project_path(target, &analysis.module_root),
+            ),
+        )
+        .map_err(|err| format!("cannot write go.mod: {err}"))?;
         std::fs::write(harness_dir.join("main.go"), harness_main(target, &analysis))
             .map_err(|err| format!("cannot write main.go: {err}"))?;
 
@@ -107,8 +138,9 @@ impl Runner for GoRunner {
             timeout: Duration::from_secs(60),
             ..*limits
         };
-        let build_output = execute_bounded(build, &build_limits)
-            .map_err(|reason| format!("go '{label}' build {reason}"))?;
+        let build_output =
+            sandbox::run_bounded(InvokeMode::Go, build, &build_limits, target, scratch)
+                .map_err(|reason| format!("go '{label}' build {reason}"))?;
         if !build_output.status.success() {
             return Err(format!(
                 "go '{label}' build failed with {} ({})",
@@ -123,10 +155,13 @@ impl Runner for GoRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if has_receiver {
+            run.arg(&receiver_path);
+        }
         apply_clean_env(&mut run, scratch);
         apply_go_env(&mut run, scratch, &toolchain_env);
-        let output =
-            execute_bounded(run, limits).map_err(|reason| format!("go '{label}' {reason}"))?;
+        let output = sandbox::run_bounded(InvokeMode::Go, run, limits, target, scratch)
+            .map_err(|reason| format!("go '{label}' {reason}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
@@ -270,7 +305,8 @@ fn analyze(target: &RunTarget) -> Result<GoAnalysis, String> {
             .join("/");
         format!("{module}/{suffix}")
     };
-    let (params, returns) = parse_function(&source, &target.function_name)?;
+    let (params, returns, receiver) =
+        parse_function(&source, &target.function_name, target.class_name.as_deref())?;
     let go_version = module_go_version(&module_root).unwrap_or_else(|| "1.20".to_owned());
     Ok(GoAnalysis {
         module,
@@ -279,6 +315,7 @@ fn analyze(target: &RunTarget) -> Result<GoAnalysis, String> {
         go_version,
         params,
         returns,
+        receiver,
     })
 }
 
@@ -344,8 +381,12 @@ fn package_name(source: &str) -> Result<String, String> {
     Err("the Go source has no package clause".to_owned())
 }
 
-/// Find the target function and statically validate its parameters and return.
-fn parse_function(source: &str, name: &str) -> Result<(Vec<GoParam>, Option<String>), String> {
+/// Find the target function or method and statically validate its signature.
+fn parse_function(
+    source: &str,
+    name: &str,
+    class_name: Option<&str>,
+) -> Result<(Vec<GoParam>, Option<String>, Option<GoReceiver>), String> {
     let mut offset = 0;
     for line in source.split_inclusive('\n') {
         let trimmed = line.trim_start();
@@ -356,22 +397,50 @@ fn parse_function(source: &str, name: &str) -> Result<(Vec<GoParam>, Option<Stri
             let start = offset + indent + "func ".len() + leading;
 
             if after_trim.starts_with('(') {
-                // A method receiver; report a targeted reason if the requested
-                // name matches, otherwise skip this declaration.
-                if let Some(close) = matching_paren(source, start) {
-                    let rest = &source[close + 1..];
-                    let rest_trim = rest.trim_start();
-                    let method_name = identifier(rest_trim);
-                    if method_name == name {
-                        return Err(
-                            "methods are not supported yet; live Go execution needs a free exported function"
-                                .to_owned(),
-                        );
-                    }
+                // A method declaration: `func (r *Type) Name(...)`.
+                let close = matching_paren(source, start).ok_or_else(|| {
+                    format!("method '{name}' has an unclosed receiver declaration")
+                })?;
+                let receiver_text = source[start + 1..close].trim();
+                let rest = &source[close + 1..];
+                let rest_trim = rest.trim_start();
+                let method_name = identifier(rest_trim);
+                if method_name != name {
+                    offset += line.len();
+                    continue;
                 }
+                let Some(expected) = class_name else {
+                    return Err(format!(
+                        "method '{name}' needs a class name; the invoke request must name its receiver type"
+                    ));
+                };
+                let receiver_type = receiver_type_name(receiver_text)?;
+                if receiver_type != expected {
+                    offset += line.len();
+                    continue;
+                }
+                if !method_name
+                    .chars()
+                    .next()
+                    .map(|ch| ch.is_uppercase())
+                    .unwrap_or(false)
+                {
+                    return Err(format!(
+                        "method '{name}' is unexported; Go live execution requires an exported method"
+                    ));
+                }
+                let name_end = close + 1 + (rest.len() - rest_trim.len()) + method_name.len();
+                let (params, returns) = parse_signature(source, name_end, name)?;
+                return Ok((params, returns, Some(GoReceiver { ty: receiver_type })));
             } else {
                 let fn_name = identifier(after_trim);
                 if fn_name == name {
+                    // A class-qualified target must resolve to a method, not a
+                    // same-named package function.
+                    if class_name.is_some() {
+                        offset += line.len();
+                        continue;
+                    }
                     if !fn_name
                         .chars()
                         .next()
@@ -383,27 +452,19 @@ fn parse_function(source: &str, name: &str) -> Result<(Vec<GoParam>, Option<Stri
                         ));
                     }
                     let name_end = start + fn_name.len();
-                    let open = skip_ws(source, name_end);
-                    if source[open..].starts_with('[') {
-                        return Err("generic functions are not supported yet".to_owned());
-                    }
-                    if !source[open..].starts_with('(') {
-                        return Err(format!("function '{name}' has no parameter list"));
-                    }
-                    let close = matching_paren(source, open).ok_or_else(|| {
-                        format!("function '{name}' has an unclosed parameter list")
-                    })?;
-                    let params = parse_params(&source[open + 1..close])?;
-                    let rest = source[close + 1..].trim_start();
-                    let ret_text = rest.split('{').next().unwrap_or("").trim();
-                    let returns = parse_return(ret_text)?;
-                    return Ok((params, returns));
+                    let (params, returns) = parse_signature(source, name_end, name)?;
+                    return Ok((params, returns, None));
                 }
             }
         }
         offset += line.len();
     }
 
+    if let Some(class_name) = class_name {
+        return Err(format!(
+            "method '{class_name}.{name}' was not found in the target file"
+        ));
+    }
     if !name
         .chars()
         .next()
@@ -417,6 +478,43 @@ fn parse_function(source: &str, name: &str) -> Result<(Vec<GoParam>, Option<Stri
     Err(format!(
         "function '{name}' was not found in the target file"
     ))
+}
+
+/// Read the receiver type from `(r *Type)` / `(r Type)` and reject generics.
+fn receiver_type_name(text: &str) -> Result<String, String> {
+    let ty = text.split_whitespace().last().unwrap_or(text);
+    let ty = ty.trim_start_matches('*');
+    if ty.is_empty() || ty.contains('[') || !ty.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+    {
+        return Err(format!(
+            "receiver type '{text}' is not supported; use a simple named struct"
+        ));
+    }
+    Ok(ty.to_owned())
+}
+
+/// Parse the parameter list and return clause after a function or method name.
+fn parse_signature(
+    source: &str,
+    name_end: usize,
+    name: &str,
+) -> Result<(Vec<GoParam>, Option<String>), String> {
+    let open = skip_ws(source, name_end);
+    if source[open..].starts_with('[') {
+        return Err(format!(
+            "generic function or method '{name}' is not supported yet"
+        ));
+    }
+    if !source[open..].starts_with('(') {
+        return Err(format!("function '{name}' has no parameter list"));
+    }
+    let close = matching_paren(source, open)
+        .ok_or_else(|| format!("function '{name}' has an unclosed parameter list"))?;
+    let params = parse_params(&source[open + 1..close])?;
+    let rest = source[close + 1..].trim_start();
+    let ret_text = rest.split('{').next().unwrap_or("").trim();
+    let returns = parse_return(ret_text)?;
+    Ok((params, returns))
 }
 
 /// Parse a parameter list, including grouped names such as `a, b int`.
@@ -446,9 +544,9 @@ fn parse_params(text: &str) -> Result<Vec<GoParam>, String> {
             if pending_name == "_" {
                 return Err("blank parameters are not supported yet".to_owned());
             }
-            if !matches!(ty.as_str(), "string" | "int" | "int64" | "float64" | "bool") {
+            if !is_supported_param_type(&ty) {
                 return Err(format!(
-                    "parameter '{pending_name}' has unsupported type '{ty}'; supported: string, int, int64, float64, bool"
+                    "parameter '{pending_name}' has unsupported type '{ty}'; supported: string, bool, int/uint widths, float32, float64, byte, rune"
                 ));
             }
             out.push(GoParam {
@@ -461,6 +559,30 @@ fn parse_params(text: &str) -> Result<Vec<GoParam>, String> {
         return Err("unnamed parameters are not supported yet".to_owned());
     }
     Ok(out)
+}
+
+/// JSON-decodable Go primitives accepted as parameters.
+fn is_supported_param_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "string"
+            | "bool"
+            | "int"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "float32"
+            | "float64"
+            | "byte"
+            | "rune"
+    )
 }
 
 /// Parse the return clause; one value is supported, multiple/error returns are not.
@@ -553,19 +675,14 @@ fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 }
 
 /// Build the temporary module that imports the target package by path.
-fn harness_go_mod(analysis: &GoAnalysis) -> String {
+fn harness_go_mod(analysis: &GoAnalysis, module_replace: &str) -> String {
     format!(
         "module fnscope_go_harness\n\ngo {}\n\nrequire {} v0.0.0\n\nreplace {} => \"{}\"\n",
         analysis.go_version,
         analysis.module,
         analysis.module,
-        go_path(&analysis.module_root)
+        module_replace.replace('\\', "/")
     )
-}
-
-/// Convert a path to the forward-slash form Go modules accept.
-fn go_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 /// Generate main.go with typed argument decoding and captured stdout.
@@ -675,16 +792,28 @@ func main() {
         .map(|index| format!("arg{index}"))
         .collect::<Vec<_>>()
         .join(", ");
+    if let Some(receiver) = &analysis.receiver {
+        let _ = writeln!(
+            main,
+            "\tvar receiver target.{}\n\tif len(os.Args) > 2 {{\n\t\trawReceiver, readErr := os.ReadFile(os.Args[2])\n\t\tif readErr != nil {{\n\t\t\tmessage := readErr.Error()\n\t\t\tfinish(false, nil, &message)\n\t\t\treturn\n\t\t}}\n\t\tif unmarshalErr := json.Unmarshal(rawReceiver, &receiver); unmarshalErr != nil {{\n\t\t\tmessage := unmarshalErr.Error()\n\t\t\tfinish(false, nil, &message)\n\t\t\treturn\n\t\t}}\n\t}}",
+            receiver.ty
+        );
+    }
+    let target_expr = if analysis.receiver.is_some() {
+        "receiver"
+    } else {
+        "target"
+    };
     if analysis.returns.is_some() {
         let _ = writeln!(
             main,
-            "\tresult := target.{}({call_args})\n\tfinish(true, result, nil)",
+            "\tresult := {target_expr}.{}({call_args})\n\tfinish(true, result, nil)",
             target.function_name
         );
     } else {
         let _ = writeln!(
             main,
-            "\ttarget.{}({call_args})\n\tfinish(true, nil, nil)",
+            "\t{target_expr}.{}({call_args})\n\tfinish(true, nil, nil)",
             target.function_name
         );
     }
@@ -799,6 +928,55 @@ mod tests {
         .expect("Big must run");
         assert!(big.ok, "error: {:?}", big.error);
         assert_eq!(big.data, Some(json!(42)));
+    }
+
+    #[test]
+    fn wide_primitives_run() {
+        if !require_go() {
+            return;
+        }
+        let envelope = run(
+            &target(
+                "Wide",
+                &["a", "b", "c"],
+                json!({ "a": 2, "b": 3, "c": 0.5 }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("Wide must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!(5.5)));
+    }
+
+    #[test]
+    fn pointer_method_receives_json_state() {
+        if !require_go() {
+            return;
+        }
+        let mut method = target("Increment", &["n"], json!({ "n": 5 }));
+        method.class_name = Some("Counter".to_owned());
+        method.receiver_args = Some(json!({ "Total": 10 }));
+        let envelope = run(&method, RunLimits::default()).expect("Counter.Increment must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!(15)));
+    }
+
+    #[test]
+    fn method_needs_a_class_name() {
+        if !require_go() {
+            return;
+        }
+        let failure = run(
+            &target("Increment", &["n"], json!({ "n": 1 })),
+            RunLimits::default(),
+        )
+        .expect_err("a bare method name must refuse without a class");
+        assert_eq!(failure.stage, Stage::Preflight);
+        assert!(
+            failure.reason.contains("needs a class name"),
+            "unexpected reason: {}",
+            failure.reason
+        );
     }
 
     #[test]

@@ -2,14 +2,15 @@
 //!
 //! The contract is deliberately small: a target in, exactly one JSON envelope out.
 //! `simulate` is not a process runner; it stays a pure graph replay in `lib.rs`.
-//! `node` and `python` are implemented here. `go` and `rust` are selectable but
-//! refuse honestly until a harness exists.
+//! `node`, `python`, `go` and `rust` each own a bounded harness and can be wrapped
+//! in the optional container sandbox.
 
 mod exec;
 mod go;
 mod node;
 mod python;
 mod rust;
+mod sandbox;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,10 @@ impl RunTarget {
             project_root,
             module_path,
             function_name: function.name.clone(),
-            class_name: request.class_name.clone(),
+            class_name: request
+                .class_name
+                .clone()
+                .or_else(|| function.class_name.clone()),
             receiver_args: request.receiver_args.clone(),
             param_names: function.parameters.iter().map(|p| p.name.clone()).collect(),
             args: request.args.clone(),
