@@ -260,14 +260,23 @@ export default function TraceOutput({
   }
 
   if (outcome.status === 'running') {
+    const stageText =
+      outcome.stage === 'loading'
+        ? 'Loading the manifest'
+        : outcome.stage === 'preparing'
+          ? 'Preparing the runner'
+          : outcome.stage === 'running'
+            ? 'Executing the target'
+            : 'Waiting for the server';
     return (
       <div
         role="status"
         aria-live="polite"
+        data-invoke-stage={outcome.stage ?? 'pending'}
         className="flex flex-col items-center gap-2 rounded-lg border border-line bg-bg px-3 py-5 text-center"
       >
         <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
-        <p className="text-[12.5px] text-ink">Waiting for the server</p>
+        <p className="text-[12.5px] text-ink">{stageText}</p>
         <p className="truncate font-mono text-[10.5px] text-faint" title={route}>
           {route}
         </p>

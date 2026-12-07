@@ -70,6 +70,8 @@ export interface FnRecord {
   id: string;
   name: string;
   module: string;
+  /** Owning class for a method, when the parser recorded one. */
+  className?: string;
   filePath: string;
   line: number;
   astHash: string;
@@ -123,6 +125,9 @@ export interface InvokeResponse {
   trace: Record<string, TraceEntry>;
   durationMs: number;
 }
+
+/** Progress stages the server emits while a streamed invoke is in flight. */
+export type InvokeStage = 'loading' | 'preparing' | 'running';
 
 export interface ScopeLanguage {
   name: string;

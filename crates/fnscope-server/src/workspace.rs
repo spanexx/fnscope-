@@ -1188,6 +1188,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invoke_stream_emits_stages_then_the_response() {
+        let (_temp, config) = two_scopes();
+        let app = workspace_router(config);
+        let response = call(
+            app,
+            post_invoke("/api/scopes/alpha/invoke/stream", "shared-fn"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/x-ndjson")
+        );
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("stream body must be readable");
+        let text = String::from_utf8(bytes.to_vec()).expect("stream must be UTF-8");
+        let events: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+            .collect();
+        assert_eq!(
+            events.first().and_then(|event| event["stage"].as_str()),
+            Some("loading")
+        );
+        let last = events.last().expect("final event");
+        assert_eq!(last["stage"], "done");
+        assert!(last["response"]["ok"].is_boolean());
+        assert!(last["response"]["trace"].is_object());
+    }
+
+    #[tokio::test]
     async fn cache_invalidates_when_manifest_stamp_changes() {
         let temp = TempDir::new();
         let manifest = write_manifest(

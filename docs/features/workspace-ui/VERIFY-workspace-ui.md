@@ -74,3 +74,18 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   status; `scale` with `NeedsFactor` / `{"factor":3}` returned `12`; the drawer expanded to 560px;
   no console errors.
 - No Rust or API change; the full Rust suite remains 337 passed.
+
+## Limits mitigation (2026-12-07, unreleased 0.10.0)
+
+- `FnRecord.className` is optional and additive; a discovered method prefills the
+  receiver class without a manual rename. Older manifests without the field still load.
+- The drawer saves `{text, receiverOpen, receiverClass, receiverText}` under
+  `fnscope-invoke-draft:<scope>:<function>`. Switching functions never mixes drafts;
+  Reset clears the current draft and restores the manifest template.
+- `useInvoke` posts to `.../invoke/stream` and renders the real NDJSON stage
+  (`loading`, `preparing`, `running`) while the request is in flight; a server
+  without the stream route falls back to the JSON route before the run starts.
+- `npm --prefix ui test` in WSL -> 10 passed. `npm --prefix ui run build` ->
+  `dist/app.js` 473,871 bytes and `UI_CHECK_OK`.
+- Server evidence: `workspace::tests::invoke_stream_emits_stages_then_the_response`
+  and the full `fnscope-server` suite -> 102 passed.

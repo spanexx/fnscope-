@@ -177,9 +177,9 @@ pub enum InvokeKind {
     Node,
     /// Import and call the real function with a Python 3 interpreter.
     Python,
-    /// Reserved for a Go harness; falls back with an honest reason today.
+    /// Import and call the real function with `go`.
     Go,
-    /// Reserved for a Rust harness; falls back with an honest reason today.
+    /// Build and call the real function with `cargo`.
     Rust,
 }
 
