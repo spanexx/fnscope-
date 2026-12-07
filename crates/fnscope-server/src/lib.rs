@@ -4,6 +4,7 @@
 //! becomes visible without restarting the server. All handlers are total: a missing
 //! or corrupt manifest produces a JSON error response instead of a panic.
 
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -14,8 +15,7 @@ use std::process::Command;
 #[cfg(test)]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(test)]
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -24,6 +24,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use fnscope_model::{FnGraph, FnRecord, InvokeRequest, InvokeResponse, TraceEntry};
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 
 pub mod ai_settings;
 pub mod assistant;
@@ -61,9 +63,9 @@ pub enum InvokeMode {
     Node,
     /// Execute the named function in Python and report the observed result.
     Python,
-    /// Reserved for a Go harness; refuses honestly until one exists.
+    /// Execute the named function in Go and report the observed result.
     Go,
-    /// Reserved for a Rust harness; refuses honestly until one exists.
+    /// Execute the named function in Rust and report the observed result.
     Rust,
 }
 
@@ -161,6 +163,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
+        .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
         .route(
             "/api/ai/settings",
@@ -171,6 +174,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/ai/test", post(ai_test))
         .route("/api/fn-graph.json", get(fn_graph))
         .route("/api/invoke", post(invoke))
+        .route("/api/invoke/stream", post(invoke_stream))
         .route("/api/assistant", post(assistant_compat))
         .layer(DefaultBodyLimit::max(workspace::MAX_INVOKE_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -446,6 +450,15 @@ async fn invoke(
     invoke_in_scope(&state, &default_scope, request).await
 }
 
+/// Compatibility stream: NDJSON stages, then the final response.
+async fn invoke_stream(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<InvokeRequest>,
+) -> Response {
+    let default_scope = state.registry.default_scope().to_owned();
+    stream_in_scope(state, default_scope, request)
+}
+
 /// Additive route: invokes only inside one whitelisted scope.
 async fn scoped_invoke(
     State(state): State<Arc<AppState>>,
@@ -458,25 +471,82 @@ async fn scoped_invoke(
     invoke_in_scope(&state, &id, request).await
 }
 
-/// Dispatches an invocation to the simulator or to a bounded Node process.
+/// Additive stream: validates the scope before sending any stage.
+async fn scoped_invoke_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<InvokeRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    stream_in_scope(state, id, request)
+}
+
+/// Validates the scope, then emits progress from a detached task.
+fn stream_in_scope(state: Arc<AppState>, scope_id: String, request: InvokeRequest) -> Response {
+    if state.registry.scope(&scope_id).is_none() {
+        return unknown_scope(&scope_id);
+    }
+    let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(8);
+    tokio::spawn(async move {
+        let result = invoke_result(&state, &scope_id, request, Some(&sender)).await;
+        let event = match result {
+            Ok(response) => json!({ "stage": "done", "response": response }),
+            Err(response) => json!({
+                "stage": "failed",
+                "error": response
+                    .status()
+                    .canonical_reason()
+                    .unwrap_or("invoke failed"),
+            }),
+        };
+        send_stream_event(&sender, event).await;
+    });
+    let body = Body::from_stream(ReceiverStream::new(receiver));
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// Dispatches an invocation to the simulator or to a bounded language process.
 async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeRequest) -> Response {
+    match invoke_result(state, scope_id, request, None).await {
+        Ok(response) => Json(response).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Shared invoke path; streaming passes a sender so stages arrive before the result.
+async fn invoke_result(
+    state: &AppState,
+    scope_id: &str,
+    request: InvokeRequest,
+    progress: Option<&mpsc::Sender<Result<Bytes, Infallible>>>,
+) -> Result<InvokeResponse, Response> {
     let started = Instant::now();
 
     let Some(scope) = state.registry.scope(scope_id) else {
-        return unknown_scope(scope_id);
+        return Err(unknown_scope(scope_id));
     };
+    send_stage(progress, "loading").await;
     let graph = match state.registry.load(scope).await {
         Ok(graph) => graph,
         Err(error) => {
-            return Json(InvokeResponse {
+            return Ok(InvokeResponse {
                 ok: false,
                 error: Some(error.message()),
                 duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                 ..Default::default()
-            })
-            .into_response();
+            });
         }
     };
+    send_stage(progress, "preparing").await;
 
     let simulated = simulate(&graph, &request);
     let mode = state.registry.invoke_mode(scope);
@@ -494,9 +564,10 @@ async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeReques
                             "too many concurrent live invocations; try again",
                         ),
                     );
-                    return Json(fallback_for(simulated, &reason)).into_response();
+                    return Ok(fallback_for(simulated, &reason));
                 }
             };
+            send_stage(progress, "running").await;
             let scratch_base = scratch_base_for(mode, &scope.manifest_path);
             let scan_root = scope.scan_root.clone();
             match tokio::task::spawn_blocking(move || {
@@ -529,7 +600,22 @@ async fn invoke_in_scope(state: &AppState, scope_id: &str, request: InvokeReques
     response.trace = trace;
 
     response.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Json(response).into_response()
+    Ok(response)
+}
+
+/// Serialize one NDJSON event; a closed channel means the client left.
+async fn send_stream_event(sender: &mpsc::Sender<Result<Bytes, Infallible>>, event: Value) {
+    let mut line =
+        serde_json::to_vec(&event).unwrap_or_else(|_| b"{\"stage\":\"failed\"}".to_vec());
+    line.push(b'\n');
+    let _ = sender.send(Ok(Bytes::from(line))).await;
+}
+
+/// Emit one progress stage when the caller is streaming.
+async fn send_stage(progress: Option<&mpsc::Sender<Result<Bytes, Infallible>>>, stage: &str) {
+    if let Some(sender) = progress {
+        send_stream_event(sender, json!({ "stage": stage })).await;
+    }
 }
 
 /// Keeps the simulated payload but records why live execution was unavailable.

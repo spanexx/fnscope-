@@ -12,6 +12,7 @@ import type {
   InvokeReceiver,
   InvokeRequest,
   InvokeResponse,
+  InvokeStage,
   ScopeDescriptor,
   ScopeLanguage,
   ScopeList,
@@ -270,10 +271,100 @@ export async function invokeFunction(
     body: JSON.stringify(payload),
     signal,
   });
+  return assertInvokeResponse(raw, url);
+}
+
+/** Validate the shared invoke envelope for both JSON and NDJSON routes. */
+function assertInvokeResponse(raw: unknown, url: string): InvokeResponse {
   if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
     throw new SyntaxError(`${url} did not return an InvokeResponse`);
   }
   return raw as unknown as InvokeResponse;
+}
+
+/**
+ * Stream a run as NDJSON so the drawer can name the current server stage.
+ * A server without the stream route answers with one JSON envelope instead.
+ */
+export async function invokeFunctionStream(
+  scope: ScopeDescriptor,
+  fnId: string,
+  args: unknown,
+  receiver?: InvokeReceiver,
+  onStage?: (stage: InvokeStage) => void,
+  signal?: AbortSignal
+): Promise<InvokeResponse> {
+  const url = `${invokeUrl(scope)}/stream`;
+  const payload: InvokeRequest = { fnId, args };
+  if (receiver?.className) payload.className = receiver.className;
+  if (receiver?.receiverArgs !== undefined) payload.receiverArgs = receiver.receiverArgs;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/x-ndjson',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (response.status === 404 || response.status === 405) {
+    // Older servers expose only the JSON route; the request never ran there.
+    return invokeFunction(scope, fnId, args, receiver, signal);
+  }
+  if (!response.ok) {
+    throw new ApiError(`${url} returned HTTP ${response.status}`, response.status);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.body || !contentType.includes('application/x-ndjson')) {
+    const raw: unknown = await response.json();
+    return assertInvokeResponse(raw, url);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const finals: InvokeResponse[] = [];
+  let buffer = '';
+
+  const handleLine = (line: string) => {
+    if (!line.trim()) return;
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new SyntaxError(`${url} returned a bad stream line`);
+    }
+    if (!isRecord(event)) return;
+    const stage = typeof event.stage === 'string' ? event.stage : '';
+    if (stage === 'done') {
+      finals.push(assertInvokeResponse(event.response, url));
+      return;
+    }
+    if (stage === 'failed') {
+      throw new Error(typeof event.error === 'string' ? event.error : `${url} stream failed`);
+    }
+    if (stage === 'loading' || stage === 'preparing' || stage === 'running') {
+      onStage?.(stage);
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf('\n');
+    while (newline >= 0) {
+      handleLine(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf('\n');
+    }
+  }
+  buffer += decoder.decode();
+  handleLine(buffer);
+  if (finals.length === 0) {
+    throw new SyntaxError(`${url} stream ended before the response`);
+  }
+  return finals[0];
 }
 
 /**

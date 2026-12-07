@@ -10,13 +10,20 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::sandbox;
 use super::{apply_clean_env, execute_bounded, Envelope, Preflight, RunLimits, RunTarget, Runner};
+use crate::InvokeMode;
 
 /// Live execution through a Node child process.
 pub(crate) struct NodeRunner;
 
 impl Runner for NodeRunner {
     fn preflight(&self, _target: &RunTarget, _limits: &RunLimits, _scratch: &Path) -> Preflight {
+        match sandbox::image_available(InvokeMode::Node) {
+            Ok(true) => return Preflight::ready(),
+            Err(reason) => return Preflight::refused(reason),
+            Ok(false) => {}
+        }
         let node = node_executable();
         let label = node.to_string_lossy().into_owned();
         match node_major_version(&node) {
@@ -100,8 +107,9 @@ impl Runner for NodeRunner {
 
         // `execute_bounded` only returns after the child is reaped, so the scratch
         // directory is never removed while the process tree can still read it.
-        let output = execute_bounded(command, limits)
-            .map_err(|reason| format!("node '{shown}' {reason}"))?;
+        let output =
+            super::sandbox::run_bounded(InvokeMode::Node, command, limits, target, scratch)
+                .map_err(|reason| format!("node '{shown}' {reason}"))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -282,12 +290,79 @@ function construct(ctor, receiverArgs, display) {
   try {
     if (receiverArgs === undefined || receiverArgs === null) return new ctor();
     if (Array.isArray(receiverArgs)) return new ctor(...receiverArgs);
-    if (typeof receiverArgs === 'object') return new ctor(...Object.values(receiverArgs));
+    if (typeof receiverArgs === 'object') {
+      const names = constructorParamNames(ctor);
+      if (names.length > 0) {
+        const unknown = Object.keys(receiverArgs).filter((key) => !names.includes(key));
+        if (unknown.length > 0) {
+          throw new Error(
+            `receiver keys (${unknown.join(', ')}) do not match constructor parameters (${names.join(', ')})`
+          );
+        }
+        return new ctor(...names.map((name) => receiverArgs[name]));
+      }
+      return new ctor(...Object.values(receiverArgs));
+    }
     return new ctor(receiverArgs);
   } catch (error) {
     const message = error && error.message ? String(error.message) : String(error);
     throw new Error(`cannot construct ${ctor.name || display} to call ${display}: ${message}`);
   }
+}
+
+function constructorParamNames(ctor) {
+  const source = Function.prototype.toString.call(ctor);
+  const match = source.match(/\bconstructor\s*\(([\s\S]*?)\)\s*\{/);
+  if (!match) return [];
+  const inner = match[1].trim();
+  if (!inner) return [];
+
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = '';
+  for (let index = 0; index < inner.length; index += 1) {
+    const char = inner[index];
+    if (quote) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(inner.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+
+  const names = [];
+  for (const part of parts) {
+    let text = part.trim();
+    if (text.startsWith('...')) text = text.slice(3).trim();
+    let cut = text.length;
+    let localDepth = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index];
+      if ('([{'.includes(char)) localDepth += 1;
+      else if (')]}'.includes(char)) localDepth -= 1;
+      else if (char === '=' && localDepth === 0) {
+        cut = index;
+        break;
+      }
+    }
+    const name = text.slice(0, cut).trim();
+    // Destructured or computed parameters have no stable key; fall back to
+    // positional values rather than guessing wrong names.
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return [];
+    names.push(name);
+  }
+  return names;
 }
 
 function resolveMethod(ctor, methodName, display, receiverArgs) {
@@ -380,6 +455,9 @@ mod tests {
 
     /// Skips cleanly when the build lane has no Node 22+.
     fn require_node() -> bool {
+        if sandbox::active().is_some() {
+            return true;
+        }
         if node_major_version(&node_executable()).unwrap_or(0) >= 22 {
             true
         } else {
@@ -433,6 +511,45 @@ mod tests {
         .expect("stateful method must run");
         assert!(envelope.ok, "error: {:?}", envelope.error);
         assert_eq!(envelope.data, Some(json!(15)));
+    }
+
+    #[test]
+    fn named_constructor_arguments_map_by_parameter() {
+        if !require_node() {
+            return;
+        }
+        let envelope = run(&target(
+            "describe",
+            Some("Box"),
+            Some(json!({ "height": 3, "width": 2 })),
+            &[],
+            json!({}),
+        ))
+        .expect("named receiver must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!("2x3")));
+    }
+
+    #[test]
+    fn unknown_constructor_key_is_named() {
+        if !require_node() {
+            return;
+        }
+        let envelope = run(&target(
+            "describe",
+            Some("Box"),
+            Some(json!({ "depth": 1 })),
+            &[],
+            json!({}),
+        ))
+        .expect("bad receiver is a target result");
+        assert!(!envelope.ok);
+        let error = envelope.error.unwrap_or_default();
+        assert!(
+            error.contains("receiver keys (depth)")
+                && error.contains("constructor parameters (width, height)"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

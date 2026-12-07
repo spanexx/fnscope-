@@ -113,6 +113,56 @@ function invokeRoute(scope: ScopeDescriptor, legacy: boolean): string {
   return `POST /api/scopes/${encodeURIComponent(scope.id)}/invoke`;
 }
 
+/** One function's saved draft; the receiver text never leaves this browser. */
+interface DrawerDraft {
+  text: string;
+  receiverOpen: boolean;
+  receiverClass: string;
+  receiverText: string;
+}
+
+/** Drafts are keyed by scope and function so switching targets never mixes args. */
+function draftKey(scope: ScopeDescriptor, fn: FnRecord): string {
+  return `fnscope-invoke-draft:${scope.id}:${fn.id}`;
+}
+
+/** Read a draft defensively; storage can be unavailable or hold old shapes. */
+function loadDraft(key: string): DrawerDraft | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const value = parsed as Partial<DrawerDraft>;
+    return {
+      text: typeof value.text === 'string' ? value.text : '',
+      receiverOpen: value.receiverOpen === true,
+      receiverClass: typeof value.receiverClass === 'string' ? value.receiverClass : '',
+      receiverText: typeof value.receiverText === 'string' ? value.receiverText : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Persist quietly: a blocked or full store must not break the drawer. */
+function saveDraft(key: string, draft: DrawerDraft): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(draft));
+  } catch {
+    // Ignore quota and privacy-mode failures.
+  }
+}
+
+/** Drop a draft after a reset so the next open starts clean. */
+function clearDraft(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
 /** Real arguments in, real InvokeResponse out; nothing is timed or faked here. */
 export default function InvokeDrawer({
   scope,
@@ -141,16 +191,31 @@ export default function InvokeDrawer({
   const [receiverText, setReceiverText] = useState('');
   const [receiverError, setReceiverError] = useState<string | null>(null);
   const { outcome, running, run, reset } = useInvoke(scope, fn);
+  const currentDraftKey = useRef<string | null>(null);
 
-  // A new function or scope owns a fresh template, receiver and trace.
+  // A new function or scope owns a saved draft; falling back to the template
+  // keeps the first run one click away. A discovered owning class fills the
+  // receiver automatically, so bare method targets run without retyping it.
   useEffect(() => {
-    setText(template.text);
+    const key = draftKey(scope, fn);
+    currentDraftKey.current = key;
+    const saved = loadDraft(key);
+    const autoClass = fn.className ?? '';
+    setText(saved?.text || template.text);
     setError(null);
-    setReceiverOpen(false);
-    setReceiverClass('');
-    setReceiverText('');
+    setReceiverOpen(saved?.receiverOpen ?? Boolean(autoClass));
+    setReceiverClass(saved?.receiverClass || autoClass);
+    setReceiverText(saved?.receiverText ?? '');
     setReceiverError(null);
-  }, [template]);
+  }, [template, fn, scope.id]);
+
+  // Persist each keystroke for this function only; the key guard prevents an
+  // in-flight change from writing one function's draft under another's key.
+  useEffect(() => {
+    const key = currentDraftKey.current;
+    if (!key || key !== draftKey(scope, fn)) return;
+    saveDraft(key, { text, receiverOpen, receiverClass, receiverText });
+  }, [text, receiverOpen, receiverClass, receiverText, scope.id, fn]);
 
   const handleChange = useCallback((next: string) => {
     setText(next);
@@ -207,15 +272,16 @@ export default function InvokeDrawer({
   ]);
 
   const handleReset = useCallback(() => {
+    clearDraft(draftKey(scope, fn));
     setText(template.text);
     setError(null);
     setReceiverOpen(false);
-    setReceiverClass('');
+    setReceiverClass(fn.className ?? '');
     setReceiverText('');
     setReceiverError(null);
     reset();
     onRunReset?.();
-  }, [template, reset, onRunReset]);
+  }, [template, fn, scope, reset, onRunReset]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -365,7 +431,7 @@ export default function InvokeDrawer({
 
         {isLiveMode(scope.invokeMode) ? (
           <p className="text-[10.5px] leading-4 text-faint">
-            Bounded process with a stripped environment; not a filesystem or network sandbox.
+            Bounded process by default; set FNSCOPE_SANDBOX=docker for container isolation.
           </p>
         ) : null}
 

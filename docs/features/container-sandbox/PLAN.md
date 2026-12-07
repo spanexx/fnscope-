@@ -1,6 +1,8 @@
 # Container sandbox — architecture and implementation plan
 
-**Status:** plan only. No runner code is wrapped yet.
+**Status:** implemented and released as `0.10.0`; the plan below remains the
+architecture reference. See `IMPL-container-sandbox.md` and
+`VERIFY-container-sandbox.md`.
 
 ## Why
 

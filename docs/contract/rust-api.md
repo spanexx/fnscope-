@@ -20,6 +20,7 @@ pub struct FnGraph {
 
 pub struct FnRecord {
     pub id: String, pub name: String, pub module: String,
+    pub class_name: Option<String>, // serde "className", omitted when unknown
     pub file_path: String,        // serde "filePath"
     pub line: usize,
     pub ast_hash: String,         // serde "astHash", "sha256:<64 hex>"
@@ -200,10 +201,11 @@ Routes:
 - `GET /app.css` -> `APP_CSS` (`text/css`)
 - `GET /api/fn-graph.json` -> manifest JSON (404 if missing, never panic)
 - `POST /api/invoke` -> JSON `InvokeRequest` -> `InvokeResponse`
+- `POST /api/invoke/stream` -> NDJSON progress stages, then the `InvokeResponse`
 - `GET /api/health` -> `{"ok":true,"tool":"fnscope"}`
 
 `Simulate` mode builds one `TraceEntry` per step with `status: "simulated"` and `output: step.output`, plus `data: { simulated: true, function, inputs, expectedReturnType }`.
-`Node` and `Python` modes run the target in a bounded child process through the shared `Runner` contract in section 10. A runner emits exactly one JSON object `{ok,data,error,trace}` on stdout; on preflight or execution failure the handler returns the Simulate payload plus an `error` field naming the exact reason. `Go` and `Rust` are accepted modes that refuse with `not yet implemented` and fall back to Simulate.
+`Node` and `Python` modes run the target in a bounded child process through the shared `Runner` contract in section 10. A runner emits exactly one JSON object `{ok,data,error,trace}` on stdout; on preflight or execution failure the handler returns the Simulate payload plus an `error` field naming the exact reason. `Go` and `Rust` use their own bounded harnesses with the same fallback shape.
 
 ## 6. `fnscope-cli` (J07 owns whole crate)
 
@@ -282,8 +284,9 @@ pub async fn serve_workspace(config: WorkspaceConfig) -> anyhow::Result<()>;
 ```
 
 `InvokeMode` keeps its variants and gains `Serialize`/`Deserialize` with lowercase wire
-values. Since 2026-12-06 it also carries `"python"`, `"go"` and `"rust"`; `"go"` and
-`"rust"` are accepted modes that refuse with `not yet implemented` and fall back to simulate.
+values. Since 2026-12-06 it also carries `"python"`, `"go"` and `"rust"`; all three
+execute through their bounded harnesses and fall back to simulate with an exact
+reason when the target is outside the supported subset.
 
 Routes:
 
@@ -293,6 +296,10 @@ Routes:
 - `GET /api/scopes/{id}/fn-graph.json` -> the existing `FnGraph` schema. Unknown scope 404;
   missing/corrupt manifest 500.
 - `POST /api/scopes/{id}/invoke` -> the existing `InvokeRequest` -> `InvokeResponse` schema.
+- `POST /api/scopes/{id}/invoke/stream` -> `application/x-ndjson`: one
+  `{"stage":"loading"|"preparing"|"running"}` object per line, then
+  `{"stage":"done","response":<InvokeResponse>}`. An unknown scope is a 404 before
+  any stage is written.
   Unknown scope 404; unknown `fnId` inside a valid scope returns HTTP 200 with
   `{ok:false,error:"..."}` and never searches another scope.
 - `GET /api/fn-graph.json` and `POST /api/invoke` remain and resolve the workspace
@@ -574,30 +581,37 @@ Behavioral invariants:
   resolves a unique method on a class in the module; a shared name is an
   ambiguity error that names every candidate.
 - Python and Node construct an instance receiver from `receiverArgs`: Python
-  passes an object as keyword arguments, Node passes the object's values in key
-  order; a non-object value is positional, and an absent value calls the
+  passes an object as keyword arguments; Node maps object keys to the constructor's
+  declared parameter names, ignoring key order, and errors on unknown keys. When a
+  constructor has no explicit parameter list, Node falls back to the object's values
+  in key order. A non-object value is positional, and an absent value calls the
   no-argument constructor. Static and class methods ignore it.
 - A constructor or resolution failure returns `ok:false` with the exact
   `TypeError`/exception text; it never panics or silently substitutes a value.
-- Go accepts exported free functions with `string`, `int`, `int64`, `float64` or
-  `bool` parameters. It refuses methods, `package main`, generics, variadics,
-  complex types, multiple returns and error returns in preflight. The generated
-  harness is compiled with a 60s budget, then run under the request timeout; host
-  Go caches are reused and `GOTOOLCHAIN=local` prevents a download.
-- Rust accepts public, synchronous, non-generic free functions with `i8..i64`,
-  `u8..u64`, `f32/f64`, `bool`, `String` or `&str` parameters and a serializable
-  single return. It refuses methods, private/`pub(crate)` functions, async,
-  unsafe, generics, `Result`/multiple returns and complex types in preflight. The
-  generated crate is compiled with a 120s budget, then run under the request
-  timeout. Live Rust is Unix-only for now because stdout isolation uses file
-  descriptors.
+- Go accepts exported free functions and exported methods with JSON-decodable
+  primitive parameters (`string`, `bool`, every int/uint width, `float32/64`,
+  `byte`, `rune`). A method target must name its receiver type; the receiver is
+  decoded from `receiverArgs` (or left as the zero value). It refuses `package
+  main`, generics, variadics, complex parameter types, multiple returns and error
+  returns in preflight. The generated harness is compiled with a 60s budget, then
+  run under the request timeout; host Go caches are reused and `GOTOOLCHAIN=local`
+  prevents a download.
+- Rust accepts public, synchronous, non-generic free functions with signed and
+  unsigned integers through 128 bits, `usize/isize`, `f32/f64`, `bool`, `char`,
+  `String` or `&str` parameters and a serializable single return. It refuses
+  methods, private/`pub(crate)` functions, async, unsafe, generics,
+  `Result`/multiple returns and complex types in preflight. The generated crate is
+  compiled with a 120s budget, then run under the request timeout. Stdout is
+  captured through a file descriptor on Unix and through the Windows stdout handle
+  on Windows.
 - Each run gets a private scratch directory as its working directory; the
   directory is removed after the child tree is reaped.
 - The child environment is an allow-list. `HOME`, `TMPDIR`, `TEMP` and `TMP`
   point at scratch; `FNSCOPE_*`, API keys and other host variables are dropped.
 - Stdout and stderr are capped; overflow kills the process tree. A wall-clock
   deadline also kills the tree. Unix Python additionally sets address-space and
-  CPU rlimits; Windows has no memory cap.
+  CPU rlimits; Windows assigns the child to a Job Object with a 512 MB commit cap.
+  The job is best-effort because it is assigned just after spawn.
 - Python preflight parses the AST and resolves module-level imports with
   `find_spec` without importing the target. Missing dependencies name the
   top-level package: `module '<module>' imports '<package>', which is not
@@ -611,6 +625,11 @@ Behavioral invariants:
   with `wslpath -w` when it launches a Windows `.exe` from WSL. It captures
   `console.*` and `process.stdout.write` into `trace.stdout`.
 
-Containment boundary: this is process containment, not a filesystem/network
-sandbox. It does not stop the target reading local files or using the network.
-Certified vulnerability testing requires a container/VM runner in a later pack.
+Containment boundary: the default is process containment, not a filesystem/network
+sandbox; it does not stop the target reading local files or using the network.
+`FNSCOPE_SANDBOX=docker|podman|auto` wraps every live runner in a container with
+`--network=none`, a read-only project mount, a bounded writable `/tmp`, a private
+writable scratch mount, a non-root user, dropped capabilities and CPU/memory/PID
+limits. Default `off` keeps the process lane. Docker shares the host kernel, so
+this is containment rather than VM-grade isolation. Details and evidence live in
+`docs/features/container-sandbox/`.

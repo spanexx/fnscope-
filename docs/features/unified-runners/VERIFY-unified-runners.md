@@ -1,6 +1,6 @@
-# VERIFY — unified language runners (unreleased)
+# VERIFY — unified language runners (0.9.0)
 
-**Status:** implemented on `main`; target release `0.9.0`.
+**Status:** implemented, verified and released as `0.9.0`.
 
 ## Evidence
 
@@ -55,22 +55,41 @@ The installed Linux build was served on `127.0.0.1:4312` with the Python fixture
 
 ## Limits
 
-- Go and Rust are selectable and refuse with `not yet implemented`; they return the
-  simulated trace with an error.
-- Go runs exported free functions with `string`, `int`, `int64`, `float64` or
-  `bool` parameters. Methods, generics, variadics, complex types, multiple returns
-  and `package main` are refused in preflight with exact reasons.
+- Go runs exported free functions and exported methods with `string`, `bool`,
+  every int/uint width, `float32/64`, `byte` or `rune` parameters. Methods need a
+  class/receiver name and decode `receiverArgs` into the receiver struct. Generics,
+  variadics, complex parameter types, multiple returns, error returns and
+  `package main` are refused in preflight with exact reasons.
 - Go builds the generated harness with a 60s compile budget, then runs it under
   the caller's timeout. It reuses the host Go caches.
-- Rust builds the generated crate with a 120s compile budget, then runs it under
-  the caller's timeout. It is Unix-only for now because stdout isolation uses file
-  descriptors; host cargo/rustup caches are reused.
+- Rust runs public, synchronous, non-generic free functions with integers through
+  128 bits, `usize/isize`, `f32/f64`, `bool`, `char`, `String` or `&str`
+  parameters. It builds with a 120s compile budget, then runs under the caller's
+  timeout. Stdout capture works on Unix and Windows; host cargo/rustup caches are
+  reused.
 - This is process containment, not a sandbox: filesystem and network access are not
-  blocked, and Windows has no memory cap. A container/VM runner is a later pack.
+  blocked by default, and Windows has a best-effort Job Object memory cap. Use
+  `FNSCOPE_SANDBOX=docker|podman|auto` for the container lane documented in
+  `docs/features/container-sandbox/`.
 - Preflight resolves module-level imports statically; a guarded or dynamic import can
   still fail at execution and is reported with the same missing-package wording.
 - Instance methods construct a receiver from `receiverArgs`; without it, a
-  constructor that needs state fails with the exact `TypeError`. Static and class
+  constructor that needs state fails with the exact `TypeError`. Node maps object
+  keys to constructor parameter names and rejects unknown keys. Static and class
   methods ignore receiver arguments.
-- The UI receiver row is optional and collapsed; a caller that needs a class can
-  name it, otherwise a bare method must be unique in its module.
+- The UI receiver row is optional and collapsed; a discovered owning class
+  prefills it, otherwise a caller can name it. A bare method must be unique in its
+  module.
+- `POST /api/scopes/{id}/invoke/stream` emits `loading`, `preparing` and `running`
+  NDJSON stages before the final response, so the drawer names the real server
+  stage instead of faking progress.
+
+## Release
+
+`v0.9.0`, release run `47739150676` green. Four platform archives plus
+`SHA256SUMS`; Linux and Windows checksums matched and both installed binaries
+report `fnscope 0.9.0`.
+
+`v0.10.0`, release run `47748959972` green, carries the container sandbox and the
+wider runner limits above. Four archives plus `SHA256SUMS`; Linux and Windows
+checksums matched and both binaries report `fnscope 0.10.0`.

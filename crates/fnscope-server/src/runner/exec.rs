@@ -24,6 +24,10 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not start: {err}"))?;
+    // Best-effort Windows commit cap; the job is closed (and the tree killed)
+    // when execution returns, including every error path below.
+    #[cfg(windows)]
+    let _job = windows_job::Job::assign(&child, limits.max_memory_bytes);
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -203,5 +207,137 @@ fn wait_for_process_group(pid: u32, timeout: Duration) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Windows Job Object carrying the memory limit.
+///
+/// A job is the only per-process memory cap Windows offers without a debugger.
+/// It is assigned immediately after spawn, so a target can allocate a little
+/// memory before the cap takes effect; the wall-clock deadline still bounds it.
+#[cfg(windows)]
+mod windows_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    struct BasicLimitInformation {
+        per_process_user_time: i64,
+        per_job_user_time: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct ExtendedLimitInformation {
+        basic: BasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            job: Handle,
+            class: u32,
+            information: *mut c_void,
+            length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x0000_0100;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x0000_0200;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    /// Owns the job handle; closing it kills any surviving member.
+    pub(super) struct Job {
+        handle: Handle,
+    }
+
+    impl Job {
+        /// Creates and assigns a job, returning `None` when the OS refuses.
+        pub(super) fn assign(child: &Child, memory_bytes: u64) -> Option<Self> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let limit = memory_bytes as usize;
+                let mut information = ExtendedLimitInformation {
+                    basic: BasicLimitInformation {
+                        per_process_user_time: 0,
+                        per_job_user_time: 0,
+                        limit_flags: JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                            | JOB_OBJECT_LIMIT_JOB_MEMORY
+                            | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                        minimum_working_set_size: 0,
+                        maximum_working_set_size: 0,
+                        active_process_limit: 0,
+                        affinity: 0,
+                        priority_class: 0,
+                        scheduling_class: 0,
+                    },
+                    io_info: IoCounters {
+                        read_operation_count: 0,
+                        write_operation_count: 0,
+                        other_operation_count: 0,
+                        read_transfer_count: 0,
+                        write_transfer_count: 0,
+                        other_transfer_count: 0,
+                    },
+                    process_memory_limit: limit,
+                    job_memory_limit: limit,
+                    peak_process_memory_used: 0,
+                    peak_job_memory_used: 0,
+                };
+                let configured = SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &mut information as *mut ExtendedLimitInformation as *mut c_void,
+                    size_of::<ExtendedLimitInformation>() as u32,
+                );
+                let assigned = configured != 0
+                    && AssignProcessToJobObject(handle, child.as_raw_handle() as Handle) != 0;
+                if !assigned {
+                    let _ = CloseHandle(handle);
+                    return None;
+                }
+                Some(Self { handle })
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
     }
 }

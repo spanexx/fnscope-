@@ -3,12 +3,18 @@
  * response from overwriting the trace of the function now on screen.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invokeFunction, repairArgsForFn } from '../api';
-import type { FnRecord, InvokeReceiver, InvokeResponse, ScopeDescriptor } from '../lib/types';
+import { invokeFunctionStream, repairArgsForFn } from '../api';
+import type {
+  FnRecord,
+  InvokeReceiver,
+  InvokeResponse,
+  InvokeStage,
+  ScopeDescriptor,
+} from '../lib/types';
 
 export type InvokeOutcome =
   | { status: 'idle' }
-  | { status: 'running' }
+  | { status: 'running'; stage: InvokeStage | null }
   | { status: 'done'; response: InvokeResponse; repaired: boolean }
   | { status: 'failed'; message: string };
 
@@ -58,11 +64,20 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
       cancel();
       controllerRef.current = controller;
       const token = ++tokenRef.current;
-      setOutcome({ status: 'running' });
+      setOutcome({ status: 'running', stage: null });
 
       const { args, repaired } = repairArgsForFn(fn, parsed);
       try {
-        const response = await invokeFunction(scope, fn.id, args, receiver, controller.signal);
+        const response = await invokeFunctionStream(
+          scope,
+          fn.id,
+          args,
+          receiver,
+          (stage) => {
+            if (token === tokenRef.current) setOutcome({ status: 'running', stage });
+          },
+          controller.signal
+        );
         if (token !== tokenRef.current) return null;
         setOutcome({ status: 'done', response, repaired });
         return response;

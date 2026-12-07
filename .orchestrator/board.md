@@ -119,7 +119,11 @@ user asked for sequential delivery, so no parallel wave or worktree was used for
 | N2 | Go harness, fixtures and tests | complete `e530c7b` |
 | N3 | Rust harness, fixtures and tests | complete `788c1c1` |
 | N4 | Docker/Podman sandbox architecture plan | complete; docs only |
-| N5 | Final full gate | in progress |
+| N5 | Final full gate and 0.9.0 release | complete `9f3395f` / `e6b33a3`; release run `47739150676` |
+| N6 | Container sandbox implementation + wider Go/Rust/Node harnesses + Windows caps | complete `2d4d83f` |
+| N7 | `FnRecord.className`, drawer drafts, NDJSON run stages | complete `994e472`, `ea1c8c5` |
+| N8 | 0.10.0 gate, release and publication | complete `900a9e2` (tag `v0.10.0`), docs `61edc22`; release run `47748959972` |
 
 All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
-registry, or the shared feature pack. No worker committed or pushed.
+registry, or the shared feature pack. No worker committed or pushed. The 0.10.0 branch is
+`release/0.10.0`; merging it into `main` is the remaining human gate.

@@ -169,6 +169,9 @@ pub struct FnRecord {
     pub name: String,
     /// Owning module or source scope, shown in the UI and checked by validation.
     pub module: String,
+    /// Owning class for a method, when the parser recorded one.
+    #[serde(rename = "className", default, skip_serializing_if = "Option::is_none")]
+    pub class_name: Option<String>,
     /// Source file path relative to the scan root.
     #[serde(rename = "filePath")]
     pub file_path: String,
@@ -220,6 +223,7 @@ impl Default for FnRecord {
             id: String::new(),
             name: String::new(),
             module: String::new(),
+            class_name: None,
             file_path: String::new(),
             line: 1,
             ast_hash: String::new(),
@@ -438,6 +442,7 @@ mod tests {
             id: "src-grades-evaluateGrammarRole".to_owned(),
             name: "evaluateGrammarRole".to_owned(),
             module: "src/grades.ts".to_owned(),
+            class_name: Some("GrammarRole".to_owned()),
             file_path: "src/grades.ts".to_owned(),
             line: 42,
             ast_hash: format!("sha256:{}", "a".repeat(64)),

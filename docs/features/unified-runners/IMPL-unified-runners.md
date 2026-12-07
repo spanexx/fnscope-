@@ -1,4 +1,4 @@
-# IMPL — unified language runners (unreleased, target 0.9.0)
+# IMPL — unified language runners (0.9.0)
 
 ## Model
 
@@ -82,15 +82,17 @@
 `crates/fnscope-server/src/runner/go.rs` (new)
 
 - `GoRunner` verifies `go version` and statically analyses the target file:
-  module root, package import path, exported free function, grouped primitive
-  parameters, single return.
+  module root, package import path, exported free function or method, grouped
+  primitive parameters, single return.
 - Generates a temporary module with `require` + local `replace` and a `main.go`
-  that decodes JSON into typed locals, calls the function, captures `os.Stdout`
-  through a bounded pipe, and emits the standard envelope.
+  that decodes JSON into typed locals, constructs a method receiver from
+  `receiverArgs` when needed, calls the function, captures `os.Stdout` through a
+  bounded pipe, and emits the standard envelope.
 - Builds the harness with a 60s budget, then runs the binary under the caller's
   timeout. Host Go caches are passed; `GOTOOLCHAIN=local`.
-- Refuses methods, `package main`, generics, variadics, unsupported parameter
-  types, multiple returns and error returns with exact reasons.
+- Refuses `package main`, generics, variadics, unsupported parameter types,
+  multiple returns and error returns with exact reasons. A method target without a
+  class name is refused before compilation.
 
 `crates/fnscope-server/src/runner/rust.rs` (new)
 
@@ -99,11 +101,13 @@
   function with simple parameters.
 - Generates a temporary crate with a path dependency on the target and a `main.rs`
   that decodes typed JSON, calls the function inside `catch_unwind`, captures
-  stdout through Unix file descriptors, and emits the standard envelope.
+  stdout through Unix file descriptors or the Windows stdout handle, and emits the
+  standard envelope.
 - Builds with a 120s budget and runs under the caller's timeout; host cargo/rustup
   caches and a shared target directory are reused with `--offline`.
 - Refuses private/`pub(crate)`, methods, async, unsafe, generic, `Result`/multiple
-  returns and unsupported types. Live Rust is Unix-only for now.
+  returns and unsupported types. Supported scalars span 128-bit integers,
+  `usize/isize` and `char`.
 
 `crates/fnscope-server/src/lib.rs`
 
@@ -227,5 +231,5 @@ New coverage:
 
 ## Version
 
-Unreleased on `main`; the next feature release is `0.9.0`. `InvokeRequest`,
+Released as `0.9.0`. `InvokeRequest`,
 `InvokeResponse`, `FnGraph`, `TraceEntry` and the route shapes are unchanged.
