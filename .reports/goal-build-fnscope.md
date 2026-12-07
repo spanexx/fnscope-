@@ -622,3 +622,21 @@ Action: Merged the feature stack onto `release/0.10.0`, ran `scripts/release.sh 
 Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **369 passed, 0 failed** (server 102, store 4); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 10 passed; `UI_CHECK_OK (65 source files)`; Release run `47748959972` green; Linux and Windows archive checksums matched; both extracted binaries report `fnscope 0.10.0`.
 Verdict: released as `v0.10.0` from `release/0.10.0`; merge into `main` is the remaining integration step.
 Next: run the merge command below, then keep `main` as the single published line.
+
+### 72 — 2026-12-07 (flashcards JSON explorer)
+Action: Ported the actual row-based explorer from `flashcards/v1/src/app/modes/JsonTree.tsx` instead of the text/highlight preview. Added `ui/src/lib/jsonTree.ts` (pure read/write/rename/delete/tree rows/scalar parsing) and `ui/src/components/JsonExplorer.tsx` (expandable branches, counts, key/value rows, typed cells, inline add/remove, breadcrumb). `JsonBlock` now defaults to the explorer with a Source toggle; Arguments/Constructor edit through it, Payload/Raw response/raw manifest stay read-only.
+Verification: `npm --prefix ui test` -> **14 passed** (3 JSON explorer tests); `UI_CHECK_OK (69 source files)`; built UI; browser check on `:4312` showed the `arguments` explorer with key `input` and a null value cell.
+Verdict: pass; committed `0ee9516` on `main`.
+Next: Node view and explicit IDs.
+
+### 73 — 2026-12-07 (explicit IDs and node reachability view)
+Action: Added optional `Parameter.inputId`, `Step.inputIds`, `InvokeResponse.fnId` and `TraceEntry.fnId/stepId/inputIds`; the scanner fills stable input ids and links step inputs, the store migrates to schema 3, and simulated/live traces preserve the identity. Added a fifth Node canvas anchored on the selected function with sharp rectangular blocks, directed SVG edges, downstream/callers direction, a 30-function/4-hop cap, and live block/step/edge highlighting during the real trace replay.
+Verification: `cargo test --workspace` -> **370 passed, 0 failed** (server 102, store 4); `cargo fmt --all -- --check` clean; `CULTURE_OK`; UI 14 passed; `UI_CHECK_OK (69 source files)`; browser on `:4312` showed 5 blocks / 4 edges, backward 1 block, and an active edge at `stroke-width="2.5"` with the active step accented.
+Verdict: pass; committed `ae4aedb` (model/server/store) and `6598ff3` (UI) on `feature/node-view`.
+Next: full test-all gate and integration decision.
+
+### 74 — 2026-12-07 (node-view full gate)
+Action: Ran the full orchestrator gate on the committed `feature/node-view` tree, then recorded the ID/Node-view evidence in STATUS, the board, the feature pack and this ledger.
+Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **370 passed, 0 failed** (server 102, store 4); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI **14 passed**; `UI_CHECK_OK (69 source files)`; release build and both smoke scripts green; browser check on `:4312` showed 5 blocks / 4 edges, backward 1 block, and an active edge at `stroke-width="2.5"`.
+Verdict: pass; feature branch ready to merge; no version tag has been cut.
+Next: merge `feature/node-view` into `main` (or keep it stacked for the next release).

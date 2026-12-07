@@ -36,6 +36,8 @@ fnId         grade-sentence-exercise
   - `JSON explorer writes, renames and deletes without mutating the input`;
   - `JSON explorer scalar parsing keeps null, booleans, numbers and text distinct`.
 - `node ui/scripts/check-ui.mjs --source` -> `UI_CHECK_OK (69 source files, source only)`.
+- `bash scripts/test-all.sh` -> `ALL_TESTS_OK`; `cargo test --workspace` -> 370 passed
+  (server 102, store 4); `CULTURE_OK`; `WORKSPACE_SIM_OK`.
 
 ## Browser evidence
 

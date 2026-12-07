@@ -28,6 +28,13 @@
 > stages. Evidence: `docs/features/container-sandbox/` and
 > `docs/features/unified-runners/` VERIFY.
 >
+> **Node view and explicit IDs (2026-12-07, unreleased).** The graph now carries stable
+> `inputId` values and each step links the inputs it reads; invoke responses and every trace
+> entry carry `fnId`/`stepId`/`inputIds`. A fifth **Node** canvas anchors on the selected
+> function, shows sharp rectangular blocks and directed SVG edges, defaults to downstream
+> reachability, and has a Callers direction. Runs highlight the active block, step and outgoing
+> edge. Evidence: `docs/features/node-view/` (GRILL, PRD-TRD, IMPL, VERIFY).
+>
 > **Container sandbox update (2026-12-07, 0.10.0).** `FNSCOPE_SANDBOX=docker`
 > wraps every live runner in `docker run --network=none` with a read-only project mount,
 > a bounded `/tmp`, non-root/cap-drop/no-new-privileges and CPU/memory/PID limits. The
@@ -547,6 +554,10 @@ commands was re-run for this status file.
 | Workspace tests (0.7.0) | `cargo test --workspace` | 315 passed, 0 failed (server 50) | `VERIFY-scope-removal.md` |
 | Workspace tests (0.9.0) | `cargo test --workspace` | **356 passed, 0 failed** (server 90) | `VERIFY-unified-runners.md` |
 | Workspace tests (0.10.0) | `cargo test --workspace` | **369 passed, 0 failed** (server 102, store 4) | `VERIFY-unified-runners.md`; `docs/drift.md` D-15 |
+| Workspace tests (node view) | `cargo test --workspace` | **370 passed, 0 failed** (server 102, store 4) | `VERIFY-node-view.md` |
+| Full gate (node view) | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; release build + both smokes green | `VERIFY-node-view.md` |
+| Node view browser | rebuilt server on `sample_app` | 5 blocks / 4 edges; backward 1 block; replay active edge 2.5px | `VERIFY-node-view.md` |
+| JSON explorer UI | `npm --prefix ui test` | **14 passed**; `UI_CHECK_OK (69 source files)` | `VERIFY-workspace-ui.md`; `VERIFY-node-view.md` |
 | Container sandbox (Python) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::python -- --test-threads=1` | **17 passed**, including network/read-only probes | `VERIFY-container-sandbox.md` |
 | Container sandbox (Node) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::node -- --test-threads=1` | **8 passed** | `VERIFY-container-sandbox.md` |
 | Container sandbox (Go) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::go -- --test-threads=1` | **10 passed** | `VERIFY-container-sandbox.md` |
@@ -806,6 +817,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
    none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits.
    `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process lane;
    Docker shares the host kernel, so this is not VM-grade isolation.
+3. **Node view is implemented on `feature/node-view`.** It is additive to 0.10.0: explicit
+   input/trace IDs, sharp rectangular blocks, forward/backward reachability and live run
+   highlighting. Merge that branch after review; no version tag has been cut yet.
 3. **0.9.0 is published.** Merge `release/0.9.0` into `main` to bring the unified runners,
    receiver support and compact invoke drawer onto the main line. Release run `47739150676` is
    green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both
