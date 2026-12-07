@@ -55,7 +55,7 @@ const {
   isLeafFunction,
   MAX_ZOOM,
   nodeKindLabel,
-  popoverPosition,
+  placePopover,
   zoomAtPoint,
 } = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
@@ -365,8 +365,20 @@ test('node canvas fits and zooms around a point', () => {
   assert.equal(zoomed.zoom, 2);
   assert.deepEqual({ x: zoomed.x, y: zoomed.y }, { x: -100, y: -100 });
 
-  assert.deepEqual(popoverPosition(0, 0, 1289, 886), { left: 8, top: 8 });
-  assert.deepEqual(popoverPosition(1200, 900, 1289, 886), { left: 957, top: 618 });
+  assert.deepEqual(placePopover({ left: 100, top: 100, width: 212, height: 68 }, [], 1000, 700), {
+    left: 322,
+    top: 100,
+  });
+  const anchor = { left: 100, top: 100, width: 212, height: 68 };
+  const blockedRight = { left: 350, top: 100, width: 212, height: 68 };
+  const placed = placePopover(anchor, [anchor, blockedRight], 1000, 700);
+  const overlaps = (rect, other) =>
+    rect.left < other.left + other.width &&
+    rect.left + 324 > other.left &&
+    rect.top < other.top + other.height &&
+    rect.top + 260 > other.top;
+  assert.equal(overlaps(placed, anchor), false);
+  assert.equal(overlaps(placed, blockedRight), false);
 });
 
 test('node blocks label kind and detect downstream leaves', () => {

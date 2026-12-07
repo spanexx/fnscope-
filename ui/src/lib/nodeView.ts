@@ -95,19 +95,81 @@ export function isLeafFunction(fn: FnRecord): boolean {
   return !(fn.steps || []).some((step) => Boolean(step.callsFnId));
 }
 
-/** Clamp a hover popover inside the visible canvas. */
-export function popoverPosition(
-  anchorX: number,
-  anchorY: number,
+/** A screen-space rectangle used for popover collision checks. */
+export interface Rect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Choose a popover slot that covers no card when one exists.
+ *
+ * Candidates are the four sides of the anchor, every card edge, and the
+ * viewport corners. Overlap is weighted far above distance, so the panel moves
+ * to free space rather than sitting on top of another block.
+ */
+export function placePopover(
+  anchor: Rect,
+  obstacles: Rect[],
   viewportWidth: number,
   viewportHeight: number,
   width = 324,
-  height = 260
+  height = 260,
+  gap = 10
 ): { left: number; top: number } {
-  return {
-    left: Math.max(8, Math.min(anchorX, viewportWidth - width - 8)),
-    top: Math.max(8, Math.min(anchorY, viewportHeight - height - 8)),
-  };
+  const maxLeft = Math.max(8, viewportWidth - width - 8);
+  const maxTop = Math.max(8, viewportHeight - height - 8);
+  const clampX = (value: number) => Math.max(8, Math.min(value, maxLeft));
+  const clampY = (value: number) => Math.max(8, Math.min(value, maxTop));
+
+  const xs = new Set<number>([
+    8,
+    maxLeft,
+    anchor.left,
+    anchor.left + anchor.width + gap,
+    anchor.left - width - gap,
+  ]);
+  const ys = new Set<number>([
+    8,
+    maxTop,
+    anchor.top,
+    anchor.top + anchor.height + gap,
+    anchor.top - height - gap,
+  ]);
+  for (const obstacle of obstacles) {
+    xs.add(obstacle.left + obstacle.width + gap);
+    xs.add(obstacle.left - width - gap);
+    ys.add(obstacle.top + obstacle.height + gap);
+    ys.add(obstacle.top - height - gap);
+  }
+
+  const preferredX = anchor.left + anchor.width + gap;
+  const preferredY = anchor.top;
+  let best = { left: clampX(preferredX), top: clampY(preferredY), score: Infinity };
+  for (const rawX of xs) {
+    for (const rawY of ys) {
+      const left = clampX(rawX);
+      const top = clampY(rawY);
+      let overlap = 0;
+      for (const obstacle of obstacles) {
+        const overlapWidth = Math.max(
+          0,
+          Math.min(left + width, obstacle.left + obstacle.width) - Math.max(left, obstacle.left)
+        );
+        const overlapHeight = Math.max(
+          0,
+          Math.min(top + height, obstacle.top + obstacle.height) - Math.max(top, obstacle.top)
+        );
+        overlap += overlapWidth * overlapHeight;
+      }
+      const distance = Math.abs(left - preferredX) + Math.abs(top - preferredY);
+      const score = overlap * 1000 + distance;
+      if (score < best.score) best = { left, top, score };
+    }
+  }
+  return { left: best.left, top: best.top };
 }
 
 /** Compact badge text: constructor, class method, or free function. */

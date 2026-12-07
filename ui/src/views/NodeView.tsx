@@ -10,8 +10,9 @@ import {
   nodeKindText,
   NODE_DEPTH,
   NODE_LIMIT,
-  popoverPosition,
+  placePopover,
   zoomAtPoint,
+  type Rect,
   type CanvasTransform,
   type NodeDirection,
 } from '../lib/nodeView';
@@ -120,7 +121,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
-  const [hover, setHover] = useState<{ fn: FnRecord; x: number; y: number } | null>(null);
+  const [hover, setHover] = useState<{ fn: FnRecord; rect: Rect } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
   const closeTimer = useRef<number | null>(null);
@@ -152,6 +153,16 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   }
   const width = PAD * 2 + (maxDepth + 1) * CARD_W + maxDepth * COL_GAP;
   const height = PAD * 2 + maxRows * CARD_H + (maxRows - 1) * ROW_GAP;
+
+  const screenRects = new Map<string, Rect>();
+  for (const [id, position] of positions) {
+    screenRects.set(id, {
+      left: position.x * transform.zoom + transform.x,
+      top: position.y * transform.zoom + transform.y,
+      width: CARD_W * transform.zoom,
+      height: CARD_H * transform.zoom,
+    });
+  }
 
   const activeStepId =
     run && run.fnId === fn.id && run.phase === 'revealing'
@@ -312,19 +323,27 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   };
 
   const handleHover = (hovered: FnRecord) => {
-    const position = positions.get(hovered.id);
-    if (!position) return;
+    const rect = screenRects.get(hovered.id);
+    if (!rect) return;
     cancelClose();
-    setHover({
-      fn: hovered,
-      x: position.x * transform.zoom + transform.x,
-      y: position.y * transform.zoom + transform.y + CARD_H * transform.zoom + 8,
-    });
+    setHover({ fn: hovered, rect });
   };
 
-  const tooltip = hover
-    ? popoverPosition(hover.x, hover.y, viewportSize.width, viewportSize.height)
-    : { left: 0, top: 0 };
+  const zoomControlRect: Rect = {
+    left: Math.max(0, viewportSize.width - 154),
+    top: Math.max(0, viewportSize.height - 48),
+    width: 146,
+    height: 40,
+  };
+  const tooltip =
+    hover && viewportSize.width > 0 && viewportSize.height > 0
+      ? placePopover(
+          hover.rect,
+          [...screenRects.values(), zoomControlRect],
+          viewportSize.width,
+          viewportSize.height
+        )
+      : { left: 0, top: 0 };
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col px-5 py-4 sm:px-7">
