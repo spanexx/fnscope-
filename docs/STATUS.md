@@ -1,11 +1,12 @@
-# fnscope — Current state (updated 2026-12-06)
+# fnscope — Current state (updated 2026-12-07)
 
 > **Unified runners update (2026-12-06, 0.9.0).** `--invoke` now accepts
 > `simulate | node | python | go | rust`. Every live mode goes through one `Runner` contract:
 > a private scratch cwd, a stripped environment, hard timeout/pipe caps, and exactly one JSON
 > envelope on stdout. Python is implemented with preflight, `async` support, fd-level stdout
 > capture and clean fallback wording; Go runs exported free functions with primitive parameters.
-> Rust runs public synchronous non-generic functions with simple parameters (Unix-only for now).
+> Rust runs public synchronous non-generic functions with simple parameters (Windows stdout
+> capture added in 0.10.0).
 > This is process containment, not a filesystem/network sandbox. Instance methods accept optional
 > `className`/`receiverArgs` (collapsed **Receiver** row in the invoke drawer) so stateful
 > receivers can run. Evidence:
@@ -17,6 +18,22 @@
 > to 560px. A run replays on the canvas: the header rings and pulses, each real step moves from
 > pending to active to done, the map centre/callee highlight, and done/failed are shown in the
 > same status pill. Evidence: `docs/features/workspace-ui/` IMPL/VERIFY sections.
+
+> **Limits mitigation update (2026-12-07, unreleased 0.10.0).** The container sandbox and the
+> remaining feasible limits are implemented: Node maps named constructor keys to parameter order,
+> the manifest carries `className` and the drawer prefills/resets from it, invoke drafts persist
+> per scope+function, Go runs exported methods with JSON receiver state and the wide primitive set,
+> Rust accepts 128-bit/usize/char parameters and captures stdout on Windows, Windows children get a
+> Job Object memory cap, and the invoke drawer consumes real `loading | preparing | running` NDJSON
+> stages. Evidence: `docs/features/container-sandbox/` and
+> `docs/features/unified-runners/` VERIFY.
+>
+> **Container sandbox update (2026-12-07, unreleased).** `FNSCOPE_SANDBOX=docker`
+> wraps every live runner in `docker run --network=none` with a read-only project mount,
+> a bounded `/tmp`, non-root/cap-drop/no-new-privileges and CPU/memory/PID limits. The
+> generated Rust image vendors `serde_json`/`libc`; `scripts/sandbox-images.sh` prepares
+> all images. Default remains the process runner. Evidence:
+> `docs/features/container-sandbox/` (PLAN, IMPL, VERIFY).
 
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
@@ -524,6 +541,13 @@ commands was re-run for this status file.
 | Workspace tests (0.6.3) | `cargo test --workspace` | 314 passed, 0 failed (enrich 12) | `VERIFY-github-source.md` |
 | Workspace tests (0.7.0) | `cargo test --workspace` | 315 passed, 0 failed (server 50) | `VERIFY-scope-removal.md` |
 | Workspace tests (0.9.0) | `cargo test --workspace` | **356 passed, 0 failed** (server 90) | `VERIFY-unified-runners.md` |
+| Workspace tests (0.10.0) | `cargo test --workspace` | **369 passed, 0 failed** (server 102, store 4) | `VERIFY-unified-runners.md`; `docs/drift.md` D-15 |
+| Container sandbox (Python) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::python -- --test-threads=1` | **17 passed**, including network/read-only probes | `VERIFY-container-sandbox.md` |
+| Container sandbox (Node) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::node -- --test-threads=1` | **8 passed** | `VERIFY-container-sandbox.md` |
+| Container sandbox (Go) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::go -- --test-threads=1` | **10 passed** | `VERIFY-container-sandbox.md` |
+| Container sandbox (Rust) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::rust -- --test-threads=1` | **8 passed** | `VERIFY-container-sandbox.md` |
+| Windows cross-check | `cargo check -p fnscope-server --target x86_64-pc-windows-gnu` | finished green; Job Object and stdout FFI compile | `docs/drift.md` D-15 |
+| Invoke stream | `workspace::tests::invoke_stream_emits_stages_then_the_response` | NDJSON `loading` -> `done` with the response | `VERIFY-workspace-ui.md` |
 | Scope removal | Chrome + two-project temp store | trash icon, remove alpha, API left beta, no console errors | `VERIFY-scope-removal.md` |
 | Scope modal | Chrome + `ConfirmDialog` | no browser confirm; in-app modal removes the card | `VERIFY-scope-removal.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
@@ -768,16 +792,17 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.9.0 is published from `release/0.9.0`.** Merge that branch into `main` to make the
-   release commit part of the main line. The tag `v0.9.0` is already published; 0.8.0 remains the
-   previous release.
-2. **Container sandbox plan.** `docs/features/container-sandbox/PLAN.md` specifies network
-   isolation, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits. It is not
-   implemented yet; current live execution is process containment only.
-3. **0.8.0 is published.** Mention chips, closed-by-default dock, compact header and divided
-   story surface are on `main`. Release run `47695144885` is green, the four platform archives and
-   `SHA256SUMS` are on the GitHub release, and both installed binaries report 0.8.0. 0.7.1 remains
-   the previous release.
+1. **0.10.0 is prepared from `release/0.10.0`.** It carries the container sandbox and the
+   remaining feasible limit mitigations. Merge that branch into `main` after the tag; `v0.9.0`
+   remains the previous published release until the new release workflow completes.
+2. **Container sandbox is implemented and opt-in.** `FNSCOPE_SANDBOX=docker` wraps every live
+   runner with network none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID
+   limits. `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process
+   lane; Docker shares the host kernel, so this is not VM-grade isolation.
+3. **0.9.0 is published.** Merge `release/0.9.0` into `main` to bring the unified runners,
+   receiver support and compact invoke drawer onto the main line. Release run `47739150676` is
+   green, the four platform archives and `SHA256SUMS` are on the GitHub release, and both
+   installed binaries report 0.9.0. 0.8.0 remains the previous release.
 4. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.

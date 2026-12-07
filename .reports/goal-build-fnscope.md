@@ -598,3 +598,21 @@ Action: Merged all five feature commits into `release/0.9.0`, updated the releas
 Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **356 passed, 0 failed** (server 90); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 10 passed; `UI_CHECK_OK (65 source files)`; Release run `47739150676` green with four archives and `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.9.0`; Windows server restarted on `:4310`; Python preview on `:4312`.
 Verdict: released as `v0.9.0` from `release/0.9.0`; merge into `main` is the remaining integration step.
 Next: run the merge command, then start the container sandbox implementation.
+
+### 68 — 2026-12-07 (owning class on FnRecord)
+Action: Added optional `FnRecord.class_name` (`className`) as an additive manifest field; the scanner now copies the parser's owning class. Bumped the SQLite store schema to 2 with an in-place `ALTER TABLE functions ADD COLUMN class_name`, preserved it in inserts/selects, and added a schema-one migration round-trip.
+Verification: `cargo test -p fnscope-model -p fnscope-store -p fnscope-core` green; `graph_round_trips_through_normalized_tables` now asserts `Parser`; `schema_one_store_gains_the_class_name_column` passes; full workspace later.
+Verdict: pass; committed `994e472`.
+Next: runner and container work.
+
+### 69 — 2026-12-07 (container sandbox and wider live harnesses)
+Action: Added `runner/sandbox.rs` with Docker/Podman detection, local-image checks, host-path mapping to `/workspace` and `/work`, and `docker run --rm --network=none --read-only` plus bounded tmpfs, non-root UID/GID, cap-drop, no-new-privileges, PID/memory/CPU limits, cidfile cleanup and an inner `timeout`. Wrapped Python, Node, Go and Rust execution; added `scripts/sandbox-images.sh`, `sandbox/rust.Dockerfile` with vendored crates, and container docs. Also mapped Node constructor keys by declared parameter name, added Go methods with JSON receiver state and the wide primitive set, Rust `i128/u128/isize/usize/char` plus Windows stdout capture, and a Windows Job Object memory cap.
+Verification: sandbox unit tests 4 passed; in Docker: Python 17, Node 8, Go 10, Rust 8; `cargo check -p fnscope-server --target x86_64-pc-windows-gnu` green; full suite later.
+Verdict: pass; committed `2d4d83f`.
+Next: drawer persistence and real run stages.
+
+### 70 — 2026-12-07 (invoke drafts and run stages)
+Action: The drawer prefills/resets the receiver class from `FnRecord.className`, saves one draft per scope+function in localStorage, and clears it on Reset. Added `POST /api/invoke/stream` and the scoped route with `application/x-ndjson` stages (`loading`, `preparing`, `running`, then `done` + response); refactored the invoke handler into a shared result path and updated the UI to render the real stage, with a pre-run fallback for servers without the route.
+Verification: `workspace::tests::invoke_stream_emits_stages_then_the_response`; `cargo test -p fnscope-server` -> 102 passed; UI 10 passed; `UI_CHECK_OK`; build `app.js` 473,871 bytes.
+Verdict: pass; committed `ea1c8c5`.
+Next: final gate and 0.10.0.
