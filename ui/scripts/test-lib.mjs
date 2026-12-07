@@ -379,6 +379,11 @@ test('node canvas fits and zooms around a point', () => {
     rect.top + 260 > other.top;
   assert.equal(overlaps(placed, anchor), false);
   assert.equal(overlaps(placed, blockedRight), false);
+  assert.ok(
+    Math.abs(placed.left - anchor.left) + Math.abs(placed.top - (anchor.top + anchor.height)) <=
+      30,
+    'popover stays next to its own card'
+  );
 });
 
 test('node blocks label kind and detect downstream leaves', () => {

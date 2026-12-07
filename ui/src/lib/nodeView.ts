@@ -104,11 +104,12 @@ export interface Rect {
 }
 
 /**
- * Choose a popover slot that covers no card when one exists.
+ * Choose a popover slot close to the anchor that covers no card when one exists.
  *
- * Candidates are the four sides of the anchor, every card edge, and the
- * viewport corners. Overlap is weighted far above distance, so the panel moves
- * to free space rather than sitting on top of another block.
+ * Candidates are a small ring of positions around the hovered card. A zero-card-
+ * overlap slot wins; among those, the smallest gap to the anchor wins. Only when
+ * every near slot overlaps does it choose the least-overlapping near slot, so
+ * the panel never jumps to a distant viewport corner.
  */
 export function placePopover(
   anchor: Rect,
@@ -123,37 +124,51 @@ export function placePopover(
   const maxTop = Math.max(8, viewportHeight - height - 8);
   const clampX = (value: number) => Math.max(8, Math.min(value, maxLeft));
   const clampY = (value: number) => Math.max(8, Math.min(value, maxTop));
+  // The hovered card is always an obstacle, even when the caller omits it.
+  const blockers = [anchor, ...obstacles];
 
-  const xs = new Set<number>([
-    8,
-    maxLeft,
-    anchor.left,
+  const xCandidates = [
     anchor.left + anchor.width + gap,
+    anchor.left,
     anchor.left - width - gap,
-  ]);
-  const ys = new Set<number>([
-    8,
-    maxTop,
+    anchor.left + anchor.width - width,
+    anchor.left + (anchor.width - width) / 2,
+    anchor.left + anchor.width + gap * 2,
+    anchor.left - width - gap * 2,
+  ];
+  const yCandidates = [
     anchor.top,
     anchor.top + anchor.height + gap,
     anchor.top - height - gap,
-  ]);
-  for (const obstacle of obstacles) {
-    xs.add(obstacle.left + obstacle.width + gap);
-    xs.add(obstacle.left - width - gap);
-    ys.add(obstacle.top + obstacle.height + gap);
-    ys.add(obstacle.top - height - gap);
-  }
+    anchor.top + anchor.height - height,
+    anchor.top + (anchor.height - height) / 2,
+    anchor.top + anchor.height + gap * 2,
+    anchor.top - height - gap * 2,
+  ];
 
-  const preferredX = anchor.left + anchor.width + gap;
-  const preferredY = anchor.top;
-  let best = { left: clampX(preferredX), top: clampY(preferredY), score: Infinity };
-  for (const rawX of xs) {
-    for (const rawY of ys) {
-      const left = clampX(rawX);
-      const top = clampY(rawY);
+  const gapToAnchor = (left: number, top: number) => {
+    const horizontal = Math.max(
+      0,
+      Math.max(anchor.left - (left + width), left - (anchor.left + anchor.width))
+    );
+    const vertical = Math.max(
+      0,
+      Math.max(anchor.top - (top + height), top - (anchor.top + anchor.height))
+    );
+    return horizontal + vertical;
+  };
+
+  let bestFree: { left: number; top: number; distance: number; order: number } | null = null;
+  let bestOverlap:
+    | { left: number; top: number; overlap: number; distance: number; order: number }
+    | null = null;
+
+  for (let xIndex = 0; xIndex < xCandidates.length; xIndex += 1) {
+    for (let yIndex = 0; yIndex < yCandidates.length; yIndex += 1) {
+      const left = clampX(xCandidates[xIndex]);
+      const top = clampY(yCandidates[yIndex]);
       let overlap = 0;
-      for (const obstacle of obstacles) {
+      for (const obstacle of blockers) {
         const overlapWidth = Math.max(
           0,
           Math.min(left + width, obstacle.left + obstacle.width) - Math.max(left, obstacle.left)
@@ -164,12 +179,33 @@ export function placePopover(
         );
         overlap += overlapWidth * overlapHeight;
       }
-      const distance = Math.abs(left - preferredX) + Math.abs(top - preferredY);
-      const score = overlap * 1000 + distance;
-      if (score < best.score) best = { left, top, score };
+      const distance = gapToAnchor(left, top);
+      const order = xIndex * 10 + yIndex;
+      if (overlap === 0) {
+        if (
+          !bestFree ||
+          distance < bestFree.distance ||
+          (distance === bestFree.distance && order < bestFree.order)
+        ) {
+          bestFree = { left, top, distance, order };
+        }
+      }
+      if (
+        !bestOverlap ||
+        overlap < bestOverlap.overlap ||
+        (overlap === bestOverlap.overlap &&
+          (distance < bestOverlap.distance ||
+            (distance === bestOverlap.distance && order < bestOverlap.order)))
+      ) {
+        bestOverlap = { left, top, overlap, distance, order };
+      }
     }
   }
-  return { left: best.left, top: best.top };
+
+  if (bestFree) return { left: bestFree.left, top: bestFree.top };
+  return bestOverlap
+    ? { left: bestOverlap.left, top: bestOverlap.top }
+    : { left: clampX(anchor.left + anchor.width + gap), top: clampY(anchor.top) };
 }
 
 /** Compact badge text: constructor, class method, or free function. */
