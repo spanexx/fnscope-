@@ -56,6 +56,23 @@ Rebuilt release server on `http://127.0.0.1:4312` with `tests/fixtures/sample_ap
 - Invoke drawer Arguments now renders the row explorer: breadcrumb `arguments`, editable key
   `input`, value cell with `null` placeholder. The previous text preview is replaced.
 
+## Refinement (2026-12-07)
+
+- The canvas is a full-height flex surface (`data-node-canvas`), not a content-sized box. In a
+  1289×886 browser viewport the measured canvas was 963×695.
+- Wheel zoom is anchored under the cursor; the controls cover zoom out/in, live percentage and
+  fit. Browser check: wheel moved 72% to 113%, Fit returned to 72%.
+- Drag-pan starts on empty canvas space; cards and the zoom controls do not start a drag.
+- Cards are compact 212×68 blocks: name, FN/CTOR/CLASS badge, input count and step count.
+- Hover/focus opens a 324×240 detail popover with the full name, fnId, description, inputs and
+  first five steps.
+- Every card has a Story button. Browser click opened `gradeSentenceExercise` in Story.
+- A downstream leaf (no `callsFnId`) opens Story on double-click. Browser check on
+  `dispatch-webhook-event` (1 block, 0 edges) switched to Story.
+
+Updated UI evidence: `npm --prefix ui test` -> **16 passed**, including the fit/zoom and
+leaf/kind helpers; `UI_CHECK_OK (69 source files, source only)`.
+
 ## Limits
 
 - Browser check used the sample graph and simulate mode; live Python/Node/Go/Rust traces carry

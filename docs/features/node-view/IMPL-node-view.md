@@ -73,6 +73,22 @@ All additions are optional so old manifests, cached graphs and stored rows still
 
 - Node is view 5 (`Network` icon); existing shortcuts 1–4 are unchanged.
 
+## Refinement (2026-12-07)
+
+- `NodeView` root is `h-full min-h-0 flex flex-col`; the canvas viewport is `flex-1` and
+  `overflow-hidden`, so it uses the available viewport height instead of the content height.
+- `CanvasTransform { zoom, x, y }` and pure `clampZoom`, `zoomAtPoint`, `fitCanvas` helpers live
+  in `lib/nodeView.ts`. Wheel zoom is anchored at the cursor; controls zoom around the viewport
+  centre; Fit recentres the world. Zoom range is 35%–250%.
+- Pointer drag pans only when the press starts on empty canvas; cards and controls are excluded.
+  Two-finger touch pinch zooms around the touch midpoint.
+- Cards are compact (`212×68`): name, FN/CTOR/CLASS badge, input count and step count. Details
+  move to a hover/focus popover (fnId, description, inputs, first five steps).
+- `isLeafFunction` drives double-click Story: a block with no resolved outgoing call opens Story.
+- Every card has a Story button wired to `onOpenStory`; `App` selects the function and sets the
+  Story view. The Node view does not drill down on a single click; it only selects.
+- Tests cover fit/zoom math, leaf detection and kind labels.
+
 ## Limits
 
 - Step-level stream events are not available from the current harnesses; highlighting uses the

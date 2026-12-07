@@ -640,3 +640,9 @@ Action: Ran the full orchestrator gate on the committed `feature/node-view` tree
 Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **370 passed, 0 failed** (server 102, store 4); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI **14 passed**; `UI_CHECK_OK (69 source files)`; release build and both smoke scripts green; browser check on `:4312` showed 5 blocks / 4 edges, backward 1 block, and an active edge at `stroke-width="2.5"`.
 Verdict: pass; feature branch ready to merge; no version tag has been cut.
 Next: merge `feature/node-view` into `main` (or keep it stacked for the next release).
+
+### 75 — 2026-12-07 (node canvas refinement)
+Action: Expanded the Node canvas to the available viewport height, added anchored wheel/pinch zoom, drag pan, zoom in/out and Fit controls, shrank cards to 212×68 with FN/CTOR/CLASS badges and input/step counts, moved details into a hover/focus popover, added a Story button to every card, and made a downstream leaf open Story on double-click.
+Verification: `npm --prefix ui test` -> **16 passed** (new fit/zoom and leaf/kind tests); `UI_CHECK_OK (69 source files)`; browser on `:4312` measured canvas 963×695 in a 1289×886 viewport, cards 212×68, hover popover 324×240, wheel 72%→113%, Fit 72%, Story button opened `gradeSentenceExercise`, leaf double-click on `dispatch-webhook-event` opened Story.
+Verdict: pass; UI-only change; committed on `main` after the node-view merge.
+Next: keep the canvas controls and hover details in the next release notes.
