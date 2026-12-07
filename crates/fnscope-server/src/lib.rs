@@ -33,9 +33,9 @@ mod runner;
 mod workspace;
 
 pub use workspace::{
-    is_valid_scope_id, serve_workspace, serve_workspace_with, validate_workspace_config,
-    workspace_router, LanguageCount, ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig,
-    DEFAULT_SCOPE,
+    is_valid_scope_id, project_names, serve_workspace, serve_workspace_with,
+    stored_workspace_config, validate_workspace_config, workspace_router, LanguageCount,
+    ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig, WorkspaceServer, DEFAULT_SCOPE,
 };
 
 /// Policy for the embedded shell and bundles; the UI is fully local and loads no remote asset.
@@ -1153,6 +1153,14 @@ mod tests {
             assert_eq!(content_type, expected_type, "route {uri}");
             assert_eq!(body_text(response).await, expected, "route {uri}");
         }
+    }
+
+    #[test]
+    fn loopback_origin_on_an_ephemeral_port_is_allowed() {
+        let bind: SocketAddr = "127.0.0.1:4310".parse().unwrap();
+        assert!(authority_allowed("127.0.0.1:54321", bind));
+        assert!(origin_allowed("http://127.0.0.1:54321", bind));
+        assert!(origin_allowed("http://localhost:54321", bind));
     }
 
     #[tokio::test]
