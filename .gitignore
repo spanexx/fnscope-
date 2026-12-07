@@ -4,5 +4,6 @@
 ui/node_modules/
 ui/.vite/
 node_modules/
+apps/desktop/src-tauri/gen/
 .reports/tmp/
 *.log

@@ -63,6 +63,25 @@ wsl.exe -d Debian --exec bash -lc 'cargo build --release -p fnscope'
 
 `cargo` is not on the Windows PATH in this environment, so build through WSL. Running the already-built binary from PowerShell is fine.
 
+## Desktop app (Tauri)
+
+The browser/CLI app remains available. A native wrapper lives in `apps/desktop/src-tauri` and
+uses the same local server and UI. It binds `127.0.0.1:0`, points a Tauri window at the actual
+port and shuts the server down when the window closes.
+
+Linux development needs WebKitGTK 4.1:
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev libxdo-dev libssl-dev patchelf
+npm install --prefix apps/desktop
+npm --prefix apps/desktop run tauri -- dev
+```
+
+Windows and macOS need the Tauri prerequisites and Rust installed. Installers are built by the
+`Desktop` GitHub Actions workflow on a tag or manual dispatch; they are currently unsigned. See
+`docs/features/tauri-desktop/` for the architecture and evidence.
+
 ## Install a release
 
 Published builds are one archive per platform, with the UI already embedded:
@@ -346,13 +365,17 @@ Run these in WSL. Neither script should be run while agents are still writing cr
 - `fnscope-enrich` — hash-cached LLM enrichment, cache read/write and the no-op offline fallback.
 - `fnscope-server` — the axum HTTP routes, the workspace scope registry, store-backed scopes, embedded UI assets, `/api/invoke` in simulate or node mode, and the bounded assistant routes.
 - `fnscope-cli` — the `fnscope` binary: clap parsing, `scan` / `open` / `projects` / `forget`, workspace configuration and the store watcher.
-- `ui/` — the React workspace UI (Story, 1-Hop, Split and Raw views, scope switcher, explorer, invoke drawer and bounded assistant); built into `ui/dist` and embedded into the binary at compile time.
+- `ui/` — the React workspace UI (Story, 1-Hop, Split, Raw and Node views, scope switcher, explorer, invoke drawer and bounded assistant); built into `ui/dist` and embedded into the binary at compile time.
+- `apps/desktop/` — the Tauri 2 native wrapper: starts the same in-process server on an ephemeral loopback port and points a desktop window at it. The browser CLI remains available.
 
 ## Limits
 
 - **The store is per OS user.** Windows and WSL use separate databases unless `FNSCOPE_DB` points both at one file; SQLite over the `/mnt/c` boundary is not recommended. There is no history, pruning policy or cloud sync yet.
 - **File artifacts are opt-in.** `scan --out <dir>` still writes `fn-graph.json`; the default scan writes only the store.
-- **Only TS/JS are executed.** `--invoke node` is a TypeScript/JavaScript runner: it imports a `.ts`/`.tsx`/`.js`/`.jsx` module through Node. Rust, Python, Go, Java, C, C++, C#, Kotlin, Ruby, PHP and Swift functions are inspected and navigated like any other function, but invoking one returns the deterministic simulated trace — there is no executor for those languages.
+- **Live execution supports Node, Python, Go and Rust.** `--invoke` selects the harness; the
+  remaining languages are inspected and navigated like any other function, and invoke returns
+  the deterministic simulated trace. The optional container sandbox is documented in
+  `docs/features/container-sandbox/`.
 - **Kotlin uses `tree-sitter-kotlin-ng`.** The older `tree-sitter-kotlin` pins an incompatible tree-sitter version; `-ng` is the grammar actually in use.
 - **Runtime labels are carried data, not executors.** `universal` and `node20` describe the target environment recorded in the graph for every language; they do not promise that Node can run that language.
 - **Cross-file type resolution is best effort.** Types declared inside the scanned set are unpacked into return fields; imported or external types fall back to their written names.
