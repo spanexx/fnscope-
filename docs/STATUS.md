@@ -523,6 +523,7 @@ commands was re-run for this status file.
 | Workspace tests (0.6.0) | `cargo test --workspace` | 313 passed, 0 failed (CLI 41) | `VERIFY-github-source.md` |
 | Workspace tests (0.6.3) | `cargo test --workspace` | 314 passed, 0 failed (enrich 12) | `VERIFY-github-source.md` |
 | Workspace tests (0.7.0) | `cargo test --workspace` | 315 passed, 0 failed (server 50) | `VERIFY-scope-removal.md` |
+| Workspace tests (0.9.0) | `cargo test --workspace` | **356 passed, 0 failed** (server 90) | `VERIFY-unified-runners.md` |
 | Scope removal | Chrome + two-project temp store | trash icon, remove alpha, API left beta, no console errors | `VERIFY-scope-removal.md` |
 | Scope modal | Chrome + `ConfirmDialog` | no browser confirm; in-app modal removes the card | `VERIFY-scope-removal.md` |
 | GitHub source URL | real public repo and folder URL | 1377 functions (repo), 47 functions (folder); labels `spanexx/fnscope-` and `spanexx/fnscope-/crates/fnscope-cli` | `VERIFY-github-source.md` |
@@ -549,12 +550,14 @@ commands was re-run for this status file.
 | Release `v0.7.0` | GitHub Actions Release run `47563672026` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.7.1` | GitHub Actions Release run `47565988913` | four archives + `SHA256SUMS`; all jobs green | GitHub |
 | Release `v0.8.0` | GitHub Actions Release run `47695144885` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release `v0.9.0` | GitHub Actions Release run `47739150676` | four archives + `SHA256SUMS`; all jobs green | GitHub |
+| Release install (0.9.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.9.0` | release verification, 2026-12-07 |
 | Release install (0.8.0) | downloaded Linux and Windows archives; `sha256sum -c` / `Get-FileHash` | `CHECKSUM_OK`; both binaries report `fnscope 0.8.0` | release verification, 2026-12-06 |
 | OpenCode diagnostics | browser + `/api/ai/test` against the real provider | provider `400` message shown in the dialog and logged; Go model returns `OK` | `VERIFY-ai-settings.md` |
 | Installed stored open | installed Linux and Windows binaries, no target | `project-1` beta, `project-2` alpha, both available | release verification, 2026-12-03 |
 | Installed AI settings | `GET/PUT/DELETE /api/ai/settings` on the installed Linux binary | defaults -> saved (`apiKeySet:true`) -> defaults; no key in the response | release verification, 2026-12-03 |
-| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (59 source files)` | final HEAD |
-| UI helper tests | `npm --prefix ui test` | 7 pass, 0 fail | final HEAD |
+| UI source / dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (65 source files)` | final HEAD |
+| UI helper tests | `npm --prefix ui test` | 10 pass, 0 fail | final HEAD |
 | Workspace browser audit | in-app browser + headless Chrome CDP | 12 PASS/PARTIAL, deep links deferred; 375/768/1440 no overflow | `.reports/ui-workspace-audit.md` |
 | Enrichment end to end | `bash scripts/enrich-e2e.sh` | `ENRICH_E2E_OK`: 9 first-run calls, 0 unchanged, 0 formatting-only, new call on semantic change | `VERIFY.md:14`; `README.md:156` |
 | Culture gate | `bash scripts/check-culture.sh --self-test` then `bash scripts/check-culture.sh` | `CULTURE_SELFTEST_OK`, then eight `[PASS]` lines and `CULTURE_OK` | `.reports/goal-build-fnscope.md:224` |
@@ -765,9 +768,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 
 ## What remains / next steps
 
-1. **0.9.0 is the unified-runners release.** The `Runner` trait, Node/Python/Go/Rust harnesses,
-   receiver support, compact preview drawer and live run replay are on `release/0.9.0`. Merge it
-   into `main`, then 0.9.0 is the current release. 0.8.0 remains the previous release.
+1. **0.9.0 is published from `release/0.9.0`.** Merge that branch into `main` to make the
+   release commit part of the main line. The tag `v0.9.0` is already published; 0.8.0 remains the
+   previous release.
 2. **Container sandbox plan.** `docs/features/container-sandbox/PLAN.md` specifies network
    isolation, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits. It is not
    implemented yet; current live execution is process containment only.

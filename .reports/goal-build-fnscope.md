@@ -592,3 +592,9 @@ Action: Wrote `docs/features/container-sandbox/PLAN.md` covering Docker/Podman d
 Verification: documentation only; final full gate follows.
 Verdict: plan complete; implementation pending.
 Next: final verification and release decision.
+
+### 67 — 2026-12-07 (release 0.9.0)
+Action: Merged all five feature commits into `release/0.9.0`, updated the release/status docs, bumped the workspace to `0.9.0`, tagged `v0.9.0`, and published from the release branch. The container sandbox remains a plan (`docs/features/container-sandbox/PLAN.md`); no container runner was shipped.
+Verification: `cargo fmt --all -- --check` clean; `cargo test --workspace` -> **356 passed, 0 failed** (server 90); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; UI 10 passed; `UI_CHECK_OK (65 source files)`; Release run `47739150676` green with four archives and `SHA256SUMS`; Linux and Windows checksums matched; both installed binaries report `fnscope 0.9.0`; Windows server restarted on `:4310`; Python preview on `:4312`.
+Verdict: released as `v0.9.0` from `release/0.9.0`; merge into `main` is the remaining integration step.
+Next: run the merge command, then start the container sandbox implementation.

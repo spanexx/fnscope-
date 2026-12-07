@@ -74,3 +74,9 @@ The installed Linux build was served on `127.0.0.1:4312` with the Python fixture
   methods ignore receiver arguments.
 - The UI receiver row is optional and collapsed; a caller that needs a class can
   name it, otherwise a bare method must be unique in its module.
+
+## Release
+
+`v0.9.0`, release run `47739150676` green. Four platform archives plus
+`SHA256SUMS`; Linux and Windows checksums matched and both installed binaries
+report `fnscope 0.9.0`.
