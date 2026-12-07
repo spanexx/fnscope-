@@ -556,7 +556,7 @@ commands was re-run for this status file.
 | Workspace tests (0.10.0) | `cargo test --workspace` | **369 passed, 0 failed** (server 102, store 4) | `VERIFY-unified-runners.md`; `docs/drift.md` D-15 |
 | Workspace tests (node view) | `cargo test --workspace` | **370 passed, 0 failed** (server 102, store 4) | `VERIFY-node-view.md` |
 | Full gate (node view) | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; release build + both smokes green | `VERIFY-node-view.md` |
-| Node view browser | rebuilt server on `sample_app` | 5 blocks / 4 edges; full-height canvas 963×695; cards 212×68; wheel 72%→113%, Fit 72%; focusable scrollable hover popover; zero card overlaps across all five cards; Story button and leaf double-click both open Story | `VERIFY-node-view.md` |
+| Node view browser | rebuilt server on `sample_app` | 5 blocks / 4 edges; full-height canvas 963×695; cards 212×68; wheel 72%→113%, Fit 72%; focusable scrollable hover popover with zero card overlaps and 3–69px from its card; Story button and leaf double-click both open Story | `VERIFY-node-view.md` |
 | Node view refinement UI | `npm --prefix ui test` | **16 passed** (fit/zoom + leaf/kind helpers); `UI_CHECK_OK (69 source files)` | `VERIFY-node-view.md` |
 | JSON explorer UI | `npm --prefix ui test` | **14 passed**; `UI_CHECK_OK (69 source files)` | `VERIFY-workspace-ui.md`; `VERIFY-node-view.md` |
 | Container sandbox (Python) | `FNSCOPE_SANDBOX=docker cargo test -p fnscope-server runner::python -- --test-threads=1` | **17 passed**, including network/read-only probes | `VERIFY-container-sandbox.md` |

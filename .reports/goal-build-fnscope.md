@@ -648,7 +648,7 @@ Verdict: pass; UI-only change; committed on `main` after the node-view merge.
 Next: keep the canvas controls and hover details in the next release notes.
 
 ### 76 — 2026-12-07 (collision-free node hover)
-Action: Replaced the fixed below-card popover placement with `placePopover`, which searches the anchor sides, every card edge and the viewport corners, weights card overlap far above distance, and picks the free slot closest to the card. The popover remains focusable, scrollable and wheel-isolated.
-Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five `sample_app` cards showed **zero overlaps** for every popover position (`616,575` to `928,158`); focus/scroll still worked and wheel over the popover left zoom at 100%.
+Action: Replaced the fixed below-card popover placement with `placePopover`, which searches a small ring around the hovered card, prefers the nearest zero-overlap slot, and only falls back to the least-overlapping near slot when the ring is fully covered.
+Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five `sample_app` cards showed **zero overlaps** and **3–69px** gaps from each card (no distant jumps); focus/scroll still worked and wheel over the popover left zoom at 100%.
 Verdict: pass; UI-only change.
 Next: no release tag; keep on `main`.
