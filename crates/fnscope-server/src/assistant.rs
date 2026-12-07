@@ -731,6 +731,7 @@ mod tests {
                 fields: Vec::new(),
             },
             steps: vec![Step {
+                input_ids: Vec::new(),
                 id: "step-1".to_owned(),
                 kind: StepKind::Call,
                 calls_fn_id: Some("target".to_owned()),
@@ -752,6 +753,7 @@ mod tests {
             description: "The selected function.".to_owned(),
             source_code: "export function target(x: number): number { return x + 1; }".to_owned(),
             parameters: vec![Parameter {
+                input_id: String::new(),
                 name: "x".to_owned(),
                 type_: "number".to_owned(),
                 required: true,
@@ -769,6 +771,7 @@ mod tests {
                 call_site: "src/caller.ts:1".to_owned(),
             }],
             steps: vec![Step {
+                input_ids: Vec::new(),
                 id: "step-1".to_owned(),
                 kind: StepKind::Return,
                 calls_fn_id: None,

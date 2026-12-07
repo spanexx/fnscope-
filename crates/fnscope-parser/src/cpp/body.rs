@@ -299,6 +299,7 @@ fn build_step(
         comment_detail.unwrap_or_else(|| fallback_detail(&facts, declaration.as_ref(), &output));
 
     let step = Step {
+        input_ids: Vec::new(),
         id: format!("step-{index}"),
         kind: facts.kind,
         calls_fn_id,

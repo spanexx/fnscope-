@@ -205,6 +205,7 @@ fn extract_parameters(node: Node<'_>, bytes: &[u8]) -> Vec<Parameter> {
             continue;
         }
         params.push(Parameter {
+            input_id: String::new(),
             name,
             type_: type_.unwrap_or_else(|| "unknown".to_owned()),
             required: default.is_none(),

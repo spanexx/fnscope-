@@ -1,0 +1,88 @@
+fnscope-node-view — GRILL (requirements lock)
+==============================================
+
+Status: Locked
+Date: 2026-12-07
+Decisions by: agent (delegated by user, 2026-12-07)
+
+Delegation source: the user's 2026-12-07 message adding the Node view and explicit IDs. The
+message is the authority; no extra human confirmation was requested because it explicitly asked
+the agent to make all decisions.
+
+Source: the user message; the existing graph/invoke contract in `docs/contract/rust-api.md`; the
+current Story / 1-Hop / Split / Raw views; the flashcards explorer reference read from
+`flashcards/v1/src/app/modes/JsonTree.tsx` and its live editor.
+
+AUTHORITY RULE: no question was asked or confirmed with the user for this pack. Every LOCKED
+ANSWER below is an agent decision under the delegation above.
+
+DECISION 1 — Identity is explicit and additive
+-----------------------------------------------
+LOCKED ANSWER [agent decision]
+  `FnRecord.id` is the function's fnId. `Step.id` is the per-function stepId and becomes the
+  trace key. A new optional `Parameter.inputId` is the stable input id. A new optional
+  `Step.inputIds` lists the declared inputs a step reads. The static per-function step id is
+  paired with the fnId in traces and the Node view, so `(fnId, stepId)` is globally unique
+  without breaking existing manifests.
+
+WHY: the graph already uses `id`, `Step.id` and a trace map keyed by step id. Renaming them would
+break the locked schema; adding the missing input identity and the global pairing is additive.
+
+SOURCE: `docs/contract/rust-api.md` identity section; the user's 2026-12-07 Node-view request.
+
+DECISION 2 — The invoke response carries the same identities
+------------------------------------------------------------
+LOCKED ANSWER
+  `InvokeResponse.fnId` names the invoked function. Every `TraceEntry` carries optional
+  `fnId`, `stepId` (`fnId:stepId`) and `inputIds`. Simulated traces fill all three from the
+  manifest; live runner entries that are not manifest steps (for example stdout) carry the
+  `fnId` and no step id.
+
+Why: the UI must connect a streamed/replayed run to the exact block, step and input without
+inventing identity in the browser.
+
+DECISION 3 — Node view is anchored and bounded
+----------------------------------------------
+LOCKED ANSWER
+  The new `node` canvas is anchored on the selected function. Forward (downstream) is the
+  default: only the root and functions reachable through resolved `callsFnId` edges are shown.
+  A Direction toggle switches to backward (callers) by reversing the same real edges. The view
+  follows at most 4 hops and 30 functions; truncation is stated in the UI. It never renders the
+  whole project.
+
+Why: the user explicitly asked for reachability, not a project dump. The same edge set in both
+directions keeps forward and backward consistent.
+
+DECISION 4 — Blocks are sharp rectangles
+----------------------------------------
+LOCKED ANSWER
+  Every function is a sharp rectangular card (`rounded-none`) showing its name, fnId, input
+  ids/names and step ids/titles. Directed SVG edges connect blocks and show the step id that
+  made the call. The selected card and the active run card are outlined; active inputs and the
+  active step are highlighted.
+
+Why: the user explicitly rejected rounded nodes/pills and asked for rectangular blocks with
+clear directional lines.
+
+DECISION 5 — Live run feedback uses the response trace
+------------------------------------------------------
+LOCKED ANSWER
+  The invoke stream keeps its real `loading | preparing | running | done` stages. Step-level
+  highlighting uses the returned trace's fnId/stepId/inputIds during the existing replay. The
+  Node view highlights the active block, the active step and the outgoing edge that step
+  traverses. No fake step progress is emitted before the server returns the trace.
+
+Why: the current harnesses do not emit step-level progress from inside the target process.
+Claiming otherwise would be invented feedback. The IDs make the real returned trace sufficient
+to drive the visual connection.
+
+DECISION 6 — Compatibility and fallbacks
+----------------------------------------
+LOCKED ANSWER
+  All new fields are optional/defaulted. Older manifests without `inputId`/`inputIds` still
+  load; the Node view falls back to parameter names and step ids. The store migrates in place
+  by adding columns, never by dropping project history. The existing four views and their
+  shortcuts 1–4 remain; Node is shortcut 5.
+
+Why: additive schema changes keep the published 0.10.0 data readable while giving new scans the
+new identity.

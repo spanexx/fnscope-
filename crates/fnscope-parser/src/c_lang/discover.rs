@@ -192,6 +192,7 @@ fn extract_c_parameters(declarator: Node<'_>, bytes: &[u8], doc: &DocInfo) -> Ve
             base
         };
         params.push(Parameter {
+            input_id: String::new(),
             description: doc
                 .param_descriptions
                 .get(&name)

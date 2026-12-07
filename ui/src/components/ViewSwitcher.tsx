@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Braces, Columns2, Share2 } from 'lucide-react';
+import { BookOpen, Braces, Columns2, Network, Share2 } from 'lucide-react';
 import IconButton from './IconButton';
 import type { ViewId } from '../lib/types';
 
@@ -8,6 +8,7 @@ const OPTIONS: { id: ViewId; label: string; Icon: typeof BookOpen }[] = [
   { id: 'map', label: '1-Hop', Icon: Share2 },
   { id: 'split', label: 'Split', Icon: Columns2 },
   { id: 'raw', label: 'Raw', Icon: Braces },
+  { id: 'node', label: 'Node', Icon: Network },
 ];
 
 interface ViewSwitcherProps {
@@ -15,7 +16,7 @@ interface ViewSwitcherProps {
   onChange: (view: ViewId) => void;
 }
 
-/** Single compact view menu; digit shortcuts 1-4 mirror the same order. */
+/** Single compact view menu; digit shortcuts 1-5 mirror the same order. */
 export default function ViewSwitcher({ view, onChange }: ViewSwitcherProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);

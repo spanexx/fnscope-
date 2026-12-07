@@ -226,6 +226,7 @@ fn extract_parameters(node: Node, bytes: &[u8], doc: &DocInfo) -> Vec<Parameter>
         };
         let default = default_after(param.end_byte(), boundary, closes_parameter_list, bytes);
         params.push(Parameter {
+            input_id: String::new(),
             name,
             type_,
             required: default.is_none(),

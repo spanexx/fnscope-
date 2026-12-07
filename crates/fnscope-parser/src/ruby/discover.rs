@@ -309,6 +309,7 @@ fn extract_parameters(
             None => (fallback_type.to_owned(), String::new()),
         };
         out.push(Parameter {
+            input_id: String::new(),
             name,
             type_,
             required,

@@ -187,6 +187,7 @@ fn extract_rust_parameters(node: Node, bytes: &[u8], doc: &DocInfo) -> Vec<Param
             .unwrap_or_default();
         // Rust has no optional parameters, so every named parameter is required.
         params.push(Parameter {
+            input_id: String::new(),
             name,
             type_,
             required: true,

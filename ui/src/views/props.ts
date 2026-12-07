@@ -3,7 +3,7 @@ import type { InvocationVisual } from '../lib/invocation';
 import type { FnGraph, FnRecord, ViewId } from '../lib/types';
 
 /**
- * Canvas contract shared by all four views. Selection, call path and drawer
+ * Canvas contract shared by all five views. Selection, call path and drawer
  * state stay with the orchestrator; views only read the manifest and report intent.
  */
 export interface CanvasViewProps {
@@ -11,7 +11,7 @@ export interface CanvasViewProps {
   graph: FnGraph;
   /** Selected record; null renders the shared no-selection empty state. */
   fn: FnRecord | null;
-  /** Which of the four canvases to render. */
+  /** Which of the five canvases to render. */
   view: ViewId;
   /** Follow an incoming caller (prepend to the call path). */
   onCaller: (fnId: string) => void;

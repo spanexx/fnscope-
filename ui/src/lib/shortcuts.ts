@@ -36,6 +36,8 @@ export function viewForShortcut(key: string): ViewId | null {
       return 'split';
     case '4':
       return 'raw';
+    case '5':
+      return 'node';
     default:
       return null;
   }

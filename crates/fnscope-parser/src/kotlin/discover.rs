@@ -268,6 +268,7 @@ fn extract_parameters(list: Node<'_>, bytes: &[u8], doc: &DocInfo) -> Vec<Parame
             .filter(|text| !text.is_empty())
             .map(Value::String);
         params.push(Parameter {
+            input_id: String::new(),
             name: name.clone(),
             type_,
             required: default.is_none(),
