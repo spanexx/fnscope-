@@ -218,6 +218,7 @@ fn extract_parameters(node: Node<'_>, bytes: &[u8]) -> Vec<Parameter> {
             .map(|node| node_text(&node, bytes).trim().to_owned())
             .filter(|text| !text.is_empty());
         params.push(Parameter {
+            input_id: String::new(),
             name,
             type_,
             required: default.is_none() && param.kind() != "variadic_parameter",

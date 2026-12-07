@@ -530,6 +530,7 @@ async fn invoke_result(
     progress: Option<&mpsc::Sender<Result<Bytes, Infallible>>>,
 ) -> Result<InvokeResponse, Response> {
     let started = Instant::now();
+    let request_fn_id = request.fn_id.clone();
 
     let Some(scope) = state.registry.scope(scope_id) else {
         return Err(unknown_scope(scope_id));
@@ -540,6 +541,7 @@ async fn invoke_result(
         Err(error) => {
             return Ok(InvokeResponse {
                 ok: false,
+                fn_id: Some(request_fn_id),
                 error: Some(error.message()),
                 duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                 ..Default::default()
@@ -598,6 +600,12 @@ async fn invoke_result(
     let mut trace = simulated.trace.clone();
     trace.extend(response.trace);
     response.trace = trace;
+    response.fn_id = Some(request_fn_id.clone());
+    for entry in response.trace.values_mut() {
+        if entry.fn_id.is_none() {
+            entry.fn_id = Some(request_fn_id.clone());
+        }
+    }
 
     response.duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     Ok(response)
@@ -867,7 +875,10 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
 
 /// Builds a deterministic trace from the manifest's steps without executing code.
 fn simulate(graph: &FnGraph, request: &InvokeRequest) -> InvokeResponse {
-    let mut response = InvokeResponse::default();
+    let mut response = InvokeResponse {
+        fn_id: Some(request.fn_id.clone()),
+        ..Default::default()
+    };
 
     match graph
         .functions
@@ -881,6 +892,9 @@ fn simulate(graph: &FnGraph, request: &InvokeRequest) -> InvokeResponse {
                     TraceEntry {
                         status: "simulated".to_owned(),
                         output: step.output.clone(),
+                        fn_id: Some(function.id.clone()),
+                        step_id: Some(function.global_step_id(&step.id)),
+                        input_ids: step.input_ids.clone(),
                     },
                 );
             }
@@ -1052,6 +1066,7 @@ mod tests {
                         title: "read input".to_owned(),
                         code: "const value = args.x".to_owned(),
                         output: "value".to_owned(),
+                        input_ids: vec!["echo-fn:input:x".to_owned()],
                         ..Default::default()
                     },
                     Step {
@@ -1063,6 +1078,11 @@ mod tests {
                         ..Default::default()
                     },
                 ],
+                parameters: vec![Parameter {
+                    name: "x".to_owned(),
+                    input_id: "echo-fn:input:x".to_owned(),
+                    ..Default::default()
+                }],
                 ..Default::default()
             }],
         };
@@ -1205,6 +1225,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
         assert_eq!(body["ok"], true);
+        assert_eq!(body["fnId"], "echo-fn");
+        assert_eq!(body["trace"]["step-1"]["fnId"], "echo-fn");
+        assert_eq!(body["trace"]["step-1"]["stepId"], "echo-fn:step-1");
+        assert_eq!(body["trace"]["step-1"]["inputIds"][0], "echo-fn:input:x");
         assert_eq!(body["trace"]["step-1"]["status"], "simulated");
         assert_eq!(body["trace"]["step-1"]["output"], "value");
         assert_eq!(body["trace"]["step-2"]["status"], "simulated");
@@ -1369,6 +1393,7 @@ mod tests {
                     fields: Vec::new(),
                 },
                 steps: vec![Step {
+                    input_ids: Vec::new(),
                     id: "step-1".to_owned(),
                     kind: StepKind::Transform,
                     title: "echo input".to_owned(),
@@ -1460,6 +1485,7 @@ mod tests {
                 parameters: params
                     .iter()
                     .map(|name| Parameter {
+                        input_id: String::new(),
                         name: (*name).to_owned(),
                         type_: "any".to_owned(),
                         required: true,
@@ -1651,6 +1677,7 @@ mod tests {
                     source_code: "export function target(x: number): number { return x + 1; }"
                         .to_owned(),
                     parameters: vec![Parameter {
+                        input_id: String::new(),
                         name: "x".to_owned(),
                         type_: "number".to_owned(),
                         required: true,
@@ -1668,6 +1695,7 @@ mod tests {
                         call_site: "src/caller.ts:3".to_owned(),
                     }],
                     steps: vec![Step {
+                        input_ids: Vec::new(),
                         id: "step-1".to_owned(),
                         kind: StepKind::Return,
                         title: "Return x + 1".to_owned(),
@@ -2123,6 +2151,7 @@ mod tests {
                 file_path: "shout.mjs".to_owned(),
                 ast_hash: format!("sha256:{}", "c".repeat(64)),
                 parameters: vec![Parameter {
+                    input_id: String::new(),
                     name: "text".to_owned(),
                     type_: "string".to_owned(),
                     required: true,

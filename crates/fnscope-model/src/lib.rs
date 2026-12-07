@@ -244,6 +244,14 @@ impl Default for FnRecord {
     }
 }
 
+impl FnRecord {
+    /// Global trace id for one of this function's steps; the manifest keeps the
+    /// short per-function step id, while traces and the node view need a unique key.
+    pub fn global_step_id(&self, step_id: &str) -> String {
+        format!("{}:{}", self.id, step_id)
+    }
+}
+
 /// An incoming call edge, pointing to a graph id or to an external entrypoint.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +274,9 @@ pub struct CallerRef {
 pub struct Parameter {
     /// Parameter name as written in source.
     pub name: String,
+    /// Stable input id, unique within the function; empty on older manifests.
+    #[serde(rename = "inputId", default)]
+    pub input_id: String,
     /// Type annotation text, or an inferred type from the parser.
     #[serde(rename = "type")]
     pub type_: String,
@@ -296,6 +307,9 @@ pub struct Step {
     /// Names of values read by the step.
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// Declared input ids read by the step, in input order.
+    #[serde(rename = "inputIds", default)]
+    pub input_ids: Vec<String>,
     /// Name or description of the value produced by the step.
     pub output: String,
     /// Longer explanation added by enrichment or deterministic fallbacks.
@@ -409,6 +423,9 @@ pub struct InvokeRequest {
 pub struct InvokeResponse {
     /// Whether invocation completed without an error.
     pub ok: bool,
+    /// Function this response belongs to, used to correlate trace ids.
+    #[serde(rename = "fnId", default, skip_serializing_if = "Option::is_none")]
+    pub fn_id: Option<String>,
     /// Returned value on success.
     pub data: Option<serde_json::Value>,
     /// Human-readable failure description when `ok` is false.
@@ -429,6 +446,15 @@ pub struct TraceEntry {
     pub status: String,
     /// Value or explanation produced by the step.
     pub output: String,
+    /// Function that owns this trace entry.
+    #[serde(rename = "fnId", default, skip_serializing_if = "Option::is_none")]
+    pub fn_id: Option<String>,
+    /// Global step id, `fnId:stepId`, when the entry names a manifest step.
+    #[serde(rename = "stepId", default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+    /// Declared input ids read by the step.
+    #[serde(rename = "inputIds", default)]
+    pub input_ids: Vec<String>,
 }
 
 #[cfg(test)]
@@ -460,6 +486,7 @@ mod tests {
                 call_site: "src/main.ts:10".to_owned(),
             }],
             parameters: vec![Parameter {
+                input_id: String::new(),
                 name: "input".to_owned(),
                 type_: "string".to_owned(),
                 required: true,
@@ -468,6 +495,7 @@ mod tests {
             }],
             steps: vec![
                 Step {
+                    input_ids: Vec::new(),
                     id: "step-1".to_owned(),
                     kind: StepKind::Call,
                     calls_fn_id: Some("src-parse-tokenize".to_owned()),
@@ -478,6 +506,7 @@ mod tests {
                     detail: "Splits text into tokens.".to_owned(),
                 },
                 Step {
+                    input_ids: Vec::new(),
                     id: "step-2".to_owned(),
                     kind: StepKind::Return,
                     calls_fn_id: None,
@@ -657,14 +686,17 @@ mod tests {
         duplicate.file_path.clear();
         duplicate.steps = vec![
             Step {
+                input_ids: Vec::new(),
                 id: "step-1".to_owned(),
                 ..first_steps[0].clone()
             },
             Step {
+                input_ids: Vec::new(),
                 id: "step-1".to_owned(),
                 ..first_steps[1].clone()
             },
             Step {
+                input_ids: Vec::new(),
                 id: String::new(),
                 ..first_steps[1].clone()
             },
@@ -766,6 +798,7 @@ mod tests {
 
         let response = InvokeResponse {
             ok: true,
+            fn_id: Some("src-grades-evaluateGrammarRole".to_owned()),
             data: Some(json!({ "role": "noun" })),
             error: None,
             trace: BTreeMap::from([(
@@ -773,12 +806,24 @@ mod tests {
                 TraceEntry {
                     status: "simulated".to_owned(),
                     output: "tokens".to_owned(),
+                    fn_id: Some("src-grades-evaluateGrammarRole".to_owned()),
+                    step_id: Some("src-grades-evaluateGrammarRole:step-1".to_owned()),
+                    input_ids: vec!["src-grades-evaluateGrammarRole:input:input".to_owned()],
                 },
             )]),
             duration_ms: 12.5,
         };
         let response_json = serde_json::to_value(&response).expect("response must serialize");
         assert_eq!(response_json["durationMs"], 12.5);
+        assert_eq!(response_json["fnId"], "src-grades-evaluateGrammarRole");
+        assert_eq!(
+            response_json["trace"]["step-1"]["stepId"],
+            "src-grades-evaluateGrammarRole:step-1"
+        );
+        assert_eq!(
+            response_json["trace"]["step-1"]["inputIds"][0],
+            "src-grades-evaluateGrammarRole:input:input"
+        );
         assert!(response_json.get("duration_ms").is_none());
         let decoded_response: InvokeResponse =
             serde_json::from_value(response_json).expect("response must deserialize");

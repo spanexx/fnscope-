@@ -150,6 +150,7 @@ fn extract_java_parameters(node: Node<'_>, bytes: &[u8], doc: &DocInfo) -> Vec<P
                     .filter(|text| !text.is_empty())
                     .unwrap_or_else(|| "unknown".to_owned());
                 params.push(Parameter {
+                    input_id: String::new(),
                     name: name.clone(),
                     type_,
                     required: true,
@@ -194,6 +195,7 @@ fn extract_java_parameters(node: Node<'_>, bytes: &[u8], doc: &DocInfo) -> Vec<P
                     type_ = "unknown".to_owned();
                 }
                 params.push(Parameter {
+                    input_id: String::new(),
                     name: name.clone(),
                     type_,
                     required: true,

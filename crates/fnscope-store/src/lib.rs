@@ -21,7 +21,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 2;
+pub const STORE_SCHEMA_VERSION: i64 = 3;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -138,6 +138,7 @@ impl Store {
                 function_id TEXT NOT NULL,
                 position INTEGER NOT NULL,
                 name TEXT NOT NULL,
+                input_id TEXT NOT NULL DEFAULT '',
                 type TEXT NOT NULL,
                 required INTEGER NOT NULL,
                 default_json TEXT,
@@ -154,6 +155,7 @@ impl Store {
                 title TEXT NOT NULL,
                 code TEXT NOT NULL,
                 inputs_json TEXT NOT NULL,
+                input_ids_json TEXT NOT NULL DEFAULT '[]',
                 output TEXT NOT NULL,
                 detail TEXT NOT NULL,
                 PRIMARY KEY (project_id, function_id, position)
@@ -196,16 +198,33 @@ impl Store {
             );
             "#,
         )?;
-        // Stores created before schema 2 lack the owning-class column; add it in
-        // place so existing project history survives the upgrade.
-        let has_class_name = connection
-            .prepare("PRAGMA table_info(functions)")?
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .iter()
-            .any(|name| name == "class_name");
-        if !has_class_name {
-            connection.execute("ALTER TABLE functions ADD COLUMN class_name TEXT", [])?;
+        // Add the ID columns in place so existing project history survives the upgrade.
+        for (table, column, statement) in [
+            (
+                "functions",
+                "class_name",
+                "ALTER TABLE functions ADD COLUMN class_name TEXT",
+            ),
+            (
+                "parameters",
+                "input_id",
+                "ALTER TABLE parameters ADD COLUMN input_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "steps",
+                "input_ids_json",
+                "ALTER TABLE steps ADD COLUMN input_ids_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+        ] {
+            let exists = connection
+                .prepare(&format!("PRAGMA table_info({table})"))?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|name| name == column);
+            if !exists {
+                connection.execute(statement, [])?;
+            }
         }
         connection.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
@@ -322,13 +341,14 @@ impl Store {
             for (index, parameter) in function.parameters.iter().enumerate() {
                 transaction.execute(
                     "INSERT INTO parameters
-                     (project_id, function_id, position, name, type, required, default_json, description)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (project_id, function_id, position, name, input_id, type, required, default_json, description)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         project_id,
                         function.id,
                         index as i64,
                         parameter.name,
+                        parameter.input_id,
                         parameter.type_,
                         parameter.required as i64,
                         parameter
@@ -345,8 +365,8 @@ impl Store {
                 transaction.execute(
                     "INSERT INTO steps
                      (project_id, function_id, position, id, kind, calls_fn_id, title, code,
-                      inputs_json, output, detail)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                      inputs_json, input_ids_json, output, detail)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         project_id,
                         function.id,
@@ -357,6 +377,7 @@ impl Store {
                         step.title,
                         step.code,
                         serde_json::to_string(&step.inputs)?,
+                        serde_json::to_string(&step.input_ids)?,
                         step.output,
                         step.detail,
                     ],
@@ -552,7 +573,7 @@ impl Store {
         function_id: &str,
     ) -> Result<Vec<Parameter>> {
         let mut statement = connection.prepare(
-            "SELECT name, type, required, default_json, description FROM parameters
+            "SELECT name, input_id, type, required, default_json, description FROM parameters
              WHERE project_id = (SELECT id FROM projects WHERE root = ?1)
                AND function_id = ?2 ORDER BY position",
         )?;
@@ -560,16 +581,18 @@ impl Store {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
         let mut parameters = Vec::new();
         for row in rows {
-            let (name, type_, required, default_json, description) = row?;
+            let (name, input_id, type_, required, default_json, description) = row?;
             parameters.push(Parameter {
                 name,
+                input_id,
                 type_,
                 required: required != 0,
                 default_value: default_json
@@ -589,7 +612,8 @@ impl Store {
         function_id: &str,
     ) -> Result<Vec<Step>> {
         let mut statement = connection.prepare(
-            "SELECT id, kind, calls_fn_id, title, code, inputs_json, output, detail FROM steps
+            "SELECT id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail
+             FROM steps
              WHERE project_id = (SELECT id FROM projects WHERE root = ?1)
                AND function_id = ?2 ORDER BY position",
         )?;
@@ -603,11 +627,13 @@ impl Store {
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
             ))
         })?;
         let mut steps = Vec::new();
         for row in rows {
-            let (id, kind, calls_fn_id, title, code, inputs_json, output, detail) = row?;
+            let (id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail) =
+                row?;
             steps.push(Step {
                 id,
                 kind: parse_step_kind(&kind)?,
@@ -615,6 +641,7 @@ impl Store {
                 title,
                 code,
                 inputs: serde_json::from_str(&inputs_json).unwrap_or_default(),
+                input_ids: serde_json::from_str(&input_ids_json).unwrap_or_default(),
                 output,
                 detail,
             });
@@ -977,6 +1004,7 @@ mod tests {
                 }],
                 parameters: vec![Parameter {
                     name: "input".to_owned(),
+                    input_id: "demo-parse:input:input".to_owned(),
                     type_: "string".to_owned(),
                     required: true,
                     default_value: Some(serde_json::json!("hello")),
@@ -990,6 +1018,7 @@ mod tests {
                         title: "Call read".to_owned(),
                         code: "let raw = read(input);".to_owned(),
                         inputs: vec!["input".to_owned()],
+                        input_ids: vec!["demo-parse:input:input".to_owned()],
                         output: "raw".to_owned(),
                         detail: "Reads the input.".to_owned(),
                     },
@@ -1000,6 +1029,7 @@ mod tests {
                         title: "Return parsed".to_owned(),
                         code: "return raw;".to_owned(),
                         inputs: vec!["raw".to_owned()],
+                        input_ids: Vec::new(),
                         output: "parsed".to_owned(),
                         detail: "Returns the value.".to_owned(),
                     },
@@ -1093,6 +1123,15 @@ mod tests {
             loaded.functions[0].class_name.as_deref(),
             Some("Parser"),
             "the new column must survive insert and select"
+        );
+        assert_eq!(
+            loaded.functions[0].parameters[0].input_id, "demo-parse:input:input",
+            "the input id must survive insert and select"
+        );
+        assert_eq!(
+            loaded.functions[0].steps[0].input_ids,
+            vec!["demo-parse:input:input".to_owned()],
+            "the step input links must survive insert and select"
         );
     }
 

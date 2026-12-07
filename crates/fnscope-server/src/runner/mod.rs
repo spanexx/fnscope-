@@ -120,6 +120,7 @@ impl From<Envelope> for InvokeResponse {
     fn from(envelope: Envelope) -> Self {
         Self {
             ok: envelope.ok,
+            fn_id: None,
             data: envelope.data,
             error: envelope.error,
             trace: envelope.trace,

@@ -295,6 +295,7 @@ fn parse_parameter(node: Node, bytes: &[u8], doc: &DocInfo) -> Option<Parameter>
         .unwrap_or_default();
 
     Some(Parameter {
+        input_id: String::new(),
         name,
         type_,
         required,

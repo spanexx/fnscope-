@@ -831,6 +831,7 @@ mod tests {
             },
             steps: vec![
                 Step {
+                    input_ids: Vec::new(),
                     id: "step-1".to_owned(),
                     kind: StepKind::Transform,
                     title: "read input".to_owned(),
@@ -839,6 +840,7 @@ mod tests {
                     ..Default::default()
                 },
                 Step {
+                    input_ids: Vec::new(),
                     id: "step-2".to_owned(),
                     kind: StepKind::Return,
                     title: "return value".to_owned(),

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use fnscope_model::{CallerRef, FnGraph, FnRecord, Purity, ReturnShape};
+use fnscope_model::{CallerRef, FnGraph, FnRecord, Parameter, Purity, ReturnShape, Step};
 use fnscope_parser::{registry, BodyAnalysis, DiscoveredFn, LanguageAdapter, Registry};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
@@ -472,6 +472,10 @@ pub fn scan_with_registry(
                     )
                 });
 
+            let mut parameters = item.found.parameters.clone();
+            let mut steps = item.body.steps.clone();
+            assign_stable_ids(&item.id, &mut parameters, &mut steps);
+
             FnRecord {
                 id: item.id.clone(),
                 name: item.found.name.clone(),
@@ -492,8 +496,8 @@ pub fn scan_with_registry(
                 description,
                 tags,
                 called_by: reverse.get(&item.id).cloned().unwrap_or_default(),
-                parameters: item.found.parameters.clone(),
-                steps: item.body.steps.clone(),
+                parameters,
+                steps,
                 returns: item.found.returns.clone(),
                 errors: item.body.errors.clone(),
                 source_code: item.found.source_code.clone(),
@@ -522,9 +526,86 @@ pub fn scan_with_registry(
     Ok((graph, report))
 }
 
+/// Give every parameter a stable input id and link each step's input names to them.
+///
+/// The adapters stay language-focused and leave these fields empty; the scanner
+/// owns identity because it knows the final function id and parameter order.
+fn assign_stable_ids(fn_id: &str, parameters: &mut [Parameter], steps: &mut [Step]) {
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, parameter) in parameters.iter_mut().enumerate() {
+        if parameter.input_id.trim().is_empty() {
+            let stem = if parameter.name.trim().is_empty() {
+                format!("input-{}", index + 1)
+            } else {
+                parameter.name.trim().to_owned()
+            };
+            let mut candidate = format!("{fn_id}:input:{stem}");
+            let mut suffix = index + 1;
+            while !seen.insert(candidate.clone()) {
+                candidate = format!("{fn_id}:input:{stem}:{suffix}");
+                suffix += 1;
+            }
+            parameter.input_id = candidate;
+        } else {
+            seen.insert(parameter.input_id.clone());
+        }
+    }
+
+    for (index, step) in steps.iter_mut().enumerate() {
+        if step.id.trim().is_empty() {
+            step.id = format!("step-{}", index + 1);
+        }
+        let mut ids = Vec::new();
+        for input in &step.inputs {
+            let root = input.split('.').next().unwrap_or(input).trim();
+            if let Some(parameter) = parameters.iter().find(|parameter| parameter.name == root) {
+                if !ids.contains(&parameter.input_id) {
+                    ids.push(parameter.input_id.clone());
+                }
+            }
+        }
+        step.input_ids = ids;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_ids_link_parameters_and_step_inputs() {
+        let mut parameters = vec![
+            Parameter {
+                name: "input".to_owned(),
+                ..Default::default()
+            },
+            Parameter {
+                name: "other".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let mut steps = vec![Step {
+            id: "step-1".to_owned(),
+            inputs: vec![
+                "input.value".to_owned(),
+                "other".to_owned(),
+                "Math.min".to_owned(),
+            ],
+            ..Default::default()
+        }];
+
+        assign_stable_ids("demo-fn", &mut parameters, &mut steps);
+
+        assert_eq!(parameters[0].input_id, "demo-fn:input:input");
+        assert_eq!(parameters[1].input_id, "demo-fn:input:other");
+        assert_eq!(
+            steps[0].input_ids,
+            vec![
+                "demo-fn:input:input".to_owned(),
+                "demo-fn:input:other".to_owned()
+            ]
+        );
+    }
 
     #[test]
     fn default_options_match_the_contract() {

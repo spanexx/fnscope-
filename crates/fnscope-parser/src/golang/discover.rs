@@ -156,6 +156,7 @@ fn extract_go_parameters(node: Node<'_>, bytes: &[u8], doc: &DocInfo) -> Vec<Par
                 .cloned()
                 .unwrap_or_default();
             params.push(Parameter {
+                input_id: String::new(),
                 name,
                 type_: type_.clone(),
                 required: true,

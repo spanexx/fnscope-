@@ -899,6 +899,7 @@ mod tests {
                 called_by: Vec::new(),
                 parameters: vec![
                     fnscope_model::Parameter {
+                        input_id: String::new(),
                         name: "sentence".to_owned(),
                         type_: "string".to_owned(),
                         required: true,
@@ -906,6 +907,7 @@ mod tests {
                         description: String::new(),
                     },
                     fnscope_model::Parameter {
+                        input_id: String::new(),
                         name: "limit".to_owned(),
                         type_: "number".to_owned(),
                         required: false,
@@ -913,6 +915,7 @@ mod tests {
                         description: String::new(),
                     },
                     fnscope_model::Parameter {
+                        input_id: String::new(),
                         name: "strict".to_owned(),
                         type_: "boolean".to_owned(),
                         required: false,
@@ -920,6 +923,7 @@ mod tests {
                         description: String::new(),
                     },
                     fnscope_model::Parameter {
+                        input_id: String::new(),
                         name: "tokens".to_owned(),
                         type_: "string[]".to_owned(),
                         required: false,
@@ -927,6 +931,7 @@ mod tests {
                         description: String::new(),
                     },
                     fnscope_model::Parameter {
+                        input_id: String::new(),
                         name: "options".to_owned(),
                         type_: "Record<string, unknown>".to_owned(),
                         required: false,
@@ -936,6 +941,7 @@ mod tests {
                 ],
                 steps: vec![
                     fnscope_model::Step {
+                        input_ids: Vec::new(),
                         id: "step-1".to_owned(),
                         kind: StepKind::Call,
                         calls_fn_id: None,
@@ -946,6 +952,7 @@ mod tests {
                         detail: String::new(),
                     },
                     fnscope_model::Step {
+                        input_ids: Vec::new(),
                         id: "step-2".to_owned(),
                         kind: StepKind::Return,
                         calls_fn_id: None,

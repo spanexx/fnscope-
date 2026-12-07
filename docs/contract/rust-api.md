@@ -19,7 +19,8 @@ pub struct FnGraph {
 }
 
 pub struct FnRecord {
-    pub id: String, pub name: String, pub module: String,
+    pub id: String,               // fnId, graph-wide primary key
+    pub name: String, pub module: String,
     pub class_name: Option<String>, // serde "className", omitted when unknown
     pub file_path: String,        // serde "filePath"
     pub line: usize,
@@ -45,17 +46,19 @@ pub struct CallerRef {
 }
 pub struct Parameter {
     pub name: String,
+    pub input_id: String,         // serde "inputId", stable within the fn; default ""
     #[serde(rename = "type")] pub type_: String,
     pub required: bool,
     pub default_value: Option<serde_json::Value>, // serde "defaultValue"
     pub description: String,
 }
 pub struct Step {
-    pub id: String,               // "step-1", "step-2", ...
+    pub id: String,               // stepId, "step-1", "step-2", ...
     pub kind: StepKind,
     pub calls_fn_id: Option<String>, // serde "callsFnId"
     pub title: String, pub code: String,
     pub inputs: Vec<String>, pub output: String, pub detail: String,
+    pub input_ids: Vec<String>,   // serde "inputIds", default []
 }
 pub struct ReturnShape {
     #[serde(rename = "type")] pub type_: String,
@@ -85,17 +88,29 @@ pub struct InvokeRequest {
 }
 pub struct InvokeResponse {
     pub ok: bool,
+    pub fn_id: Option<String>,    // serde "fnId", optional
     pub data: Option<serde_json::Value>,
     pub error: Option<String>,
     pub trace: std::collections::BTreeMap<String, TraceEntry>,
     pub duration_ms: f64,         // serde "durationMs"
 }
-pub struct TraceEntry { pub status: String, pub output: String }
+pub struct TraceEntry {
+    pub status: String,
+    pub output: String,
+    pub fn_id: Option<String>,    // serde "fnId", optional
+    pub step_id: Option<String>,  // serde "stepId", global "fnId:stepId"
+    pub input_ids: Vec<String>,   // serde "inputIds", default []
+}
 
 impl FnGraph {
     pub fn validate(&self) -> Result<(), String>; // tool, schemaVersion, unique ids, step ids, "sha256:" prefix
 }
 ```
+
+Identity: `FnRecord.id` is the fnId. `Step.id` is the stepId scoped to its function; the global
+identity is `(fnId, stepId)` and traces serialize it as `stepId: "fnId:stepId"`. `Parameter.inputId`
+is the stable input id, and `Step.inputIds` links a step to the declared inputs it reads. All three
+additions are optional/defaulted so older manifests and cached graphs still load.
 
 ## 2. `fnscope-parser` — shared types (orchestrator owns `src/types.rs` and `src/lib.rs`)
 
@@ -329,19 +344,19 @@ Database paths:
   `~/.local/share/fnscope/fnscope.db`
 - `--db <FILE>` and `FNSCOPE_DB` override the path.
 
-Schema v1 (normalized; child rows carry `project_id`):
+Schema v3 (normalized; child rows carry `project_id`):
 
 ```text
 meta(key, value)
 projects(id, root UNIQUE, display_root, label, note, tool, schema_version,
          generated_at, function_count, file_count, revision, updated_at)
-functions(project_id, id, position, name, module, file_path, line, ast_hash,
+functions(project_id, id, position, name, module, class_name, file_path, line, ast_hash,
           version, runtime, purity, timeout_ms, description, source_code,
           returns_type, permissions_json, tags_json, PRIMARY KEY(project_id, id))
-parameters(project_id, function_id, position, name, type, required,
+parameters(project_id, function_id, position, name, input_id, type, required,
            default_json, description)
 steps(project_id, function_id, position, id, kind, calls_fn_id, title, code,
-      inputs_json, output, detail)
+      inputs_json, input_ids_json, output, detail)
 callers(project_id, function_id, position, fn_id, name, module, call_site)
 errors(project_id, function_id, position, code, status, "when")
 return_fields(project_id, function_id, position, name, type)
@@ -633,3 +648,22 @@ writable scratch mount, a non-root user, dropped capabilities and CPU/memory/PID
 limits. Default `off` keeps the process lane. Docker shares the host kernel, so
 this is containment rather than VM-grade isolation. Details and evidence live in
 `docs/features/container-sandbox/`.
+
+## 16. Node view identity (2026-12-07, additive to 0.10.0)
+
+The explorer gains a fifth canvas view, `node`, after `story | map | split | raw`.
+It is anchored on the selected function and renders sharp rectangular blocks with
+directed SVG edges.
+
+- Forward is the default: the anchor plus functions reachable through resolved
+  `callsFnId` edges.
+- A Direction toggle reverses the same edges for backward callers.
+- The canvas follows at most 4 hops and 30 functions; the UI states when it is
+  truncated. It never renders the whole project.
+- Cards show `name`, fnId, input ids/names and step ids/titles. Edges show the
+  step id that made the call.
+- During the real trace replay, the active `fnId`/`stepId` highlights the block,
+  the step and the outgoing edge; `TraceEntry.inputIds` highlights the inputs
+  that step read.
+- No step-level stream events are invented. The NDJSON stages remain `loading`,
+  `preparing` and `running`; step highlighting uses the returned trace.
