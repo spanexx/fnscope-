@@ -38,6 +38,16 @@ const { highlightJson, jsonSummary, parseJsonText } = await bundle(
   'src/lib/jsonPreview.ts',
   'json-preview'
 );
+const {
+  blankArrayItem,
+  deleteAt,
+  getAt,
+  parseScalarText,
+  pathText,
+  renameKeyAt,
+  setAt,
+  treeRowsFor,
+} = await bundle('src/lib/jsonTree.ts', 'json-tree');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
@@ -239,6 +249,50 @@ test('run step states follow the replay index and failure marker', () => {
   assert.equal(runStepState(base, 'other', 1, 'b'), 'idle');
   assert.equal(runStatusText(base, 3), 'Step 2/3');
   assert.equal(runStatusText({ ...base, phase: 'done' }, 3), 'Completed');
+});
+
+test('JSON explorer rows are preorder with depth, type and branch counts', () => {
+  const rows = treeRowsFor({ a: 1, b: { c: true }, d: [null] }, 'record');
+  assert.equal(rows[0].label, 'record');
+  assert.equal(rows[0].kind, 'branch');
+  assert.equal(rows[0].count, 3);
+  assert.equal(rows[0].depth, 0);
+  assert.deepEqual(rows.find((row) => row.label === 'a')?.path, ['a']);
+  assert.equal(rows.find((row) => row.label === 'b')?.kind, 'branch');
+  assert.equal(rows.find((row) => row.label === 'c')?.depth, 2);
+  assert.equal(rows.find((row) => row.label === 'd')?.type, 'array');
+  assert.equal(pathText('record', ['b', 'c']), 'record / b / c');
+});
+
+test('JSON explorer writes, renames and deletes without mutating the input', () => {
+  const root = { a: 1, b: { c: true }, d: ['x', 'y'] };
+  const edited = setAt(root, ['b', 'c'], false);
+  assert.equal(getAt(edited, ['b', 'c']), false);
+  assert.equal(root.b.c, true);
+
+  const renamed = renameKeyAt(root, ['a'], 'alpha');
+  assert.deepEqual(Object.keys(renamed), ['alpha', 'b', 'd']);
+
+  const removed = deleteAt(root, ['d', 0]);
+  assert.deepEqual(getAt(removed, ['d']), ['y']);
+  assert.deepEqual(root.d, ['x', 'y']);
+
+  assert.deepEqual(blankArrayItem([{ id: 1 }]), {});
+  assert.equal(blankArrayItem([2]), 0);
+  assert.equal(blankArrayItem([false]), false);
+  assert.equal(blankArrayItem(['x']), '');
+});
+
+test('JSON explorer scalar parsing keeps null, booleans, numbers and text distinct', () => {
+  assert.equal(parseScalarText(''), null);
+  assert.equal(parseScalarText('null'), null);
+  assert.equal(parseScalarText('true'), true);
+  assert.equal(parseScalarText('false'), false);
+  assert.equal(parseScalarText('42'), 42);
+  assert.equal(parseScalarText('-1.5'), -1.5);
+  assert.equal(parseScalarText('hello'), 'hello');
+  assert.deepEqual(parseScalarText('{"x":1}'), { x: 1 });
+  assert.deepEqual(parseScalarText('[1,2]'), [1, 2]);
 });
 
 rmSync(outDir, { recursive: true, force: true });

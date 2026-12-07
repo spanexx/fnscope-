@@ -27,6 +27,7 @@ export default function RawView({ fn, run }: CanvasViewProps) {
         <JsonBlock
           label={`${fn.id}.json`}
           text={json}
+          rootLabel="record"
           maxPreviewHeight={560}
           hint="Complete record from the served manifest; Copy JSON puts this exact text on the clipboard."
         />

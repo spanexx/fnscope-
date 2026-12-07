@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Check, Copy, Eye, Pencil } from 'lucide-react';
-import { highlightJson, jsonSummary, parseJsonText } from '../lib/jsonPreview';
+import JsonExplorer from '../components/JsonExplorer';
+import { jsonSummary, parseJsonText } from '../lib/jsonPreview';
 
 export interface JsonFieldError {
   message: string;
@@ -20,6 +21,8 @@ interface JsonBlockProps {
   value?: unknown;
   /** Overrides the computed shape summary. */
   summary?: string;
+  /** Breadcrumb root; defaults to the lowercase label. */
+  rootLabel?: string;
   /** Editor height in rows; ignored in preview mode. */
   rows?: number;
   /** Preview scroll height in pixels. */
@@ -41,6 +44,7 @@ export default function JsonBlock({
   error = null,
   value,
   summary,
+  rootLabel,
   rows = 5,
   maxPreviewHeight = 120,
   disabled = false,
@@ -52,9 +56,17 @@ export default function JsonBlock({
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const labelId = useId();
   const editable = Boolean(onChange) && !disabled;
-  const parsed = parseJsonText(text);
+  const blank = text.trim() === '';
+  const parsed = blank ? ({ ok: true, value: {} } as const) : parseJsonText(text);
   const shape =
-    summary ?? (value !== undefined ? jsonSummary(value) : parsed.ok ? jsonSummary(parsed.value) : 'invalid JSON');
+    summary ??
+    (value !== undefined
+      ? jsonSummary(value)
+      : blank
+        ? 'empty'
+        : parsed.ok
+          ? jsonSummary(parsed.value)
+          : 'invalid JSON');
 
   useEffect(() => {
     if (error && editable) setEditing(true);
@@ -124,7 +136,7 @@ export default function JsonBlock({
               ) : (
                 <Pencil className="h-3 w-3" aria-hidden="true" />
               )}
-              {editing ? 'Preview' : 'Edit'}
+              {editing ? 'Explorer' : 'Source'}
             </button>
           ) : null}
         </div>
@@ -149,13 +161,22 @@ export default function JsonBlock({
                 : 'border-line focus:border-accent/50 focus:ring-accent/30'
             }`}
           />
-        ) : (
-          <pre
-            aria-labelledby={labelId}
-            className="json-preview"
-            style={{ maxHeight: maxPreviewHeight }}
-            dangerouslySetInnerHTML={{ __html: highlightJson(text.trim() || '{}') }}
+        ) : parsed.ok ? (
+          <JsonExplorer
+            value={parsed.value}
+            onChange={
+              editable
+                ? (next) => onChange?.(JSON.stringify(next, null, 2))
+                : undefined
+            }
+            rootLabel={rootLabel ?? label.toLowerCase()}
+            readOnly={!editable}
+            maxHeight={maxPreviewHeight}
           />
+        ) : (
+          <div className="rounded border border-err/30 bg-err/5 px-2 py-3 text-[12px] leading-4 text-err">
+            Invalid JSON. Switch to Source to fix it.
+          </div>
         )}
         {error ? (
           <p role="alert" className="mt-1 text-[12px] leading-4 text-err">
