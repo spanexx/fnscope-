@@ -66,9 +66,11 @@ Rebuilt release server on `http://127.0.0.1:4312` with `tests/fixtures/sample_ap
 - Cards are compact 212×68 blocks: name, FN/CTOR/CLASS badge, input count and step count.
 - Hover/focus opens a 324×260 detail popover with the full name, fnId, description, all inputs
   and all steps. The pointer can move into it and it stays open; it is keyboard-focusable,
-  `overflow-y-auto`, and scrolling it does not zoom the canvas. Browser check:
-  `scrollHeight=293`, `clientHeight=258`, focus stayed on the popover and wheel inside it left
-  zoom at 100%.
+  `overflow-y-auto`, and scrolling it does not zoom the canvas. Placement searches the anchor
+  sides, card edges and viewport corners and chooses the free slot with the least overlap, so
+  it does not sit on another card. Browser check over all five cards: zero overlaps; popover
+  positions ranged from `(616,575)` to `(928,158)`. Focus stayed on the popover, and wheel
+  inside it left zoom at 100%.
 - Every card has a Story button. Browser click opened `gradeSentenceExercise` in Story.
 - A downstream leaf (no `callsFnId`) opens Story on double-click. Browser check on
   `dispatch-webhook-event` (1 block, 0 edges) switched to Story.

@@ -646,3 +646,9 @@ Action: Expanded the Node canvas to the available viewport height, added anchore
 Verification: `npm --prefix ui test` -> **16 passed** (new fit/zoom, popover-position and leaf/kind tests); `UI_CHECK_OK (69 source files)`; browser on `:4312` measured canvas 963×695 in a 1289×886 viewport, cards 212×68, wheel 72%→113%, Fit 72%, focusable popover `scrollHeight=293`/`clientHeight=258` that kept focus and scroll position, wheel inside it left zoom at 100%, Story button opened `gradeSentenceExercise`, leaf double-click on `dispatch-webhook-event` opened Story.
 Verdict: pass; UI-only change; committed on `main` after the node-view merge.
 Next: keep the canvas controls and hover details in the next release notes.
+
+### 76 — 2026-12-07 (collision-free node hover)
+Action: Replaced the fixed below-card popover placement with `placePopover`, which searches the anchor sides, every card edge and the viewport corners, weights card overlap far above distance, and picks the free slot closest to the card. The popover remains focusable, scrollable and wheel-isolated.
+Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five `sample_app` cards showed **zero overlaps** for every popover position (`616,575` to `928,158`); focus/scroll still worked and wheel over the popover left zoom at 100%.
+Verdict: pass; UI-only change.
+Next: no release tag; keep on `main`.
