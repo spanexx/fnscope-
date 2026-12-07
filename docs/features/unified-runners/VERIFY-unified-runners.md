@@ -1,6 +1,6 @@
-# VERIFY — unified language runners (unreleased)
+# VERIFY — unified language runners (0.9.0)
 
-**Status:** implemented on `main`; target release `0.9.0`.
+**Status:** implemented, verified and released as `0.9.0`.
 
 ## Evidence
 

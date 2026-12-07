@@ -1,4 +1,4 @@
-# IMPL — unified language runners (unreleased, target 0.9.0)
+# IMPL — unified language runners (0.9.0)
 
 ## Model
 
@@ -227,5 +227,5 @@ New coverage:
 
 ## Version
 
-Unreleased on `main`; the next feature release is `0.9.0`. `InvokeRequest`,
+Released as `0.9.0`. `InvokeRequest`,
 `InvokeResponse`, `FnGraph`, `TraceEntry` and the route shapes are unchanged.

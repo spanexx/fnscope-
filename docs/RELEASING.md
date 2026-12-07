@@ -10,17 +10,16 @@ version tag; GitHub Actions does the rest.
 - A prerelease uses a suffix: `v0.2.0-rc.1`. The release job marks any tag with
   a `-` as a GitHub prerelease.
 - `fnscope --version` prints the Cargo version.
-- The first public release was **0.1.0**; **0.8.0** (contextual assistant and compact
-  workspace) is the published line; **0.9.0** is the next feature release (unified
-  runners and the Python harness).
+- The first public release was **0.1.0**; **0.9.0** (unified runners, receiver support and the
+  compact invoke drawer) is the current line; **0.9.1** is the next release on this line.
 
 ## Published releases
 
 The tag is the release. `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.5.3`, `v0.6.0`,
-`v0.6.1`, `v0.6.2`, `v0.6.3`, `v0.7.0`, `v0.7.1` and `v0.8.0` were tagged from
+`v0.6.1`, `v0.6.2`, `v0.6.3`, `v0.7.0`, `v0.7.1`, `v0.8.0` and `v0.9.0` were tagged from
 their feature commits, CI and the Release workflow passed, and four archives plus
 `SHA256SUMS` were published for each. Those tags already exist, so do not run the
-script for them again. `v0.9.0` is the next feature release on this line.
+script for them again. `v0.9.1` is the next release on this line.
 
 ## Later releases
 

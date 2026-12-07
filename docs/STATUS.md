@@ -1,6 +1,6 @@
 # fnscope — Current state (updated 2026-12-06)
 
-> **Unified runners update (2026-12-06, unreleased).** `--invoke` now accepts
+> **Unified runners update (2026-12-06, 0.9.0).** `--invoke` now accepts
 > `simulate | node | python | go | rust`. Every live mode goes through one `Runner` contract:
 > a private scratch cwd, a stripped environment, hard timeout/pipe caps, and exactly one JSON
 > envelope on stdout. Python is implemented with preflight, `async` support, fd-level stdout
@@ -11,7 +11,7 @@
 > receivers can run. Evidence:
 > `docs/features/unified-runners/` (GRILL, PRD-TRD, IMPL, VERIFY).
 
-> **Invoke drawer update (2026-12-07, unreleased).** The drawer is preview-first: arguments,
+> **Invoke drawer update (2026-12-07, 0.9.0).** The drawer is preview-first: arguments,
 > receiver constructor and payload/raw output use compact highlighted JSON previews with one
 > Edit/Preview toggle, and the receiver is a single collapsed row. The drawer expands from 320px
 > to 560px. A run replays on the canvas: the header rings and pulses, each real step moves from
@@ -181,9 +181,12 @@ WSL Debian while writing this file.
 - **Contextual assistant:** function/input/caller/step actions add removable context chips; the
   user writes the question once. The dock is closed by default, one right panel is open at a time,
   and the header/story surface is compact. Version 0.8.0.
-- **Release:** `v0.8.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
+- **Unified runners:** Node, Python, Go and Rust execute behind one bounded runner contract;
+  `className`/`receiverArgs` build stateful receivers; the invoke drawer is preview-first and
+  expandable; runs replay on the canvas. Version 0.9.0.
+- **Release:** `v0.9.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
-  binaries report `fnscope 0.8.0`. `v0.7.1` remains the previous release.
+  binaries report `fnscope 0.9.0`. `v0.8.0` remains the previous release.
 - **Storage:** scans default to `%LOCALAPPDATA%\fnscope\fnscope.db` on Windows,
   `~/Library/Application Support/fnscope/fnscope.db` on macOS, and
   `$XDG_DATA_HOME/fnscope/fnscope.db` (or `~/.local/share/...`) on Linux.
@@ -763,9 +766,8 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
 ## What remains / next steps
 
 1. **0.9.0 is the unified-runners release.** The `Runner` trait, Node/Python/Go/Rust harnesses,
-   receiver support, compact preview drawer and live run replay are on `main` and unreleased. Run
-   the full gate, bump the version, then `bash scripts/release.sh 0.9.0` when the UI is approved.
-   0.8.0 remains the published release.
+   receiver support, compact preview drawer and live run replay are on `release/0.9.0`. Merge it
+   into `main`, then 0.9.0 is the current release. 0.8.0 remains the previous release.
 2. **Container sandbox plan.** `docs/features/container-sandbox/PLAN.md` specifies network
    isolation, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits. It is not
    implemented yet; current live execution is process containment only.

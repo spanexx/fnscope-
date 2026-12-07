@@ -1,4 +1,4 @@
-# PRD-TRD — unified language runners (unreleased, target 0.9.0)
+# PRD-TRD — unified language runners (0.9.0)
 
 ## Problem
 
