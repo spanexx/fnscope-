@@ -30,9 +30,9 @@ cargo test --workspace
 git push origin main --follow-tags
 ```
 
-The script updates `Cargo.toml`, runs `cargo check` to refresh `Cargo.lock`,
-commits `chore(release): v0.6.0`, and creates the tag. Run the tests before
-pushing if the release commit is more than a version bump.
+The script updates `Cargo.toml` and the desktop manifest/config/locks, runs `cargo check` to
+refresh the root lock, commits `chore(release): vX.Y.Z`, and creates the tag. Run the tests
+before pushing if the release commit is more than a version bump.
 
 ## What the workflows do
 
@@ -43,8 +43,20 @@ Runs on every push to `main` and every pull request:
 - rebuilds `ui/dist` and fails if the committed artifacts do not match source;
 - runs the UI checks and helper tests;
 - runs `cargo fmt --all -- --check` and `cargo test --workspace`;
+- checks the desktop crate on Ubuntu 24.04 with WebKitGTK 4.1 (`desktop-check`);
 - runs the culture gate;
 - builds the release binary on Linux, Windows, macOS Intel and macOS ARM.
+
+### Desktop (`.github/workflows/desktop.yml`)
+
+Runs on a `v*` tag or manual dispatch:
+
+- builds the Tauri installers on Ubuntu 24.04, Windows, macOS Intel and macOS ARM;
+- Linux installs WebKitGTK 4.1, AppIndicator, Rsvg, xdo, SSL and patchelf;
+- checks the tag against `tauri.conf.json`;
+- attaches MSI/NSIS, DMG and deb/AppImage bundles to the same GitHub release.
+
+Installers are currently **unsigned**; Windows signing and macOS notarization are deferred.
 
 ### Release (`.github/workflows/release.yml`)
 
@@ -67,6 +79,15 @@ Runs on a `v*` tag:
 
 Every archive contains the `fnscope` binary (or `fnscope.exe`), `README.md` and
 `LICENSE`.
+
+Desktop installers are published alongside the CLI archives:
+
+| Target | Bundle |
+| --- | --- |
+| Windows x64 | `.msi` and NSIS `.exe` |
+| macOS Apple Silicon | `.dmg` |
+| macOS Intel | `.dmg` |
+| Linux x64 | `.deb` and `.AppImage` |
 
 ## Verify a download
 

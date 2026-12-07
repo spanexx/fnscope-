@@ -662,3 +662,9 @@ Verdict: released as `v0.11.0`; the near-card hover fix landed after the tag.
 Action: Cut `0.11.1` so the published binary includes the near-ring popover placement, pushed `main` and the tag, and verified the release.
 Verification: UI 16 passed; `UI_CHECK_OK (69 source files)`; browser over all five cards showed zero overlaps and 3–69px gaps; Release run `47770990292` green; Linux and Windows checksums matched; both binaries report `fnscope 0.11.1`.
 Verdict: released as `v0.11.1` from `main`; no remaining merge step.
+
+### 79 — 2026-12-07 (Tauri MVP desktop wrapper)
+Action: Added `apps/desktop/src-tauri` (Tauri 2 crate, dynamic external window, icons, capabilities) and a standalone desktop workspace. Refactored `fnscope-server` to add `WorkspaceServer` with an ephemeral `127.0.0.1:0` listener, actual-address reporting and graceful shutdown; moved `stored_workspace_config`/`project_names` into the server and left thin CLI wrappers. Added `desktop.yml` for MSI/NSIS, DMG and deb/AppImage installers, plus a Linux `desktop-check` CI job; updated `release.sh` to sync desktop versions.
+Verification: `cargo test --workspace` -> **372 passed, 0 failed** (server 104); `cargo fmt` root/desktop clean; UI 16 passed and `UI_CHECK_OK (69 files)`; `actionlint` clean; `tauri info` parses the config and resolves Tauri 2.13; the full desktop crate compiles for `x86_64-pc-windows-gnu` with `CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0` (Linux local check is blocked only by missing WebKitGTK 4.1, which CI installs); `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`. Ephemeral-port and loopback-origin tests pass.
+Verdict: pass; feature branch ready to merge; installers/ signing remain CI/platform work.
+Next: run the full test-all gate, merge `feature/tauri-desktop`, then let the desktop workflow build installers.

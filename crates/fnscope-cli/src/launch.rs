@@ -7,83 +7,33 @@ use std::{
     env,
     io::IsTerminal,
     net::SocketAddr,
-    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
 };
 
 use anyhow::Result;
-use fnscope_store::{ProjectSummary, Store};
+#[cfg(test)]
+use fnscope_store::ProjectSummary;
+use fnscope_store::Store;
 
 /// Serves the workspace and opens the default browser once the port is live.
 pub(crate) async fn serve_with_browser(config: fnscope_server::WorkspaceConfig) -> Result<()> {
     fnscope_server::serve_workspace_with(config, |bind| open_browser(*bind)).await
 }
 
-/// Picks the scope label and relative root, falling back to the project directory name.
-///
-/// A project scanned from `.` stores `display_root = "."`, which is not a useful
-/// name in the scope switcher. The canonical directory name is stable and safe.
+/// Picks the scope label and relative root, delegated to the shared server helper.
+#[cfg(test)]
 pub(crate) fn project_names(project: &ProjectSummary) -> (String, String) {
-    let root_name = Path::new(&project.root)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("project")
-        .to_owned();
-    let display = project.display_root.trim();
-    let display_root = if display.is_empty() || display == "." {
-        root_name.clone()
-    } else {
-        display.to_owned()
-    };
-    let label = if project.label.trim().is_empty() {
-        display_root.clone()
-    } else {
-        project.label.trim().to_owned()
-    };
-    (label, display_root)
+    fnscope_server::project_names(project)
 }
 
-/// Builds the whole-DB workspace: every stored project becomes one scope.
+/// Builds the whole-DB workspace from the shared server helper.
 pub(crate) fn stored_workspace_config(
     store: &Arc<Store>,
     bind: SocketAddr,
     invoke_mode: fnscope_server::InvokeMode,
 ) -> Result<fnscope_server::WorkspaceConfig> {
-    let projects = store.list_projects()?;
-    if projects.is_empty() {
-        anyhow::bail!(
-            "no stored projects yet; run `fnscope scan <path>` first, or `fnscope open <path>`"
-        );
-    }
-    let scopes = projects
-        .into_iter()
-        .enumerate()
-        .map(|(index, project)| {
-            let (label, display_root) = project_names(&project);
-            fnscope_server::ScopeConfig {
-                id: format!("project-{}", index + 1),
-                label,
-                note: project.note,
-                scan_root: PathBuf::from(&project.root),
-                display_root,
-                manifest_path: PathBuf::new(),
-                project_root: Some(project.root),
-                default_function_id: None,
-                invoke_mode: Some(invoke_mode),
-            }
-        })
-        .collect::<Vec<_>>();
-    let default_scope = scopes[0].id.clone();
-    Ok(fnscope_server::WorkspaceConfig {
-        scopes,
-        default_scope,
-        bind,
-        invoke_mode,
-        db_path: Some(store.path().to_path_buf()),
-    })
+    fnscope_server::stored_workspace_config(store.as_ref(), bind, invoke_mode)
 }
 
 /// Opens the default browser only for an interactive run; tests and CI stay headless.

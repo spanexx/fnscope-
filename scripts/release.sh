@@ -48,25 +48,48 @@ else
     exit 1
   }
   python3 - "$version" <<'PY'
+import json
 import pathlib
 import re
 import sys
 
-path = pathlib.Path("Cargo.toml")
-text = path.read_text(encoding="utf-8")
-updated, count = re.subn(
-    r'(?m)^version = "[^"]+"',
-    f'version = "{sys.argv[1]}"',
-    text,
-    count=1,
-)
-if count != 1:
-    raise SystemExit("could not find the workspace version in Cargo.toml")
-path.write_text(updated, encoding="utf-8")
+version = sys.argv[1]
+
+
+def bump_toml(path_text: str) -> None:
+    path = pathlib.Path(path_text)
+    text = path.read_text(encoding="utf-8")
+    updated, count = re.subn(
+        r'(?m)^version = "[^"]+"',
+        f'version = "{version}"',
+        text,
+        count=1,
+    )
+    if count != 1:
+        raise SystemExit(f"could not find the package version in {path_text}")
+    path.write_text(updated, encoding="utf-8")
+
+
+bump_toml("Cargo.toml")
+bump_toml("apps/desktop/src-tauri/Cargo.toml")
+
+for path_text in ["apps/desktop/src-tauri/tauri.conf.json", "apps/desktop/package.json"]:
+    path = pathlib.Path(path_text)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = version
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+lock_path = pathlib.Path("apps/desktop/package-lock.json")
+lock = json.loads(lock_path.read_text(encoding="utf-8"))
+lock["version"] = version
+if "" in lock.get("packages", {}):
+    lock["packages"][""]["version"] = version
+lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
 PY
   printf 'version %s -> %s\n' "$current" "$version"
   cargo check --workspace --quiet
-  git add Cargo.toml Cargo.lock
+  cargo generate-lockfile --manifest-path apps/desktop/src-tauri/Cargo.toml --quiet
+  git add Cargo.toml Cargo.lock apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock apps/desktop/src-tauri/tauri.conf.json apps/desktop/package.json apps/desktop/package-lock.json
   git commit -m "chore(release): v$version"
 fi
 

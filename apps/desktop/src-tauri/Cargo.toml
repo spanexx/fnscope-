@@ -1,0 +1,22 @@
+[package]
+name = "fnscope-desktop"
+version = "0.11.1"
+edition = "2021"
+license = "MIT"
+rust-version = "1.90"
+description = "Desktop shell for the local fnscope explorer"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+fnscope-server = { path = "../../../crates/fnscope-server" }
+fnscope-store = { path = "../../../crates/fnscope-store" }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+url = "2"
+
+# The desktop app is built as its own workspace so the browser/CLI workspace
+# never needs WebKitGTK just to run cargo test.
+[workspace]

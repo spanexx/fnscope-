@@ -12,6 +12,7 @@ use std::time::SystemTime;
 
 use axum::Router;
 use fnscope_model::FnGraph;
+use fnscope_store::{ProjectSummary, Store};
 use serde::{Deserialize, Serialize};
 
 use crate::InvokeMode;
@@ -737,6 +738,138 @@ fn language_name(file_path: &str) -> &'static str {
     }
 }
 
+/// Picks the scope label and relative root, falling back to the project directory name.
+///
+/// A project scanned from `.` stores `display_root = "."`, which is not a useful name in the
+/// scope switcher. The canonical directory name is stable and safe.
+pub fn project_names(project: &ProjectSummary) -> (String, String) {
+    let root_name = Path::new(&project.root)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("project")
+        .to_owned();
+    let display = project.display_root.trim();
+    let display_root = if display.is_empty() || display == "." {
+        root_name.clone()
+    } else {
+        display.to_owned()
+    };
+    let label = if project.label.trim().is_empty() {
+        display_root.clone()
+    } else {
+        project.label.trim().to_owned()
+    };
+    (label, display_root)
+}
+
+/// Builds the whole-DB workspace: every stored project becomes one scope.
+///
+/// The desktop app calls this directly; the CLI keeps the same construction through a thin
+/// wrapper so both launch paths cannot drift.
+pub fn stored_workspace_config(
+    store: &Store,
+    bind: SocketAddr,
+    invoke_mode: InvokeMode,
+) -> anyhow::Result<WorkspaceConfig> {
+    let projects = store.list_projects()?;
+    if projects.is_empty() {
+        anyhow::bail!(
+            "no stored projects yet; run `fnscope scan <path>` first, or `fnscope open <path>`"
+        );
+    }
+    let scopes = projects
+        .into_iter()
+        .enumerate()
+        .map(|(index, project)| {
+            let (label, display_root) = project_names(&project);
+            ScopeConfig {
+                id: format!("project-{}", index + 1),
+                label,
+                note: project.note,
+                scan_root: PathBuf::from(&project.root),
+                display_root,
+                manifest_path: PathBuf::new(),
+                project_root: Some(project.root),
+                default_function_id: None,
+                invoke_mode: Some(invoke_mode),
+            }
+        })
+        .collect::<Vec<_>>();
+    let default_scope = scopes[0].id.clone();
+    Ok(WorkspaceConfig {
+        scopes,
+        default_scope,
+        bind,
+        invoke_mode,
+        db_path: Some(store.path().to_path_buf()),
+    })
+}
+
+/// A validated workspace listener that can be shut down by the process that started it.
+///
+/// The CLI and the desktop app both need to know the actual port after binding `:0`; keeping
+/// the listener and shutdown sender together makes that ownership explicit.
+pub struct WorkspaceServer {
+    /// Actual bound loopback address, with the OS-assigned port.
+    addr: SocketAddr,
+    /// Sends the graceful-shutdown signal; `None` after shutdown was requested.
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The axum task, joined after the shutdown signal.
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl WorkspaceServer {
+    /// Binds the listener and starts serving on the current Tokio runtime.
+    pub async fn start(config: WorkspaceConfig) -> anyhow::Result<Self> {
+        validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
+        if let Some(path) = config.db_path.as_ref() {
+            Store::open(path)?;
+        }
+        let listener = tokio::net::TcpListener::bind(config.bind).await?;
+        let addr = listener.local_addr()?;
+        let mut config = config;
+        config.bind = addr;
+        let router = workspace_router(config);
+        let (shutdown, receiver) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = receiver.await;
+                })
+                .await?;
+            Ok(())
+        });
+        Ok(Self {
+            addr,
+            shutdown: Some(shutdown),
+            task,
+        })
+    }
+
+    /// Actual listener address, including the OS-assigned port when the config used `:0`.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Waits until the server stops; used by the CLI's forever-running browser lane.
+    pub async fn wait(self) -> anyhow::Result<()> {
+        let Self { task, shutdown, .. } = self;
+        let _keep_shutdown = shutdown;
+        task.await??;
+        Ok(())
+    }
+
+    /// Requests graceful shutdown and waits for the axum task to finish.
+    pub async fn shutdown(mut self) {
+        if let Some(sender) = self.shutdown.take() {
+            let _ = sender.send(());
+        }
+        let _ = self.task.await;
+    }
+}
+
 /// Builds a router for a workspace; invalid scope entries are ignored rather than panicking.
 pub fn workspace_router(config: WorkspaceConfig) -> Router {
     let state = Arc::new(crate::AppState::new(config));
@@ -748,24 +881,19 @@ pub async fn serve_workspace(config: WorkspaceConfig) -> anyhow::Result<()> {
     serve_workspace_with(config, |_| {}).await
 }
 
-/// Serves a workspace and reports the bound address once the listener is ready.
+/// Serves a workspace and reports the actual bound address once the listener is ready.
 ///
-/// The CLI uses the callback to open the browser only after the port is live,
-/// so a failed bind never launches a dead page.
+/// The CLI uses the callback to open the browser only after the port is live, so a failed bind
+/// never launches a dead page.
 pub async fn serve_workspace_with(
     config: WorkspaceConfig,
     on_ready: impl FnOnce(&SocketAddr),
 ) -> anyhow::Result<()> {
-    validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
-    if let Some(path) = config.db_path.as_ref() {
-        fnscope_store::Store::open(path)?;
-    }
-    let bind = config.bind;
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    on_ready(&bind);
-    println!("fnscope UI on http://{bind}");
-    axum::serve(listener, workspace_router(config)).await?;
-    Ok(())
+    let server = WorkspaceServer::start(config).await?;
+    let addr = server.addr();
+    on_ready(&addr);
+    println!("fnscope UI on http://{addr}");
+    server.wait().await
 }
 
 #[cfg(test)]
@@ -1174,6 +1302,18 @@ mod tests {
             call(app, get("/api/scopes/unknown/invoke")).await.status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_server_reports_ephemeral_port_and_shuts_down() {
+        let (_temp, mut config) = two_scopes();
+        config.bind = "127.0.0.1:0".parse().unwrap();
+        let server = WorkspaceServer::start(config)
+            .await
+            .expect("server must start");
+        assert!(server.addr().ip().is_loopback());
+        assert_ne!(server.addr().port(), 0);
+        server.shutdown().await;
     }
 
     #[tokio::test]

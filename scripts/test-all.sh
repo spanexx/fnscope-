@@ -12,6 +12,9 @@ cd "$REPO_ROOT"
 echo "[test-all] cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
+echo "[test-all] cargo fmt desktop --check"
+cargo fmt --manifest-path "$REPO_ROOT/apps/desktop/src-tauri/Cargo.toml" -- --check
+
 echo "[test-all] cargo test --workspace"
 cargo test --workspace
 

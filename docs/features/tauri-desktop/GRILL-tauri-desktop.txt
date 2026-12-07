@@ -1,0 +1,73 @@
+fnscope-tauri-desktop — GRILL (requirements lock)
+==================================================
+
+Status: Locked
+Date: 2026-12-07
+Decisions by: agent (delegated by user, 2026-12-07)
+
+Delegation source: the user's 2026-12-07 message approving the Tauri MVP wrapper. The message
+explicitly says to use GitHub Actions for cross-platform installers and handle signing later.
+
+Source: the user message; `crates/fnscope-server/src/workspace.rs`; `crates/fnscope-cli/src/launch.rs`;
+`docs/contract/rust-api.md`; Tauri 2 documentation.
+
+AUTHORITY RULE: no question was asked or confirmed with the user for this pack. Every LOCKED
+ANSWER below is an agent decision under the delegation above.
+
+DECISION 1 — A wrapper, not a rewrite
+-------------------------------------
+LOCKED ANSWER [agent decision]
+  The desktop app starts the existing Axum workspace server in-process and points a Tauri
+  window at its loopback URL. The React UI keeps using `/api/...`, the CLI keeps serving the
+  browser, and no API/IPC migration is attempted in this MVP.
+
+WHY: the server, store, runners and UI are already separated; the wrapper is the lowest-risk
+path to a local desktop app.
+
+SOURCE: `fnscope-server::workspace_router` and `serve_workspace_with`.
+
+DECISION 2 — Ephemeral loopback only
+------------------------------------
+LOCKED ANSWER [agent decision]
+  The desktop binds `127.0.0.1:0`, reads the actual address from the listener, and passes that
+  exact URL to the window. The server is owned by the app and receives a graceful-shutdown
+  signal on exit.
+
+WHY: a fixed port collides with other previews and a desktop app should not expose a predictable
+local port. The CLI keeps its configurable port.
+
+SOURCE: `WorkspaceServer` in `crates/fnscope-server/src/workspace.rs`.
+
+DECISION 3 — Shared workspace construction
+------------------------------------------
+LOCKED ANSWER [agent decision]
+  `stored_workspace_config` and `project_names` move to `fnscope-server`; the CLI keeps thin
+  wrappers so its tests and behaviour stay unchanged.
+
+WHY: the desktop app must open the same stored-project scopes as the browser lane, and two
+copies of this logic would drift.
+
+SOURCE: `crates/fnscope-cli/src/launch.rs` before the move.
+
+DECISION 4 — Desktop crate is standalone
+----------------------------------------
+LOCKED ANSWER [agent decision]
+  The Tauri crate lives at `apps/desktop/src-tauri` with its own workspace. The root
+  `cargo test --workspace` stays WebKit-free; CI has a dedicated Linux desktop-check job and a
+  separate installer workflow.
+
+WHY: Tauri needs WebKitGTK 4.1 on Linux; making the browser/CLI test lane depend on desktop GUI
+libraries would regress the existing gate.
+
+SOURCE: `.github/workflows/ci.yml` and `.github/workflows/desktop.yml`.
+
+DECISION 5 — Installers now, signing later
+------------------------------------------
+LOCKED ANSWER [agent decision]
+  GitHub Actions builds MSI/NSIS, DMG and deb/AppImage bundles on tags and manual dispatch.
+  macOS signing/notarization and Windows signing stay out of scope for this pack.
+
+WHY: the user explicitly deferred signing. Unsigned installers are still useful for local
+testing and the release pipeline can add signing later.
+
+SOURCE: user message, 2026-12-07.
