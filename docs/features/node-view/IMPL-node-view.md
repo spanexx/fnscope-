@@ -83,7 +83,9 @@ All additions are optional so old manifests, cached graphs and stored rows still
 - Pointer drag pans only when the press starts on empty canvas; cards and controls are excluded.
   Two-finger touch pinch zooms around the touch midpoint.
 - Cards are compact (`212×68`): name, FN/CTOR/CLASS badge, input count and step count. Details
-  move to a hover/focus popover (fnId, description, inputs, first five steps).
+  move to a hover/focus popover (fnId, description, all inputs, all steps). The popover stays
+  open when the pointer moves into it, is focusable, scrolls internally and does not forward
+  wheel events to the canvas zoom.
 - `isLeafFunction` drives double-click Story: a block with no resolved outgoing call opens Story.
 - Every card has a Story button wired to `onOpenStory`; `App` selects the function and sets the
   Story view. The Node view does not drill down on a single click; it only selects.

@@ -64,8 +64,11 @@ Rebuilt release server on `http://127.0.0.1:4312` with `tests/fixtures/sample_ap
   fit. Browser check: wheel moved 72% to 113%, Fit returned to 72%.
 - Drag-pan starts on empty canvas space; cards and the zoom controls do not start a drag.
 - Cards are compact 212×68 blocks: name, FN/CTOR/CLASS badge, input count and step count.
-- Hover/focus opens a 324×240 detail popover with the full name, fnId, description, inputs and
-  first five steps.
+- Hover/focus opens a 324×260 detail popover with the full name, fnId, description, all inputs
+  and all steps. The pointer can move into it and it stays open; it is keyboard-focusable,
+  `overflow-y-auto`, and scrolling it does not zoom the canvas. Browser check:
+  `scrollHeight=293`, `clientHeight=258`, focus stayed on the popover and wheel inside it left
+  zoom at 100%.
 - Every card has a Story button. Browser click opened `gradeSentenceExercise` in Story.
 - A downstream leaf (no `callsFnId`) opens Story on double-click. Browser check on
   `dispatch-webhook-event` (1 block, 0 edges) switched to Story.
