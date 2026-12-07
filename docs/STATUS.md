@@ -28,6 +28,13 @@
 > stages. Evidence: `docs/features/container-sandbox/` and
 > `docs/features/unified-runners/` VERIFY.
 >
+> **Tauri desktop wrapper (2026-12-07, unreleased).** `apps/desktop/src-tauri` wraps the existing
+> local server in a native Tauri 2 window. It binds `127.0.0.1:0`, points the window at the actual
+> port, and gracefully shuts the server down on exit. The browser/CLI lane still uses the same
+> server and UI. GitHub Actions has a separate desktop installer workflow for MSI/NSIS, DMG and
+> deb/AppImage, plus a Linux desktop-check job. Signing is deferred. Evidence:
+> `docs/features/tauri-desktop/`.
+>
 > **Node view and explicit IDs (2026-12-07, 0.11.1).** The graph now carries stable
 > `inputId` values and each step links the inputs it reads; invoke responses and every trace
 > entry carry `fnId`/`stepId`/`inputIds`. A fifth **Node** canvas anchors on the selected
@@ -555,6 +562,10 @@ commands was re-run for this status file.
 | Workspace tests (0.9.0) | `cargo test --workspace` | **356 passed, 0 failed** (server 90) | `VERIFY-unified-runners.md` |
 | Workspace tests (0.10.0) | `cargo test --workspace` | **369 passed, 0 failed** (server 102, store 4) | `VERIFY-unified-runners.md`; `docs/drift.md` D-15 |
 | Workspace tests (node view) | `cargo test --workspace` | **370 passed, 0 failed** (server 102, store 4) | `VERIFY-node-view.md` |
+| Workspace tests (Tauri wrapper) | `cargo test --workspace` | **372 passed, 0 failed** (server 104, store 4) | `VERIFY-tauri-desktop.md` |
+| Tauri config / workflows | `tauri info`; `actionlint` | config parses; CI/desktop/release YAML clean | `VERIFY-tauri-desktop.md` |
+| Tauri local compile (Linux) | `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` | blocked locally: WebKitGTK 4.1 absent; CI installs it | `VERIFY-tauri-desktop.md` |
+| Tauri Windows target | `CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 cargo check ... --target x86_64-pc-windows-gnu` | **green**; full crate compiled | `VERIFY-tauri-desktop.md` |
 | Full gate (node view) | `bash scripts/test-all.sh` | `ALL_TESTS_OK`; release build + both smokes green | `VERIFY-node-view.md` |
 | Node view browser | rebuilt server on `sample_app` | 5 blocks / 4 edges; full-height canvas 963×695; cards 212×68; wheel 72%→113%, Fit 72%; focusable scrollable hover popover with zero card overlaps and 3–69px from its card; Story button and leaf double-click both open Story | `VERIFY-node-view.md` |
 | Node view refinement UI | `npm --prefix ui test` | **16 passed** (fit/zoom + leaf/kind helpers); `UI_CHECK_OK (69 source files)` | `VERIFY-node-view.md` |
@@ -823,8 +834,9 @@ bridge judged sound), and `lang-batch-triage.md` (CODE 7, TEST 1, BOTH 1).
    none, read-only mounts, tmpfs, non-root, cap-drop and CPU/memory/PID limits.
    `scripts/sandbox-images.sh` prepares the four images. Default `off` keeps the process lane;
    Docker shares the host kernel, so this is not VM-grade isolation.
-3. **0.10.0 remains the previous published line.** Merge `release/0.10.0` already happened at
-   `ae62d84`; its tag and archives remain available.
+3. **Tauri desktop wrapper is on `feature/tauri-desktop`.** It uses the same server/UI with an
+   ephemeral loopback port. Installers are built by `desktop.yml` on tags/manual dispatch; the
+   CLI release remains the primary browser binary. Signing is still deferred.
 4. **Use bare `fnscope`.** Scan a project once with `fnscope scan <path>`, then run `fnscope` with
    no target to open every stored project. Add a target when you want to scan and serve just that
    directory. Press Ctrl-C to stop the private server.
