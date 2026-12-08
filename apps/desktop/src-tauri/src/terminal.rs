@@ -326,9 +326,20 @@ fn tokens(command: &str) -> Vec<String> {
     tokens
 }
 
-/// Lossy display used by the terminal prompt.
+/// Lossy display used by the terminal prompt; strips Windows' extended prefix.
 fn display(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    strip_extended_prefix(&path.to_string_lossy())
+}
+
+/// Converts an extended Windows path prefix into the readable form.
+fn strip_extended_prefix(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -379,5 +390,15 @@ mod tests {
         let (whole, cut) = read_bounded(&mut &data[..], 4096);
         assert_eq!(whole.len(), 2048);
         assert!(!cut);
+    }
+
+    #[test]
+    fn extended_windows_prefix_is_stripped_for_display() {
+        assert_eq!(strip_extended_prefix(r"\\?\C:\Users\me"), r"C:\Users\me"); // culture-allow: absolute path: test input for the extended Windows prefix
+        assert_eq!(
+            strip_extended_prefix(r"\\?\UNC\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(strip_extended_prefix("./src"), "./src");
     }
 }

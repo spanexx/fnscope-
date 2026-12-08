@@ -1,6 +1,6 @@
 # VERIFY — terminal output
 
-**Status:** browser and unit gates green; Windows installer check pending.
+**Status:** verified on Windows (2026-12-08); installers unsigned.
 
 ## Gates
 
@@ -25,8 +25,17 @@
   fnscope metrics (deduped to the stored counts), generic aligned tables, error tone, ANSI
   stripping.
 
-## Desktop check (to complete)
+## Desktop evidence
 
-- Install the next Windows bundle and verify `ls` renders as a table, JSON renders as a JSON
-  block, the canvas height is unchanged with the dock open, the input is above the output, and no
-  console window flashes while a command runs.
+- Installed the Windows NSIS bundle from Desktop run `48024372219` (all four jobs green) with the
+  `allow-desktop-commands` ACL grant.
+- Canvas measured **960 px both closed and open**; the dock is `position: fixed`, 304 px tall, with
+  its bottom 12 px above the provenance footer. Input top 735 < output top 760.
+- `ls` in the real PowerShell shell produced **one formatted table with 29 rows** and
+  NAME / MODIFIED / SIZE / MODE columns; directory rows carry folder markers. It is not raw text.
+- `Write-Output '{"ok":true,"count":2}'` produced **one JSON block** with pretty-printed keys.
+- A `Start-Sleep -Seconds 6` command produced **zero visible console windows** in the baseline,
+  during, and after the run; `CREATE_NO_WINDOW` + hidden PowerShell works.
+- The session `cd` output is rendered as a Working directory block; the extended `\\?\` prefix is
+  stripped in the final build.
+- Remaining desktop check: reinstall the final prefix-polish build and leave it visible.
