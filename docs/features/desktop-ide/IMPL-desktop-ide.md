@@ -16,9 +16,10 @@
   every launch has a different origin and localStorage is empty. The shell reads/writes one JSON
   object under the app data directory; the browser keeps the same object in localStorage.
 - **Registry hot refresh.** `ScopeRegistry` owns `RwLock<Vec<ScopeConfig>>` and
-  `RwLock<String>`. `refresh_from_store()` rebuilds scopes from `Store::list_projects()` using the
-  same `project-N` ids as startup, so a terminal scan or folder open becomes visible without
-  restarting the server (and therefore without losing the webview session).
+  `RwLock<String>`. `refresh_from_store()` rebuilds scopes from `Store::list_projects()` using a
+  stable hash of each canonical root, so a persisted id points at the same project even though the
+  store orders by `updated_at`; a terminal scan or folder open becomes visible without restarting
+  the server (and therefore without losing the webview session).
 - **Scanning stays in the server.** `POST /api/workspace/open` calls `fnscope_core::scan` and
   `Store::upsert_graph` on a blocking task, then refreshes the registry. This reuses the exact
   scanner the CLI uses and keeps the desktop crate free of scanner logic.
@@ -34,6 +35,10 @@
 
 - `main.rs`: `.plugin(tauri_plugin_dialog::init())`, `.invoke_handler(generate_handler![load_ui_state,
   save_ui_state, terminal_run, pick_folder])`; reads the saved theme before building the window URL.
+- Because the webview origin is loopback-remote, Tauri's ACL covers app commands. `build.rs`
+  declares those four commands with `AppManifest::commands`, `permissions/app.toml` adds the
+  `allow-desktop-commands` permission, and `capabilities/default.json` grants it alongside the
+  existing `remote.urls` scope.
 - `terminal_run` accepts `cwd` from the UI (the active scope root) and returns the new cwd.
 - `App` owns the persisted values through `useSyncExternalStore`; `setUiState` writes localStorage
   immediately and debounces the Tauri save.
