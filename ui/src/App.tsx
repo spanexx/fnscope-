@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { FolderPlus, Inbox, Plus } from 'lucide-react';
+import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
 import type { AssistantMention } from './assistant';
@@ -761,6 +761,9 @@ function WorkspaceApp() {
             error={error}
             onRetry={requestReload}
             onNewProject={openNewProject}
+            onOpenFolder={openFolder}
+            openingFolder={openingFolder}
+            desktop={isDesktopShell()}
           />
         )
       }
@@ -872,10 +875,22 @@ interface CanvasStatusProps {
   error: ExplorerError | null;
   onRetry: () => void;
   onNewProject: () => void;
+  onOpenFolder: () => void;
+  openingFolder: boolean;
+  desktop: boolean;
 }
 
 /** Canvas states that precede a loaded graph; no view can invent facts without it. */
-function CanvasStatus({ status, scope, error, onRetry, onNewProject }: CanvasStatusProps) {
+function CanvasStatus({
+  status,
+  scope,
+  error,
+  onRetry,
+  onNewProject,
+  onOpenFolder,
+  openingFolder,
+  desktop,
+}: CanvasStatusProps) {
   if (status === 'loading') {
     return (
       <LoadingState
@@ -915,12 +930,19 @@ function CanvasStatus({ status, scope, error, onRetry, onNewProject }: CanvasSta
   }
 
   if (status === 'empty') {
+    // The project already exists; offer the next step for this project, never a second create.
+    const scanAction = desktop ? (
+      <Button variant="primary" onClick={onOpenFolder} disabled={openingFolder}>
+        <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+        {openingFolder ? 'Scanning…' : 'Open folder and scan'}
+      </Button>
+    ) : undefined;
     return (
       <EmptyState
         icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
         title="This scope is empty"
-        description="No functions yet. Create a blueprint for this project and design it here; scanning real code adds functions later."
-        action={newProjectAction}
+        description="The blueprint is saved. Add code to this folder, then scan it; functions will appear here. In a terminal you can run fnscope open <path>."
+        action={scanAction}
       />
     );
   }
