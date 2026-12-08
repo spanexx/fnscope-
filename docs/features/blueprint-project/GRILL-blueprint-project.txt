@@ -115,12 +115,13 @@ WHY: The brief requires the project to open immediately in the workspace.
 SOURCE: user brief §6.
 
 Q: Where is the New Project entry point?
-A: A labelled **New project** button in the top bar, plus the same action in the empty canvas
-state and the zero-scope welcome state. The desktop shell may use the native folder picker;
-the browser always offers a typed path.
-WHY: The brief asks for it in the Explorer/welcome state and requires both native and typed
-paths.
-SOURCE: user brief §6.
+A: A labelled **New project** button in the top bar, plus the same action in the zero-scope
+welcome state. An existing empty project does **not** show a New project button; it invites the
+user to add code and scan the folder (desktop) or run `fnscope open <path>` (browser). Creating
+a second project from an already-created project was confusing and is not a valid next step.
+WHY: The empty-project state belongs to an existing project, so its primary action must fill
+that project, not create another one. The top bar keeps the global create action.
+SOURCE: user report 2026-12-08; orchestrator decision.
 
 Q: What if the store has zero projects when fnscope starts?
 A: The server serves an empty scope list and the UI shows the welcome state; bare `fnscope`

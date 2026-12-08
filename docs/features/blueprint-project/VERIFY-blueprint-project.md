@@ -42,8 +42,9 @@ instead of being hidden.
    **Welcome to fnscope** with a **New project** action and no console errors;
    `/api/scopes` returned an empty list rather than triggering the legacy graph fallback.
 6. **Empty project** — after creating `demo-app`, the canvas rendered
-   **This scope is empty** with the New project action, the explorer showed
-   `0 functions · 0 files`, and the footer showed `EMPTY`.
+   **This scope is empty**, the explorer showed `0 functions · 0 files`, and the footer showed
+   `EMPTY`. The state follows the corrected action: **Open folder and scan** on desktop,
+   `fnscope open <path>` guidance in the browser, and no duplicate **New project** button.
 7. **MCP** — the sim drives `initialize`, `tools/list`, and `tools/call` for
    `create_project`, `get_project_blueprint`, `list_projects` and `probe_environment` over
    stdio, then reads the project over HTTP.
@@ -82,6 +83,19 @@ Verified by: `cargo fmt --all -- --check`, **405 tests**, the Windows cross-buil
 rebuilt/installed desktop app (`48152914967`). On the installed build, `/api/env/probe` still
 reports Node `v24.20.0`, Python ready, Docker ready, Go/Cargo not detected. The visible
 console no longer appears; the user can reopen the dialog to confirm visually.
+
+## Follow-up fix: empty-project action (2026-12-08)
+
+An existing empty project showed **New project** in both the top bar and the canvas, so it
+offered to create a second project from a project that already existed. The canvas empty state
+now offers **Open folder and scan** on desktop (the next step for that project) and shows
+`fnscope open <path>` guidance in the browser, where the native picker is unavailable. The top
+bar keeps the global **New project** action; the zero-project welcome state keeps it too.
+
+Verified by: the UI build, 27 UI helper tests, `UI_CHECK_OK (89 source files)`, and the installed
+native build (`342c559`, installer run `48156851762`). The native `shared1` scope shows
+**This scope is empty**, the scan action, and only the top-bar **New project** button; the
+browser view shows the CLI guidance and no duplicate action.
 
 ## Verdict
 

@@ -59,8 +59,10 @@ welcome state with a **New project** action, not "Could not load the workspace".
 ### Scenario 6: Open an empty project
 **Given** a newly created project with zero functions
 **When** the UI selects it
-**Then** the canvas shows "This scope is empty" with a **New project** action, the explorer
-shows zero functions, and no error state or console error appears.
+**Then** the canvas shows "This scope is empty" with an **Open folder and scan** action on
+desktop (and `fnscope open <path>` guidance in the browser), the explorer shows zero functions,
+and no error state or console error appears. It never offers **New project**, because the
+project already exists; the top bar keeps the global create action.
 
 ### Scenario 7: External agent over MCP
 **Given** `fnscope mcp --port 0` running with a temporary database

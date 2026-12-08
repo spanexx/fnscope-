@@ -754,3 +754,10 @@ Action: The installed New Project dialog flashed a terminal while the Local tool
 Verification: `cargo fmt --all -- --check` clean; **405 Rust tests**; Windows cross-build green. Installed PID 3792 on port 55662 reports Node `v24.20.0`, Python ready, Docker ready, Go/Cargo not detected via `/api/env/probe`; the rebuilt dialog shows the same badges.
 Verdict: fixed; commit `7c2adc5`; installed build replaced.
 Next: leave the maximized app running; Schema blocks are the next feature.
+
+### 94 — 2026-12-08 (empty-project action)
+
+Action: An existing empty project showed **New project** in the top bar and again in the canvas, so the canvas offered to create a second project from a project that already existed. The empty-project state now offers **Open folder and scan** on desktop (the next step for that project) and `fnscope open <path>` guidance in the browser. The top bar keeps the global **New project** action, and the zero-project welcome state keeps it too.
+Verification: `bash ui/build.sh`; **27 UI tests**; `UI_CHECK_OK (89 source files)`. Installed native build `342c559` (installer run `48156851762`, PID 14752, port 60193) shows the `shared1` empty scope with the scan action and only the top-bar **New project**; the browser view shows the CLI guidance and no duplicate button.
+Verdict: fixed; commit `342c559`; installed build replaced.
+Next: leave the maximized app running; Schema blocks are the next feature.
