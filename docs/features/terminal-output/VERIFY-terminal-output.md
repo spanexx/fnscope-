@@ -40,9 +40,10 @@
 - Final installer `48039134804`: `cd` with history suggestions visible still ran `cd` (home);
   `cd Vid` showed only `cd Videos/` with a `Tab` hint, and Tab+Enter moved into Videos.
 - Maximized-state persistence: `terminalMaximized` is part of the UI state; closing the dock or
-  restarting the app keeps the full-workspace view. Desktop verification follows the final build.
-- Focus retention: the prompt is never disabled; after formatting a command its `activeElement`
-  remains the terminal input, so typing can continue without a click.
+  restarting the app keeps the full-workspace view. Verified: after maximize, close/reopen and a
+  full app restart both returned the dock at 46..834 with the input focused.
+- Focus retention: the prompt is never disabled; after formatting `ls`, `document.activeElement`
+  remained the terminal input and `inputDisabled` was false, so typing continues without a click.
 - Autocomplete: typing `cl` offered `clear`/`cls`; Tab completed to `clear`; Enter cleared the
   log. `help` rendered the shortcut/command reference with the same key/value and list blocks.
 - Snap-to-latest: after 9 entries the log sat at the bottom (scrollTop 814 of 983); after scrolling
