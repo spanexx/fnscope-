@@ -75,6 +75,18 @@
 > `docs/features/schema-model/`; contract §18. Gates: 422 Rust tests, 27 UI tests,
 > `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `SCHEMA_SIM_OK`.
 
+> **Visual schema blocks update (2026-12-09, unreleased).** Feature 3 of the visual
+> system-architect direction: the Node view renders language-neutral schemas as
+> `SCHEMA` cards above function reachability, including schema-only projects with
+> zero functions. Cards can be dragged freely and their positions persist per scope.
+> The inspector creates and edits names, fields, constraints, order and relations;
+> protected delete keeps a `409` referrer list inline. Ports draw relations with live
+> duplicate/self/inverse/no-id verdicts, a selected wire can be re-routed or removed,
+> and relation writes are optimistic with rollback. A 3-second schema poll picks up
+> CLI/MCP writes without resetting zoom, pan or selection. Evidence:
+> `docs/features/schema-blocks/`. Gates: 422 Rust tests, 36 UI tests,
+> `UI_CHECK_OK (92 source files)`, `CULTURE_OK`, `SCHEMA_BLOCKS_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

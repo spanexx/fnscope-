@@ -1,7 +1,7 @@
 import type { Crumb } from '../components/BreadcrumbBar';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
-import type { FnGraph, FnRecord, ViewId } from '../lib/types';
+import type { FnGraph, FnRecord, SchemaRecord, SchemaRelation, ViewId } from '../lib/types';
 
 /**
  * Canvas contract shared by all five views. Selection, call path and drawer
@@ -32,4 +32,30 @@ export interface CanvasViewProps {
   nodeDirection: NodeDirection;
   /** Change the persisted Node canvas direction. */
   onNodeDirectionChange: (direction: NodeDirection) => void;
+  /** Language-neutral schemas for the active scope. */
+  schemas: SchemaRecord[];
+  /** False on a legacy server with no schema route; hides every authoring action. */
+  schemaEnabled: boolean;
+  /** Saved freeform positions for this scope, keyed by schema id. */
+  schemaPositions: Record<string, { x: number; y: number }>;
+  /** Selected schema ids; more than one is allowed for a future multi-drag. */
+  schemaSelectedIds: string[];
+  /** Select a schema and open its inspector; additive toggles the set. */
+  onSelectSchema: (schemaId: string, additive: boolean) => void;
+  /** Focus a schema for dragging without opening the inspector. */
+  onFocusSchema: (schemaId: string) => void;
+  /** Persist final freeform positions for the moved blocks. */
+  onMoveSchemas: (positions: Record<string, { x: number; y: number }>) => void;
+  /** Open the inspector with a blank draft. */
+  onAddSchema: () => void;
+  /** Persist a new relation on the source schema. */
+  onAddRelation: (sourceId: string, targetId: string, kind: string, label?: string) => void;
+  /** Persist a changed relation by id. */
+  onUpdateRelation: (sourceId: string, relation: SchemaRelation) => void;
+  /** Point an existing relation at a new target. */
+  onRerouteRelation: (sourceId: string, relation: SchemaRelation, targetId: string) => void;
+  /** Remove a relation from the source schema. */
+  onRemoveRelation: (sourceId: string, relationId: string) => void;
+  /** Surface a blocked-drop reason. */
+  onWarning: (message: string) => void;
 }

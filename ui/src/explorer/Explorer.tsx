@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { FolderTree, Inbox, LogIn, SearchX } from 'lucide-react';
+import { FolderTree, Inbox, LogIn, Plus, SearchX } from 'lucide-react';
+import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import { ErrorState, LoadingState } from '../components/StatusState';
 import { formatCount } from '../lib/format';
@@ -27,6 +28,8 @@ export interface ExplorerProps {
   scope: ScopeDescriptor | null;
   error: ExplorerError | null;
   onRetry: () => void;
+  /** Open the schema inspector with a blank draft; hidden in compatibility mode. */
+  onAddSchema?: () => void;
 }
 
 type ExplorerMode = 'entries' | 'modules';
@@ -46,6 +49,7 @@ export default function Explorer({
   scope,
   error,
   onRetry,
+  onAddSchema,
 }: ExplorerProps) {
   const [mode, setMode] = useState<ExplorerMode>('entries');
   const [showAll, setShowAll] = useState(false);
@@ -85,6 +89,19 @@ export default function Explorer({
           inputRef={searchRef}
           disabled={!ready}
         />
+
+        {onAddSchema ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            block
+            className="mt-2"
+            onClick={onAddSchema}
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            Add Schema
+          </Button>
+        ) : null}
 
         <div
           role="group"

@@ -30,22 +30,28 @@ import { NewProjectDialog } from './projects';
 import {
   fetchScopeGraph,
   fetchScopeList,
+  fetchSchemas,
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
+  updateSchema,
 } from './api';
 import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
+import { buildSchemaPayload, layoutSchemaBlocks, schemaListsEqual } from './lib/schema';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
   FnGraph,
+  SchemaRecord,
+  SchemaRelation,
   ScopeDescriptor,
   ScopeList,
   ScopeListResult,
   ShellStatus,
   ViewId,
 } from './lib/types';
+import SchemaInspector from './schemas/SchemaInspector';
 import {
   clampSidebarWidth,
   clampTerminalHeight,
@@ -134,6 +140,21 @@ function WorkspaceApp() {
   const assistantSeq = useRef(0);
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
+  const [schemas, setSchemas] = useState<SchemaRecord[]>([]);
+  const [schemasLoaded, setSchemasLoaded] = useState(false);
+  const [schemaSelectedId, setSchemaSelectedId] = useState<string | null>(null);
+  const [schemaSelectedIds, setSchemaSelectedIds] = useState<string[]>([]);
+  const [schemaEditor, setSchemaEditor] = useState<{
+    mode: 'create' | 'edit';
+    schemaId: string | null;
+  } | null>(null);
+  const [schemaRefreshKey, setSchemaRefreshKey] = useState(0);
+  const schemaEditorRef = useRef<typeof schemaEditor>(null);
+  schemaEditorRef.current = schemaEditor;
+  const schemasLoadedRef = useRef(false);
+  schemasLoadedRef.current = schemasLoaded;
+  const schemaScopeRef = useRef<string | null>(null);
+  const schemaNodePinned = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
@@ -427,25 +448,37 @@ function WorkspaceApp() {
   );
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
+    if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+    setSchemaEditor(null);
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
     // A finished run stays on the canvas; an in-flight one is cancelled and cleared.
     if (runVisual?.phase === 'running' || runVisual?.phase === 'revealing') resetRun();
-  }, [runVisual, resetRun]);
+  }, [schemaEditor, runVisual, resetRun]);
   const mention = useCallback((id: string, label: string, detail: string) => {
     assistantSeq.current += 1;
     setAssistantMention({ seq: assistantSeq.current, id, label, detail });
+    if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
+    setSchemaEditor(null);
     setAssistantOpen(true);
-  }, []);
+  }, [schemaEditor]);
   const openAssistant = useCallback(() => {
+    if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
+    setSchemaEditor(null);
     setAssistantOpen(true);
-  }, []);
+  }, [schemaEditor]);
   const toggleAssistant = useCallback(() => {
     setAssistantOpen((current) => {
-      if (!current) setDrawerOpen(false);
+      if (!current) {
+        if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+        setDrawerOpen(false);
+        setSchemaEditor(null);
+      }
       return !current;
     });
-  }, []);
+  }, [schemaEditor]);
   const assistantActions = useMemo(
     () => ({ mention, openAssistant }),
     [mention, openAssistant]
@@ -481,6 +514,124 @@ function WorkspaceApp() {
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
 
+  // Schema list is a separate poll so a graph refresh never resets zoom or selection.
+  useEffect(() => {
+    if (!scope) {
+      setSchemas([]);
+      setSchemasLoaded(false);
+      setSchemaSelectedId(null);
+      setSchemaSelectedIds([]);
+      setSchemaEditor(null);
+      schemaScopeRef.current = null;
+      return;
+    }
+    if (schemaScopeRef.current !== scope.id) {
+      schemaScopeRef.current = scope.id;
+      setSchemas([]);
+      setSchemasLoaded(false);
+      setSchemaSelectedId(null);
+      setSchemaSelectedIds([]);
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    let inFlight: AbortController | null = null;
+
+    const load = () => {
+      // A draft must never be replaced by a background write.
+      if (inFlight || document.visibilityState === 'hidden' || schemaEditorRef.current) return;
+      const controller = new AbortController();
+      inFlight = controller;
+      fetchSchemas(scope, controller.signal)
+        .then((list) => {
+          if (cancelled) return;
+          setSchemas((current) => (schemaListsEqual(current, list) ? current : list));
+          setSchemasLoaded(true);
+          setSchemaSelectedId((current) =>
+            current && list.some((schema) => schema.id === current) ? current : null
+          );
+          setSchemaSelectedIds((current) =>
+            current.filter((id) => list.some((schema) => schema.id === id))
+          );
+          setSchemaEditor((current) =>
+            current?.mode === 'edit' &&
+            current.schemaId &&
+            !list.some((schema) => schema.id === current.schemaId)
+              ? null
+              : current
+          );
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Keep the last good list; only the first failure ends the loading state.
+          if (!schemasLoadedRef.current) {
+            setSchemas([]);
+            setSchemasLoaded(true);
+          }
+        })
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+        });
+    };
+
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === 'hidden') return;
+      timer = window.setInterval(load, LIVE_SCOPE_INTERVAL_MS);
+    };
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      inFlight?.abort();
+      inFlight = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop();
+        return;
+      }
+      start();
+      load();
+    };
+
+    load();
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stop();
+    };
+  }, [scope, schemaRefreshKey]);
+
+  useEffect(() => {
+    if (!scope || !graph) return;
+    if (schemaNodePinned.current === scope.id) return;
+    if (graph.functions.length === 0 && schemas.length > 0) {
+      schemaNodePinned.current = scope.id;
+      if (view !== 'node') setView('node');
+    }
+  }, [graph, schemas.length, scope, view]);
+
+  // Claim a stable position for every new block once, so later drags never reflow it.
+  useEffect(() => {
+    if (!scope || !schemas.length) return;
+    const scoped = ui.schemaPositions[scope.id] ?? {};
+    const missing = schemas.filter((schema) => !scoped[schema.id]);
+    if (!missing.length) return;
+    const layout = layoutSchemaBlocks(schemas, scoped);
+    const claimed: Record<string, { x: number; y: number }> = {};
+    for (const schema of missing) {
+      const position = layout.positions.get(schema.id);
+      if (position) claimed[schema.id] = { x: position.x, y: position.y };
+    }
+    if (!Object.keys(claimed).length) return;
+    setUiState({
+      schemaPositions: {
+        ...ui.schemaPositions,
+        [scope.id]: { ...scoped, ...claimed },
+      },
+    });
+  }, [schemas, scope, ui.schemaPositions]);
+
   // Wait for the graph so the boot's temporary null does not erase the saved function.
   useEffect(() => {
     if (hydrated && graph && selectedId) setUiState({ selectedFnId: selectedId });
@@ -488,6 +639,14 @@ function WorkspaceApp() {
 
   const graphIndex = useMemo(() => (graph ? indexFunctions(graph) : null), [graph]);
   const selectedFn = selectedId && graphIndex ? (graphIndex.get(selectedId) ?? null) : null;
+  const editorSchema = schemaEditor?.schemaId
+    ? schemas.find((schema) => schema.id === schemaEditor.schemaId) ?? null
+    : null;
+
+  useEffect(() => {
+    // A schema inspector with no schema left must not fall through to the invoke empty state.
+    if (!schemaEditor && drawerOpen && !selectedFn) setDrawerOpen(false);
+  }, [schemaEditor, drawerOpen, selectedFn]);
 
   // The visual replay belongs to the function that was run; a new selection
   // owns a fresh canvas.
@@ -514,8 +673,11 @@ function WorkspaceApp() {
   let status: ShellStatus = 'loading';
   if (boot.status === 'error') status = 'error';
   else if (boot.status === 'ready' && graphError) status = 'error';
-  else if (graph) status = graph.functions.length > 0 ? 'ready' : 'empty';
-  else if (boot.status === 'ready' && !scope) status = 'ready';
+  else if (graph) {
+    if (graph.functions.length > 0) status = 'ready';
+    else if (!schemasLoaded) status = 'loading';
+    else status = schemas.length > 0 ? 'ready' : 'empty';
+  } else if (boot.status === 'ready' && !scope) status = 'ready';
 
   const error: ExplorerError | null =
     boot.status === 'error'
@@ -584,9 +746,192 @@ function WorkspaceApp() {
       push('Select a function in the explorer, then open the invoke sandbox.', 'info');
       return;
     }
+    if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+    setAssistantOpen(false);
+    setSchemaEditor(null);
+    setDrawerOpen(true);
+  }, [selectedFn, schemaEditor, push]);
+
+  const openSchemaEditor = useCallback((schemaId: string) => {
+    setSchemaSelectedId(schemaId);
+    setSchemaSelectedIds([schemaId]);
+    setSchemaEditor({ mode: 'edit', schemaId });
     setAssistantOpen(false);
     setDrawerOpen(true);
-  }, [selectedFn, push]);
+    setDrawerExpanded(true);
+  }, []);
+
+  const focusSchema = useCallback((schemaId: string) => {
+    setSchemaSelectedId(schemaId);
+    setSchemaSelectedIds([schemaId]);
+    if (schemaEditor) {
+      setSchemaEditor(null);
+      setDrawerOpen(false);
+      setSchemaRefreshKey((key) => key + 1);
+    }
+  }, [schemaEditor]);
+
+  const selectSchema = useCallback(
+    (schemaId: string, additive: boolean) => {
+      if (!additive) {
+        openSchemaEditor(schemaId);
+        return;
+      }
+      const next = schemaSelectedIds.includes(schemaId)
+        ? schemaSelectedIds.filter((id) => id !== schemaId)
+        : [...schemaSelectedIds, schemaId];
+      setSchemaSelectedIds(next);
+      setSchemaSelectedId((current) =>
+        current && next.includes(current) ? current : next[0] ?? null
+      );
+    },
+    [schemaSelectedIds, openSchemaEditor]
+  );
+
+  const moveSchemas = useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      if (!scope) return;
+      const scoped = ui.schemaPositions[scope.id] ?? {};
+      setUiState({
+        schemaPositions: {
+          ...ui.schemaPositions,
+          [scope.id]: { ...scoped, ...positions },
+        },
+      });
+    },
+    [scope, ui.schemaPositions]
+  );
+
+  const addSchema = useCallback(() => {
+    if (!scope || scope.compatibility) return;
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
+    setSchemaEditor({ mode: 'create', schemaId: null });
+    setAssistantOpen(false);
+    setDrawerOpen(true);
+    setDrawerExpanded(true);
+  }, [scope]);
+
+  const closeSchemaEditor = useCallback(() => {
+    setSchemaEditor(null);
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
+    setDrawerOpen(false);
+    setSchemaRefreshKey((key) => key + 1);
+  }, []);
+
+  const persistSchema = useCallback(
+    async (previous: SchemaRecord, next: SchemaRecord) => {
+      if (!scope) return;
+      // Optimistic: the canvas shows the change now; a rejection restores this snapshot.
+      setSchemas((current) =>
+        current.map((entry) => (entry.id === next.id ? next : entry))
+      );
+      try {
+        const saved = await updateSchema(scope, next.id, buildSchemaPayload(next));
+        setSchemas((current) =>
+          current.map((entry) => (entry.id === saved.id ? saved : entry))
+        );
+      } catch (error) {
+        setSchemas((current) =>
+          current.map((entry) => (entry.id === previous.id ? previous : entry))
+        );
+        push(errorMessage(error), 'error');
+      }
+    },
+    [scope, push]
+  );
+
+  const changeRelations = useCallback(
+    (sourceId: string, update: (relations: SchemaRelation[]) => SchemaRelation[]) => {
+      const source = schemas.find((schema) => schema.id === sourceId);
+      if (!source) return;
+      void persistSchema(source, {
+        ...source,
+        relations: update(source.relations),
+      });
+    },
+    [schemas, persistSchema]
+  );
+
+  const rerouteRelation = useCallback(
+    (sourceId: string, relation: SchemaRelation, targetId: string) => {
+      changeRelations(sourceId, (relations) =>
+        relations.map((entry) =>
+          entry.id === relation.id ? { ...entry, targetSchemaId: targetId } : entry
+        )
+      );
+    },
+    [changeRelations]
+  );
+
+  const addRelation = useCallback(
+    (sourceId: string, targetId: string, kind: string, label?: string) => {
+      changeRelations(sourceId, (relations) => [
+        ...relations,
+        {
+          id: '',
+          kind,
+          targetSchemaId: targetId,
+          ...(label ? { label } : {}),
+        },
+      ]);
+    },
+    [changeRelations]
+  );
+
+  const updateRelation = useCallback(
+    (sourceId: string, relation: SchemaRelation) => {
+      changeRelations(sourceId, (relations) =>
+        relations.map((entry) => (entry.id === relation.id ? relation : entry))
+      );
+    },
+    [changeRelations]
+  );
+
+  const removeRelation = useCallback(
+    (sourceId: string, relationId: string) => {
+      changeRelations(sourceId, (relations) =>
+        relations.filter((entry) => entry.id !== relationId)
+      );
+    },
+    [changeRelations]
+  );
+
+  const handleSchemaSaved = useCallback((saved: SchemaRecord) => {
+    setSchemas((current) => {
+      const exists = current.some((entry) => entry.id === saved.id);
+      return exists
+        ? current.map((entry) => (entry.id === saved.id ? saved : entry))
+        : [...current, saved];
+    });
+    setSchemaSelectedId(saved.id);
+    setSchemaSelectedIds([saved.id]);
+    setSchemaEditor(null);
+    setDrawerOpen(false);
+    setSchemaRefreshKey((key) => key + 1);
+  }, []);
+
+  const handleSchemaDeleted = useCallback((schemaId: string) => {
+    setSchemas((current) => current.filter((entry) => entry.id !== schemaId));
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
+    setSchemaEditor(null);
+    setDrawerOpen(false);
+    if (scope) {
+      const scoped = { ...(ui.schemaPositions[scope.id] ?? {}) };
+      delete scoped[schemaId];
+      setUiState({
+        schemaPositions: { ...ui.schemaPositions, [scope.id]: scoped },
+      });
+    }
+    setSchemaRefreshKey((key) => key + 1);
+  }, [scope, ui.schemaPositions]);
+
+  const warnSchema = useCallback(
+    (message: string) => push(message, 'info'),
+    [push]
+  );
 
   const requestRun = useCallback(() => {
     if (!selectedFn) {
@@ -705,7 +1050,11 @@ function WorkspaceApp() {
           scopeMenuDisabled={boot.status !== 'ready'}
           view={view}
           onChangeView={setView}
-          trail={trail}
+          trail={
+            !selectedFn && schemas.length && trail.length === 0
+              ? [{ id: 'schema-model', label: 'Data model' }]
+              : trail
+          }
           onSelectTrail={selectTrail}
           functions={graph?.functions ?? []}
           onSelectFunction={selectFunction}
@@ -735,10 +1084,11 @@ function WorkspaceApp() {
           scope={scope}
           error={error}
           onRetry={requestReload}
+          onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
         />
       }
       canvas={
-        graph && graph.functions.length > 0 ? (
+        graph && (graph.functions.length > 0 || schemas.length > 0) ? (
           <CanvasViews
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
@@ -753,6 +1103,19 @@ function WorkspaceApp() {
             run={runVisual}
             nodeDirection={nodeDirection}
             onNodeDirectionChange={setNodeDirection}
+            schemas={schemas}
+            schemaEnabled={Boolean(scope && !scope.compatibility)}
+            schemaPositions={scope ? ui.schemaPositions[scope.id] ?? {} : {}}
+            schemaSelectedIds={schemaSelectedIds}
+            onSelectSchema={selectSchema}
+            onFocusSchema={focusSchema}
+            onMoveSchemas={moveSchemas}
+            onAddSchema={addSchema}
+            onAddRelation={addRelation}
+            onUpdateRelation={updateRelation}
+            onRerouteRelation={rerouteRelation}
+            onRemoveRelation={removeRelation}
+            onWarning={warnSchema}
           />
         ) : (
           <CanvasStatus
@@ -764,6 +1127,7 @@ function WorkspaceApp() {
             onOpenFolder={openFolder}
             openingFolder={openingFolder}
             desktop={isDesktopShell()}
+            onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
           />
         )
       }
@@ -787,7 +1151,18 @@ function WorkspaceApp() {
       }
       assistantOpen={assistantOpen && Boolean(scope && selectedFn && graph)}
       drawer={
-        scope && selectedFn ? (
+        schemaEditor && scope && (schemaEditor.mode === 'create' || editorSchema) ? (
+          <SchemaInspector
+            key={`${schemaEditor.mode}:${schemaEditor.schemaId ?? 'new'}`}
+            scope={scope}
+            mode={schemaEditor.mode}
+            schema={editorSchema}
+            schemas={schemas}
+            onClose={closeSchemaEditor}
+            onSaved={handleSchemaSaved}
+            onDeleted={handleSchemaDeleted}
+          />
+        ) : scope && selectedFn ? (
           <InvokeDrawer
             key={`${scope.id}:${selectedFn.id}`}
             scope={scope}
@@ -878,6 +1253,7 @@ interface CanvasStatusProps {
   onOpenFolder: () => void;
   openingFolder: boolean;
   desktop: boolean;
+  onAddSchema?: () => void;
 }
 
 /** Canvas states that precede a loaded graph; no view can invent facts without it. */
@@ -890,6 +1266,7 @@ function CanvasStatus({
   onOpenFolder,
   openingFolder,
   desktop,
+  onAddSchema,
 }: CanvasStatusProps) {
   if (status === 'loading') {
     return (
@@ -930,19 +1307,30 @@ function CanvasStatus({
   }
 
   if (status === 'empty') {
-    // The project already exists; offer the next step for this project, never a second create.
+    // The project already exists; the next step can be a data model or real code.
     const scanAction = desktop ? (
-      <Button variant="primary" onClick={onOpenFolder} disabled={openingFolder}>
+      <Button variant="secondary" onClick={onOpenFolder} disabled={openingFolder}>
         <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
         {openingFolder ? 'Scanning…' : 'Open folder and scan'}
+      </Button>
+    ) : undefined;
+    const schemaAction = onAddSchema ? (
+      <Button variant="primary" onClick={onAddSchema}>
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        Add schema
       </Button>
     ) : undefined;
     return (
       <EmptyState
         icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
         title="This scope is empty"
-        description="The blueprint is saved. Add code to this folder, then scan it; functions will appear here. In a terminal you can run fnscope open <path>."
-        action={scanAction}
+        description="Design the data model here, or add code to this folder and scan it. In a terminal you can run fnscope open <path>."
+        action={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {schemaAction}
+            {scanAction}
+          </div>
+        }
       />
     );
   }

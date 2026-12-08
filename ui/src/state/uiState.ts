@@ -25,6 +25,15 @@ export const TERMINAL_MIN = 120;
 /** Leaves the canvas useful on a short window. */
 export const TERMINAL_MAX = 480;
 
+/** One freeform schema card position in scene coordinates. */
+export interface SchemaPosition {
+  x: number;
+  y: number;
+}
+
+/** Saved schema positions keyed by scope id, then schema id. */
+export type SchemaPositions = Record<string, Record<string, SchemaPosition>>;
+
 /** Everything restored on launch. */
 export interface UiState {
   scopeId: string | null;
@@ -41,6 +50,8 @@ export interface UiState {
   /** Recent terminal commands, newest last; survives app restarts. */
   terminalHistory: string[];
   theme: ThemeName;
+  /** User-placed Schema Blocks; a saved coordinate always beats auto-layout. */
+  schemaPositions: SchemaPositions;
 }
 
 /** Defaults used until hydration completes (or when storage is blocked). */
@@ -57,6 +68,7 @@ export function defaultUiState(): UiState {
     terminalMaximized: false,
     terminalHistory: [],
     theme: 'paper',
+    schemaPositions: {},
   };
 }
 
@@ -80,6 +92,35 @@ function isDirection(value: unknown): value is NodeDirection {
 
 function isTheme(value: unknown): value is ThemeName {
   return value === 'paper' || value === 'graphite';
+}
+
+/** Keeps only finite coordinates for non-empty scope and schema ids. */
+export function normalizeSchemaPositions(value: unknown): SchemaPositions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const positions: SchemaPositions = {};
+  for (const [scopeId, entries] of Object.entries(value as Record<string, unknown>)) {
+    if (!scopeId.trim() || typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
+      continue;
+    }
+    const scoped: Record<string, SchemaPosition> = {};
+    for (const [schemaId, raw] of Object.entries(entries as Record<string, unknown>)) {
+      if (!schemaId.trim() || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const record = raw as Record<string, unknown>;
+      if (
+        typeof record.x !== 'number' ||
+        !Number.isFinite(record.x) ||
+        typeof record.y !== 'number' ||
+        !Number.isFinite(record.y)
+      ) {
+        continue;
+      }
+      scoped[schemaId] = { x: Math.round(record.x), y: Math.round(record.y) };
+    }
+    if (Object.keys(scoped).length) positions[scopeId] = scoped;
+  }
+  return positions;
 }
 
 /**
@@ -123,6 +164,7 @@ export function normalizeUiState(raw: unknown): UiState {
           .slice(-50)
       : base.terminalHistory,
     theme: isTheme(record.theme) ? record.theme : base.theme,
+    schemaPositions: normalizeSchemaPositions(record.schemaPositions),
   };
 }
 
@@ -164,7 +206,8 @@ function sameState(left: UiState, right: UiState): boolean {
     left.terminalMaximized === right.terminalMaximized &&
     left.terminalHistory.length === right.terminalHistory.length &&
     left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
-    left.theme === right.theme
+    left.theme === right.theme &&
+    JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions)
   );
 }
 

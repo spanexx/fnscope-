@@ -20,7 +20,9 @@ import type {
   ScopeLanguage,
   ScopeList,
   ScopeListResult,
+  SchemaRecord,
 } from './lib/types';
+import { normalizeSchemaRecord } from './lib/schema';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -34,11 +36,14 @@ export const OBJECT_ARG_MARKER = 'fnscope:repaired-object-arg';
 /** HTTP failure with the status kept for the compatibility fallback decision. */
 export class ApiError extends Error {
   readonly status: number;
+  /** Parsed JSON error body, when the server returned one (409 referrers). */
+  readonly body?: unknown;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, body?: unknown) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -299,6 +304,90 @@ export async function fetchScopeGraph(
   return assertGraph(raw, url);
 }
 
+function schemasUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/schemas`;
+}
+
+/**
+ * Load one scope's schemas. A legacy server without the route reads as an empty
+ * list; any other failure is real and must not be hidden.
+ */
+export async function fetchSchemas(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<SchemaRecord[]> {
+  const url = schemasUrl(scope);
+  if (!url) return [];
+  try {
+    const raw = await requestJson(url, { signal });
+    const list = isRecord(raw) && Array.isArray(raw.schemas) ? raw.schemas : [];
+    return list
+      .map((entry) => normalizeSchemaRecord(entry))
+      .filter((schema): schema is SchemaRecord => Boolean(schema));
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+function schemaFromResponse(raw: unknown, url: string): SchemaRecord {
+  const schema = normalizeSchemaRecord(isRecord(raw) ? raw.schema : null);
+  if (!schema) throw new Error(`${url} did not return a schema`);
+  return schema;
+}
+
+/** Create a schema from the same body the HTTP route accepts. */
+export async function createSchema(
+  scope: ScopeDescriptor,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<SchemaRecord> {
+  const url = schemasUrl(scope);
+  if (!url) throw new Error('schemas are unavailable in compatibility mode');
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return schemaFromResponse(raw, url);
+}
+
+/** Replace one schema; the payload carries every existing id. */
+export async function updateSchema(
+  scope: ScopeDescriptor,
+  schemaId: string,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<SchemaRecord> {
+  const base = schemasUrl(scope);
+  if (!base) throw new Error('schemas are unavailable in compatibility mode');
+  const url = `${base}/${encodeURIComponent(schemaId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return schemaFromResponse(raw, url);
+}
+
+/** Delete one schema; a 409 keeps the parsed referrer body on ApiError. */
+export async function deleteSchema(
+  scope: ScopeDescriptor,
+  schemaId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const base = schemasUrl(scope);
+  if (!base) throw new Error('schemas are unavailable in compatibility mode');
+  await requestJsonDetailed(`${base}/${encodeURIComponent(schemaId)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
 /** Post to the selected scope's invoke route with the real response type. */
 export async function invokeFunction(
   scope: ScopeDescriptor,
@@ -448,7 +537,7 @@ async function requestJsonDetailed(url: string, init?: RequestInit): Promise<unk
   }
   if (!response.ok) {
     const message = isRecord(raw) ? asString(raw.error, `${url} returned HTTP ${response.status}`) : `${url} returned HTTP ${response.status}`;
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, raw);
   }
   return raw;
 }

@@ -79,7 +79,20 @@ const {
   normalizeBlueprintDraft,
   validateBlueprintDraft,
 } = await bundle('src/lib/blueprint.ts', 'blueprint');
-const { normalizeScopeList } = await bundle('src/api.ts', 'api');
+const {
+  buildSchemaPayload,
+  checkConnection,
+  draftFromSchema,
+  emptySchemaDraft,
+  formatSchemaReferrers,
+  layoutSchemaBlocks,
+  normalizeSchemaRecord,
+  parseConstraintValue,
+  schemaFieldPreview,
+  schemaListsEqual,
+} = await bundle('src/lib/schema.ts', 'schema');
+const { normalizeSchemaPositions } = await bundle('src/state/uiState.ts', 'ui-state');
+const { fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -681,6 +694,215 @@ test('an empty scope list is a welcome state, not a legacy fallback', () => {
   assert.equal(single.scopes.length, 1);
   assert.equal(single.defaultScope, 'project-1');
   assert.throws(() => normalizeScopeList({ ok: true }), /scope list/);
+});
+
+const SAMPLE_USER = {
+  id: 'sch_user',
+  name: ' User ',
+  description: ' A person ',
+  fields: [
+    { id: 'fld_id', name: ' id ', fieldType: 'uuid', required: true, constraints: { unique: true } },
+    { name: '   ', fieldType: 'string' },
+  ],
+  relations: [
+    { id: 'rel_owner', kind: 'belongsTo', targetSchemaId: 'sch_wallet', label: ' owner ' },
+    { kind: '', targetSchemaId: '' },
+  ],
+};
+
+test('schema normalization trims, keeps ids and drops malformed rows', () => {
+  const schema = normalizeSchemaRecord(SAMPLE_USER);
+  assert.ok(schema);
+  assert.equal(schema.id, 'sch_user');
+  assert.equal(schema.name, 'User');
+  assert.equal(schema.description, 'A person');
+  assert.equal(schema.fields.length, 1);
+  assert.equal(schema.fields[0].id, 'fld_id');
+  assert.deepEqual(schema.fields[0].constraints, { unique: true });
+  assert.equal(schema.relations.length, 1);
+  assert.equal(schema.relations[0].label, 'owner');
+  assert.equal(normalizeSchemaRecord({ name: '  ' }), null);
+});
+
+test('schema payload preserves existing ids and omits new ones', () => {
+  const schema = normalizeSchemaRecord(SAMPLE_USER);
+  assert.ok(schema);
+  const draft = draftFromSchema(schema);
+  draft.fields.push({ id: '', name: 'email', fieldType: 'string', required: true, constraints: {} });
+  draft.relations.push({ id: '', kind: 'hasMany', targetSchemaId: 'sch_user', label: '  ' });
+  const payload = buildSchemaPayload(draft);
+  assert.equal(payload.id, 'sch_user');
+  assert.equal(payload.name, 'User');
+  assert.equal(payload.fields[0].id, 'fld_id');
+  assert.deepEqual(payload.fields[0].constraints, { unique: true });
+  assert.equal('id' in payload.fields[1], false, 'a new field must omit its id');
+  assert.equal('constraints' in payload.fields[1], false);
+  assert.equal(payload.relations[0].id, 'rel_owner');
+  assert.equal('id' in payload.relations[1], false, 'a new relation must omit its id');
+  assert.equal('label' in payload.relations[1], false);
+
+  const blank = emptySchemaDraft();
+  const blankPayload = buildSchemaPayload(blank);
+  assert.equal('id' in blankPayload, false, 'a new schema must omit its id');
+});
+
+test('draft edits do not mutate the source schema', () => {
+  const schema = normalizeSchemaRecord(SAMPLE_USER);
+  assert.ok(schema);
+  const draft = draftFromSchema(schema);
+  draft.fields[0].name = 'identifier';
+  draft.fields[0].constraints.unique = false;
+  assert.equal(schema.fields[0].name, 'id');
+  assert.equal(schema.fields[0].constraints.unique, true);
+});
+
+test('constraint parsing keeps booleans, numbers, JSON and text', () => {
+  assert.equal(parseConstraintValue('true'), true);
+  assert.equal(parseConstraintValue('false'), false);
+  assert.equal(parseConstraintValue('42'), 42);
+  assert.equal(parseConstraintValue('-1.5'), -1.5);
+  assert.deepEqual(parseConstraintValue('{"kind":"email"}'), { kind: 'email' });
+  assert.equal(parseConstraintValue('pending'), 'pending');
+  assert.equal(parseConstraintValue('  '), '');
+});
+
+test('409 referrers format as schema plus relation ids', () => {
+  assert.deepEqual(
+    formatSchemaReferrers({
+      referrers: [
+        { name: 'Wallet', relationIds: ['rel_owner'] },
+        { name: 'Order', relationIds: [] },
+        { name: '  ', relationIds: ['rel_x'] },
+      ],
+    }),
+    ['Wallet (rel_owner)', 'Order']
+  );
+  assert.deepEqual(formatSchemaReferrers({ error: 'nope' }), []);
+});
+
+test('schema layout is a deterministic wrapped grid with relation wires', () => {
+  const user = normalizeSchemaRecord(SAMPLE_USER);
+  const wallet = normalizeSchemaRecord({
+    id: 'sch_wallet',
+    name: 'Wallet',
+    fields: [{ id: 'fld_balance', name: 'balance', fieldType: 'money', required: true }],
+    relations: [],
+  });
+  assert.ok(user && wallet);
+  const layout = layoutSchemaBlocks([user, wallet]);
+  assert.equal(layout.positions.get('sch_user').x, 24);
+  assert.equal(layout.positions.get('sch_user').y, 24);
+  assert.ok(layout.positions.get('sch_wallet').x > layout.positions.get('sch_user').x);
+  assert.equal(layout.wires.length, 1);
+  assert.deepEqual(layout.wires[0], {
+    relationId: 'rel_owner',
+    from: 'sch_user',
+    to: 'sch_wallet',
+    kind: 'belongsTo',
+    label: 'owner',
+  });
+  assert.ok(layout.width > 0 && layout.height > 0);
+  const empty = layoutSchemaBlocks([]);
+  assert.equal(empty.positions.size, 0);
+  assert.equal(empty.wires.length, 0);
+
+  const preview = schemaFieldPreview(user, 1);
+  assert.deepEqual(preview, [{ name: 'id', fieldType: 'uuid', required: true }]);
+
+  const saved = layoutSchemaBlocks([user, wallet], {
+    sch_user: { x: 500, y: 400 },
+  });
+  assert.equal(saved.positions.get('sch_user').x, 500);
+  assert.equal(saved.positions.get('sch_user').y, 400);
+  assert.notEqual(saved.positions.get('sch_wallet').x, 500);
+  assert.ok(saved.width >= 500 + 224);
+});
+
+test('connection checks block duplicates and warn on structural hints', () => {
+  const user = normalizeSchemaRecord(SAMPLE_USER);
+  const wallet = normalizeSchemaRecord({
+    id: 'sch_wallet',
+    name: 'Wallet',
+    fields: [{ id: 'fld_balance', name: 'balance', fieldType: 'money', required: true }],
+    relations: [{ id: 'rel_owner', kind: 'belongsTo', targetSchemaId: 'sch_user' }],
+  });
+  const product = normalizeSchemaRecord({
+    id: 'sch_product',
+    name: 'Product',
+    fields: [
+      { id: 'fld_sku', name: 'id', fieldType: 'uuid', required: true },
+      { id: 'fld_code', name: 'sku', fieldType: 'string', required: true },
+    ],
+    relations: [],
+  });
+  const empty = normalizeSchemaRecord({ id: 'sch_empty', name: 'Empty', fields: [], relations: [] });
+  const noId = normalizeSchemaRecord({
+    id: 'sch_no_id',
+    name: 'NoId',
+    fields: [{ id: 'fld_code', name: 'sku', fieldType: 'string', required: true }],
+    relations: [],
+  });
+  assert.ok(user && wallet && product && empty && noId);
+
+  assert.equal(checkConnection(user, product, 'hasMany').verdict, 'valid');
+  assert.equal(
+    checkConnection(wallet, user, 'belongsTo', 'rel_owner').verdict,
+    'warning',
+    'the existing relation is ignored while editing it'
+  );
+  assert.equal(checkConnection(wallet, user, 'belongsTo').verdict, 'invalid');
+  assert.equal(checkConnection(wallet, user, 'hasMany').verdict, 'warning');
+  assert.equal(checkConnection(user, user, 'hasOne').verdict, 'warning');
+  assert.match(checkConnection(user, user, 'hasOne').reason, /Self-relation/);
+  assert.equal(checkConnection(user, empty, 'hasMany').verdict, 'warning');
+  assert.match(checkConnection(user, empty, 'hasMany').reason, /no fields/);
+  assert.equal(checkConnection(user, noId, '').verdict, 'warning');
+  assert.match(checkConnection(user, noId, '').reason, /no id field/);
+
+  const tree = normalizeSchemaRecord({
+    id: 'sch_tree',
+    name: 'Tree',
+    fields: [{ id: 'fld_tree_id', name: 'id', fieldType: 'uuid', required: true }],
+    relations: [{ id: 'rel_parent', kind: 'hasOne', targetSchemaId: 'sch_tree' }],
+  });
+  assert.ok(tree);
+  assert.equal(checkConnection(tree, tree, 'hasOne').verdict, 'invalid');
+  assert.equal(checkConnection(tree, tree, 'hasOne', 'rel_parent').verdict, 'warning');
+});
+
+test('schema lists compare by value and saved positions are sanitized', () => {
+  const user = normalizeSchemaRecord(SAMPLE_USER);
+  assert.ok(user);
+  assert.equal(schemaListsEqual([user], [user]), true);
+  assert.equal(schemaListsEqual([user], [{ ...user, name: 'Other' }]), false);
+  assert.deepEqual(
+    normalizeSchemaPositions({
+      'project-1': {
+        sch_user: { x: 12.4, y: -3.6 },
+        bad: { x: 'nope', y: 2 },
+      },
+      '': { sch_user: { x: 1, y: 1 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { sch_user: { x: 12, y: -4 } } }
+  );
+});
+
+test('a compatibility scope never requests schemas', async () => {
+  const schemas = await fetchSchemas({
+    id: 'legacy',
+    label: 'legacy',
+    note: '',
+    rootDir: '.',
+    functionCount: 0,
+    fileCount: 0,
+    languages: [],
+    available: true,
+    invokeMode: null,
+    defaultFunctionId: null,
+    compatibility: true,
+  });
+  assert.deepEqual(schemas, []);
 });
 
 rmSync(outDir, { recursive: true, force: true });

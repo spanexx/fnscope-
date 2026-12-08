@@ -126,6 +126,18 @@ D-17 was found by the independent drift review before commit. The CLI and MCP no
 
 **D-17 -> Resolved 2026-12-08.** Verified by: simulation step 9b surfaces the live `unknown scope` 404 instead of the local-store error; step 9c creates over HTTP, reads over CLI and updates over MCP with the same ids; `cargo test -p fnscope` (58 tests) and the full 422-test gate pass; `SCHEMA_SIM_OK` covers the blocked-delete relation id on CLI, HTTP and MCP.
 
+    D-18 | 2026-12-09 | docs/features/schema-blocks/GRILL-schema-blocks.txt and PRD-TRD Scenario 12 say compatibility mode hides every Add Schema action; Scenario 8 says one click opens a wire editor; the addendum says a target handle removes only after a drag and the old wire detaches; the poll updates only on change and closing the editor refreshes immediately | The first UI cut offered Add Schema on a compatibility scope, required two clicks for wire editing, removed a re-route on a zero-distance pointer-up, left the old wire visible during a re-route, allowed duplicate self-relations, replaced the schema list on every poll and could pin Node forever | Resolved | schema-blocks
+
+D-18 was found by the independent drift review. Add Schema is gated by `scope.compatibility` and by a direct guard; closing the inspector bumps the refresh key; the poll compares normalized lists with `schemaListsEqual`; a wire click selects and opens the editor; a re-route requires the movement threshold, hides the old wire and treats a zero-distance release as a selection; duplicate `(source, target, kind)` is blocked for self targets too; and a per-scope ref pins the schema-only Node switch once.
+
+**D-18 -> Resolved 2026-12-09.** Verified by: 36 UI helper tests (including compatibility, duplicate-self, saved positions, list equality), `SCHEMA_BLOCKS_SIM_OK`, `CULTURE_OK`, and the manual browser run covering one-click wire edit, re-route/removal, freeform positions and rollback.
+
+    D-19 | 2026-12-09 | GRILL-schema-blocks.txt said self-relations are "created from the inspector, not by dragging a card onto itself" | The later user addendum says a self target is allowed with a `Self-relation` warning, and the implementation allows it from both the drag and the inspector | Resolved | schema-blocks
+
+D-19 is a deliberate reversal of the earlier GRILL sentence, not a code gap. The newer addendum wins: the GRILL now says self-relations are allowed from the inspector and by dropping a wire on the same card, with the warning state; the inspector remains the easier path for a relation that has no second card.
+
+**D-19 -> Resolved 2026-12-09.** Verified by: GRILL updated; `checkConnection` returns a `Self-relation` warning, the drag path opens the form, and the helper test covers the warning.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry
