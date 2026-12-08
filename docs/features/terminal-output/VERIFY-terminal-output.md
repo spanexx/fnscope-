@@ -44,5 +44,8 @@
   during, and after the run; `CREATE_NO_WINDOW` + hidden PowerShell works.
 - The session `cd` output is rendered as a Working directory block with the readable home path;
   the extended `\\?\` prefix is stripped by the final build.
-- Final install `48026336073` confirmed `cd` + 29-row `ls` with the canvas still 960 px and the
-  input above the output.
+- Final install `48028557227` (autocomplete/history/snap) on Windows: canvas **788 px both closed
+  and open**; `cl` offered `clear`/`cls`, Tab completed to `clear`, Enter cleared; `help` rendered;
+  `ls` produced a 2-row formatted table; after 5+ entries, scrolling to the top and running one
+  more command snapped back to the bottom (347 of 608); History listed the commands and jumping to
+  the oldest returned to the top. No console errors.
