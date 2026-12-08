@@ -133,15 +133,30 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Captures the first non-empty `--version` line with a two-second bound.
-fn first_version_line(path: &Path) -> Option<String> {
-    let mut child = Command::new(path)
+/// Builds the bounded `--version` probe command.
+///
+/// Windows starts a console for a console child of a GUI process unless
+/// `CREATE_NO_WINDOW` is set; without it the New Project dialog flashes a
+/// terminal once per installed runtime.
+fn version_command(path: &Path) -> Command {
+    let mut command = Command::new(path);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Captures the first non-empty `--version` line with a two-second bound.
+fn first_version_line(path: &Path) -> Option<String> {
+    let mut child = version_command(path).spawn().ok()?;
     let stdout = child.stdout.take()?;
     // Drain on a detached thread so a stuck descendant can never pin the probe.
     let (sender, receiver) = std::sync::mpsc::channel();
