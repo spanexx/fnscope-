@@ -707,6 +707,6 @@ Next: leave the final app visible and tag the next release when approved.
 
 ### 86 — 2026-12-08 (context autocomplete and persisted history)
 Action: Command suggestions previously matched only whole command names, so `cd Vid` returned nothing. Added context path completion via a new `terminal_complete` Tauri command (directories for `cd`; files and directories for `ls`/`cat`/`type`/`code`/`node`/…; quoted spaces stay one argument), merged path completions with history/starter commands, and persisted the last 50 commands in `ui-state.json` so history survives restarts.
-Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; desktop-target check green; Rust unit test creates a temp directory and asserts `Vid` → `Videos` (dir), `Do` → `Documents`, and all entries include files+dirs. Desktop: `cd ~` then `cd Vid` suggested `cd Videos/`, Tab completed it, Enter moved to `C:\Users\shuga\Videos`; after restart `echo his` suggested `echo history-probe`. Enter now runs the typed command; Tab/click accepts.
-Verdict: pass; pending the final Enter-fix installer check.
-Next: install the final bundle, confirm Enter does not hijack `cd`, and leave it visible.
+Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; desktop-target check green; Rust unit test creates a temp directory and asserts `Vid` → `Videos` (dir), `Do` → `Documents`, and all entries include files+dirs. Desktop: `cd ~` then `cd Vid` suggested `cd Videos/`, Tab completed it, Enter moved to `C:\Users\shuga\Videos`; after restart `echo his` suggested `echo history-probe`. Final installer `48039134804`: a complete `cd` with history suggestions ran `cd` (home), not the suggestion; `cd Vid` showed `cd Videos/` with Tab, and Tab+Enter moved to Videos.
+Verdict: pass; final commit `353a75a`; no tag cut.
+Next: leave the final app visible and tag the next release when approved.

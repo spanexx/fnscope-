@@ -37,6 +37,8 @@
   app, typing `echo his` suggested `echo history-probe` from persisted history.
 - Enter now always runs exactly the typed command; Tab/click accepts a suggestion. This prevents a
   history suggestion from hijacking a complete command such as `cd`.
+- Final installer `48039134804`: `cd` with history suggestions visible still ran `cd` (home);
+  `cd Vid` showed only `cd Videos/` with a `Tab` hint, and Tab+Enter moved into Videos.
 - Autocomplete: typing `cl` offered `clear`/`cls`; Tab completed to `clear`; Enter cleared the
   log. `help` rendered the shortcut/command reference with the same key/value and list blocks.
 - Snap-to-latest: after 9 entries the log sat at the bottom (scrollTop 814 of 983); after scrolling
