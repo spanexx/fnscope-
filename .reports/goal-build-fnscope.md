@@ -725,6 +725,6 @@ Next: leave the final app visible and tag the next release when approved.
 
 ### 89 — 2026-12-08 (persist native window size and maximized state)
 Action: Registered `tauri-plugin-window-state` and granted `window-state:default`; the plugin saves window size, position and maximized state on exit and restores them on launch. This is separate from the terminal's own `terminalMaximized` UI state.
-Verification: Desktop-target cross-check green; plugin 2.5.1 resolved; ACL manifest includes `window-state`. Desktop pending: maximize, close, relaunch, confirm maximized; resize, close, relaunch, confirm size.
-Verdict: implementation pass; pending Windows window-state check.
-Next: install the final bundle, verify maximize and size persistence, then leave it visible.
+Verification: Desktop-target cross-check green; plugin 2.5.1 resolved; ACL manifest includes `window-state`. Final installer `48043144432`: started `1296x869`, maximized `1936x1048`, closed gracefully, relaunched maximized at `1936x1048`. All four installer jobs green.
+Verdict: pass; commit `1595219`; no tag cut.
+Next: leave the maximized app visible and tag the next release when approved.

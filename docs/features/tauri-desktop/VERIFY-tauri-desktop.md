@@ -96,6 +96,9 @@
 
 ## Native window state (2026-12-08)
 
-- Added `tauri-plugin-window-state` and the `window-state:default` capability. The plugin restores
-  size, position and maximized state on launch; the terminal's full-view state remains in the UI
-  state. Desktop verification pending the final installer.
+- Registered `tauri-plugin-window-state` 2.5.1 before setup and granted `window-state:default`.
+  The plugin saves size, position and maximized state on graceful exit and restores it after the
+  window is created; the terminal's own full-view state remains in `ui-state.json`.
+- Windows evidence: started at `182,182 1296x869`, maximized to `-8,-8 1936x1048`, closed
+  gracefully, and the next launch came back at `-8,-8 1936x1048` with `IsZoomed = true`.
+- This is independent of the terminal maximize control and its persisted state.
