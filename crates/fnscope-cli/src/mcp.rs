@@ -6,9 +6,9 @@
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-use anyhow::Result;
-use fnscope_model::ProjectBlueprint;
-use fnscope_store::Store;
+use anyhow::{Context, Result};
+use fnscope_model::{ProjectBlueprint, SchemaRecord};
+use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome, Store};
 use serde_json::{json, Value};
 
 use crate::active_server::{self, ActiveServer};
@@ -124,6 +124,10 @@ fn call_tool(
             Some(server) => active_server::get_json(server.port, "/api/env/probe"),
             None => local_probe(),
         },
+        "list_schemas" => schema_list(store, remote, &arguments),
+        "create_schema" => schema_create(store, remote, &arguments),
+        "update_schema" => schema_update(store, remote, &arguments),
+        "delete_schema" => schema_delete(store, remote, &arguments),
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -240,7 +244,7 @@ fn local_get_blueprint(store: &Store, arguments: Value) -> Result<Value> {
             let scope_id = fnscope_server::scope_id_for_root(&root);
             Ok(json!({
                 "ok": true,
-                "scopeId": scope_id,
+                "scopeId": scope_id.clone(),
                 "project": serde_json::to_value(&blueprint)?,
             }))
         }
@@ -286,6 +290,227 @@ fn local_probe() -> Result<Value> {
         })
         .collect();
     Ok(json!({ "ok": true, "runtimes": runtimes }))
+}
+
+/// Resolves a tool's `scopeId` or `path` to a scope id and local project root.
+fn schema_target(store: &Store, arguments: &Value) -> Result<(String, Option<PathBuf>)> {
+    let path = optional_string(arguments, "path");
+    let scope_id = optional_string(arguments, "scopeId");
+    match (path, scope_id) {
+        (Some(path), None) => {
+            let path =
+                std::path::absolute(PathBuf::from(&path)).unwrap_or_else(|_| PathBuf::from(&path));
+            let root = fnscope_store::canonical_root(&path)
+                .with_context(|| format!("project folder {path:?} is not readable"))?;
+            Ok((
+                fnscope_server::scope_id_for_root(&root),
+                Some(PathBuf::from(root)),
+            ))
+        }
+        (None, Some(scope_id)) => {
+            let root = store
+                .list_projects()?
+                .into_iter()
+                .find(|project| fnscope_server::scope_id_for_root(&project.root) == scope_id)
+                .map(|project| PathBuf::from(project.root));
+            Ok((scope_id, root))
+        }
+        _ => anyhow::bail!("provide exactly one of scopeId or path"),
+    }
+}
+
+/// Reads the `schema` object from tool arguments.
+fn schema_from_arguments(arguments: &Value) -> Result<SchemaRecord> {
+    let value = arguments
+        .get("schema")
+        .ok_or_else(|| anyhow::anyhow!("schema is required"))?;
+    if !value.is_object() {
+        anyhow::bail!("schema must be an object");
+    }
+    let schema: SchemaRecord =
+        serde_json::from_value(value.clone()).context("schema is not a valid SchemaRecord")?;
+    Ok(schema.normalized())
+}
+
+/// Reports whether a failed status means the route is absent on an older server.
+///
+/// A 404 on a scope the live server lists is an absent route; a 404 on a scope the
+/// server does not list is a real unknown-scope answer and must be surfaced.
+fn route_missing(server: &ActiveServer, scope_id: &str, status: u16) -> bool {
+    match status {
+        405 => true,
+        404 => active_server::scope_exists(server.port, scope_id) != Some(false),
+        _ => false,
+    }
+}
+
+/// Builds a readable error from a server body, including delete referrers.
+fn tool_error(value: &Value) -> String {
+    let mut text = value
+        .get("error")
+        .and_then(|error| error.as_str())
+        .unwrap_or("schema request failed")
+        .to_owned();
+    let names: Vec<String> = value
+        .get("referrers")
+        .and_then(|referrers| referrers.as_array())
+        .map(|referrers| {
+            referrers
+                .iter()
+                .filter_map(|referrer| {
+                    let name = referrer.get("name").and_then(|name| name.as_str())?;
+                    let relations = referrer
+                        .get("relationIds")
+                        .and_then(|ids| ids.as_array())
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(|id| id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    Some(format!("{name} ({relations})"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !names.is_empty() {
+        text.push_str(&format!(" (referenced by {})", names.join(", ")));
+    }
+    text
+}
+
+/// Lists schemas through the active server or the local store.
+fn schema_list(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/schemas"),
+            None,
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("schema list failed (HTTP {status}): {}", tool_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    let schemas = store.list_schemas(&root)?;
+    Ok(json!({ "ok": true, "schemas": schemas }))
+}
+
+/// Creates a schema through the active server or the local store.
+fn schema_create(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let mut schema = schema_from_arguments(arguments)?;
+    schema.ensure_ids();
+    schema.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&schema)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/schemas"),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema create failed (HTTP {status}): {}",
+                    tool_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    match store.create_schema(&root, &schema)? {
+        CreateSchemaOutcome::Created(schema) => Ok(json!({ "ok": true, "schema": schema })),
+        CreateSchemaOutcome::Duplicate => {
+            anyhow::bail!("schema id {} already exists", schema.id)
+        }
+    }
+}
+
+/// Replaces a schema through the active server or the local store.
+fn schema_update(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let mut schema = schema_from_arguments(arguments)?;
+    if schema.id.is_empty() {
+        anyhow::bail!("schema update requires schema.id");
+    }
+    schema.ensure_ids();
+    schema.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&schema)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "PUT",
+            &format!("/api/scopes/{scope_id}/schemas/{}", schema.id),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema update failed (HTTP {status}): {}",
+                    tool_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    if store.get_schema(&root, &schema.id)?.is_none() {
+        anyhow::bail!("schema not found: {}", schema.id);
+    }
+    let updated = store.upsert_schema(&root, &schema)?;
+    Ok(json!({ "ok": true, "schema": updated }))
+}
+
+/// Deletes a schema through the active server or the local store.
+fn schema_delete(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let schema_id = required_string(arguments, "schemaId")?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "DELETE",
+            &format!("/api/scopes/{scope_id}/schemas/{schema_id}"),
+            None,
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema delete failed (HTTP {status}): {}",
+                    tool_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    match store.delete_schema(&root, &schema_id)? {
+        DeleteSchemaOutcome::Deleted(schema) => Ok(json!({ "ok": true, "deleted": schema.id })),
+        DeleteSchemaOutcome::NotFound => anyhow::bail!("schema not found: {schema_id}"),
+        DeleteSchemaOutcome::Referenced(referrers) => {
+            let names: Vec<String> = referrers
+                .iter()
+                .map(|referrer| format!("{} ({})", referrer.name, referrer.relation_ids.join(", ")))
+                .collect();
+            anyhow::bail!("schema is referenced by {}", names.join(", "))
+        }
+    }
 }
 
 /// Reads a required, non-empty string argument.
@@ -390,6 +615,60 @@ fn tools_list() -> Value {
                 "name": "probe_environment",
                 "description": "Report which language runtimes are available on PATH.",
                 "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "list_schemas",
+                "description": "List every language-neutral schema in one project.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string", "description": "Scope id from list_projects." },
+                        "path": { "type": "string", "description": "Project folder." }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
+                }
+            },
+            {
+                "name": "create_schema",
+                "description": "Create a schema with fields and relations in one project.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "schema": { "type": "object" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["schema"]
+                }
+            },
+            {
+                "name": "update_schema",
+                "description": "Replace one schema's fields and relations; the body must carry its id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "schema": { "type": "object" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["schema"]
+                }
+            },
+            {
+                "name": "delete_schema",
+                "description": "Delete a schema while no other schema points at it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "schemaId": { "type": "string" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["schemaId"]
+                }
             }
         ]
     })
@@ -519,7 +798,11 @@ mod tests {
                 "create_project",
                 "get_project_blueprint",
                 "list_projects",
-                "probe_environment"
+                "probe_environment",
+                "list_schemas",
+                "create_schema",
+                "update_schema",
+                "delete_schema"
             ]
         );
     }
@@ -740,5 +1023,138 @@ mod tests {
             value["result"]["isError"], true,
             "remote mode must attempt HTTP rather than read the local store"
         );
+    }
+
+    #[test]
+    fn mcp_schema_tools_round_trip() {
+        let dir = TestDir::new("schema-tools");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        let target = dir.path().join("demo");
+        store
+            .create_project(&target, &blueprint())
+            .expect("seed project");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let scope_id = fnscope_server::scope_id_for_root(&root);
+        let path = target.display().to_string();
+        let call = |id: i64, name: &str, arguments: Value| -> Value {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+            .to_string();
+            let response = handle_line(&store, None, &line).expect("tool response");
+            serde_json::from_str(&response).expect("valid JSON-RPC")
+        };
+        let text = |value: &Value| -> Value {
+            serde_json::from_str(
+                value["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("tool text"),
+            )
+            .expect("tool text is JSON")
+        };
+
+        let created = call(
+            1,
+            "create_schema",
+            json!({
+                "path": path.clone(),
+                "schema": {
+                    "name": "User",
+                    "fields": [{"name": "email", "fieldType": "string", "required": true}]
+                }
+            }),
+        );
+        assert_eq!(created["result"]["isError"], false);
+        let created = text(&created);
+        let user_id = created["schema"]["id"]
+            .as_str()
+            .expect("user id")
+            .to_owned();
+        let email_id = created["schema"]["fields"][0]["id"]
+            .as_str()
+            .expect("email id")
+            .to_owned();
+
+        let wallet = call(
+            2,
+            "create_schema",
+            json!({
+                "scopeId": scope_id.clone(),
+                "schema": {
+                    "name": "Wallet",
+                    "fields": [],
+                    "relations": [{"kind": "belongsTo", "targetSchemaId": user_id.clone()}]
+                }
+            }),
+        );
+        assert_eq!(wallet["result"]["isError"], false);
+        let wallet = text(&wallet);
+        let wallet_id = wallet["schema"]["id"]
+            .as_str()
+            .expect("wallet id")
+            .to_owned();
+
+        let listed = text(&call(3, "list_schemas", json!({ "scopeId": scope_id })));
+        assert_eq!(listed["schemas"].as_array().expect("array").len(), 2);
+
+        let updated = text(&call(
+            4,
+            "update_schema",
+            json!({
+                "path": path.clone(),
+                "schema": {
+                    "id": user_id.clone(),
+                    "name": "User",
+                    "fields": [
+                        {"id": email_id.clone(), "name": "email", "fieldType": "string", "required": true},
+                        {"name": "createdAt", "fieldType": "datetime", "required": true}
+                    ],
+                    "relations": []
+                }
+            }),
+        ));
+        assert_eq!(updated["schema"]["fields"].as_array().unwrap().len(), 2);
+        assert_eq!(updated["schema"]["fields"][0]["id"], email_id.as_str());
+
+        let blocked = call(
+            5,
+            "delete_schema",
+            json!({ "scopeId": scope_id, "schemaId": user_id.clone() }),
+        );
+        assert_eq!(blocked["result"]["isError"], true);
+        assert!(
+            blocked["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .contains("referenced"),
+            "a blocked delete must explain the referrer"
+        );
+
+        assert_eq!(
+            call(
+                6,
+                "delete_schema",
+                json!({ "path": path, "schemaId": wallet_id })
+            )["result"]["isError"],
+            false
+        );
+        assert_eq!(
+            call(
+                7,
+                "delete_schema",
+                json!({ "path": path, "schemaId": user_id })
+            )["result"]["isError"],
+            false
+        );
+
+        let invalid = call(8, "list_schemas", json!({}));
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("exactly one"));
     }
 }

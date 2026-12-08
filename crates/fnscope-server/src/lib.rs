@@ -20,11 +20,12 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use fnscope_model::{
-    FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint, TraceEntry,
+    FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint, SchemaRecord, TraceEntry,
 };
+use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -171,6 +172,14 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/blueprint", get(scoped_blueprint))
+        .route(
+            "/api/scopes/{id}/schemas",
+            get(scoped_schemas).post(create_scoped_schema),
+        )
+        .route(
+            "/api/scopes/{id}/schemas/{schema_id}",
+            put(update_scoped_schema).delete(delete_scoped_schema),
+        )
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
@@ -654,6 +663,265 @@ async fn scoped_blueprint(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("blueprint task failed: {error}"),
+        ),
+    }
+}
+
+/// Resolves a scope id to its store and canonical project root for schema routes.
+fn schema_scope(
+    state: &AppState,
+    id: &str,
+) -> std::result::Result<(Arc<fnscope_store::Store>, String), Response> {
+    if !workspace::is_valid_scope_id(id) {
+        return Err(unknown_scope(id));
+    }
+    let Some(scope) = state.registry.scope(id) else {
+        return Err(unknown_scope(id));
+    };
+    let Some(root) = scope.project_root.clone() else {
+        return Err(unknown_scope(id));
+    };
+    let Some(store) = state.registry.store() else {
+        return Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        ));
+    };
+    Ok((store, root))
+}
+
+/// Rejects a relation that names neither its own schema nor an existing one.
+fn validate_schema_targets(schema: &SchemaRecord, known: &[String]) -> Result<(), String> {
+    for relation in &schema.relations {
+        if relation.target_schema_id != schema.id && !known.contains(&relation.target_schema_id) {
+            return Err(format!(
+                "relation {:?} targets unknown schema {:?}",
+                relation.id, relation.target_schema_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads every schema id for target validation before a write.
+async fn known_schema_ids(
+    store: Arc<fnscope_store::Store>,
+    root: String,
+) -> std::result::Result<Vec<String>, Response> {
+    match tokio::task::spawn_blocking(move || store.list_schemas(Path::new(&root))).await {
+        Ok(Ok(schemas)) => Ok(schemas.into_iter().map(|schema| schema.id).collect()),
+        Ok(Err(error)) => Err(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read schemas: {error}"),
+        )),
+        Err(error) => Err(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema task failed: {error}"),
+        )),
+    }
+}
+
+/// Refreshes the registry after a schema write; a failure becomes a 500 response.
+fn refresh_after_schema_write(state: &AppState) -> Option<Response> {
+    state
+        .registry
+        .refresh_from_store()
+        .err()
+        .map(|message| error_response(StatusCode::INTERNAL_SERVER_ERROR, message))
+}
+
+/// Lists every schema in one store-backed scope.
+async fn scoped_schemas(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let listed = tokio::task::spawn_blocking(move || store.list_schemas(Path::new(&root))).await;
+    match listed {
+        Ok(Ok(schemas)) => Json(json!({ "ok": true, "schemas": schemas })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list schemas: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema task failed: {error}"),
+        ),
+    }
+}
+
+/// Creates one schema, assigning missing ids and rejecting an unknown target.
+async fn create_scoped_schema(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut schema): Json<SchemaRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    schema = schema.normalized();
+    schema.ensure_ids();
+    if let Err(message) = schema.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let known = match known_schema_ids(Arc::clone(&store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_schema_targets(&schema, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = schema;
+    let created =
+        tokio::task::spawn_blocking(move || store.create_schema(Path::new(&root), &write)).await;
+    match created {
+        Ok(Ok(CreateSchemaOutcome::Created(schema))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "ok": true, "schema": schema })).into_response()
+        }
+        Ok(Ok(CreateSchemaOutcome::Duplicate)) => {
+            error_response(StatusCode::CONFLICT, "schema id already exists".to_owned())
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create schema: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema task failed: {error}"),
+        ),
+    }
+}
+
+/// Replaces one schema's fields and relations while keeping its id and position.
+async fn update_scoped_schema(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, schema_id)): AxumPath<(String, String)>,
+    Json(mut schema): Json<SchemaRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if !schema.id.trim().is_empty() && schema.id.trim() != schema_id {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "schema id in the body must match the path".to_owned(),
+        );
+    }
+    schema.id = schema_id.clone();
+    schema = schema.normalized();
+    schema.ensure_ids();
+    if let Err(message) = schema.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+
+    let lookup_store = Arc::clone(&store);
+    let lookup_root = root.clone();
+    let lookup_id = schema_id.clone();
+    let existing =
+        tokio::task::spawn_blocking(move || store.get_schema(Path::new(&lookup_root), &lookup_id))
+            .await;
+    match existing {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => {
+            return error_response(StatusCode::NOT_FOUND, "schema not found".to_owned())
+        }
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not read schema: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("schema task failed: {error}"),
+            )
+        }
+    }
+
+    let known = match known_schema_ids(Arc::clone(&lookup_store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_schema_targets(&schema, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = schema;
+    let updated =
+        tokio::task::spawn_blocking(move || lookup_store.upsert_schema(Path::new(&root), &write))
+            .await;
+    match updated {
+        Ok(Ok(schema)) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "ok": true, "schema": schema })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not update schema: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema task failed: {error}"),
+        ),
+    }
+}
+
+/// Deletes one schema unless another schema still points at it.
+async fn delete_scoped_schema(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, schema_id)): AxumPath<(String, String)>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let removed =
+        tokio::task::spawn_blocking(move || store.delete_schema(Path::new(&root), &schema_id))
+            .await;
+    match removed {
+        Ok(Ok(DeleteSchemaOutcome::Deleted(schema))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "ok": true, "deleted": schema.id })).into_response()
+        }
+        Ok(Ok(DeleteSchemaOutcome::NotFound)) => {
+            error_response(StatusCode::NOT_FOUND, "schema not found".to_owned())
+        }
+        Ok(Ok(DeleteSchemaOutcome::Referenced(referrers))) => {
+            let referrers: Vec<Value> = referrers
+                .into_iter()
+                .map(|referrer| {
+                    json!({
+                        "schemaId": referrer.schema_id,
+                        "name": referrer.name,
+                        "relationIds": referrer.relation_ids,
+                    })
+                })
+                .collect();
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "schema is referenced", "referrers": referrers })),
+            )
+                .into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not delete schema: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema task failed: {error}"),
         ),
     }
 }
@@ -2783,6 +3051,246 @@ mod tests {
         )
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Builds a request with an optional JSON body for the schema routes.
+    fn schema_request(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
+        let builder = Request::builder().method(method).uri(uri);
+        match body {
+            Some(body) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("valid schema request"),
+            None => builder.body(Body::empty()).expect("valid schema request"),
+        }
+    }
+
+    /// Creates an empty stored project and returns the router plus its scope id.
+    async fn schema_project_app(dir: &Path) -> (Router, String) {
+        let app = workspace::workspace_router(store_workspace_config(dir));
+        let target = dir.join("demo");
+        let response = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                "/api/workspace/create",
+                Some(json!({
+                    "path": target.to_string_lossy(),
+                    "name": "demo",
+                    "language": "Rust",
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let scope_id = body["scopeId"]
+            .as_str()
+            .expect("create returns a scope id")
+            .to_owned();
+        (app, scope_id)
+    }
+
+    #[tokio::test]
+    async fn schema_routes_create_list_update_and_delete() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-schema-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}/schemas");
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({
+                    "name": "User",
+                    "description": "A person with an account.",
+                    "fields": [
+                        {"name": "id", "fieldType": "uuid", "required": true,
+                         "constraints": {"unique": true}},
+                        {"name": "email", "fieldType": "string", "required": true}
+                    ],
+                    "relations": []
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let user = body_json(created).await["schema"].clone();
+        let user_id = user["id"].as_str().expect("schema id").to_owned();
+        let email_id = user["fields"][1]["id"]
+            .as_str()
+            .expect("field id")
+            .to_owned();
+        assert!(user_id.starts_with("sch_"));
+
+        let wallet = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({
+                    "name": "Wallet",
+                    "fields": [{"name": "balance", "fieldType": "money", "required": true}],
+                    "relations": [{"kind": "belongsTo", "targetSchemaId": user_id.clone(), "label": "owner"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(wallet.status(), StatusCode::OK);
+        let wallet = body_json(wallet).await["schema"].clone();
+        let wallet_id = wallet["id"].as_str().expect("wallet id").to_owned();
+
+        let listed = body_json(call(app.clone(), schema_request("GET", &base, None)).await).await;
+        let schemas = listed["schemas"].as_array().expect("schema array");
+        assert_eq!(schemas.len(), 2);
+        assert_eq!(schemas[0]["name"], "User");
+        assert_eq!(schemas[1]["name"], "Wallet");
+        assert_eq!(schemas[1]["relations"][0]["targetSchemaId"], user_id);
+
+        let updated = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/{user_id}"),
+                Some(json!({
+                    "id": user_id.clone(),
+                    "name": "User",
+                    "fields": [
+                        {"id": user["fields"][0]["id"], "name": "id", "fieldType": "uuid", "required": true},
+                        {"id": email_id, "name": "email", "fieldType": "string", "required": true},
+                        {"name": "createdAt", "fieldType": "datetime", "required": true}
+                    ],
+                    "relations": []
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = body_json(updated).await["schema"].clone();
+        assert_eq!(updated["id"], user_id.as_str());
+        assert_eq!(updated["fields"][0]["id"], user["fields"][0]["id"]);
+        assert_eq!(updated["fields"][1]["id"], email_id.as_str());
+        assert_eq!(updated["fields"].as_array().unwrap().len(), 3);
+
+        let blocked = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/{user_id}"), None),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let blocked = body_json(blocked).await;
+        assert_eq!(blocked["error"], "schema is referenced");
+        assert_eq!(blocked["referrers"][0]["schemaId"], wallet_id.as_str());
+
+        let deleted_wallet = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/{wallet_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted_wallet.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(deleted_wallet).await["deleted"],
+            wallet_id.as_str()
+        );
+
+        let deleted_user = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/{user_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted_user.status(), StatusCode::OK);
+
+        let empty = body_json(call(app, schema_request("GET", &base, None)).await).await;
+        assert_eq!(empty["schemas"].as_array().expect("array").len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn schema_routes_report_status_codes_for_bad_input() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-schema-status-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}/schemas");
+
+        let duplicate_body = json!({
+            "id": "sch_fixed",
+            "name": "User",
+            "fields": [{"name": "email", "fieldType": "string"}]
+        });
+        assert_eq!(
+            call(
+                app.clone(),
+                schema_request("POST", &base, Some(duplicate_body.clone()))
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(
+                app.clone(),
+                schema_request("POST", &base, Some(duplicate_body))
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+
+        let missing_update = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/sch_absent"),
+                Some(json!({"name": "Ghost", "fields": []})),
+            ),
+        )
+        .await;
+        assert_eq!(missing_update.status(), StatusCode::NOT_FOUND);
+
+        let invalid = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({
+                    "name": "Broken",
+                    "fields": [
+                        {"name": "a", "fieldType": "string"},
+                        {"name": " A ", "fieldType": "integer"}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        let mismatched = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/sch_fixed"),
+                Some(json!({"id": "sch_other", "name": "User", "fields": []})),
+            ),
+        )
+        .await;
+        assert_eq!(mismatched.status(), StatusCode::BAD_REQUEST);
+
+        let unknown_scope = call(
+            app.clone(),
+            schema_request("GET", "/api/scopes/not-a-scope/schemas", None),
+        )
+        .await;
+        assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

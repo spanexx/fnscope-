@@ -112,6 +112,56 @@ pub fn refresh_remote(port: u16) -> Result<()> {
     Ok(())
 }
 
+/// Sends one schema request to an active server and returns its status and JSON body.
+///
+/// A non-JSON error page is wrapped as `{"error": "<text>"}` so callers can surface
+/// the server's message instead of a parser failure.
+pub fn scoped_request(
+    port: u16,
+    method: &str,
+    path_and_query: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value)> {
+    let url = format!("http://127.0.0.1:{port}{path_and_query}");
+    let fallback = serde_json::Value::Null;
+    let payload = body.unwrap_or(&fallback);
+    let mut response = match method {
+        "GET" => agent().get(&url).call(),
+        "POST" => agent().post(&url).send_json(payload),
+        "PUT" => agent().put(&url).send_json(payload),
+        "DELETE" => agent().delete(&url).call(),
+        other => anyhow::bail!("unsupported schema method {other}"),
+    }
+    .map_err(|error| anyhow::anyhow!("{method} {url} failed: {error}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| anyhow::anyhow!("reading response from {url} failed: {error}"))?;
+    let value =
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "error": text.trim() }));
+    Ok((status, value))
+}
+
+/// Reports whether the live server lists a scope id; `None` when the probe fails.
+///
+/// A 404 on a listed scope means the route is absent (an older server); a 404 on an
+/// unlisted scope is a real answer and must not be retried against the local store.
+pub fn scope_exists(port: u16, scope_id: &str) -> Option<bool> {
+    let value = get_json(port, "/api/scopes").ok()?;
+    Some(
+        value
+            .get("scopes")
+            .and_then(|scopes| scopes.as_array())
+            .map(|scopes| {
+                scopes
+                    .iter()
+                    .any(|scope| scope.get("id").and_then(|id| id.as_str()) == Some(scope_id))
+            })
+            .unwrap_or(false),
+    )
+}
+
 /// Performs a bounded GET and returns the parsed JSON body for a 200 response.
 pub(crate) fn get_json(port: u16, path_and_query: &str) -> Result<serde_json::Value> {
     let url = format!("http://127.0.0.1:{port}{path_and_query}");
