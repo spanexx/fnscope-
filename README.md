@@ -158,6 +158,24 @@ Read-only probe of `node`, `python`, `go`, `cargo` and `docker` on `PATH` (honou
 `FNSCOPE_*` overrides). It reports Ready / Not detected and an optional version; it never
 installs anything. `--json` prints `{ok, runtimes:[...]}`.
 
+### `schema`
+
+```text
+fnscope schema list   --path <DIR> [--db FILE] [--json]
+fnscope schema create --path <DIR> --schema <JSON|@FILE|-> [--db FILE] [--json]
+fnscope schema get    --path <DIR> <SCHEMA_ID> [--db FILE] [--json]
+fnscope schema update --path <DIR> --schema <JSON|@FILE|-> [--db FILE] [--json]
+fnscope schema delete --path <DIR> <SCHEMA_ID> [--db FILE] [--json]
+```
+
+Reads and edits the project's language-neutral data schemas. A schema has a stable `id`, an
+ordered list of fields (`id`, `name`, freeform `fieldType`, `required`, freeform `constraints`)
+and relations (`id`, freeform `kind`, `targetSchemaId`, optional `label`). Missing ids are
+generated once; an update keeps the ids it is sent. A relation target must exist in the same
+project. A delete is refused while another schema points at the target. The create/update body is
+the same JSON the HTTP route takes. When a fnscope server is running (including the desktop app),
+the command forwards to it; otherwise it uses the local store. `--json` prints the HTTP shape.
+
 ### `mcp`
 
 ```text
@@ -167,7 +185,8 @@ fnscope mcp [--db FILE] [--port 4310] [--host 127.0.0.1]
 Runs a Model Context Protocol server over stdio so an external coding agent can create and
 inspect projects. If a fnscope server is already running, it joins that port; otherwise it starts
 the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
-`list_projects`, `probe_environment`. Status lines go to stderr; stdout is protocol-only.
+`list_projects`, `probe_environment`, `list_schemas`, `create_schema`, `update_schema`,
+`delete_schema`. Status lines go to stderr; stdout is protocol-only.
 
 ### `forget`
 

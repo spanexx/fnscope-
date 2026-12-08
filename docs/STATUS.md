@@ -64,6 +64,17 @@
 > IMPL, VERIFY, `simulate.sh`). Gates: 405 Rust tests, 27 UI tests,
 > `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `BLUEPRINT_SIM_OK`; D-16 resolved.
 
+> **Schema model update (2026-12-08, unreleased).** Feature 2 of the
+> visual system-architect direction: language-neutral data schemas with stable ids.
+> `SchemaRecord`, `SchemaField` and `SchemaRelation` are additive; store schema 5 adds
+> `schemas`, `schema_fields` and `schema_relations`, and a re-scan preserves them.
+> The scoped routes `GET/POST /api/scopes/{id}/schemas` and
+> `PUT/DELETE /api/scopes/{id}/schemas/{schemaId}`, the `fnscope schema` CLI group and
+> the MCP tools `list_schemas`/`create_schema`/`update_schema`/`delete_schema` are the
+> three surfaces. No UI block or code generation is part of this pack. Evidence:
+> `docs/features/schema-model/`; contract §18. Gates: 422 Rust tests, 27 UI tests,
+> `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `SCHEMA_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

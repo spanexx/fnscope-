@@ -516,6 +516,193 @@ impl ProjectBlueprint {
     }
 }
 
+/// One language-neutral schema an author designed before code exists.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaRecord {
+    /// Stable schema id; optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Human-readable name shown on a Schema Block.
+    pub name: String,
+    /// Optional explanation of what the schema represents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Ordered fields owned by this schema.
+    #[serde(default)]
+    pub fields: Vec<SchemaField>,
+    /// Ordered relations owned by this schema.
+    #[serde(default)]
+    pub relations: Vec<SchemaRelation>,
+}
+
+/// One field inside a schema; the type is freeform so no language is implied.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaField {
+    /// Stable field id; optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Field name unique within its schema, compared case-insensitively.
+    pub name: String,
+    /// Neutral type text such as `string`, `integer`, `datetime` or a custom domain type.
+    #[serde(rename = "fieldType")]
+    pub field_type: String,
+    /// Whether a value must be present.
+    #[serde(default)]
+    pub required: bool,
+    /// Freeform rules such as `unique`, `min`, `max`, `default` or custom tags.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraints: BTreeMap<String, serde_json::Value>,
+}
+
+/// One named link from a schema to another schema in the same project.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaRelation {
+    /// Stable relation id; optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Freeform kind such as `hasOne`, `hasMany` or `belongsTo`.
+    pub kind: String,
+    /// Id of the schema this relation points at; self-relations are allowed.
+    #[serde(rename = "targetSchemaId")]
+    pub target_schema_id: String,
+    /// Optional display label for the relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Longest accepted schema/field/relation id, matching the URL segment budget.
+const SCHEMA_ID_MAX_LEN: usize = 128;
+
+/// Reports whether an id is trimmed, bounded and safe inside a URL path segment.
+fn is_valid_schema_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= SCHEMA_ID_MAX_LEN
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Generates a URL-safe id once; the caller keeps it for the lifetime of the record.
+fn generated_schema_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos:x}{count:04x}")
+}
+
+impl SchemaRecord {
+    /// Trims every string so storage never keeps leading or trailing whitespace.
+    pub fn normalized(&self) -> Self {
+        Self {
+            id: self.id.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            description: trimmed_optional(&self.description),
+            fields: self
+                .fields
+                .iter()
+                .map(|field| SchemaField {
+                    id: field.id.trim().to_owned(),
+                    name: field.name.trim().to_owned(),
+                    field_type: field.field_type.trim().to_owned(),
+                    required: field.required,
+                    constraints: field.constraints.clone(),
+                })
+                .collect(),
+            relations: self
+                .relations
+                .iter()
+                .map(|relation| SchemaRelation {
+                    id: relation.id.trim().to_owned(),
+                    kind: relation.kind.trim().to_owned(),
+                    target_schema_id: relation.target_schema_id.trim().to_owned(),
+                    label: trimmed_optional(&relation.label),
+                })
+                .collect(),
+        }
+    }
+
+    /// Fills every missing id once; calling it again never changes a generated id.
+    pub fn ensure_ids(&mut self) {
+        if self.id.is_empty() {
+            self.id = generated_schema_id("sch");
+        }
+        for field in &mut self.fields {
+            if field.id.is_empty() {
+                field.id = generated_schema_id("fld");
+            }
+        }
+        for relation in &mut self.relations {
+            if relation.id.is_empty() {
+                relation.id = generated_schema_id("rel");
+            }
+        }
+    }
+
+    /// Checks shape only: names, ids, field-name uniqueness and blank values.
+    /// Relation targets are checked by the store, which can see every schema.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("schema name must not be empty".to_owned());
+        }
+        if !is_valid_schema_id(&self.id) {
+            return Err(format!(
+                "schema id {:?} must use letters, digits, '.', '_', ':' or '-' (max {SCHEMA_ID_MAX_LEN})",
+                self.id
+            ));
+        }
+
+        let mut field_names = HashSet::new();
+        let mut field_ids = HashSet::new();
+        for field in &self.fields {
+            if field.name.trim().is_empty() {
+                return Err("field name must not be empty".to_owned());
+            }
+            if !field_names.insert(field.name.trim().to_lowercase()) {
+                return Err(format!(
+                    "field name {:?} is duplicated in schema {:?}",
+                    field.name, self.name
+                ));
+            }
+            if field.field_type.trim().is_empty() {
+                return Err(format!("field {:?} needs a fieldType", field.name));
+            }
+            if !is_valid_schema_id(&field.id) {
+                return Err(format!("field id {:?} is not URL-safe", field.id));
+            }
+            if !field_ids.insert(field.id.as_str()) {
+                return Err(format!("field id {:?} is duplicated", field.id));
+            }
+        }
+
+        let mut relation_ids = HashSet::new();
+        for relation in &self.relations {
+            if relation.kind.trim().is_empty() {
+                return Err("relation kind must not be empty".to_owned());
+            }
+            if !is_valid_schema_id(&relation.target_schema_id) {
+                return Err(format!(
+                    "relation target {:?} is not a valid schema id",
+                    relation.target_schema_id
+                ));
+            }
+            if !is_valid_schema_id(&relation.id) {
+                return Err(format!("relation id {:?} is not URL-safe", relation.id));
+            }
+            if !relation_ids.insert(relation.id.as_str()) {
+                return Err(format!("relation id {:?} is duplicated", relation.id));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,5 +1186,126 @@ mod tests {
                 "{name:?} must not be accepted as a project name"
             );
         }
+    }
+
+    /// Builds a schema with one relation so serialization covers every renamed key.
+    fn sample_schema() -> SchemaRecord {
+        let mut constraints = BTreeMap::new();
+        constraints.insert("unique".to_owned(), json!(true));
+        constraints.insert("min".to_owned(), json!(0));
+        SchemaRecord {
+            id: "sch_demo".to_owned(),
+            name: "Wallet".to_owned(),
+            description: Some("Money held by one user.".to_owned()),
+            fields: vec![SchemaField {
+                id: "fld_balance".to_owned(),
+                name: "balance".to_owned(),
+                field_type: "money".to_owned(),
+                required: true,
+                constraints,
+            }],
+            relations: vec![SchemaRelation {
+                id: "rel_owner".to_owned(),
+                kind: "belongsTo".to_owned(),
+                target_schema_id: "sch_user".to_owned(),
+                label: Some("owner".to_owned()),
+            }],
+        }
+    }
+
+    #[test]
+    fn schema_round_trips_with_exact_camel_case_keys() {
+        let schema = sample_schema();
+        let encoded = serde_json::to_value(&schema).expect("schema must serialize");
+        assert_eq!(encoded["fields"][0]["fieldType"], "money");
+        assert_eq!(encoded["relations"][0]["targetSchemaId"], "sch_user");
+        assert_eq!(encoded["fields"][0]["constraints"]["unique"], true);
+        assert_no_snake_case_keys(&encoded);
+
+        let decoded: SchemaRecord =
+            serde_json::from_value(encoded).expect("schema must deserialize");
+        assert_eq!(decoded, schema);
+    }
+
+    #[test]
+    fn schema_defaults_allow_a_minimal_body_and_generate_ids_once() {
+        let mut schema: SchemaRecord = serde_json::from_value(json!({
+            "name": "User",
+            "fields": [{ "name": "email", "fieldType": "string" }],
+            "relations": [{ "kind": "hasMany", "targetSchemaId": "sch_wallet" }]
+        }))
+        .expect("id, required and constraints are optional");
+        assert!(schema.id.is_empty());
+        assert!(schema.validate().is_err(), "an empty schema id is invalid");
+
+        schema.ensure_ids();
+        assert!(schema.id.starts_with("sch_"));
+        assert!(schema.fields[0].id.starts_with("fld_"));
+        assert!(schema.relations[0].id.starts_with("rel_"));
+        let generated = schema.clone();
+        schema.ensure_ids();
+        assert_eq!(schema, generated, "ensure_ids must never regenerate an id");
+        assert!(schema.validate().is_ok());
+    }
+
+    #[test]
+    fn schema_accepts_freeform_types_kinds_and_constraints() {
+        let mut schema = sample_schema();
+        schema.fields[0].field_type = "postal-code".to_owned();
+        schema.relations[0].kind = "manyToMany".to_owned();
+        schema.relations[0].target_schema_id = schema.id.clone();
+        schema.fields[0]
+            .constraints
+            .insert("tags".to_owned(), json!(["pii"]));
+        assert!(
+            schema.validate().is_ok(),
+            "freeform values and self-relations must be accepted"
+        );
+    }
+
+    #[test]
+    fn schema_rejects_blank_and_duplicate_fields() {
+        let mut blank_name = sample_schema();
+        blank_name.name = "  ".to_owned();
+        assert!(blank_name.validate().is_err());
+
+        let mut blank_type = sample_schema();
+        blank_type.fields[0].field_type = " ".to_owned();
+        assert!(blank_type.validate().is_err());
+
+        let mut duplicate_name = sample_schema();
+        duplicate_name.fields.push(SchemaField {
+            id: "fld_other".to_owned(),
+            name: " BALANCE ".to_owned(),
+            field_type: "integer".to_owned(),
+            required: false,
+            constraints: BTreeMap::new(),
+        });
+        assert!(duplicate_name.validate().is_err());
+
+        let mut duplicate_id = sample_schema();
+        duplicate_id.fields.push(SchemaField {
+            id: "fld_balance".to_owned(),
+            name: "other".to_owned(),
+            field_type: "string".to_owned(),
+            required: false,
+            constraints: BTreeMap::new(),
+        });
+        assert!(duplicate_id.validate().is_err());
+    }
+
+    #[test]
+    fn schema_rejects_unsafe_ids_and_blank_relation_kinds() {
+        let mut unsafe_id = sample_schema();
+        unsafe_id.id = "../escape".to_owned();
+        assert!(unsafe_id.validate().is_err());
+
+        let mut unsafe_target = sample_schema();
+        unsafe_target.relations[0].target_schema_id = "a b".to_owned();
+        assert!(unsafe_target.validate().is_err());
+
+        let mut blank_kind = sample_schema();
+        blank_kind.relations[0].kind = "".to_owned();
+        assert!(blank_kind.validate().is_err());
     }
 }

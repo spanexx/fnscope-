@@ -16,12 +16,12 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
     CallerRef, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, Parameter, ProjectBlueprint,
-    Purity, ReturnField, ReturnShape, Step, StepKind,
+    Purity, ReturnField, ReturnShape, SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 4;
+pub const STORE_SCHEMA_VERSION: i64 = 5;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -53,6 +53,37 @@ pub struct ProjectSummary {
 pub struct Store {
     path: PathBuf,
     connection: Mutex<Connection>,
+}
+
+/// Result of a create that can collide on a caller-supplied schema id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CreateSchemaOutcome {
+    /// The schema was written and ids were returned.
+    Created(SchemaRecord),
+    /// The project already has a schema with this id; nothing changed.
+    Duplicate,
+}
+
+/// Result of a delete that may be blocked by another schema's relation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeleteSchemaOutcome {
+    /// The schema and its child rows were removed.
+    Deleted(SchemaRecord),
+    /// The project has no such schema.
+    NotFound,
+    /// Other schemas still target this one; nothing changed.
+    Referenced(Vec<SchemaReferrer>),
+}
+
+/// One schema that points at the schema a delete tried to remove.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaReferrer {
+    /// Id of the schema holding the relation.
+    pub schema_id: String,
+    /// Display name of that schema.
+    pub name: String,
+    /// Relation ids inside that schema that target the deleted schema.
+    pub relation_ids: Vec<String>,
 }
 
 impl Store {
@@ -195,6 +226,36 @@ impl Store {
                 database TEXT,
                 notes TEXT,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS schemas (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS schema_fields (
+                project_id INTEGER NOT NULL,
+                schema_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                field_type TEXT NOT NULL,
+                required INTEGER NOT NULL,
+                constraints_json TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (project_id, schema_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS schema_relations (
+                project_id INTEGER NOT NULL,
+                schema_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                target_schema_id TEXT NOT NULL,
+                label TEXT,
+                PRIMARY KEY (project_id, schema_id, id)
             );
             CREATE TABLE IF NOT EXISTS enrich_cache (
                 ast_hash TEXT PRIMARY KEY,
@@ -616,6 +677,274 @@ impl Store {
         Ok(blueprint)
     }
 
+    /// Inserts a schema with generated ids; a duplicate id is reported, not overwritten.
+    pub fn create_schema(&self, root: &Path, schema: &SchemaRecord) -> Result<CreateSchemaOutcome> {
+        let mut schema = schema.normalized();
+        schema.ensure_ids();
+        schema.validate().map_err(anyhow::Error::msg)?;
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let duplicate: bool = transaction.query_row(
+            "SELECT COUNT(*) FROM schemas WHERE project_id = ?1 AND id = ?2",
+            params![project_id, schema.id],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        if duplicate {
+            return Ok(CreateSchemaOutcome::Duplicate);
+        }
+        let known = known_schema_ids(&transaction, project_id)?;
+        validate_relation_targets(&schema, &known)?;
+        let position: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM schemas WHERE project_id = ?1",
+            [project_id],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "INSERT INTO schemas (project_id, id, position, name, description, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                project_id,
+                schema.id,
+                position,
+                schema.name,
+                schema.description,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        insert_schema_children(&transaction, project_id, &schema)?;
+        transaction.commit()?;
+        Ok(CreateSchemaOutcome::Created(schema))
+    }
+
+    /// Inserts or fully replaces one schema while keeping its creation position.
+    pub fn upsert_schema(&self, root: &Path, schema: &SchemaRecord) -> Result<SchemaRecord> {
+        let mut schema = schema.normalized();
+        schema.ensure_ids();
+        schema.validate().map_err(anyhow::Error::msg)?;
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let known = known_schema_ids(&transaction, project_id)?;
+        validate_relation_targets(&schema, &known)?;
+        let existing_position: Option<i64> = transaction
+            .query_row(
+                "SELECT position FROM schemas WHERE project_id = ?1 AND id = ?2",
+                params![project_id, schema.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let position = match existing_position {
+            Some(position) => position,
+            None => transaction.query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM schemas WHERE project_id = ?1",
+                [project_id],
+                |row| row.get(0),
+            )?,
+        };
+        transaction.execute(
+            "INSERT INTO schemas (project_id, id, position, name, description, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_id, id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                schema.id,
+                position,
+                schema.name,
+                schema.description,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM schema_fields WHERE project_id = ?1 AND schema_id = ?2",
+            params![project_id, schema.id],
+        )?;
+        transaction.execute(
+            "DELETE FROM schema_relations WHERE project_id = ?1 AND schema_id = ?2",
+            params![project_id, schema.id],
+        )?;
+        insert_schema_children(&transaction, project_id, &schema)?;
+        transaction.commit()?;
+        Ok(schema)
+    }
+
+    /// Lists every schema for a project in creation order with its children.
+    pub fn list_schemas(&self, root: &Path) -> Result<Vec<SchemaRecord>> {
+        let key = canonical_root(root)?;
+        let connection = self.lock();
+        let Some(project_id) = project_id_for(&connection, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let mut schemas = Vec::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT id, name, description FROM schemas
+                 WHERE project_id = ?1 ORDER BY position, id",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok(SchemaRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    fields: Vec::new(),
+                    relations: Vec::new(),
+                })
+            })?;
+            for row in rows {
+                schemas.push(row?);
+            }
+        }
+        let mut fields_by: BTreeMap<String, Vec<SchemaField>> = BTreeMap::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT schema_id, id, name, field_type, required, constraints_json
+                 FROM schema_fields WHERE project_id = ?1 ORDER BY position",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                let constraints_json: String = row.get(5)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    SchemaField {
+                        id: row.get(1)?,
+                        name: row.get(2)?,
+                        field_type: row.get(3)?,
+                        required: row.get::<_, i64>(4)? != 0,
+                        constraints: serde_json::from_str(&constraints_json).unwrap_or_default(),
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (schema_id, field) = row?;
+                fields_by.entry(schema_id).or_default().push(field);
+            }
+        }
+        let mut relations_by: BTreeMap<String, Vec<SchemaRelation>> = BTreeMap::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT schema_id, id, kind, target_schema_id, label
+                 FROM schema_relations WHERE project_id = ?1 ORDER BY position",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    SchemaRelation {
+                        id: row.get(1)?,
+                        kind: row.get(2)?,
+                        target_schema_id: row.get(3)?,
+                        label: row.get(4)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (schema_id, relation) = row?;
+                relations_by.entry(schema_id).or_default().push(relation);
+            }
+        }
+        for schema in &mut schemas {
+            schema.fields = fields_by.remove(&schema.id).unwrap_or_default();
+            schema.relations = relations_by.remove(&schema.id).unwrap_or_default();
+        }
+        Ok(schemas)
+    }
+
+    /// Reads one schema, or `None` when the project has no such id.
+    pub fn get_schema(&self, root: &Path, schema_id: &str) -> Result<Option<SchemaRecord>> {
+        Ok(self
+            .list_schemas(root)?
+            .into_iter()
+            .find(|schema| schema.id == schema_id))
+    }
+
+    /// Deletes a schema unless another schema still points at it.
+    pub fn delete_schema(&self, root: &Path, schema_id: &str) -> Result<DeleteSchemaOutcome> {
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            return Ok(DeleteSchemaOutcome::NotFound);
+        };
+        let existing: Option<(String, Option<String>)> = transaction
+            .query_row(
+                "SELECT name, description FROM schemas WHERE project_id = ?1 AND id = ?2",
+                params![project_id, schema_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((name, description)) = existing else {
+            return Ok(DeleteSchemaOutcome::NotFound);
+        };
+        let fields = load_schema_fields(&transaction, project_id, schema_id)?;
+        let relations = load_schema_relations(&transaction, project_id, schema_id)?;
+
+        let mut referrers: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        {
+            let mut statement = transaction.prepare(
+                "SELECT s.id, s.name, r.id
+                 FROM schema_relations r
+                 JOIN schemas s ON s.project_id = r.project_id AND s.id = r.schema_id
+                 WHERE r.project_id = ?1 AND r.target_schema_id = ?2 AND r.schema_id <> ?2
+                 ORDER BY s.position, s.id, r.position",
+            )?;
+            let rows = statement.query_map(params![project_id, schema_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (referrer_id, referrer_name, relation_id) = row?;
+                referrers
+                    .entry(referrer_id)
+                    .or_insert_with(|| (referrer_name, Vec::new()))
+                    .1
+                    .push(relation_id);
+            }
+        }
+        if !referrers.is_empty() {
+            return Ok(DeleteSchemaOutcome::Referenced(
+                referrers
+                    .into_iter()
+                    .map(|(schema_id, (name, relation_ids))| SchemaReferrer {
+                        schema_id,
+                        name,
+                        relation_ids,
+                    })
+                    .collect(),
+            ));
+        }
+
+        transaction.execute(
+            "DELETE FROM schema_relations WHERE project_id = ?1 AND schema_id = ?2",
+            params![project_id, schema_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM schema_fields WHERE project_id = ?1 AND schema_id = ?2",
+            params![project_id, schema_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM schemas WHERE project_id = ?1 AND id = ?2",
+            params![project_id, schema_id],
+        )?;
+        transaction.commit()?;
+        Ok(DeleteSchemaOutcome::Deleted(SchemaRecord {
+            id: schema_id.to_owned(),
+            name,
+            description,
+            fields,
+            relations,
+        }))
+    }
+
     /// Loads one graph by canonical root, or `None` when it was never scanned.
     pub fn load_graph(&self, root: &Path) -> Result<Option<FnGraph>> {
         let key = canonical_root(root)?;
@@ -951,6 +1280,9 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "schema_relations",
+            "schema_fields",
+            "schemas",
             "parameters",
             "steps",
             "callers",
@@ -1208,6 +1540,136 @@ pub fn remove_active_server(path: &Path) -> Result<()> {
             Err(err).with_context(|| format!("removing active-server record {}", path.display()))
         }
     }
+}
+
+/// Looks up a project row by canonical root, or `None` when it is not registered.
+fn project_id_for(connection: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(connection
+        .query_row("SELECT id FROM projects WHERE root = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+/// Collects every schema id already stored for a project.
+fn known_schema_ids(connection: &Connection, project_id: i64) -> Result<BTreeSet<String>> {
+    let mut statement = connection.prepare("SELECT id FROM schemas WHERE project_id = ?1")?;
+    let rows = statement.query_map([project_id], |row| row.get::<_, String>(0))?;
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        ids.insert(row?);
+    }
+    Ok(ids)
+}
+
+/// Rejects a relation that names neither itself nor another stored schema.
+fn validate_relation_targets(schema: &SchemaRecord, known: &BTreeSet<String>) -> Result<()> {
+    for relation in &schema.relations {
+        if relation.target_schema_id != schema.id && !known.contains(&relation.target_schema_id) {
+            bail!(
+                "relation {:?} targets unknown schema {:?}",
+                relation.id,
+                relation.target_schema_id
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Writes ordered field and relation rows for an already-written schema row.
+fn insert_schema_children(
+    connection: &Connection,
+    project_id: i64,
+    schema: &SchemaRecord,
+) -> Result<()> {
+    for (position, field) in schema.fields.iter().enumerate() {
+        let constraints =
+            serde_json::to_string(&field.constraints).context("encoding field constraints")?;
+        connection.execute(
+            "INSERT INTO schema_fields
+             (project_id, schema_id, id, position, name, field_type, required, constraints_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project_id,
+                schema.id,
+                field.id,
+                position as i64,
+                field.name,
+                field.field_type,
+                if field.required { 1 } else { 0 },
+                constraints
+            ],
+        )?;
+    }
+    for (position, relation) in schema.relations.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO schema_relations
+             (project_id, schema_id, id, position, kind, target_schema_id, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                project_id,
+                schema.id,
+                relation.id,
+                position as i64,
+                relation.kind,
+                relation.target_schema_id,
+                relation.label
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads one schema's ordered fields.
+fn load_schema_fields(
+    connection: &Connection,
+    project_id: i64,
+    schema_id: &str,
+) -> Result<Vec<SchemaField>> {
+    let mut statement = connection.prepare(
+        "SELECT id, name, field_type, required, constraints_json
+         FROM schema_fields WHERE project_id = ?1 AND schema_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, schema_id], |row| {
+        let constraints_json: String = row.get(4)?;
+        Ok(SchemaField {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            field_type: row.get(2)?,
+            required: row.get::<_, i64>(3)? != 0,
+            constraints: serde_json::from_str(&constraints_json).unwrap_or_default(),
+        })
+    })?;
+    let mut fields = Vec::new();
+    for row in rows {
+        fields.push(row?);
+    }
+    Ok(fields)
+}
+
+/// Reads one schema's ordered relations.
+fn load_schema_relations(
+    connection: &Connection,
+    project_id: i64,
+    schema_id: &str,
+) -> Result<Vec<SchemaRelation>> {
+    let mut statement = connection.prepare(
+        "SELECT id, kind, target_schema_id, label
+         FROM schema_relations WHERE project_id = ?1 AND schema_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, schema_id], |row| {
+        Ok(SchemaRelation {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            target_schema_id: row.get(2)?,
+            label: row.get(3)?,
+        })
+    })?;
+    let mut relations = Vec::new();
+    for row in rows {
+        relations.push(row?);
+    }
+    Ok(relations)
 }
 
 fn purity_text(purity: Purity) -> &'static str {
@@ -1487,6 +1949,43 @@ mod tests {
         }
     }
 
+    /// Builds a usable schema; tests override one part at a time.
+    fn sample_schema() -> SchemaRecord {
+        SchemaRecord {
+            id: String::new(),
+            name: "User".to_owned(),
+            description: Some("A person with an account.".to_owned()),
+            fields: vec![
+                SchemaField {
+                    id: String::new(),
+                    name: "id".to_owned(),
+                    field_type: "uuid".to_owned(),
+                    required: true,
+                    constraints: BTreeMap::new(),
+                },
+                SchemaField {
+                    id: String::new(),
+                    name: "email".to_owned(),
+                    field_type: "string".to_owned(),
+                    required: true,
+                    constraints: BTreeMap::from([("unique".to_owned(), serde_json::json!(true))]),
+                },
+            ],
+            relations: Vec::new(),
+        }
+    }
+
+    /// Creates a project and returns (temp dir, store, target) ready for schema operations.
+    fn project_with_store(label: &str) -> (TestDir, Store, PathBuf) {
+        let dir = TestDir::new(label);
+        let target = dir.path().join("project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .create_project(&target, &sample_blueprint())
+            .expect("create project");
+        (dir, store, target)
+    }
+
     #[test]
     fn create_project_makes_a_missing_directory_and_an_empty_graph() {
         let dir = TestDir::new("create-missing");
@@ -1650,18 +2149,17 @@ mod tests {
 
         let store = Store::open(&path).expect("migrate the store");
         let connection = store.lock();
-        let blueprints_table: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'table' AND name = 'blueprints'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count blueprints table");
-        assert_eq!(
-            blueprints_table, 1,
-            "migration must add the blueprints table"
-        );
+        for table in ["blueprints", "schemas", "schema_fields", "schema_relations"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count migrated table");
+            assert_eq!(count, 1, "migration must add the {table} table");
+        }
         let version: String = connection
             .query_row(
                 "SELECT value FROM meta WHERE key = 'schema_version'",
@@ -1669,7 +2167,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "4", "the schema version must bump to 4");
+        assert_eq!(version, "5", "the schema version must bump to 5");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -1688,12 +2186,378 @@ mod tests {
         store
             .create_project(&target, &sample_blueprint())
             .expect("create");
+        let created = store
+            .create_schema(&target, &sample_schema())
+            .expect("create schema");
+        let schema = match created {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
         assert!(store.blueprint(&target).expect("blueprint").is_some());
+        assert_eq!(store.list_schemas(&target).expect("schemas").len(), 1);
 
         assert!(store.forget(&target).expect("forget"));
         assert!(
             store.blueprint(&target).expect("blueprint").is_none(),
             "forget must cascade to the blueprint row"
+        );
+        let connection = Connection::open(store.path()).expect("reopen store");
+        for table in ["schemas", "schema_fields", "schema_relations"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count schema child rows");
+            assert_eq!(count, 0, "{table} must not keep rows after forget");
+        }
+        assert!(!schema.fields.is_empty(), "the fixture must have fields");
+    }
+
+    #[test]
+    fn schemas_create_list_and_get_in_creation_order() {
+        let (_dir, store, target) = project_with_store("schema-crud");
+        let created = store
+            .create_schema(&target, &sample_schema())
+            .expect("create user");
+        let user = match created {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        assert!(user.id.starts_with("sch_"));
+        assert!(user.fields.iter().all(|field| !field.id.is_empty()));
+
+        let mut wallet = SchemaRecord {
+            id: String::new(),
+            name: "Wallet".to_owned(),
+            description: None,
+            fields: vec![SchemaField {
+                id: String::new(),
+                name: "balance".to_owned(),
+                field_type: "money".to_owned(),
+                required: true,
+                constraints: BTreeMap::new(),
+            }],
+            relations: vec![SchemaRelation {
+                id: String::new(),
+                kind: "belongsTo".to_owned(),
+                target_schema_id: user.id.clone(),
+                label: Some("owner".to_owned()),
+            }],
+        };
+        wallet.ensure_ids();
+        assert!(matches!(
+            store
+                .create_schema(&target, &wallet)
+                .expect("create wallet"),
+            CreateSchemaOutcome::Created(_)
+        ));
+
+        let listed = store.list_schemas(&target).expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|schema| schema.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["User", "Wallet"],
+            "schemas must keep creation order"
+        );
+        assert_eq!(listed[0].fields.len(), 2);
+        assert_eq!(listed[1].relations[0].target_schema_id, user.id);
+        assert_eq!(
+            store.get_schema(&target, &user.id).expect("get"),
+            Some(listed[0].clone())
+        );
+        assert!(store
+            .get_schema(&target, "sch_absent")
+            .expect("get")
+            .is_none());
+    }
+
+    #[test]
+    fn duplicate_schema_id_is_reported_without_overwriting() {
+        let (_dir, store, target) = project_with_store("schema-duplicate");
+        let mut schema = sample_schema();
+        schema.id = "sch_fixed".to_owned();
+        assert!(matches!(
+            store.create_schema(&target, &schema).expect("first create"),
+            CreateSchemaOutcome::Created(_)
+        ));
+
+        schema.name = "Replaced".to_owned();
+        assert_eq!(
+            store
+                .create_schema(&target, &schema)
+                .expect("second create"),
+            CreateSchemaOutcome::Duplicate
+        );
+        let listed = store.list_schemas(&target).expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "User", "duplicate must not overwrite");
+    }
+
+    #[test]
+    fn upsert_replaces_children_and_keeps_position_and_kept_ids() {
+        let (_dir, store, target) = project_with_store("schema-upsert");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create user")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let mut wallet = SchemaRecord {
+            id: "sch_wallet".to_owned(),
+            name: "Wallet".to_owned(),
+            description: None,
+            fields: vec![SchemaField {
+                id: "fld_balance".to_owned(),
+                name: "balance".to_owned(),
+                field_type: "money".to_owned(),
+                required: true,
+                constraints: BTreeMap::new(),
+            }],
+            relations: vec![SchemaRelation {
+                id: "rel_owner".to_owned(),
+                kind: "belongsTo".to_owned(),
+                target_schema_id: user.id.clone(),
+                label: None,
+            }],
+        };
+        store
+            .create_schema(&target, &wallet)
+            .expect("create wallet");
+
+        // Keep the first field id, drop the second field and drop the relation.
+        wallet.fields.truncate(1);
+        wallet.relations.clear();
+        wallet.fields.push(SchemaField {
+            id: "fld_created".to_owned(),
+            name: "createdAt".to_owned(),
+            field_type: "datetime".to_owned(),
+            required: true,
+            constraints: BTreeMap::new(),
+        });
+        let updated = store.upsert_schema(&target, &wallet).expect("upsert");
+        assert_eq!(updated.fields.len(), 2);
+        assert_eq!(updated.fields[0].id, "fld_balance");
+        assert!(updated.relations.is_empty());
+
+        let listed = store.list_schemas(&target).expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|schema| schema.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["User", "Wallet"],
+            "an update must keep creation position"
+        );
+        assert_eq!(listed[1].relations.len(), 0);
+        assert_eq!(
+            store.get_schema(&target, "sch_wallet").expect("get"),
+            Some(updated)
+        );
+    }
+
+    #[test]
+    fn unknown_relation_target_is_rejected() {
+        let (_dir, store, target) = project_with_store("schema-target");
+        let mut schema = sample_schema();
+        schema.relations.push(SchemaRelation {
+            id: "rel_missing".to_owned(),
+            kind: "belongsTo".to_owned(),
+            target_schema_id: "sch_absent".to_owned(),
+            label: None,
+        });
+        let error = store
+            .create_schema(&target, &schema)
+            .expect_err("unknown target must be rejected");
+        assert!(error.to_string().contains("unknown schema"));
+        assert!(store.list_schemas(&target).expect("list").is_empty());
+    }
+
+    #[test]
+    fn delete_is_blocked_by_another_schema_but_not_by_a_self_relation() {
+        let (_dir, store, target) = project_with_store("schema-delete");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create user")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let wallet = SchemaRecord {
+            id: "sch_wallet".to_owned(),
+            name: "Wallet".to_owned(),
+            description: None,
+            fields: Vec::new(),
+            relations: vec![SchemaRelation {
+                id: "rel_owner".to_owned(),
+                kind: "belongsTo".to_owned(),
+                target_schema_id: user.id.clone(),
+                label: None,
+            }],
+        };
+        store
+            .create_schema(&target, &wallet)
+            .expect("create wallet");
+
+        match store
+            .delete_schema(&target, &user.id)
+            .expect("blocked delete")
+        {
+            DeleteSchemaOutcome::Referenced(referrers) => {
+                assert_eq!(referrers.len(), 1);
+                assert_eq!(referrers[0].schema_id, "sch_wallet");
+                assert_eq!(referrers[0].relation_ids, vec!["rel_owner"]);
+            }
+            other => panic!("expected Referenced, got {other:?}"),
+        }
+        assert_eq!(store.list_schemas(&target).expect("list").len(), 2);
+
+        assert!(matches!(
+            store
+                .delete_schema(&target, "sch_wallet")
+                .expect("delete wallet"),
+            DeleteSchemaOutcome::Deleted(_)
+        ));
+        assert!(matches!(
+            store.delete_schema(&target, &user.id).expect("delete user"),
+            DeleteSchemaOutcome::Deleted(_)
+        ));
+        assert!(store.list_schemas(&target).expect("list").is_empty());
+
+        // A self-relation must not prevent deleting its own schema.
+        let mut node = sample_schema();
+        node.id = "sch_node".to_owned();
+        node.name = "Node".to_owned();
+        node.relations.push(SchemaRelation {
+            id: "rel_parent".to_owned(),
+            kind: "hasOne".to_owned(),
+            target_schema_id: "sch_node".to_owned(),
+            label: Some("parent".to_owned()),
+        });
+        store.create_schema(&target, &node).expect("create node");
+        assert!(matches!(
+            store
+                .delete_schema(&target, "sch_node")
+                .expect("delete node"),
+            DeleteSchemaOutcome::Deleted(_)
+        ));
+    }
+
+    #[test]
+    fn schema_four_store_gains_the_schema_tables_and_keeps_blueprints() {
+        let dir = TestDir::new("migrate-schemas");
+        let path = dir.path().join("fnscope.db");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let root = canonical_root(&target).expect("canonical root");
+        {
+            let connection = Connection::open(&path).expect("open raw connection");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '4');
+                    CREATE TABLE projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        root TEXT NOT NULL UNIQUE,
+                        display_root TEXT NOT NULL,
+                        label TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        tool TEXT NOT NULL,
+                        schema_version TEXT NOT NULL,
+                        generated_at TEXT NOT NULL,
+                        function_count INTEGER NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE blueprints (
+                        project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL,
+                        language TEXT NOT NULL,
+                        framework TEXT,
+                        database TEXT,
+                        notes TEXT,
+                        updated_at TEXT NOT NULL
+                    );
+                    "#,
+                )
+                .expect("create schema-four tables");
+            connection
+                .execute(
+                    "INSERT INTO projects
+                     (root, display_root, label, note, tool, schema_version, generated_at,
+                      function_count, file_count, revision, updated_at)
+                     VALUES (?1, 'project', 'orders', '', 'fnscope', '1.0.0',
+                             '2026-12-08T00:00:00Z', 0, 0, 1, '2026-12-08T00:00:00Z')",
+                    [&root],
+                )
+                .expect("insert project");
+            connection
+                .execute(
+                    "INSERT INTO blueprints (project_id, name, language, updated_at)
+                     VALUES (1, 'orders', 'Rust', '2026-12-08T00:00:00Z')",
+                    [],
+                )
+                .expect("insert blueprint");
+        }
+
+        let store = Store::open(&path).expect("migrate the store");
+        let connection = store.lock();
+        for table in ["schemas", "schema_fields", "schema_relations"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count migrated table");
+            assert_eq!(count, 1, "migration must add the {table} table");
+        }
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "5", "the schema version must bump to 5");
+        drop(connection);
+
+        let blueprint = store
+            .blueprint(&target)
+            .expect("read migrated blueprint")
+            .expect("blueprint must survive");
+        assert_eq!(blueprint.name, "orders");
+        assert!(store.list_schemas(&target).expect("schemas").is_empty());
+    }
+
+    #[test]
+    fn schemas_survive_a_graph_rescan() {
+        let (_dir, store, target) = project_with_store("schema-rescan");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create user")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        store
+            .upsert_graph(&target, "project", "", "", &sample_graph())
+            .expect("rescan");
+        let listed = store.list_schemas(&target).expect("list after rescan");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, user.id);
+        assert_eq!(listed[0].fields.len(), 2);
+        assert_eq!(
+            store
+                .load_graph(&target)
+                .expect("graph")
+                .map(|g| g.functions.len()),
+            Some(1)
         );
     }
 

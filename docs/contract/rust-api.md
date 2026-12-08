@@ -820,3 +820,128 @@ welcome state. The dialog offers freeform language/framework/database inputs wit
 path in the browser, optional notes, and non-blocking probe badges. On success the new
 scope is selected and the empty-project state is shown. An empty scope list is a welcome
 state, never a fallback to `/api/fn-graph.json`.
+
+## 18. Schema model and storage (2026-12-08, additive to 0.12.0)
+
+A project can describe its data before any code exists. Schemas are neutral: field
+types, relation kinds and constraint keys are freeform strings/JSON, not a closed list.
+`FnGraph` and `schemaVersion: "1.0.0"` are unchanged; store schema 5 adds three tables.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct SchemaRecord {
+    #[serde(default)]
+    pub id: String, // schemaId; serialized as "id"
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<SchemaField>,
+    #[serde(default)]
+    pub relations: Vec<SchemaRelation>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct SchemaField {
+    #[serde(default)]
+    pub id: String, // fieldId; serialized as "id"
+    pub name: String,
+    #[serde(rename = "fieldType")]
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub constraints: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct SchemaRelation {
+    #[serde(default)]
+    pub id: String, // relationId; serialized as "id"
+    pub kind: String,
+    #[serde(rename = "targetSchemaId")]
+    pub target_schema_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl SchemaRecord {
+    /// Trims names, ids, types, kinds, labels and the optional description.
+    pub fn normalized(&self) -> Self;
+    /// Fills a missing schema/field/relation id once with a URL-safe generated id.
+    pub fn ensure_ids(&mut self);
+    /// Non-empty names/types/kinds, URL-safe ids, unique field names (case-insensitive)
+    /// and unique child ids. Cross-schema targets are checked by the store.
+    pub fn validate(&self) -> Result<(), String>;
+}
+
+pub enum CreateSchemaOutcome { Created(SchemaRecord), Duplicate }
+pub enum DeleteSchemaOutcome {
+    Deleted(SchemaRecord),
+    NotFound,
+    Referenced(Vec<SchemaReferrer>),
+}
+pub struct SchemaReferrer {
+    pub schema_id: String,
+    pub name: String,
+    pub relation_ids: Vec<String>,
+}
+
+impl Store {
+    pub fn create_schema(&self, root: &Path, schema: &SchemaRecord)
+        -> anyhow::Result<CreateSchemaOutcome>;
+    pub fn upsert_schema(&self, root: &Path, schema: &SchemaRecord)
+        -> anyhow::Result<SchemaRecord>;
+    pub fn list_schemas(&self, root: &Path) -> anyhow::Result<Vec<SchemaRecord>>;
+    pub fn get_schema(&self, root: &Path, schema_id: &str)
+        -> anyhow::Result<Option<SchemaRecord>>;
+    pub fn delete_schema(&self, root: &Path, schema_id: &str)
+        -> anyhow::Result<DeleteSchemaOutcome>;
+}
+```
+
+Store schema 5 adds `schemas`, `schema_fields` and `schema_relations`, each keyed by
+`project_id` with `ON DELETE CASCADE`; the migration is additive and idempotent.
+`upsert_graph` never touches them, so a re-scan preserves schemas. `forget` deletes
+all three explicitly. `create_schema` refuses an existing id; `upsert_schema` replaces
+the schema and its children in one transaction and keeps the row position; relation
+targets must name an existing schema in the same project (self allowed);
+`delete_schema` refuses while another schema targets it and returns the referrers.
+
+Routes (additive):
+
+- `GET /api/scopes/{id}/schemas` — `200 {"ok":true,"schemas":[<SchemaRecord>]}`.
+- `POST /api/scopes/{id}/schemas` — body `<SchemaRecord>` (id optional); success
+  `200 {"ok":true,"schema":<SchemaRecord>}`; `409` on a duplicate id; `400` validation.
+- `PUT /api/scopes/{id}/schemas/{schemaId}` — same body; a body id, when present,
+  must equal the path id; full replacement of fields/relations; `404` unknown.
+- `DELETE /api/scopes/{id}/schemas/{schemaId}` — `200 {"ok":true,"deleted":"<id>"}`;
+  `404` unknown; `409` referenced with `referrers`.
+- All four: `404` for an unknown or manifest-only scope, `503` without a store; store
+  work runs in `spawn_blocking` and a successful write refreshes the scope registry.
+  Schema validation itself is `400`. A body that the transport cannot decode is
+  rejected before the handler: `415` without a JSON content type, `422` for valid JSON
+  that does not match `SchemaRecord`. This is transport-level rejection, not a schema
+  validation error.
+
+CLI (additive):
+
+```text
+fnscope schema list   --path <DIR> [--db <FILE>] [--json]
+fnscope schema create --path <DIR> --schema <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope schema get    --path <DIR> <SCHEMA_ID> [--db <FILE>] [--json]
+fnscope schema update --path <DIR> --schema <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope schema delete --path <DIR> <SCHEMA_ID> [--db <FILE>] [--json]
+```
+
+`--path` is canonicalized and its scope id derived with `scope_id_for_root`. Reads and
+writes try the healthy active server first and fall back to the local store only on a
+transport failure or an absent route; a live `400`/`404`/`409` is surfaced. A 404 on a
+scope the live server lists means the route is absent; a 404 on a scope it does not
+list is surfaced. `schema update` requires `schema.id` in the JSON body because it has
+no separate id argument.
+
+MCP tools (additive): `list_schemas`, `create_schema`, `update_schema`,
+`delete_schema`. Each accepts exactly one of `scopeId` or `path`; create/update take
+`schema` (the same JSON object), delete takes `schemaId`. Results carry the HTTP body
+as a text content block; failures are `isError:true`.

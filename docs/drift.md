@@ -120,6 +120,12 @@ D-16 closure requires `normalizeScopeList` to accept an empty list, `fetchScopeL
 
 **D-16 -> Resolved 2026-12-08.** Verified by: `normalizeScopeList({scopes:[],defaultScope:""})` returns an empty list and `normalizeScopeList([])` is no longer a `SyntaxError`; `fetchScopeList` keeps an empty `/api/scopes` response instead of falling through to `/api/fn-graph.json`; `npm --prefix ui test` covers the empty list (27 tests); the Windows build served a fresh store at `127.0.0.1:4333` and the browser rendered **Welcome to fnscope** with a **New project** action and no console errors. Creating a project then showed **This scope is empty** with the same action, and a CLI create forwarded to the running server appeared in the scope switcher after the 3 s poll without a reload.
 
+    D-17 | 2026-12-08 | docs/contract/rust-api.md §18 says a live 400/404/409 is surfaced and MCP forwards the supplied scopeId; the PRD-TRD HTTP table says schema validation is 400 | The first CLI/MCP cut treated every schema-route 404 as an absent route and fell back to the local store, and MCP resolved scopeId against the local store before any HTTP call; Axum's body extractor also returned 422/415 for wrong-shape bodies where the table named only 400 | Resolved | schema-model
+
+D-17 was found by the independent drift review before commit. The CLI and MCP now probe `GET /api/scopes`: a 404 on a listed scope means the route is absent and may fall back; a 404 on an unlisted scope is surfaced. MCP forwards the supplied `scopeId` first and resolves a local root only for the fallback. The contract and PRD-TRD now state that transport-level body rejection is 415/422 while schema validation is 400, and that `schema update` requires `schema.id`.
+
+**D-17 -> Resolved 2026-12-08.** Verified by: simulation step 9b surfaces the live `unknown scope` 404 instead of the local-store error; step 9c creates over HTTP, reads over CLI and updates over MCP with the same ids; `cargo test -p fnscope` (58 tests) and the full 422-test gate pass; `SCHEMA_SIM_OK` covers the blocked-delete relation id on CLI, HTTP and MCP.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

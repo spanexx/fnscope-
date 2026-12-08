@@ -14,15 +14,16 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use fnscope_core::ScanOptions;
 use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, FileCache, NoopEnricher};
-use fnscope_model::{EnrichCache, ProjectBlueprint};
+use fnscope_model::{EnrichCache, ProjectBlueprint, SchemaRecord};
 use fnscope_server::ai_settings::{self, AiSettings};
-use fnscope_store::Store;
+use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome, Store};
 
-use crate::cli::{Cli, Commands, InvokeKind};
+use crate::active_server::ActiveServer;
+use crate::cli::{Cli, Commands, InvokeKind, SchemaCommands};
 use crate::workspace::WorkspaceSelection;
 
 /// Scans a tree into the store, or into `--out` when a file was requested.
@@ -480,6 +481,444 @@ pub fn run_env(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Runs one `fnscope schema` subcommand.
+pub fn run_schema(command: SchemaCommands) -> Result<()> {
+    match command {
+        SchemaCommands::List { path, db, json } => run_schema_list(&path, db, json),
+        SchemaCommands::Create {
+            path,
+            schema,
+            db,
+            json,
+        } => run_schema_create(&path, &schema, db, json),
+        SchemaCommands::Get {
+            path,
+            schema_id,
+            db,
+            json,
+        } => run_schema_get(&path, &schema_id, db, json),
+        SchemaCommands::Update {
+            path,
+            schema,
+            db,
+            json,
+        } => run_schema_update(&path, &schema, db, json),
+        SchemaCommands::Delete {
+            path,
+            schema_id,
+            db,
+            json,
+        } => run_schema_delete(&path, &schema_id, db, json),
+    }
+}
+
+/// Resolves a project folder to its deterministic scope id and canonical root.
+fn schema_target(path: &Path) -> Result<(String, String)> {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = fnscope_store::canonical_root(&absolute)
+        .with_context(|| format!("project folder {} is not readable", path.display()))?;
+    let scope_id = fnscope_server::scope_id_for_root(&root);
+    Ok((scope_id, root))
+}
+
+/// Reads a schema body from inline JSON, `@file` or stdin (`-`).
+fn read_schema_body(spec: &str) -> Result<SchemaRecord> {
+    let text = if spec == "-" {
+        let mut text = String::new();
+        use std::io::Read;
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading the schema body from stdin")?;
+        text
+    } else if let Some(file) = spec.strip_prefix('@') {
+        std::fs::read_to_string(file).with_context(|| format!("reading schema body {file}"))?
+    } else {
+        spec.to_owned()
+    };
+    let schema: SchemaRecord =
+        serde_json::from_str(&text).context("schema body must be a JSON SchemaRecord")?;
+    Ok(schema.normalized())
+}
+
+/// Reports whether a failed status means the route is absent on an older server.
+///
+/// A 404 on a scope the live server lists is an absent route; a 404 on a scope the
+/// server does not list is a real unknown-scope answer and must be surfaced.
+fn route_missing(server: &ActiveServer, scope_id: &str, status: u16) -> bool {
+    match status {
+        405 => true,
+        404 => active_server::scope_exists(server.port, scope_id) != Some(false),
+        _ => false,
+    }
+}
+
+/// Turns a server error body into a readable message, including delete referrers.
+fn schema_error(value: &serde_json::Value) -> String {
+    let mut text = value
+        .get("error")
+        .and_then(|error| error.as_str())
+        .unwrap_or("schema request failed")
+        .to_owned();
+    let names: Vec<String> = value
+        .get("referrers")
+        .and_then(|referrers| referrers.as_array())
+        .map(|referrers| {
+            referrers
+                .iter()
+                .filter_map(|referrer| {
+                    let name = referrer.get("name").and_then(|name| name.as_str())?;
+                    let relations = referrer
+                        .get("relationIds")
+                        .and_then(|ids| ids.as_array())
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(|id| id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    Some(format!("{name} ({relations})"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !names.is_empty() {
+        text.push_str(&format!(" (referenced by {})", names.join(", ")));
+    }
+    text
+}
+
+/// Lists schemas from the active server, falling back to the local store.
+fn run_schema_list(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/schemas"),
+            None,
+        ) {
+            Ok((200, body)) => return print_schema_list(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema list returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let schemas = store.list_schemas(Path::new(&root))?;
+    print_schema_list(&serde_json::json!({ "ok": true, "schemas": schemas }), json)
+}
+
+/// Creates a schema through the active server, falling back to the local store.
+fn run_schema_create(path: &Path, spec: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let mut schema = read_schema_body(spec)?;
+    schema.ensure_ids();
+    schema.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&schema)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/schemas"),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return print_schema_created(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema create returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let body = match store.create_schema(Path::new(&root), &schema)? {
+        CreateSchemaOutcome::Created(schema) => {
+            serde_json::json!({ "ok": true, "schema": schema })
+        }
+        CreateSchemaOutcome::Duplicate => {
+            anyhow::bail!("schema id {} already exists", schema.id)
+        }
+    };
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_schema_created(&body, json)
+}
+
+/// Reads one schema from the active server, falling back to the local store.
+fn run_schema_get(path: &Path, schema_id: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/schemas"),
+            None,
+        ) {
+            Ok((200, body)) => {
+                let found = body
+                    .get("schemas")
+                    .and_then(|schemas| schemas.as_array())
+                    .and_then(|schemas| {
+                        schemas.iter().find(|schema| {
+                            schema.get("id").and_then(|id| id.as_str()) == Some(schema_id)
+                        })
+                    })
+                    .cloned();
+                let Some(schema) = found else {
+                    anyhow::bail!("schema not found: {schema_id}")
+                };
+                return print_schema(&schema, json);
+            }
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("schema get returned HTTP {status}: {}", schema_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let Some(schema) = store.get_schema(Path::new(&root), schema_id)? else {
+        anyhow::bail!("schema not found: {schema_id}");
+    };
+    print_schema(&serde_json::to_value(schema)?, json)
+}
+
+/// Replaces a schema through the active server, falling back to the local store.
+fn run_schema_update(path: &Path, spec: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let mut schema = read_schema_body(spec)?;
+    if schema.id.is_empty() {
+        anyhow::bail!("schema update body must include its id");
+    }
+    schema.ensure_ids();
+    schema.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&schema)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "PUT",
+            &format!("/api/scopes/{scope_id}/schemas/{}", schema.id),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return print_schema_created(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema update returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    if store.get_schema(Path::new(&root), &schema.id)?.is_none() {
+        anyhow::bail!("schema not found: {}", schema.id);
+    }
+    let updated = store.upsert_schema(Path::new(&root), &schema)?;
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_schema_created(&serde_json::json!({ "ok": true, "schema": updated }), json)
+}
+
+/// Deletes one schema through the active server, falling back to the local store.
+fn run_schema_delete(path: &Path, schema_id: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "DELETE",
+            &format!("/api/scopes/{scope_id}/schemas/{schema_id}"),
+            None,
+        ) {
+            Ok((200, body)) => return print_schema_deleted(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema delete returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let body = match store.delete_schema(Path::new(&root), schema_id)? {
+        DeleteSchemaOutcome::Deleted(schema) => {
+            serde_json::json!({ "ok": true, "deleted": schema.id })
+        }
+        DeleteSchemaOutcome::NotFound => anyhow::bail!("schema not found: {schema_id}"),
+        DeleteSchemaOutcome::Referenced(referrers) => {
+            let names: Vec<String> = referrers
+                .iter()
+                .map(|referrer| format!("{} ({})", referrer.name, referrer.relation_ids.join(", ")))
+                .collect();
+            anyhow::bail!("schema is referenced by {}", names.join(", "))
+        }
+    };
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_schema_deleted(&body, json)
+}
+
+/// Prints a list result as JSON or one labelled row per schema.
+fn print_schema_list(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let schemas = body
+        .get("schemas")
+        .and_then(|schemas| schemas.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if schemas.is_empty() {
+        println!("no schemas");
+        return Ok(());
+    }
+    for schema in schemas {
+        let text = |key: &str| {
+            schema
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let fields = schema
+            .get("fields")
+            .and_then(|fields| fields.as_array())
+            .map(Vec::len)
+            .unwrap_or(0);
+        let relations = schema
+            .get("relations")
+            .and_then(|relations| relations.as_array())
+            .map(Vec::len)
+            .unwrap_or(0);
+        println!(
+            "{:<20} {:<16} {fields} fields  {relations} relations",
+            text("name"),
+            text("id")
+        );
+    }
+    Ok(())
+}
+
+/// Prints one schema as JSON or as labelled field and relation rows.
+fn print_schema(schema: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(schema)?);
+        return Ok(());
+    }
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    println!("schema {} ({})", text(schema, "name"), text(schema, "id"));
+    if let Some(description) = schema.get("description").and_then(|value| value.as_str()) {
+        println!("  description: {description}");
+    }
+    for field in schema
+        .get("fields")
+        .and_then(|fields| fields.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let required = if field.get("required").and_then(|value| value.as_bool()) == Some(true) {
+            "required"
+        } else {
+            "optional"
+        };
+        println!(
+            "  {:<12} {:<10} {required}",
+            text(field, "name"),
+            text(field, "fieldType")
+        );
+        if let Some(constraints) = field
+            .get("constraints")
+            .and_then(|value| value.as_object())
+            .filter(|constraints| !constraints.is_empty())
+        {
+            let encoded = serde_json::to_string(constraints).unwrap_or_default();
+            println!("    constraints: {encoded}");
+        }
+    }
+    for relation in schema
+        .get("relations")
+        .and_then(|relations| relations.as_array())
+        .into_iter()
+        .flatten()
+    {
+        println!(
+            "  {} -> {}",
+            text(relation, "kind"),
+            text(relation, "targetSchemaId")
+        );
+    }
+    Ok(())
+}
+
+/// Prints a create/update result as JSON or a short confirmation.
+fn print_schema_created(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let schema = &body["schema"];
+    let fields = schema
+        .get("fields")
+        .and_then(|fields| fields.as_array())
+        .map(Vec::len)
+        .unwrap_or(0);
+    let relations = schema
+        .get("relations")
+        .and_then(|relations| relations.as_array())
+        .map(Vec::len)
+        .unwrap_or(0);
+    println!(
+        "saved schema {} (schemaId: {})",
+        schema
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or(""),
+        schema
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+    );
+    println!("  fields: {fields}   relations: {relations}");
+    Ok(())
+}
+
+/// Prints a delete result as JSON or a short confirmation.
+fn print_schema_deleted(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    println!(
+        "deleted schema {}",
+        body.get("deleted")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+    );
+    Ok(())
+}
+
 /// Serves the workspace over MCP on stdio, reusing an active server when one exists.
 ///
 /// When no server is healthy it starts a stored-mode workspace (empty allowed) and
@@ -690,6 +1129,7 @@ async fn main() -> Result<()> {
         } => run_create(path, name, language, framework, database, notes, db, json),
         Commands::Env { json } => run_env(json),
         Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
+        Commands::Schema { command } => run_schema(command),
     }
 }
 
@@ -1180,6 +1620,83 @@ mod tests {
         assert!(graph.functions.is_empty());
         assert_eq!(graph.tool, "fnscope");
         assert_eq!(graph.schema_version, "1.0.0");
+    }
+
+    #[test]
+    fn schema_commands_write_read_update_and_delete_the_local_store() {
+        let out = TestDir::new("schema-cli");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+
+        run_schema_create(
+            &target,
+            r#"{"name":"User","fields":[{"name":"email","fieldType":"string","required":true}]}"#,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create user");
+        let store = Store::open(&db).expect("store opens");
+        let user = store
+            .list_schemas(&target)
+            .expect("list")
+            .into_iter()
+            .next()
+            .expect("user exists");
+        assert!(!user.id.is_empty());
+        let email_id = user.fields[0].id.clone();
+
+        let wallet_body = serde_json::json!({
+            "name": "Wallet",
+            "fields": [],
+            "relations": [{"kind": "belongsTo", "targetSchemaId": user.id.clone()}]
+        })
+        .to_string();
+        run_schema_create(&target, &wallet_body, Some(db.clone()), true).expect("create wallet");
+        let wallet = store
+            .list_schemas(&target)
+            .expect("list")
+            .into_iter()
+            .find(|schema| schema.name == "Wallet")
+            .expect("wallet exists");
+
+        let update = serde_json::json!({
+            "id": user.id.clone(),
+            "name": "User",
+            "fields": [
+                {"id": email_id.clone(), "name": "email", "fieldType": "string", "required": true},
+                {"name": "createdAt", "fieldType": "datetime", "required": true}
+            ],
+            "relations": []
+        })
+        .to_string();
+        run_schema_update(&target, &update, Some(db.clone()), true).expect("update user");
+        let updated = store
+            .get_schema(&target, &user.id)
+            .expect("get")
+            .expect("user still exists");
+        assert_eq!(updated.fields.len(), 2);
+        assert_eq!(updated.fields[0].id, email_id);
+
+        run_schema_get(&target, &user.id, Some(db.clone()), true).expect("get user");
+        let blocked = run_schema_delete(&target, &user.id, Some(db.clone()), true)
+            .expect_err("a referenced schema must not be deleted");
+        assert!(blocked.to_string().contains("referenced"));
+
+        run_schema_delete(&target, &wallet.id, Some(db.clone()), true).expect("delete wallet");
+        run_schema_delete(&target, &user.id, Some(db.clone()), true).expect("delete user");
+        assert!(store.list_schemas(&target).expect("list").is_empty());
+        run_schema_list(&target, Some(db), true).expect("list after delete");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

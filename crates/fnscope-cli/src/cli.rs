@@ -223,6 +223,106 @@ pub enum Commands {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
     },
+
+    /// Read and edit the project's language-neutral data schemas.
+    Schema {
+        /// One schema operation (`list`, `create`, `get`, `update`, `delete`).
+        #[command(subcommand)]
+        command: SchemaCommands,
+    },
+}
+
+/// Schema subcommands; the create/update JSON is the same body the HTTP route takes.
+#[derive(Debug, Subcommand)]
+pub enum SchemaCommands {
+    /// List every schema in a project, in creation order.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Create a schema from a JSON body.
+    Create {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Schema JSON, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-")]
+        schema: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Read one schema by id.
+    Get {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Stable schema id.
+        schema_id: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Replace a schema's fields and relations from a JSON body.
+    Update {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Schema JSON with its `id`, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-")]
+        schema: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Delete one schema while no other schema points at it.
+    Delete {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Stable schema id.
+        schema_id: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Execution backend selected by `--invoke`.
@@ -629,6 +729,60 @@ mod tests {
                 assert_eq!(host, "127.0.0.1");
             }
             other => panic!("expected Mcp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn schema_subcommands_parse_paths_ids_and_json_bodies() {
+        let create = Cli::try_parse_from([
+            "fnscope",
+            "schema",
+            "create",
+            "--path",
+            "app",
+            "--schema",
+            "@user.json",
+            "--db",
+            "team.db",
+            "--json",
+        ])
+        .expect("schema create parses");
+        match create.command.expect("schema is a subcommand") {
+            Commands::Schema {
+                command:
+                    SchemaCommands::Create {
+                        path,
+                        schema,
+                        db,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(schema, "@user.json");
+                assert_eq!(db, Some(PathBuf::from("team.db")));
+                assert!(json);
+            }
+            other => panic!("expected schema create, got {other:?}"),
+        }
+
+        let get = Cli::try_parse_from(["fnscope", "schema", "get", "--path", "app", "sch_user"])
+            .expect("schema get parses");
+        match get.command.expect("schema is a subcommand") {
+            Commands::Schema {
+                command:
+                    SchemaCommands::Get {
+                        path,
+                        schema_id,
+                        db,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(schema_id, "sch_user");
+                assert!(db.is_none());
+                assert!(!json);
+            }
+            other => panic!("expected schema get, got {other:?}"),
         }
     }
 }
