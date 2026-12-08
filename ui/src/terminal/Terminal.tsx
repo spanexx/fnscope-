@@ -165,11 +165,11 @@ export default function Terminal({
   const [value, setValue] = useState('');
   const uiState = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
   const history = uiState.terminalHistory;
+  const maximized = uiState.terminalMaximized;
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [maximized, setMaximized] = useState(false);
   const [pathSuggestions, setPathSuggestions] = useState<PathCompletion[]>([]);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
@@ -186,12 +186,8 @@ export default function Terminal({
   }, [cwd]);
 
   useEffect(() => {
-    if (open) inputRef.current?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) setMaximized(false);
-  }, [open]);
+    if (open && !busy) inputRef.current?.focus();
+  }, [open, busy]);
 
   // Always return to the newest command after an entry changes, even when the
   // user had scrolled into older output. A second frame covers taller documents.
@@ -425,7 +421,6 @@ export default function Terminal({
       } finally {
         setBusy(false);
         onActivity?.(null);
-        inputRef.current?.focus();
       }
     },
     [
@@ -587,7 +582,7 @@ export default function Terminal({
           <button
             type="button"
             aria-pressed={maximized}
-            onClick={() => setMaximized((current) => !current)}
+            onClick={() => setUiState({ terminalMaximized: !maximized })}
             title={maximized ? 'Restore terminal size' : 'Maximize terminal'}
             aria-label={maximized ? 'Restore terminal size' : 'Maximize terminal'}
             className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
@@ -658,7 +653,7 @@ export default function Terminal({
           onBlur={() => {
             window.setTimeout(() => setSuggestionsOpen(false), 120);
           }}
-          disabled={busy}
+          aria-busy={busy}
           spellCheck={false}
           autoComplete="off"
           role="combobox"
@@ -669,8 +664,8 @@ export default function Terminal({
             suggestionsVisible ? `terminal-suggestion-${suggestionIndex}` : undefined
           }
           aria-label="Terminal command"
-          className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-faint disabled:opacity-60"
-          placeholder={busy ? 'Waiting for the command to finish…' : 'Type a command, then Enter'}
+          className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-faint"
+          placeholder="Type a command, then Enter"
         />
 
         {suggestionsVisible ? (

@@ -710,3 +710,15 @@ Action: Command suggestions previously matched only whole command names, so `cd 
 Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; desktop-target check green; Rust unit test creates a temp directory and asserts `Vid` → `Videos` (dir), `Do` → `Documents`, and all entries include files+dirs. Desktop: `cd ~` then `cd Vid` suggested `cd Videos/`, Tab completed it, Enter moved to `C:\Users\shuga\Videos`; after restart `echo his` suggested `echo history-probe`. Final installer `48039134804`: a complete `cd` with history suggestions ran `cd` (home), not the suggestion; `cd Vid` showed `cd Videos/` with Tab, and Tab+Enter moved to Videos.
 Verdict: pass; final commit `353a75a`; no tag cut.
 Next: leave the final app visible and tag the next release when approved.
+
+### 87 — 2026-12-08 (persist the terminal full-view state)
+Action: Moved `terminalMaximized` from component-local state into the persisted UI state and removed the close reset, so maximizing, closing the dock, reopening it, or restarting the app keeps the full-workspace view. The normal height remains a separate persisted value. Added a comment to the desktop workflow explaining that publishing is tag-only.
+Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`; desktop-target check unchanged. Desktop pending: maximize, close/reopen, restart, and confirm the full view returns.
+Verdict: implementation pass; pending Windows runtime check.
+Next: install the final bundle, verify maximize persistence, and leave it visible.
+
+### 88 — 2026-12-08 (keep prompt focus after formatting)
+Action: Removed the `disabled` flag from the terminal input while a command runs; `aria-busy` and the header carry the running state, Enter is guarded by the existing busy check, and an effect refocuses the prompt when busy clears. The input stays editable, so the cursor never disappears while formatted output renders.
+Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`; desktop-target check unchanged. Desktop pending: run a command and confirm focus remains in the prompt after the table/JSON renders.
+Verdict: implementation pass; pending Windows focus check.
+Next: install the final bundle, verify focus retention and maximized-state persistence, then leave it visible.

@@ -36,6 +36,8 @@ export interface UiState {
   sidebarWidth: number;
   terminalOpen: boolean;
   terminalHeight: number;
+  /** Whether the floating dock was left in full-workspace view. */
+  terminalMaximized: boolean;
   /** Recent terminal commands, newest last; survives app restarts. */
   terminalHistory: string[];
   theme: ThemeName;
@@ -52,6 +54,7 @@ export function defaultUiState(): UiState {
     sidebarWidth: 270,
     terminalOpen: false,
     terminalHeight: 240,
+    terminalMaximized: false,
     terminalHistory: [],
     theme: 'paper',
   };
@@ -109,6 +112,7 @@ export function normalizeUiState(raw: unknown): UiState {
       typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
         ? clampTerminalHeight(record.terminalHeight)
         : base.terminalHeight,
+    terminalMaximized: record.terminalMaximized === true,
     terminalHistory: Array.isArray(record.terminalHistory)
       ? record.terminalHistory
           .filter(
@@ -157,6 +161,7 @@ function sameState(left: UiState, right: UiState): boolean {
     left.sidebarWidth === right.sidebarWidth &&
     left.terminalOpen === right.terminalOpen &&
     left.terminalHeight === right.terminalHeight &&
+    left.terminalMaximized === right.terminalMaximized &&
     left.terminalHistory.length === right.terminalHistory.length &&
     left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
     left.theme === right.theme

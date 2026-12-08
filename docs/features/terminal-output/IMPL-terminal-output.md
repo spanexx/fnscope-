@@ -39,7 +39,8 @@ panel do not change.
 sibling of `.ws-body`, so the canvas height is unchanged. The order is resize handle, header,
 output, input row; the input sits at the bottom and autocomplete opens upward from it. A maximize
 control expands the dock between header and footer (`data-maximized`), hides the resize handle,
-and restores the saved height on toggle.
+and restores the saved height on toggle. `terminalMaximized` lives in the UI state, so closing and
+reopening the dock or restarting the app preserves the view.
 
 ## Runner
 
@@ -64,6 +65,8 @@ the raw text when Raw is on. A notice entry reports the workspace refresh. Brows
 - **Autocomplete** ranks recent history first, then a curated cross-platform starter list
   (`ls`, `dir`, `pwd`, `cd`, git/cargo/npm, `fnscope scan|open|projects|forget`). Up/Down moves
   through suggestions, Tab completes, Enter runs exactly what is typed, Escape closes.
+- The prompt is never `disabled`; `aria-busy` and the header status show a running command. Enter
+  is guarded by the existing busy check, and an effect refocuses the prompt when busy clears.
 - Path-aware completion: after a command that takes a path, the last token is completed from the
   current session directory. `cd` lists directories only; `ls`, `cat`, `type`, `code`, `node` etc.
   list files and directories. Quoted paths with spaces stay one argument. History is persisted

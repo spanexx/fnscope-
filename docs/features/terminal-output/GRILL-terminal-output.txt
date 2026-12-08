@@ -23,11 +23,20 @@ A: Persisted command history plus context-aware filesystem completion. `cd` sugg
 Why: Command-name-only suggestions could not help with `cd Vid` or `ls Doc`.
 Source: User, 2026-12-08 ("i dont see autocomplete and suggestions based on history and context").
 
+Q: Does the input keep focus while output formats?
+A: Yes. The prompt is never disabled while a command runs, so the cursor stays in it; Enter is
+   ignored until the command finishes, and the panel refocuses the prompt when busy clears.
+Why: Formatting output used to disable the field, losing focus and forcing a click before typing.
+Source: User, 2026-12-08 ("the cursor ... will disappear ... I will have to click on the input again").
+
 Q: How does the terminal use the whole workspace?
 A: A maximize control expands the dock between the header and footer; the restore icon returns to the
-   saved panel height. The canvas is never reflowed, and the bottom input stays visible.
-Why: Victor asked for a full-view control without giving up the floating dock.
-Source: User, 2026-12-08 ("add a maximize icon that gives terminal full view").
+   saved panel height. The canvas is never reflowed, and the bottom input stays visible. The
+   maximized state is persisted, so closing/reopening the terminal or restarting the app keeps it.
+Why: Victor asked for a full-view control without giving up the floating dock, then noticed the
+   state reset when the app was closed.
+Source: User, 2026-12-08 ("add a maximize icon ... doesn't seem to remember if it was in maximize
+   or minimal size when it was closed").
 
 Q: How should the terminal avoid the Windows console flash?
 A: The Rust runner must create no child console on Windows (`CREATE_NO_WINDOW`, hidden PowerShell)

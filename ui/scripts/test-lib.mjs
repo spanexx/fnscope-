@@ -439,6 +439,7 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   assert.equal(saved.sidebarWidth, 480);
   assert.equal(saved.terminalOpen, true);
   assert.equal(saved.terminalHeight, 120);
+  assert.equal(saved.terminalMaximized, false);
   assert.deepEqual(saved.terminalHistory, []);
   assert.equal(saved.theme, 'graphite');
 
@@ -465,8 +466,10 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
 
   const historyState = normalizeUiState({
     terminalHistory: [' ls ', '', 3, 'cd src'],
+    terminalMaximized: true,
   });
   assert.deepEqual(historyState.terminalHistory, ['ls', 'cd src']);
+  assert.equal(historyState.terminalMaximized, true);
 });
 
 test('terminal detects path completion context and quotes spaces', () => {

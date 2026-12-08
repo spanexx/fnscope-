@@ -11,6 +11,7 @@
 - Autocomplete opens upward from the input so it stays inside the dock.
 - A maximize button fills the space between the header and footer (full width, no side margins);
   the restore icon returns to the saved height. The resize handle is hidden while maximized.
+  `terminalMaximized` is persisted with the UI state, so closing/reopening or restarting keeps it.
 - Narrow windows keep the same dock with smaller side margins.
 
 ## Document format
@@ -56,6 +57,8 @@ Unknown tools always fall through to generic, never to an error.
 
 - Each command is a card: prompt + command, running/ok/error status, duration, then the formatted
   document. `Clear` resets; `Raw` toggles the raw text for the current entries.
+- The prompt stays enabled and focused while a command runs; Enter is ignored until busy clears,
+  then focus returns. Formatting the output never takes the cursor away.
 - Autocomplete ranks recent history first, then a cross-platform starter list. Path-aware
   completion asks the backend for entries under the session directory: `cd` directories only,
   `ls`/`cat`/… files and directories, quoted spaces kept as one argument. Up/Down moves, Tab
