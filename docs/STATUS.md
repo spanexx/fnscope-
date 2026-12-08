@@ -1,4 +1,4 @@
-# fnscope — Current state (updated 2026-12-07)
+# fnscope — Current state (updated 2026-12-08)
 
 > **Unified runners update (2026-12-06, 0.9.0).** `--invoke` now accepts
 > `simulate | node | python | go | rust`. Every live mode goes through one `Runner` contract:
