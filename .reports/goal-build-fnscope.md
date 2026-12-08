@@ -668,3 +668,15 @@ Action: Added `apps/desktop/src-tauri` (Tauri 2 crate, dynamic external window, 
 Verification: `cargo test --workspace` -> **372 passed, 0 failed** (server 104); `cargo fmt` root/desktop clean; UI 16 passed and `UI_CHECK_OK (69 files)`; `actionlint` clean; `tauri info` parses the config and resolves Tauri 2.13; the full desktop crate compiles for `x86_64-pc-windows-gnu` with `CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0`; `ALL_TESTS_OK`; `CULTURE_OK`; `WORKSPACE_SIM_OK`; main CI run `47930070703` green including `desktop-check`; manual Desktop run `47930104702` built deb/AppImage, MSI/NSIS and both DMGs, with publish skipped because it was not a tag. Ephemeral-port and loopback-origin tests pass.
 Verdict: pass; merged to `main` as `fd3cbd4`; installers build green, signing remains deferred.
 Next: tag the next release when approved; `desktop.yml` will attach installers to that release.
+
+### 80 — 2026-12-08 (single desktop header and fluid canvas)
+Action: Made the desktop window frameless and turned the workspace header into the title bar: drag region, macOS overlay traffic lights, and custom minimize/maximize/close over the loopback origin. Replaced the fixed canvas caps with `.ws-canvas-frame`; Story now switches at 1120px to a main column plus a 320–400px context rail, so closing a sidebar gives the content the reclaimed width.
+Verification: `cargo fmt --all -- --check` clean; UI 16 passed; `UI_CHECK_OK (71 source files)`; `CULTURE_OK`; Desktop run `47981298968` green (all four installers); wide browser check at 1900px showed canvas 1900 with `1432px + 400px` Story columns and a populated rail; the installed NSIS build showed one header row with window buttons.
+Verdict: pass; committed `4c88269` on `main`.
+Next: adopt the new brand mark and rebuild the installers.
+
+### 81 — 2026-12-08 (new brand, single header, standalone logo explorer toggle)
+Action: Replaced the `{ }` mark with the vector graph/magnifier/orange `</>` mark shared by the header, Tauri icons and favicon; made the desktop window frameless with the workspace header as the title bar; made the canvas fluid and gave Story a wide container-query layout; then made the logo a standalone 36x36 explorer button with a separate `fnscope` wordmark, hover swapping the mark for the panel icon, pointer-out restoring it and click toggling the sidebar.
+Verification: UI 16 passed; `UI_CHECK_OK (72 source files)`; `CULTURE_OK`; Desktop run `47987939775` green on all four installers; installed NSIS build showed one header row, the standalone logo (`wordmarkInsideButton: false`), real-cursor hover `mark: none / panel: block`, pointer-away `mark: block / panel: none`, click/hover sidebar toggles, and working maximize/restore (`is_maximized` false -> true -> false, 1280x860 <-> 1920x1032).
+Verdict: pass; commits `8dc4627` (brand), `5b687de` (first merged lockup, superseded), `0ea955f` + `6b45986` (standalone logo and hover-swap styles) on `main`; no tag cut.
+Next: use the next release tag to attach these installers; signing remains deferred.

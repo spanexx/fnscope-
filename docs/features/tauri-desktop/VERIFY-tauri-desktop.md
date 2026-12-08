@@ -70,3 +70,21 @@
   Linux/installer gate.
 - Installers are unsigned; signing/notarization is deferred.
 - No native folder picker, menu, tray, auto-update or deep links yet.
+
+## Frameless header, brand and installed build (2026-12-08)
+
+- `decorations(false)` removes the native title bar; the webview header is the drag region and
+  hosts custom window controls. macOS uses an overlay title bar with a hidden title.
+- The controls call `plugin:window|minimize`, `plugin:window|toggle_maximize` and
+  `plugin:window|close` over the loopback origin; `capabilities/default.json` grants the window
+  permissions for `remote.urls` on `http://127.0.0.1:*`.
+- Live IPC probe on the installed Windows build: `window.__TAURI_INTERNALS__.invoke(
+  'plugin:window|is_maximized')` returned `false`, the maximize button produced `true` at
+  1920x1032, and restore returned `false` at 1280x860.
+- The icon artwork is `apps/desktop/src-tauri/icon-source.svg`; `icons/*` and the web favicon are
+  generated from it, so the installer, taskbar and header show the same mark.
+- Desktop run `47987939775` is green on all four jobs (Windows 3m10s, Linux 3m44s, macOS Intel
+  3m9s, Apple Silicon 1m53s); the publish job is skipped because the run was manual, not a tag.
+  The Windows NSIS installer was downloaded, installed silently (exit 0) and launched; the app is
+  left visible.
+- Signing/notarization remains deferred.

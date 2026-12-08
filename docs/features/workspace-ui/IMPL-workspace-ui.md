@@ -276,3 +276,25 @@ opensrc entry and IMPL update.
   `SplitView`/`RawView` show the same status. Reduced motion turns off the pulse.
 - No server, route or response-schema change. UI helpers gained tests; `UI_CHECK_OK` covers 65
   source files.
+
+## Desktop presentation and brand (2026-12-08)
+
+- The desktop window is frameless (`decorations(false)`); macOS uses `TitleBarStyle::Overlay` with
+  a hidden title so the traffic lights sit inside the app header. `TopBar` is the drag region
+  (`data-tauri-drag-region="deep"`) and `WindowControls` calls the Tauri window API; both hide when
+  the UI is not inside the desktop shell.
+- The webview loads `http://127.0.0.1:<ephemeral>`, so the window commands need the capability
+  `remote.urls` entry for `http://127.0.0.1:*` plus minimize/toggle-maximize/close/start-dragging.
+- `.ws-canvas` is an inline-size container. Story becomes a main column plus a
+  `minmax(320px, 400px)` context rail at `>=1120px`; closing either sidebar gives the canvas the
+  reclaimed width. Split, Map and Raw use `.ws-canvas-frame` (full width, bounded gutters) instead
+  of fixed `max-w-*` columns.
+- The brand mark (function graph + magnifier + `</>`) lives in
+  `ui/src/components/BrandMark.tsx`; `apps/desktop/src-tauri/icon-source.svg` mirrors the same
+  geometry and generates the Tauri icon set, and `ui/index.html` carries a simplified favicon of
+  the same art.
+- The logo stands alone as the explorer control: a 36px button holds only the mark, and the
+  `fnscope` wordmark is a separate sibling that is never part of the button. Hovering swaps the
+  mark for the `PanelLeft` toggle icon and opens the sidebar after 180ms on windows `>=980px`;
+  clicking toggles it, and leaving restores the mark. Narrow windows stay click-only so a stray
+  hover never flashes the modal backdrop. The separate `PanelLeft` button was removed.

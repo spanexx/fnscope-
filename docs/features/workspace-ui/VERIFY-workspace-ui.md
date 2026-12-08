@@ -89,3 +89,26 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   `dist/app.js` 473,871 bytes and `UI_CHECK_OK`.
 - Server evidence: `workspace::tests::invoke_stream_emits_stages_then_the_response`
   and the full `fnscope-server` suite -> 102 passed.
+
+## Single header, fluid canvas and standalone logo (2026-12-08)
+
+- The desktop window is frameless and the workspace header is the title bar
+  (`data-tauri-drag-region="deep"`), so there is one header row; minimize/maximize/close sit at
+  its right. macOS uses `TitleBarStyle::Overlay` with a hidden title.
+- The canvas no longer has fixed caps: `.ws-canvas-frame` is fluid, and Story switches at
+  `>=1120px` to a main column plus a `minmax(320px, 400px)` rail. At 1900px the browser measured a
+  1900px canvas and `1432px + 400px` columns; closing the explorer gives the content the reclaimed
+  width.
+- Brand mark: a vector redraw of the supplied art (function graph + magnifier + orange `</>`),
+  shared by `ui/src/components/BrandMark.tsx` and `apps/desktop/src-tauri/icon-source.svg`; the
+  Tauri icon set and the favicon are generated from it.
+- Explorer control: the logo is a standalone 36x36 button and the `fnscope` wordmark is a sibling
+  outside it. Hovering swaps the mark for the `PanelLeft` icon and opens the sidebar after 180ms
+  on windows `>=980px`; moving the pointer away restores the mark; clicking toggles the sidebar.
+  Narrow windows stay click-only.
+- Installed NSIS build evidence: button 36x36 at (10,5), wordmark at x=54 with
+  `wordmarkInsideButton: false`; real-cursor hover -> `mark: none`, `panel: block`,
+  `hovered: true`; pointer away -> `mark: block`, `panel: none`; click closed the sidebar and
+  hover reopened it; the maximize/restore header buttons changed `is_maximized`
+  false -> true -> false and the window 1280x860 -> 1920x1032 -> 1280x860.
+- Gates: UI 16 passed; `UI_CHECK_OK (72 source files)`; `CULTURE_OK`.
