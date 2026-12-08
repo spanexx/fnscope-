@@ -55,9 +55,20 @@ Each command entry shows the prompt, command, status/duration, and either the fo
 the raw text when Raw is on. A notice entry reports the workspace refresh. Browser lane renders a
 "Desktop only" callout.
 
+- The log always snaps to the newest command after an entry changes, including when the user had
+  scrolled up; a second frame handles tall documents.
+- **History** shows every command (newest first) with status/duration, a click jumps back to that
+  entry, and **Copy log** copies the raw command/transcript text.
+- **Autocomplete** ranks recent history first, then a curated cross-platform starter list
+  (`ls`, `dir`, `pwd`, `cd`, git/cargo/npm, `fnscope scan|open|projects|forget`). Up/Down moves
+  through suggestions, Tab completes, Enter runs the highlighted suggestion, Escape closes.
+- Built-ins: `clear` / `cls` clear the log like the header button; `help` opens the shortcut and
+  command reference. `Ctrl+L` still clears.
+
 ## Tests
 
 - `ui/scripts/test-lib.mjs`: listing table + row kinds, JSON, fnscope metrics/dedup, generic table,
-  error tone, ANSI stripping. UI suite now **19 passed**.
-- `apps/desktop/src-tauri/src/terminal.rs`: scan/cd tokenizer tests plus a bounded-reader test.
+  error tone, ANSI stripping, suggestion ranking. UI suite now **20 passed**.
+- `apps/desktop/src-tauri/src/terminal.rs`: scan/cd tokenizer tests, bounded reader and extended
+  Windows-prefix tests.
 - Desktop crate cross-checked for `x86_64-pc-windows-gnu`; CI builds Windows/Linux/macOS.

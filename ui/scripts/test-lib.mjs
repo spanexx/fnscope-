@@ -63,7 +63,7 @@ const { clampSidebarWidth, clampTerminalHeight, normalizeUiState } = await bundl
   'src/state/uiState.ts',
   'ui-state'
 );
-const { isWorkspaceCommand, promptFor, shortCwd, tokenizeCommand } = await bundle(
+const { isWorkspaceCommand, promptFor, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
   'src/lib/terminal.ts',
   'terminal'
 );
@@ -527,6 +527,20 @@ test('terminal formats listings, JSON, fnscope summaries and errors', () => {
   });
   assert.equal(failure.blocks[0].tone, 'err');
   assert.equal(stripAnsi('\u001b[31mred\u001b[0m'), 'red');
+});
+
+test('terminal suggestions rank history and skip exact commands', () => {
+  assert.deepEqual(suggestCommands('cl', [], ['clear', 'cls', 'cd']), ['clear', 'cls']);
+  assert.deepEqual(suggestCommands('git', ['git status'], ['git diff']), [
+    'git status',
+    'git diff',
+  ]);
+  assert.deepEqual(suggestCommands('clear', [], ['clear', 'cls']), []);
+  assert.deepEqual(suggestCommands('c', ['clear', 'cargo test'], ['cd'], 2), [
+    'cargo test',
+    'clear',
+  ]);
+  assert.deepEqual(suggestCommands('', ['clear'], ['clear']), []);
 });
 
 rmSync(outDir, { recursive: true, force: true });

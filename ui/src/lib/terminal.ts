@@ -53,3 +53,23 @@ export function shortCwd(cwd: string): string {
 export function promptFor(cwd: string | null): string {
   return `${cwd ? shortCwd(cwd) : 'workspace'} $`;
 }
+
+/**
+ * Rank command completions: recent history first, then the starter list.
+ * An exact match is omitted because Enter should run it, not suggest it.
+ */
+export function suggestCommands(
+  value: string,
+  history: string[],
+  commands: readonly string[],
+  limit = 8
+): string[] {
+  const query = value.trim().toLowerCase();
+  if (!query) return [];
+  return [...new Set([...history.slice().reverse(), ...commands])]
+    .filter((command) => {
+      const lower = command.toLowerCase();
+      return lower.startsWith(query) && lower !== query;
+    })
+    .slice(0, limit);
+}

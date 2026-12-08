@@ -1,7 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Eye, History, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
-import { promptFor, shortCwd } from '../lib/terminal';
+import { promptFor, shortCwd, suggestCommands } from '../lib/terminal';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
 import { formatTerminalOutput } from './registry';
@@ -57,10 +64,63 @@ const NOTICE_BORDER: Record<TerminalTone, string> = {
   accent: 'border-l-accent',
 };
 
+/** Cross-platform starters plus fnscope's own commands. */
+const COMMON_COMMANDS = [
+  'clear',
+  'cls',
+  'help',
+  'ls',
+  'dir',
+  'pwd',
+  'cd',
+  'git status',
+  'git diff',
+  'git log --oneline -10',
+  'cargo test',
+  'cargo build',
+  'cargo fmt --all -- --check',
+  'npm test',
+  'node --version',
+  'fnscope scan .',
+  'fnscope open .',
+  'fnscope projects',
+  'fnscope forget .',
+];
+
+const HELP_DOCUMENT: TerminalDocument = {
+  version: 1,
+  blocks: [
+    {
+      kind: 'keyValue',
+      title: 'Shortcuts',
+      entries: [
+        { key: 'Ctrl+J', value: 'Toggle this terminal' },
+        { key: 'Ctrl+L', value: 'Clear the log (same as clear / cls)' },
+        { key: 'Tab', value: 'Complete the highlighted command' },
+        { key: 'Up / Down', value: 'Move through suggestions, then history' },
+      ],
+    },
+    {
+      kind: 'list',
+      title: 'Built-in commands',
+      items: [
+        { text: 'clear / cls — clear the log' },
+        { text: 'help — show this panel' },
+      ],
+    },
+    {
+      kind: 'text',
+      text: 'Everything else runs through the platform shell in the active workspace. Output is parsed into readable blocks; Raw shows the exact text.',
+      tone: 'muted',
+    },
+  ],
+};
+
 /**
  * Floating command dock. The panel itself never changes the canvas layout; the
  * typing line sits at the top and formatted output scrolls underneath. One
- * command runs per Enter through the platform shell.
+ * command runs per Enter through the platform shell. Autocomplete uses history
+ * first, then a small cross-platform starter list.
  */
 export default function Terminal({
   open,
@@ -77,9 +137,15 @@ export default function Terminal({
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [suggestionIndex, setSuggestionIndex] = useState(0);
+  const [jumpTarget, setJumpTarget] = useState<number | null>(null);
+  const [copiedLog, setCopiedLog] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
+  const suppressAutoScroll = useRef(false);
   const nextId = useRef(1);
 
   useEffect(() => {
@@ -90,10 +156,47 @@ export default function Terminal({
     if (open) inputRef.current?.focus();
   }, [open]);
 
-  useEffect(() => {
+  // Always return to the newest command after an entry changes, even when the
+  // user had scrolled into older output. A second frame covers taller documents.
+  useLayoutEffect(() => {
+    if (historyOpen) return;
+    if (suppressAutoScroll.current) {
+      suppressAutoScroll.current = false;
+      return;
+    }
     const element = logRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [entries, showRaw]);
+    if (!element) return;
+    const snap = () => {
+      element.scrollTop = element.scrollHeight;
+    };
+    snap();
+    const frame = window.requestAnimationFrame(snap);
+    return () => window.cancelAnimationFrame(frame);
+  }, [entries, showRaw, historyOpen, open]);
+
+  useEffect(() => {
+    if (jumpTarget === null) return;
+    const element = logRef.current?.querySelector<HTMLElement>(
+      `[data-entry-id="${jumpTarget}"]`
+    );
+    if (element) element.scrollIntoView({ block: 'center' });
+    setJumpTarget(null);
+  }, [jumpTarget, historyOpen]);
+
+  useEffect(() => {
+    setSuggestionIndex(0);
+  }, [value]);
+
+  const suggestions = useMemo(() => {
+    if (!value.trim() || busy || historyOpen) return [];
+    return suggestCommands(value, history, COMMON_COMMANDS);
+  }, [busy, history, historyOpen, value]);
+  const suggestionsVisible = suggestions.length > 0 && suggestionsOpen;
+
+  const commandEntries = useMemo(
+    () => entries.filter((entry): entry is CommandEntry => entry.kind === 'command'),
+    [entries]
+  );
 
   const updateEntry = useCallback((id: number, patch: Partial<CommandEntry>) => {
     setEntries((current) =>
@@ -107,103 +210,199 @@ export default function Terminal({
     setEntries((current) => [...current, { kind: 'notice', id: nextId.current++, tone, text }]);
   }, []);
 
-  const run = useCallback(async () => {
-    const command = value.trim();
-    if (!command || busy) return;
-    const id = nextId.current++;
-    const prompt = promptFor(sessionCwd);
+  const appendHelp = useCallback(() => {
     setEntries((current) => [
       ...current,
-      { kind: 'command', id, command, prompt, status: 'running' },
+      {
+        kind: 'command',
+        id: nextId.current++,
+        command: 'help',
+        prompt: promptFor(sessionCwd),
+        status: 'ok',
+        code: 0,
+        durationMs: 0,
+        document: HELP_DOCUMENT,
+      },
     ]);
-    setHistory((current) => [...current, command]);
-    setHistoryIndex(-1);
-    setValue('');
-    setBusy(true);
-    const started = performance.now();
+  }, [sessionCwd]);
 
-    try {
-      if (!isDesktopShell()) {
+  const run = useCallback(
+    async (override?: string) => {
+      const command = (override ?? value).trim();
+      if (!command || busy) return;
+      setSuggestionsOpen(false);
+      setHistoryOpen(false);
+      setValue('');
+      setHistory((current) => [...current, command]);
+      setHistoryIndex(-1);
+
+      if (command === 'clear' || command === 'cls') {
+        setEntries([]);
+        return;
+      }
+      if (command === 'help') {
+        appendHelp();
+        return;
+      }
+
+      const id = nextId.current++;
+      const prompt = promptFor(sessionCwd);
+      setEntries((current) => [
+        ...current,
+        { kind: 'command', id, command, prompt, status: 'running' },
+      ]);
+      setBusy(true);
+      const started = performance.now();
+
+      try {
+        if (!isDesktopShell()) {
+          updateEntry(id, {
+            status: 'ok',
+            code: 0,
+            durationMs: 0,
+            document: {
+              version: 1,
+              blocks: [
+                {
+                  kind: 'callout',
+                  tone: 'info',
+                  title: 'Desktop only',
+                  text: 'The integrated terminal runs shell commands in the desktop app. Use the CLI in the browser lane.',
+                },
+              ],
+            },
+          });
+          return;
+        }
+
+        const result = await desktopInvoke<TerminalResult>('terminal_run', {
+          command,
+          cwd: sessionCwd,
+        });
+        if (result.cwd) setSessionCwd(result.cwd);
+        const durationMs = Math.round(performance.now() - started);
+        let document: TerminalDocument;
+        if (result.code === 0 && /^cd(\s|$)/.test(command) && result.cwd) {
+          document = {
+            version: 1,
+            blocks: [
+              {
+                kind: 'keyValue',
+                title: 'Working directory',
+                entries: [{ key: 'Path', value: result.cwd }],
+              },
+            ],
+          };
+        } else {
+          document = formatTerminalOutput(result.output, {
+            command,
+            cwd: result.cwd || sessionCwd,
+            exitCode: result.code,
+          });
+          if (result.truncated) document = { ...document, truncated: true };
+        }
         updateEntry(id, {
-          status: 'ok',
-          code: 0,
-          durationMs: 0,
+          status: result.code === 0 ? 'ok' : 'error',
+          code: result.code,
+          durationMs,
+          raw: result.output,
+          document,
+        });
+        if (result.invalidate) {
+          appendNotice('info', 'fnscope changed the store; refreshing the workspace…');
+          await onWorkspaceChanged();
+        }
+      } catch (error) {
+        updateEntry(id, {
+          status: 'error',
+          code: -1,
+          durationMs: Math.round(performance.now() - started),
           document: {
             version: 1,
             blocks: [
               {
                 kind: 'callout',
-                tone: 'info',
-                title: 'Desktop only',
-                text: 'The integrated terminal runs shell commands in the desktop app. Use the CLI in the browser lane.',
+                tone: 'err',
+                title: 'Command failed',
+                text: error instanceof Error ? error.message : String(error),
               },
             ],
           },
         });
-        return;
+      } finally {
+        setBusy(false);
+        inputRef.current?.focus();
       }
+    },
+    [
+      appendHelp,
+      appendNotice,
+      busy,
+      onWorkspaceChanged,
+      sessionCwd,
+      updateEntry,
+      value,
+    ]
+  );
 
-      const result = await desktopInvoke<TerminalResult>('terminal_run', {
-        command,
-        cwd: sessionCwd,
-      });
-      if (result.cwd) setSessionCwd(result.cwd);
-      const durationMs = Math.round(performance.now() - started);
-      let document: TerminalDocument;
-      if (result.code === 0 && /^cd(\s|$)/.test(command) && result.cwd) {
-        document = {
-          version: 1,
-          blocks: [
-            {
-              kind: 'keyValue',
-              title: 'Working directory',
-              entries: [{ key: 'Path', value: result.cwd }],
-            },
-          ],
-        };
-      } else {
-        document = formatTerminalOutput(result.output, {
-          command,
-          cwd: result.cwd || sessionCwd,
-          exitCode: result.code,
-        });
-        if (result.truncated) document = { ...document, truncated: true };
-      }
-      updateEntry(id, {
-        status: result.code === 0 ? 'ok' : 'error',
-        code: result.code,
-        durationMs,
-        raw: result.output,
-        document,
-      });
-      if (result.invalidate) {
-        appendNotice('info', 'fnscope changed the store; refreshing the workspace…');
-        await onWorkspaceChanged();
-      }
-    } catch (error) {
-      updateEntry(id, {
-        status: 'error',
-        code: -1,
-        durationMs: Math.round(performance.now() - started),
-        document: {
-          version: 1,
-          blocks: [
-            {
-              kind: 'callout',
-              tone: 'err',
-              title: 'Command failed',
-              text: error instanceof Error ? error.message : String(error),
-            },
-          ],
-        },
-      });
-    } finally {
-      setBusy(false);
-      inputRef.current?.focus();
-    }
-  }, [appendNotice, busy, onWorkspaceChanged, sessionCwd, updateEntry, value]);
+  const acceptSuggestion = (suggestion: string) => {
+    setValue('');
+    setSuggestionsOpen(false);
+    void run(suggestion);
+  };
+
+  const jumpToEntry = (id: number) => {
+    suppressAutoScroll.current = true;
+    setHistoryOpen(false);
+    setJumpTarget(id);
+  };
+
+  const copyLog = () => {
+    const text = commandEntries
+      .map((entry) => `${entry.prompt} ${entry.command}\n${entry.raw ?? ''}`)
+      .join('\n\n');
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedLog(true);
+        window.setTimeout(() => setCopiedLog(false), 1200);
+      })
+      .catch(() => setCopiedLog(false));
+  };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (suggestionsVisible) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setSuggestionIndex((current) => (current + 1) % suggestions.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setSuggestionIndex((current) =>
+          current <= 0 ? suggestions.length - 1 : current - 1
+        );
+        return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        setValue(suggestions[suggestionIndex]);
+        setSuggestionsOpen(false);
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        acceptSuggestion(suggestions[suggestionIndex]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setSuggestionsOpen(false);
+        return;
+      }
+    }
+
     if (event.key === 'Enter') {
       event.preventDefault();
       void run();
@@ -211,6 +410,7 @@ export default function Terminal({
     }
     if (event.key === 'ArrowUp' && history.length) {
       event.preventDefault();
+      setSuggestionsOpen(false);
       const next = historyIndex < 0 ? history.length - 1 : Math.max(0, historyIndex - 1);
       setHistoryIndex(next);
       setValue(history[next]);
@@ -218,6 +418,7 @@ export default function Terminal({
     }
     if (event.key === 'ArrowDown' && history.length) {
       event.preventDefault();
+      setSuggestionsOpen(false);
       const next = historyIndex < 0 ? -1 : Math.min(history.length - 1, historyIndex + 1);
       setHistoryIndex(next);
       setValue(next < 0 ? '' : history[next]);
@@ -226,6 +427,7 @@ export default function Terminal({
     if (event.ctrlKey && event.key.toLowerCase() === 'l') {
       event.preventDefault();
       setEntries([]);
+      return;
     }
   };
 
@@ -291,6 +493,18 @@ export default function Terminal({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            aria-pressed={historyOpen}
+            onClick={() => setHistoryOpen((current) => !current)}
+            title="View all commands"
+            className={`flex h-6 items-center gap-1 px-1.5 text-[10px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              historyOpen ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
+            }`}
+          >
+            <History className="h-3 w-3" aria-hidden="true" />
+            History
+          </button>
+          <button
+            type="button"
             aria-pressed={showRaw}
             onClick={() => setShowRaw((current) => !current)}
             title={showRaw ? 'Show formatted output' : 'Show raw output'}
@@ -304,7 +518,7 @@ export default function Terminal({
           <button
             type="button"
             onClick={() => setEntries([])}
-            title="Clear terminal"
+            title="Clear terminal (or type clear)"
             aria-label="Clear terminal"
             className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
@@ -322,20 +536,65 @@ export default function Terminal({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-line/70 bg-bg/40 px-2.5 py-1.5">
+      <div className="relative flex shrink-0 items-center gap-1.5 border-b border-line/70 bg-bg/40 px-2.5 py-1.5">
         <span className="shrink-0 font-mono text-[12px] text-accent">{promptFor(sessionCwd)}</span>
         <input
           ref={inputRef}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setSuggestionsOpen(true);
+            setHistoryIndex(-1);
+          }}
           onKeyDown={onKeyDown}
+          onFocus={() => setSuggestionsOpen(true)}
+          onBlur={() => {
+            window.setTimeout(() => setSuggestionsOpen(false), 120);
+          }}
           disabled={busy}
           spellCheck={false}
           autoComplete="off"
+          role="combobox"
+          aria-expanded={suggestionsVisible}
+          aria-controls="terminal-suggestions"
+          aria-autocomplete="list"
+          aria-activedescendant={
+            suggestionsVisible ? `terminal-suggestion-${suggestionIndex}` : undefined
+          }
           aria-label="Terminal command"
           className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-ink outline-none placeholder:text-faint disabled:opacity-60"
           placeholder={busy ? 'Waiting for the command to finish…' : 'Type a command, then Enter'}
         />
+
+        {suggestionsVisible ? (
+          <div
+            id="terminal-suggestions"
+            role="listbox"
+            aria-label="Command suggestions"
+            className="absolute left-2.5 right-2.5 top-full z-30 max-h-56 overflow-y-auto border border-line-strong bg-panel shadow-xl"
+          >
+            {suggestions.map((suggestion, index) => (
+              <button
+                key={suggestion}
+                id={`terminal-suggestion-${index}`}
+                type="button"
+                role="option"
+                aria-selected={index === suggestionIndex}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => acceptSuggestion(suggestion)}
+                onMouseEnter={() => setSuggestionIndex(index)}
+                className={`flex w-full items-center justify-between gap-2 px-2 py-1 text-left font-mono text-[11.5px] transition-colors ${
+                  index === suggestionIndex ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
+                }`}
+              >
+                <span className="truncate">{suggestion}</span>
+                <span className="shrink-0 text-[9px] uppercase tracking-[0.1em] text-faint">
+                  {index === suggestionIndex ? 'Enter' : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <div
@@ -345,7 +604,65 @@ export default function Terminal({
         aria-label="Terminal output"
         className="ws-terminal-log min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2"
       >
-        {entries.length === 0 ? (
+        {historyOpen ? (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-line/60 pb-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-faint">
+                Command history · {commandEntries.length}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={copyLog}
+                  className="px-1.5 py-0.5 font-mono text-[10px] text-muted transition-colors hover:bg-raised hover:text-ink"
+                >
+                  {copiedLog ? 'Copied' : 'Copy log'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  className="px-1.5 py-0.5 font-mono text-[10px] text-muted transition-colors hover:bg-raised hover:text-ink"
+                >
+                  Back to output
+                </button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {commandEntries.length === 0 ? (
+                <p className="font-mono text-[11px] text-muted">No commands have run yet.</p>
+              ) : (
+                commandEntries
+                  .slice()
+                  .reverse()
+                  .map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => jumpToEntry(entry.id)}
+                      className="flex w-full min-w-0 items-center gap-2 border-b border-line/40 px-1 py-1 text-left font-mono text-[11px] transition-colors last:border-b-0 hover:bg-raised"
+                    >
+                      <span className="shrink-0 text-faint">{entry.prompt}</span>
+                      <span className="min-w-0 flex-1 truncate text-ink">{entry.command}</span>
+                      <span
+                        className={`shrink-0 text-[9px] uppercase tracking-[0.1em] ${
+                          entry.status === 'running'
+                            ? 'text-accent'
+                            : entry.status === 'ok'
+                              ? 'text-ok'
+                              : 'text-err'
+                        }`}
+                      >
+                        {entry.status === 'running' ? 'running' : entry.status === 'ok' ? 'done' : 'failed'}
+                      </span>
+                      {entry.durationMs !== undefined ? (
+                        <span className="shrink-0 text-faint">{entry.durationMs} ms</span>
+                      ) : null}
+                    </button>
+                  ))
+              )}
+            </div>
+          </div>
+        ) : entries.length === 0 ? (
           <div className="border border-line/70 bg-raised/30 px-2.5 py-2">
             <p className="font-mono text-[11.5px] text-muted">
               Commands run in the active workspace. Output is parsed into readable blocks; the
@@ -357,54 +674,58 @@ export default function Terminal({
               <span className="mx-1 text-ink">fnscope scan .</span> or a JSON command.
             </p>
           </div>
-        ) : null}
-
-        {entries.map((entry) =>
-          entry.kind === 'notice' ? (
-            <div
-              key={entry.id}
-              className={`my-1 border-l-2 px-2 py-1 font-mono text-[11px] ${NOTICE_BORDER[entry.tone]} ${
-                entry.tone === 'err' ? 'text-err' : entry.tone === 'ok' ? 'text-ok' : 'text-muted'
-              }`}
-            >
-              {entry.text}
-            </div>
-          ) : (
-            <article key={entry.id} className="border-b border-line/60 py-2 first:pt-0 last:border-b-0">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-mono text-[11.5px] text-accent">{entry.prompt}</span>
-                <span className="min-w-0 break-all font-mono text-[12px] text-ink">{entry.command}</span>
-                <span
-                  className={`shrink-0 font-mono text-[9.5px] uppercase tracking-[0.1em] ${
-                    entry.status === 'running'
-                      ? 'text-accent'
+        ) : (
+          entries.map((entry) =>
+            entry.kind === 'notice' ? (
+              <div
+                key={entry.id}
+                className={`my-1 border-l-2 px-2 py-1 font-mono text-[11px] ${NOTICE_BORDER[entry.tone]} ${
+                  entry.tone === 'err' ? 'text-err' : entry.tone === 'ok' ? 'text-ok' : 'text-muted'
+                }`}
+              >
+                {entry.text}
+              </div>
+            ) : (
+              <article
+                key={entry.id}
+                data-entry-id={entry.id}
+                className="border-b border-line/60 py-2 first:pt-0 last:border-b-0"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-mono text-[11.5px] text-accent">{entry.prompt}</span>
+                  <span className="min-w-0 break-all font-mono text-[12px] text-ink">{entry.command}</span>
+                  <span
+                    className={`shrink-0 font-mono text-[9.5px] uppercase tracking-[0.1em] ${
+                      entry.status === 'running'
+                        ? 'text-accent'
+                        : entry.status === 'ok'
+                          ? 'text-ok'
+                          : 'text-err'
+                    }`}
+                  >
+                    {entry.status === 'running'
+                      ? 'running'
                       : entry.status === 'ok'
-                        ? 'text-ok'
-                        : 'text-err'
-                  }`}
-                >
-                  {entry.status === 'running'
-                    ? 'running'
-                    : entry.status === 'ok'
-                      ? 'done'
-                      : `exit ${entry.code ?? '?'}`}
-                </span>
-                {entry.durationMs !== undefined ? (
-                  <span className="shrink-0 font-mono text-[9.5px] text-faint">{entry.durationMs} ms</span>
-                ) : null}
-              </div>
-              <div className="mt-1.5">
-                {entry.status === 'running' ? (
-                  <p className="font-mono text-[11px] text-faint">Waiting for the command…</p>
-                ) : showRaw && entry.raw ? (
-                  <pre className="max-h-[320px] overflow-auto border border-line/80 bg-bg/60 p-2 font-mono text-[11.5px] leading-5 text-muted">
-                    {entry.raw}
-                  </pre>
-                ) : entry.document ? (
-                  <RenderDocument document={entry.document} />
-                ) : null}
-              </div>
-            </article>
+                        ? 'done'
+                        : `exit ${entry.code ?? '?'}`}
+                  </span>
+                  {entry.durationMs !== undefined ? (
+                    <span className="shrink-0 font-mono text-[9.5px] text-faint">{entry.durationMs} ms</span>
+                  ) : null}
+                </div>
+                <div className="mt-1.5">
+                  {entry.status === 'running' ? (
+                    <p className="font-mono text-[11px] text-faint">Waiting for the command…</p>
+                  ) : showRaw && entry.raw ? (
+                    <pre className="max-h-[320px] overflow-auto border border-line/80 bg-bg/60 p-2 font-mono text-[11.5px] leading-5 text-muted">
+                      {entry.raw}
+                    </pre>
+                  ) : entry.document ? (
+                    <RenderDocument document={entry.document} />
+                  ) : null}
+                </div>
+              </article>
+            )
           )
         )}
       </div>

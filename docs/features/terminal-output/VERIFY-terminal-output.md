@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | UI build | `bash ui/build.sh` | `dist/app.js` ~537 kB, `dist/app.css` ~42 kB |
 | UI source/dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (86 source files)` |
-| UI tests | `node --test ui/scripts/test-lib.mjs` | **19 passed** |
+| UI tests | `node --test ui/scripts/test-lib.mjs` | **20 passed** |
 | Rust | `cargo test --workspace` | **373 passed, 0 failed** |
 | Format | root + desktop `cargo fmt -- --check` | clean |
 | Desktop target | `cargo check --target x86_64-pc-windows-gnu` | green |
@@ -23,7 +23,13 @@
   no console errors.
 - Formatter unit tests cover: PowerShell listing rows and dir/file markers, JSON, NDJSON,
   fnscope metrics (deduped to the stored counts), generic aligned tables, error tone, ANSI
-  stripping.
+  stripping, and suggestion ranking.
+- Autocomplete: typing `cl` offered `clear`/`cls`; Tab completed to `clear`; Enter cleared the
+  log. `help` rendered the shortcut/command reference with the same key/value and list blocks.
+- Snap-to-latest: after 9 entries the log sat at the bottom (scrollTop 814 of 983); after scrolling
+  to the top and running one more command it snapped back to the bottom (906 of 1075).
+- History opened as a newest-first list of all 10 commands; clicking the oldest jumped the output
+  back to it (scrollTop 39), and `clear` returned the log to empty.
 
 ## Desktop evidence
 
