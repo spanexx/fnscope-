@@ -154,3 +154,25 @@ Worktree: `fnscope-worktrees/fnscope/feature-blueprint-project`, branch
 Gate on the fixed tree: `cargo fmt --check`, 405 Rust tests, 27 UI tests,
 `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `BLUEPRINT_SIM_OK`. Browser check and final
 commit follow. Drift D-16 closed with the empty-list fix.
+
+## Feature 2 — schema-model (2026-12-08)
+
+Worktree: `fnscope-worktrees/fnscope/feature-schema-model`, branch
+`feature/schema-model`, base `7b65a29`. One orchestrator, serial lane: server depends on the
+store, CLI/MCP depends on the routes, so a parallel wave would have conflicted.
+
+| Job | Work | Model | Status |
+|---|---|---|---|
+| P1 | Contract §18, status and pack docs | orchestrator | complete |
+| P2 | `SchemaRecord`/`SchemaField`/`SchemaRelation`, ids, validation | orchestrator | complete |
+| P3 | Store schema 5, CRUD, target checks, migration, forget, re-scan | orchestrator | complete |
+| P4 | Four scoped routes, status mapping, registry refresh | orchestrator | complete |
+| P5 | CLI `schema` group, forwarding, MCP tools | orchestrator | complete |
+| P6 | Post-impl sim, VERIFY, README, drift review, gate | orchestrator | complete; merged `1bb83ae` |
+
+Gate: `cargo fmt --check`, 422 Rust tests (model 20, store 19, server 113, CLI 58),
+27 UI tests, `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `SCHEMA_SIM_OK`.
+The pre-impl preview was reconciled into `simulate.sh` and removed.
+PR #2 squash-merged as `1bb83ae` on 2026-12-08; the feature worktree was removed.
+Exception recorded: the orchestrator implemented serially instead of a worker wave because the
+crate dependency chain is linear; the fast-mode worktree exception was used for isolation only.

@@ -8,12 +8,14 @@ project-agnostic; this profile supplies the concrete paths, gates, locks and ros
 | Purpose | Path |
 |---|---|
 | Agent guide | `AGENTS.md` |
-| Domain glossary | `CONTEXT.md` |
 | Locked contract | `docs/contract/rust-api.md` |
 | Current status | `docs/STATUS.md` |
 | Drift log | `docs/drift.md` |
 | Review workflow | `docs/workflows/reviewer-process.md` |
 | Culture gate | `scripts/check-culture.sh` |
+
+`CONTEXT.md` is not present in this repository (checked 2026-12-08); use the locked
+contract and `docs/concepts/` for vocabulary.
 
 ## Gates
 
@@ -54,10 +56,15 @@ repo-specific paths or gates; the job brief supplies those.
 
 | Role | Agent ID | Global definition |
 |---|---|---|
-| Implementation | `impl` | `~/.config/opencode/agents/impl.md` |
-| Scout | `scout` | `~/.config/opencode/agents/scout.md` |
-| Reviewer | `review` | `~/.config/opencode/agents/review.md` |
-| Critic | `critic` | `~/.config/opencode/agents/critic.md` |
+| Implementation | `general` | built-in; pass model explicitly |
+| Scout | `explore` | built-in; pass model explicitly |
+| Reviewer | `general` | built-in; pass model explicitly |
+| Critic | `general` | built-in; pass model explicitly |
+
+There is no `~/.config/opencode/agents/` directory and no custom agent config in
+this environment (checked 2026-12-08), so the old `impl`/`scout`/`review`/`critic`
+IDs are unavailable. The reviewer and critic still use different models; never let a
+child inherit the orchestrator model.
 
 ## Model roster (current environment)
 
