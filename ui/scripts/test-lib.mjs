@@ -67,6 +67,10 @@ const { isWorkspaceCommand, promptFor, shortCwd, tokenizeCommand } = await bundl
   'src/lib/terminal.ts',
   'terminal'
 );
+const { formatTerminalOutput, stripAnsi } = await bundle(
+  'src/terminal/registry.ts',
+  'terminal-registry'
+);
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -471,6 +475,58 @@ test('terminal tokenizes commands and shortens the prompt path', () => {
   assert.equal(shortCwd('/srv'), '/srv');
   assert.equal(promptFor('/home/user/project'), '…/user/project $'); // culture-allow: absolute path: test input for the prompt path
   assert.equal(promptFor(null), 'workspace $');
+});
+
+test('terminal formats listings, JSON, fnscope summaries and errors', () => {
+  const listing = formatTerminalOutput(
+    'Directory: ./src\n\nMode      LastWriteTime        Length Name\n----      -------------        ------ ----\nd-----    12/4/2026 8:10 PM          src\n-a----    12/4/2026 8:10 PM    567   Cargo.toml\n',
+    { command: 'ls', cwd: null, exitCode: 0 }
+  );
+  const table = listing.blocks.find((block) => block.kind === 'table');
+  assert.ok(table, 'listing becomes a table');
+  assert.equal(table.caption, './src');
+  assert.deepEqual(table.rows[0], ['src', '12/4/2026 8:10 PM', '', 'd-----']);
+  assert.deepEqual(table.rows[1], ['Cargo.toml', '12/4/2026 8:10 PM', '567', '-a----']);
+  assert.deepEqual(table.rowKinds, ['dir', 'file']);
+
+  const json = formatTerminalOutput('{"ok":true,"count":2}', {
+    command: 'echo',
+    cwd: null,
+    exitCode: 0,
+  });
+  assert.equal(json.blocks[0].kind, 'json');
+  assert.deepEqual(json.blocks[0].value, { ok: true, count: 2 });
+
+  const summary = formatTerminalOutput(
+    'scanning ./app ...\nscanned 6 functions in 3 files\nstored 6 functions in 2 files in ./fnscope.db',
+    { command: 'fnscope scan .', cwd: null, exitCode: 0 }
+  );
+  const metrics = summary.blocks.find((block) => block.kind === 'metrics');
+  assert.ok(metrics, 'fnscope scan gets metrics');
+  assert.deepEqual(
+    metrics.items.map((item) => `${item.label}=${item.value}`),
+    ['Functions=6', 'Files=2']
+  );
+  const details = summary.blocks.find((block) => block.kind === 'keyValue');
+  assert.ok(details, 'store path is a detail row');
+  assert.equal(details.entries[0].value, './fnscope.db');
+
+  const genericTable = formatTerminalOutput(
+    'NAME   READY   STATUS\n----   -----   ------\nweb    1       Running',
+    { command: 'kubectl get pods', cwd: null, exitCode: 0 }
+  );
+  const kubernetes = genericTable.blocks.find((block) => block.kind === 'table');
+  assert.ok(kubernetes, 'generic aligned columns become a table');
+  assert.deepEqual(kubernetes.columns.map((column) => column.label), ['NAME', 'READY', 'STATUS']);
+  assert.deepEqual(kubernetes.rows[0], ['web', '1', 'Running']);
+
+  const failure = formatTerminalOutput('error: cannot open file', {
+    command: 'cat missing.txt',
+    cwd: null,
+    exitCode: 1,
+  });
+  assert.equal(failure.blocks[0].tone, 'err');
+  assert.equal(stripAnsi('\u001b[31mred\u001b[0m'), 'red');
 });
 
 rmSync(outDir, { recursive: true, force: true });

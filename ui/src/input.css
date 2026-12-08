@@ -365,18 +365,35 @@
   white-space: nowrap;
 }
 
-/* Integrated terminal: a bottom pane between the body and provenance strip. */
+/* Integrated terminal: a floating dock above the footer. It is fixed, so the
+ * canvas keeps its full height instead of being shortened by the panel. */
 .ws-terminal {
+  position: fixed;
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: calc(var(--ws-footer-h) + 0.75rem);
+  z-index: 57;
   display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
   min-height: 0;
-  border-top: 1px solid rgb(var(--line));
+  max-height: calc(100dvh - var(--ws-header-h) - var(--ws-footer-h) - 1.5rem);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgb(var(--line-strong));
   background: rgb(var(--surface));
+  box-shadow: 0 18px 60px rgb(var(--shadow) / 0.24);
 }
 
 .ws-terminal[data-open='false'] {
   display: none;
+}
+
+@media (max-width: 639px) {
+  .ws-terminal {
+    left: 0.35rem;
+    right: 0.35rem;
+    bottom: calc(var(--ws-footer-h) + 0.35rem);
+    max-height: calc(100dvh - var(--ws-header-h) - var(--ws-footer-h) - 0.7rem);
+  }
 }
 
 .ws-terminal-resizer {

@@ -31,8 +31,9 @@ the UI, and make Node view fit the viewport.
 
 ## 3. Terminal
 
-- Bottom panel, toggled by `Ctrl+J` and a header button; height resizable within `120..480` px and
-  persisted.
+- Floating dock, toggled by `Ctrl+J` and a header button; it overlays the canvas without changing
+  its height, and the height is resizable within `120..480` px and persisted. See
+  `docs/features/terminal-output/` for the input-at-top layout and formatted output model.
 - Rust command `terminal_run(command, cwd)` runs one command through `powershell -NoProfile
   -Command` on Windows or `bash -lc` elsewhere with a bounded timeout, returning
   `{ output, cwd, code, invalidate }`.

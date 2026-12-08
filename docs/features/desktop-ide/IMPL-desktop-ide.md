@@ -42,7 +42,8 @@
 - `terminal_run` accepts `cwd` from the UI (the active scope root) and returns the new cwd.
 - `App` owns the persisted values through `useSyncExternalStore`; `setUiState` writes localStorage
   immediately and debounces the Tauri save.
-- `AppShell` hosts the sidebar splitter and the terminal between the body and provenance strip.
+- `AppShell` hosts the sidebar splitter and the floating terminal dock; the dock is fixed above the
+  footer and never reflows the canvas (see `docs/features/terminal-output/`).
 - `CanvasViewProps` gains `nodeDirection` + `onNodeDirectionChange`; `NodeView` no longer owns it.
 - `Terminal` calls `onWorkspaceChanged` after `invalidate`, which posts the refresh endpoint and
   reloads the workspace.

@@ -1,0 +1,47 @@
+fnscope terminal output — locked requirements (2026-12-08)
+
+Status: Locked
+
+Q: How should the terminal relate to the canvas?
+A: It is a standalone floating dock anchored above the footer. Opening it overlays the canvas and
+   never changes the canvas height; Story, Split, Raw and Node keep their full viewport.
+Why: The previous flex sibling shortened the canvas whenever the terminal opened.
+Source: User, 2026-12-08 ("dragging the canvas ... I want it to be standalone, not affect the canvas view").
+
+Q: Where does typing happen?
+A: The panel stays bottom-docked; the typing line is at the top of the panel and the formatted
+   output scrolls below it. This is the inverse of the previous input-at-bottom layout.
+Why: Victor confirmed the inverse layout on 2026-12-08 ("yes this is correct").
+Source: User, 2026-12-08.
+
+Q: How should the terminal avoid the Windows console flash?
+A: The Rust runner must create no child console on Windows (`CREATE_NO_WINDOW`, hidden PowerShell)
+   and use the equivalent clean shell path on Linux/macOS. Platform code stays behind cfg gates.
+Why: Every typed command briefly opened a native console window on Windows.
+Source: User screenshot and description, 2026-12-08.
+
+Q: How should command output look?
+A: Not raw terminal text. A versioned terminal document (headings, text, code, tables, key/value,
+   lists/trees, JSON, callouts, metrics, diff) is rendered with the same visual language as the
+   explorer and JSON views. A raw toggle remains available but is off by default.
+Why: The app has moved away from raw JSON/text toward structured, readable surfaces.
+Source: User, 2026-12-08 ("we don't want a raw view ... same reputation").
+
+Q: How do future tools participate?
+A: An ordered formatter registry: explicit tool adapter (fnscope first), then structured sniffers
+   (JSON/NDJSON, diff, tables/listings, test output), then a generic formatter, then raw. Adapters
+   return the document model; the renderer is written once. The registry is compile-time now but
+   shaped like a versioned manifest so a local runtime registry can be added later.
+Why: The tool surface will grow; one parser per command would not scale.
+Source: User, 2026-12-08 ("create our own kind of format ... understand what format it has").
+
+[agent decision] Document schema version 1, capped at 240 blocks / 120k characters; ANSI is
+   stripped, output is capped at 256 KiB in Rust, and no block may contain HTML.
+Why: Formatting must stay bounded, safe and identical on every platform.
+Source: Existing explorer/JSON renderer conventions and the runner output caps.
+
+[agent decision] The fnscope adapter understands the existing human scan/open summary lines
+   (scanning, scanned, stored, wrote, enrich, UI URL, scope headings). A later CLI flag can emit the
+   same document directly, but the terminal always has a text fallback.
+Why: The CLI must remain useful in a plain shell while the app gives it the richer view.
+Source: crates/fnscope-cli/src/main.rs output strings.

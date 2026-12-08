@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// Longest command run before the runner kills the process tree.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Per-stream output ceiling; the UI shows a truncation notice past this.
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Result returned to the terminal panel.
 #[derive(Debug, serde::Serialize)]
@@ -26,6 +28,8 @@ pub struct TerminalResult {
     pub code: i32,
     /// True when a successful `fnscope scan|open` changed the store.
     pub invalidate: bool,
+    /// True when one of the streams exceeded the output ceiling.
+    pub truncated: bool,
 }
 
 /// Runs one command; never panics on a bad shell or a missing directory.
@@ -42,6 +46,7 @@ pub fn run(command: &str, cwd: Option<&str>) -> TerminalResult {
             cwd: display(&base),
             code: 0,
             invalidate: false,
+            truncated: false,
         };
     }
 
@@ -52,12 +57,14 @@ pub fn run(command: &str, cwd: Option<&str>) -> TerminalResult {
                 cwd: display(&next),
                 code: 0,
                 invalidate: false,
+                truncated: false,
             },
             _ => TerminalResult {
                 output: format!("cd: no such directory: {}", target.display()),
                 cwd: display(&base),
                 code: 1,
                 invalidate: false,
+                truncated: false,
             },
         };
     }
@@ -73,6 +80,7 @@ pub fn run(command: &str, cwd: Option<&str>) -> TerminalResult {
             cwd: display(&base),
             code: -1,
             invalidate: false,
+            truncated: false,
         },
     }
 }
@@ -82,29 +90,29 @@ fn spawn(command: &str, cwd: &Path) -> Result<TerminalResult, String> {
     let mut child = shell(command)
         .current_dir(cwd)
         .env("FNSCOPE_NO_OPEN", "1")
+        .env("FNSCOPE_TERMINAL", "1")
+        .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("could not start the shell: {error}"))?;
 
-    let (sender, receiver) = mpsc::channel::<(bool, String)>();
+    let (sender, receiver) = mpsc::channel::<(bool, String, bool)>();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     if let Some(mut stream) = stdout {
         let sender = sender.clone();
         std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
-            let _ = sender.send((false, text));
+            let (text, truncated) = read_bounded(&mut stream, MAX_OUTPUT_BYTES);
+            let _ = sender.send((false, text, truncated));
         });
     }
     if let Some(mut stream) = stderr {
         let sender = sender.clone();
         std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stream.read_to_string(&mut text);
-            let _ = sender.send((true, text));
+            let (text, truncated) = read_bounded(&mut stream, MAX_OUTPUT_BYTES);
+            let _ = sender.send((true, text, truncated));
         });
     }
     drop(sender);
@@ -128,10 +136,17 @@ fn spawn(command: &str, cwd: &Path) -> Result<TerminalResult, String> {
 
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
+    let mut truncated = false;
     for _ in 0..2 {
         match receiver.recv_timeout(Duration::from_secs(2)) {
-            Ok((true, text)) => stderr_text.push_str(&text),
-            Ok((false, text)) => stdout_text.push_str(&text),
+            Ok((true, text, cut)) => {
+                stderr_text.push_str(&text);
+                truncated |= cut;
+            }
+            Ok((false, text, cut)) => {
+                stdout_text.push_str(&text);
+                truncated |= cut;
+            }
             Err(_) => break,
         }
     }
@@ -154,6 +169,7 @@ fn spawn(command: &str, cwd: &Path) -> Result<TerminalResult, String> {
             cwd: display(cwd),
             code: -1,
             invalidate: false,
+            truncated,
         });
     }
 
@@ -162,21 +178,63 @@ fn spawn(command: &str, cwd: &Path) -> Result<TerminalResult, String> {
         cwd: display(cwd),
         code: status.and_then(|status| status.code()).unwrap_or(-1),
         invalidate: false,
+        truncated,
     })
+}
+
+/// Reads at most `limit` bytes while still draining the pipe so the child never blocks.
+fn read_bounded(stream: &mut impl Read, limit: usize) -> (String, bool) {
+    let mut buffer = Vec::with_capacity(8192);
+    let mut chunk = [0_u8; 8192];
+    let mut truncated = false;
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                if buffer.len() < limit {
+                    let take = (limit - buffer.len()).min(read);
+                    buffer.extend_from_slice(&chunk[..take]);
+                    if take < read {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (String::from_utf8_lossy(&buffer).into_owned(), truncated)
 }
 
 /// Platform shell used for one command; the output is captured, not streamed.
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+
+    // CREATE_NO_WINDOW keeps PowerShell from flashing a console for each command.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut shell = Command::new("powershell");
-    shell.args(["-NoLogo", "-NoProfile", "-Command", command]);
+    shell
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            command,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
     shell
 }
 
 /// Platform shell used for one command; the output is captured, not streamed.
 #[cfg(not(windows))]
 fn shell(command: &str) -> Command {
-    let mut shell = Command::new("bash");
+    let executable = std::env::var_os("SHELL")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "sh".into());
+    let mut shell = Command::new(executable);
     shell.args(["-lc", command]);
     shell
 }
@@ -308,5 +366,18 @@ mod tests {
             tokens("fnscope scan \"my folder\""),
             vec!["fnscope", "scan", "my folder"]
         );
+    }
+
+    #[test]
+    fn bounded_reader_keeps_a_prefix_and_flags_truncation() {
+        let data = vec![b'a'; 2048];
+        let (text, truncated) = read_bounded(&mut &data[..], 100);
+        assert_eq!(text.len(), 100);
+        assert!(text.chars().all(|character| character == 'a'));
+        assert!(truncated);
+
+        let (whole, cut) = read_bounded(&mut &data[..], 4096);
+        assert_eq!(whole.len(), 2048);
+        assert!(!cut);
     }
 }
