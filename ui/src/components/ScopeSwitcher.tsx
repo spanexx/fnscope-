@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Clock, Loader2, Shield, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Clock, Loader2, Search, Shield, Trash2 } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt } from '../lib/graph';
@@ -25,10 +25,26 @@ export default function ScopeSwitcher({
   disabled = false,
 }: ScopeSwitcherProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const close = () => setOpen(false);
+  const close = () => {
+    setOpen(false);
+    setQuery('');
+  };
+
+  const filteredScopes = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return scopes;
+    return scopes.filter((scope) => {
+      const languages = scope.languages.map((language) => language.name).join(' ');
+      return [scope.label, scope.id, scope.note, scope.rootDir, languages]
+        .join(' ')
+        .toLowerCase()
+        .includes(needle);
+    });
+  }, [query, scopes]);
 
   useFocusTrap(menuRef, open, close, { initialFocus: true, restoreFocus: true });
 
@@ -64,13 +80,28 @@ export default function ScopeSwitcher({
           ref={menuRef}
           role="dialog"
           aria-label="Switch scope"
-          className="absolute left-0 top-full z-50 mt-2 w-[390px] max-w-[calc(100vw-24px)] rounded-lg border border-line-strong bg-panel shadow-2xl"
+          className="absolute left-0 top-full z-50 mt-2 flex max-h-[min(75vh,560px)] w-[390px] max-w-[calc(100vw-24px)] flex-col rounded-lg border border-line-strong bg-panel shadow-2xl"
         >
-          <div className="p-2">
+          <div className="shrink-0 border-b border-line/70 p-2">
             <div className="px-2 pb-2 pt-1 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
               Scanned scopes
             </div>
-            {scopes.map((scope) => {
+            <label className="relative block">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" aria-hidden="true" />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                autoFocus
+                spellCheck={false}
+                aria-label="Find a scope"
+                placeholder="Find a scope…"
+                className="w-full rounded-md border border-line bg-bg py-1.5 pl-8 pr-2 font-mono text-[12px] text-ink outline-none placeholder:text-faint focus:border-accent/60"
+              />
+            </label>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
+            {filteredScopes.map((scope) => {
               const active = scope.id === activeScope?.id;
               const removing = removingId === scope.id;
               return (
@@ -93,7 +124,7 @@ export default function ScopeSwitcher({
                     }
                   }}
                   title={scope.available ? scope.note || scope.rootDir : scope.error || 'Scope unavailable'}
-                  className={`mb-1 w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  className={`w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                     active
                       ? 'border-accent/40 bg-accent/[0.07]'
                       : 'border-line bg-panel hover:border-line-strong'
@@ -166,7 +197,15 @@ export default function ScopeSwitcher({
                 </div>
               );
             })}
-            <div className="mt-2 flex items-start gap-2 rounded-md border border-line bg-bg px-2.5 py-2 text-[12px] leading-4 text-muted">
+            {filteredScopes.length === 0 ? (
+              <p className="px-2 py-4 text-[12px] text-muted">
+                No scope matches “{query.trim()}”.
+              </p>
+            ) : null}
+          </div>
+
+          <div className="shrink-0 border-t border-line/70 p-2">
+            <div className="flex items-start gap-2 rounded-md border border-line bg-bg px-2.5 py-2 text-[12px] leading-4 text-muted">
               <Shield className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
               <span>
                 Each scope owns its graph. Switching swaps the sidebar, breadcrumb, canvas and

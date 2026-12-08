@@ -728,3 +728,9 @@ Action: Registered `tauri-plugin-window-state` and granted `window-state:default
 Verification: Desktop-target cross-check green; plugin 2.5.1 resolved; ACL manifest includes `window-state`. Final installer `48043144432`: started `1296x869`, maximized `1936x1048`, closed gracefully, relaunched maximized at `1936x1048`. All four installer jobs green.
 Verdict: pass; commit `1595219`; no tag cut.
 Next: leave the maximized app visible and tag the next release when approved.
+
+### 90 — 2026-12-08 (scope search, function picker, toast wrapping)
+Action: Wrapped long toast messages with `overflow-wrap:anywhere`; rebuilt the scope popover with a fixed header/search, capped scrolling body and fixed footer; made the current breadcrumb a folder/scope function picker with filter and selection.
+Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`. Browser: scope search filtered `abp` to no matches; menu capped at 560 px with an `overflow-y:auto` body; the current `add()` crumb opened Folder/Scope tabs, listed five other functions and selecting `classify()` updated the crumb and canvas.
+Verdict: pass; toast wrap pending the 0.12.0 install.
+Next: release 0.12.0 and verify the published installers.

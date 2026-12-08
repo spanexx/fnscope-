@@ -313,3 +313,14 @@ opensrc entry and IMPL update.
   elapsed seconds with `role="status"`; the idle shield returns when nothing is active.
 - Scanning starts the activity after the native picker returns and clears it in `finally`, so a
   slow scan has a visible, honest indicator without a fake progress percentage.
+
+## Scope search, function picker and toast wrapping (2026-12-08)
+
+- Toast messages use `overflow-wrap: anywhere`, so long scan paths wrap inside the card instead of
+  spilling across the screen.
+- The scope popover is a fixed-header/footer flex column capped at `min(75vh, 560px)`. The header
+  holds a filter input; the scope cards live in a scrolling body. Filtering matches label, id,
+  note, root and language names.
+- The current breadcrumb is a function picker. It opens a folder/scope tab set with a filter and
+  lists other functions, showing name, class and file; selecting one calls the normal function
+  selection path (resetting the trail). Older crumbs still navigate the trail.

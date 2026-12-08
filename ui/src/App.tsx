@@ -595,6 +595,8 @@ function WorkspaceApp() {
           onChangeView={setView}
           trail={trail}
           onSelectTrail={selectTrail}
+          functions={graph?.functions ?? []}
+          onSelectFunction={selectFunction}
           onBack={goBack}
           backDisabled={trail.length <= 1}
           sidebarOpen={sidebarOpen}

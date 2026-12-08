@@ -9,7 +9,7 @@ import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
 import { isMacDesktop } from '../lib/desktop';
-import type { ScopeDescriptor, ViewId } from '../lib/types';
+import type { FnRecord, ScopeDescriptor, ViewId } from '../lib/types';
 
 interface TopBarProps {
   scopes: ScopeDescriptor[];
@@ -22,6 +22,8 @@ interface TopBarProps {
   onChangeView: (view: ViewId) => void;
   trail: Crumb[];
   onSelectTrail: (index: number) => void;
+  functions: FnRecord[];
+  onSelectFunction: (id: string) => void;
   onBack: () => void;
   backDisabled: boolean;
   sidebarOpen: boolean;
@@ -47,6 +49,8 @@ export default function TopBar({
   onChangeView,
   trail,
   onSelectTrail,
+  functions,
+  onSelectFunction,
   onBack,
   backDisabled,
   sidebarOpen,
@@ -109,7 +113,12 @@ export default function TopBar({
         <IconButton label="Back in call path" size="sm" onClick={onBack} disabled={backDisabled}>
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>
-        <BreadcrumbBar trail={trail} onSelect={onSelectTrail} />
+        <BreadcrumbBar
+          trail={trail}
+          onSelect={onSelectTrail}
+          functions={functions}
+          onSelectFunction={onSelectFunction}
+        />
       </div>
 
       <div className="flex-1 md:hidden" />

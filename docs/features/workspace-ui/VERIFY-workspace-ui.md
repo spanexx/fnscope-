@@ -135,3 +135,15 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   The test scope was removed afterward and the original project restored.
 - Maximize/restore: canvas stayed 788 px; the dock went from 120 px to the full 46..834 workspace
   band and back. Input stayed below the output.
+
+## Scope search, function picker and toast wrapping (2026-12-08)
+
+- Toast: the message paragraph now uses `overflow-wrap: anywhere`; long scanned paths stay inside
+  the toast card.
+- Scope menu: capped at `min(75vh, 560px)` with a fixed header/footer and a scrolling body; the
+  filter input matches label/id/note/root/languages. Browser: `abp` filtered to no matches without
+  opening a different scope.
+- Function picker: the current `add()` crumb opened Folder 6 / Scope 6 tabs, listed the other five
+  functions, filtered by name, and selecting `classify()` changed the crumb and canvas to
+  `classify()`. No console errors.
+- Toast visual verification on the installed `0.12.0` build follows the release install.
