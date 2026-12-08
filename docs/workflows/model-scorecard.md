@@ -156,6 +156,8 @@ Append one row per completed child. Link the job/commit/review where possible.
 | 2026-12-08 | R2 CLI/UI review | review | gpt-6-luna#high | code review | 5 | 5 | 5 | n/a | 5 | 5 | pass | Found the marker/DB collision, path and MCP fallback gaps. |
 | 2026-12-08 | C1 topology critic | critic | mimo-v2.6-pro | process review | 5 | 5 | 5 | n/a | 4 | 4 | pass | Caught doc-lock bypass, fallback hole and verification theatre. |
 | 2026-12-08 | drift review schema-model | review | deepseek-v4.1-flash-free#max | code review | 5 | 5 | 4 | n/a | 5 | 2 | pass | Found 2 real code gaps (404 fallback, MCP scope resolution) plus 7 sim-evidence gaps; slow and needed one nudge, but precise and actionable. |
+| 2026-12-09 | schema-blocks source audit | review | deepseek-v4.1-flash-free#max | code review | 5 | 5 | 5 | n/a | 5 | 2 | pass | Found compatibility gating, close-refresh, poll-write, two-click wire and click-delete gaps; slow but exact. |
+| 2026-12-09 | schema-blocks fast audit | review | hy4-flash-free#high | code review | 5 | 5 | 5 | n/a | 5 | 5 | pass | Re-audited the fix batch and found the self-drag conflict, indirect close paths and missing D-18 entry; fast and precise. |
 
 ## Calibration queue
 
