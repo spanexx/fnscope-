@@ -26,10 +26,11 @@ export function rememberScopeId(scopeId: string): void {
  */
 export function pickInitialScopeId(
   scopes: { id: string; available: boolean }[],
-  defaultScope: string
+  defaultScope: string,
+  preferredId?: string | null
 ): string | null {
   if (scopes.length === 0) return null;
-  const stored = readStoredScopeId();
+  const stored = preferredId ?? readStoredScopeId();
   const storedScope = stored ? scopes.find((scope) => scope.id === stored) : null;
   if (storedScope && storedScope.available) return storedScope.id;
 

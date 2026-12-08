@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Inbox } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
@@ -25,13 +25,30 @@ import {
 } from './explorer/trail';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
-import { fetchScopeGraph, fetchScopeList, removeScope as removeScopeRequest } from './api';
+import {
+  fetchScopeGraph,
+  fetchScopeList,
+  openWorkspace,
+  refreshWorkspace,
+  removeScope as removeScopeRequest,
+} from './api';
+import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
+import type { NodeDirection } from './lib/nodeView';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type { FnGraph, ScopeDescriptor, ScopeList, ShellStatus, ViewId } from './lib/types';
+import {
+  clampSidebarWidth,
+  clampTerminalHeight,
+  getUiState,
+  hydrateUiState,
+  setUiState,
+  subscribeUiState,
+} from './state/uiState';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
+import Terminal from './terminal';
 import CanvasViews from './views';
 
 type Boot =
@@ -61,17 +78,25 @@ function isAbortError(error: unknown): boolean {
 
 function WorkspaceApp() {
   const { push } = useToast();
+  const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
+  const [hydrated, setHydrated] = useState(() => !isDesktopShell());
   const [boot, setBoot] = useState<Boot>({ status: 'loading' });
   const [reloadKey, setReloadKey] = useState(0);
   const [scopeId, setScopeId] = useState<string | null>(null);
   const [graphLoad, setGraphLoad] = useState<GraphLoad>({ status: 'idle' });
-  const [view, setView] = useState<ViewId>('story');
+  const [view, setView] = useState<ViewId>(() => getUiState().view);
+  const [nodeDirection, setNodeDirection] = useState<NodeDirection>(
+    () => getUiState().nodeDirection
+  );
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [trail, setTrail] = useState<Crumb[]>([]);
-  const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window === 'undefined' ? true : window.innerWidth >= 980
-  );
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return getUiState().sidebarOpen ?? window.innerWidth >= 980;
+  });
+  const [terminalCwd, setTerminalCwd] = useState<string | null>(null);
+  const [openingFolder, setOpeningFolder] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
@@ -91,6 +116,37 @@ function WorkspaceApp() {
   const narrowSidebar = useMediaQuery('(max-width: 979px)');
   const narrowDrawer = useMediaQuery('(max-width: 1179px)');
 
+  // The durable copy lives in the Tauri shell; boot waits for it so a restored
+  // scope and view are not replaced by defaults a frame later.
+  useEffect(() => {
+    let cancelled = false;
+    void hydrateUiState().then(() => {
+      if (cancelled) return;
+      const saved = getUiState();
+      setView(saved.view);
+      setNodeDirection(saved.nodeDirection);
+      setSidebarOpen(saved.sidebarOpen ?? window.innerWidth >= 980);
+      setHydrated(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // One effect persists the values the rest of the shell owns.
+  useEffect(() => {
+    if (!hydrated) return;
+    setUiState({
+      view,
+      nodeDirection,
+      ...(narrowSidebar ? {} : { sidebarOpen }),
+    });
+  }, [hydrated, view, nodeDirection, sidebarOpen, narrowSidebar]);
+
+  useEffect(() => {
+    if (hydrated && scopeId) setUiState({ scopeId });
+  }, [scopeId, hydrated]);
+
   useEffect(() => {
     if (narrowSidebar) setSidebarOpen(false);
   }, [narrowSidebar]);
@@ -100,6 +156,7 @@ function WorkspaceApp() {
   }, [narrowDrawer]);
 
   useEffect(() => {
+    if (!hydrated) return;
     let cancelled = false;
     const controller = new AbortController();
     setBoot({ status: 'loading' });
@@ -113,7 +170,11 @@ function WorkspaceApp() {
       try {
         const result = await fetchScopeList(controller.signal);
         if (cancelled) return;
-        const initialId = pickInitialScopeId(result.list.scopes, result.list.defaultScope);
+        const initialId = pickInitialScopeId(
+          result.list.scopes,
+          result.list.defaultScope,
+          getUiState().scopeId
+        );
         if (!initialId) throw new Error('The workspace did not list an available scope.');
         rememberScopeId(initialId);
         setBoot({
@@ -140,7 +201,7 @@ function WorkspaceApp() {
       cancelled = true;
       controller.abort();
     };
-  }, [reloadKey]);
+  }, [reloadKey, hydrated]);
 
   useEffect(() => {
     if (boot.status !== 'ready' || !scopeId) return;
@@ -198,6 +259,38 @@ function WorkspaceApp() {
 
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
+
+  /** Terminal scans write to the shared store; refresh the registry before reloading. */
+  const refreshAfterTerminal = useCallback(async () => {
+    try {
+      await refreshWorkspace();
+    } catch {
+      // An older server still reloads the current manifests below.
+    }
+    requestReload();
+  }, [requestReload]);
+
+  /** Native picker, server-side scan, then select the newly registered scope. */
+  const openFolder = useCallback(async () => {
+    if (!isDesktopShell() || openingFolder) return;
+    setOpeningFolder(true);
+    try {
+      const path = await desktopInvoke<string | null>('pick_folder');
+      if (!path) return;
+      const newScopeId = await openWorkspace(path);
+      if (newScopeId) {
+        rememberScopeId(newScopeId);
+        setUiState({ scopeId: newScopeId, selectedFnId: null });
+      }
+      setTerminalCwd(path);
+      push(`Scanned ${path}`, 'info');
+      requestReload();
+    } catch (error) {
+      push(errorMessage(error), 'error');
+    } finally {
+      setOpeningFolder(false);
+    }
+  }, [openingFolder, push, requestReload]);
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
@@ -255,6 +348,11 @@ function WorkspaceApp() {
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
 
+  // Wait for the graph so the boot's temporary null does not erase the saved function.
+  useEffect(() => {
+    if (hydrated && graph && selectedId) setUiState({ selectedFnId: selectedId });
+  }, [selectedId, hydrated, graph]);
+
   const graphIndex = useMemo(() => (graph ? indexFunctions(graph) : null), [graph]);
   const selectedFn = selectedId && graphIndex ? (graphIndex.get(selectedId) ?? null) : null;
 
@@ -264,14 +362,17 @@ function WorkspaceApp() {
     resetRun();
   }, [selectedId, scopeId, resetRun]);
 
-  // A loaded manifest owns a fresh default selection and a one-crumb trail.
+  // A loaded manifest owns a fresh selection unless the saved function still exists.
   useEffect(() => {
     if (!graph) {
       setSelectedId(null);
       setTrail([]);
       return;
     }
-    const id = resolveDefaultFunctionId(graph, scope?.defaultFunctionId ?? null);
+    const preferred = getUiState().selectedFnId;
+    const preferredFn =
+      preferred && graph.functions.some((entry) => entry.id === preferred) ? preferred : null;
+    const id = preferredFn ?? resolveDefaultFunctionId(graph, scope?.defaultFunctionId ?? null);
     const fn = id ? (graph.functions.find((entry) => entry.id === id) ?? null) : null;
     setSelectedId(id);
     setTrail(fn ? startTrail(crumbFor(fn)) : []);
@@ -378,6 +479,12 @@ function WorkspaceApp() {
         return;
       }
 
+      if (command && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        setUiState({ terminalOpen: !getUiState().terminalOpen });
+        return;
+      }
+
       if (command && event.key === 'Enter') {
         event.preventDefault();
         requestRun();
@@ -469,10 +576,14 @@ function WorkspaceApp() {
           onBack={goBack}
           backDisabled={trail.length <= 1}
           sidebarOpen={sidebarOpen}
-          onOpenSidebar={() => setSidebarOpen(true)}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
+          terminalOpen={ui.terminalOpen}
+          onToggleTerminal={() => setUiState({ terminalOpen: !ui.terminalOpen })}
+          desktop={isDesktopShell()}
+          openingFolder={openingFolder}
+          onOpenFolder={openFolder}
         />
       }
       sidebar={
@@ -503,6 +614,8 @@ function WorkspaceApp() {
             onInvoke={openInvoke}
             trail={trail}
             run={runVisual}
+            nodeDirection={nodeDirection}
+            onNodeDirectionChange={setNodeDirection}
           />
         ) : (
           <CanvasStatus status={status} scope={scope} error={error} onRetry={requestReload} />
@@ -560,7 +673,19 @@ function WorkspaceApp() {
           compatibility={compatibility}
         />
       }
+      terminal={
+        <Terminal
+          open={ui.terminalOpen}
+          height={ui.terminalHeight}
+          cwd={terminalCwd}
+          onClose={() => setUiState({ terminalOpen: false })}
+          onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
+          onWorkspaceChanged={refreshAfterTerminal}
+        />
+      }
         sidebarOpen={sidebarOpen}
+        sidebarWidth={ui.sidebarWidth}
+        onSidebarWidthChange={(width) => setUiState({ sidebarWidth: clampSidebarWidth(width) })}
         drawerOpen={drawerOpen}
         drawerExpanded={drawerExpanded}
         onCloseSidebar={() => setSidebarOpen(false)}

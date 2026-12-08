@@ -213,6 +213,25 @@ export async function removeScope(scopeId: string, signal?: AbortSignal): Promis
   });
 }
 
+/** Scans a local folder (or a file's folder) and returns the registered scope id. */
+export async function openWorkspace(path: string, signal?: AbortSignal): Promise<string | null> {
+  const raw = await requestJsonDetailed('/api/workspace/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+    signal,
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError('/api/workspace/open did not return a scan result');
+  }
+  return typeof raw.scopeId === 'string' ? raw.scopeId : null;
+}
+
+/** Rebuilds the server's scope registry after an out-of-process scan. */
+export async function refreshWorkspace(signal?: AbortSignal): Promise<void> {
+  await requestJsonDetailed('/api/workspace/refresh', { method: 'POST', signal });
+}
+
 export async function fetchScopeList(signal?: AbortSignal): Promise<ScopeListResult> {
   try {
     const raw = await requestJson(SCOPES_URL, { signal });

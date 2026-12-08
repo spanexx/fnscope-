@@ -116,14 +116,24 @@ function NodeCard({
 }
 
 /** Node canvas: anchored reachability as compact blocks and directed edges. */
-export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: CanvasViewProps) {
-  const [direction, setDirection] = useState<NodeDirection>('forward');
+export default function NodeView({
+  graph,
+  fn,
+  run,
+  onSelect,
+  onOpenStory,
+  nodeDirection,
+  onNodeDirectionChange,
+}: CanvasViewProps) {
+  const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
   const [hover, setHover] = useState<{ fn: FnRecord; rect: Rect } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const userAdjusted = useRef(false);
+  const lastFitKey = useRef('');
   const closeTimer = useRef<number | null>(null);
   const pinchRef = useRef<{
     distance: number;
@@ -174,6 +184,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
   const activeEdgeKey = activeStep ? `${fn.id}:${activeStep.id}` : null;
 
   const fit = useCallback(() => {
+    userAdjusted.current = false;
     setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
   }, [viewportSize.height, viewportSize.width, width, height]);
 
@@ -208,9 +219,16 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
     return () => observer.disconnect();
   }, []);
 
-  // Re-fit when the anchor or direction changes, not on every run update.
+  // Re-fit when the anchor or direction changes, and on a container resize until
+  // the user takes over with a wheel/drag. A manual view is never reset underneath them.
   useEffect(() => {
-    if (viewportSize.width > 0 && viewportSize.height > 0) {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const key = `${view.rootId}:${direction}`;
+    if (lastFitKey.current !== key) {
+      lastFitKey.current = key;
+      userAdjusted.current = false;
+    }
+    if (!userAdjusted.current) {
       setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
     }
   }, [view.rootId, direction, viewportSize.width, viewportSize.height, width, height]);
@@ -223,6 +241,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
       if (target.closest('[data-node-popover]')) return;
       event.preventDefault();
       setHover(null);
+      userAdjusted.current = true;
       const rect = element.getBoundingClientRect();
       setTransform((current) =>
         zoomAtPoint(
@@ -242,6 +261,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
     if (!element) return;
     const rect = element.getBoundingClientRect();
     setHover(null);
+    userAdjusted.current = true;
     setTransform((current) =>
       zoomAtPoint(current, current.zoom * factor, rect.width / 2, rect.height / 2)
     );
@@ -263,6 +283,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
       x: transform.x,
       y: transform.y,
     };
+    userAdjusted.current = true;
     setDragging(true);
     setHover(null);
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -298,6 +319,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
       centerX: (a.clientX + b.clientX) / 2 - rect.left,
       centerY: (a.clientY + b.clientY) / 2 - rect.top,
     };
+    userAdjusted.current = true;
     setHover(null);
   };
 
@@ -373,7 +395,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
             <button
               type="button"
               aria-pressed={direction === 'forward'}
-              onClick={() => setDirection('forward')}
+              onClick={() => onNodeDirectionChange('forward')}
               className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
                 direction === 'forward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
               }`}
@@ -383,7 +405,7 @@ export default function NodeView({ graph, fn, run, onSelect, onOpenStory }: Canv
             <button
               type="button"
               aria-pressed={direction === 'backward'}
-              onClick={() => setDirection('backward')}
+              onClick={() => onNodeDirectionChange('backward')}
               className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
                 direction === 'backward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
               }`}

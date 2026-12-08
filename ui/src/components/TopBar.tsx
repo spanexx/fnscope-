@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { ArrowLeft, MessageSquare, Moon, PanelLeft, Sun } from 'lucide-react';
+import React from 'react';
+import { ArrowLeft, FolderOpen, MessageSquare, Moon, PanelLeft, Sun, Terminal } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -9,7 +9,6 @@ import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
 import { isMacDesktop } from '../lib/desktop';
-import { useMediaQuery } from '../state/useMediaQuery';
 import type { ScopeDescriptor, ViewId } from '../lib/types';
 
 interface TopBarProps {
@@ -26,10 +25,14 @@ interface TopBarProps {
   onBack: () => void;
   backDisabled: boolean;
   sidebarOpen: boolean;
-  onOpenSidebar: () => void;
   onToggleSidebar: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
+  terminalOpen: boolean;
+  onToggleTerminal: () => void;
+  desktop: boolean;
+  openingFolder: boolean;
+  onOpenFolder: () => void;
 }
 
 /** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
@@ -47,48 +50,20 @@ export default function TopBar({
   onBack,
   backDisabled,
   sidebarOpen,
-  onOpenSidebar,
   onToggleSidebar,
   assistantOpen,
   onToggleAssistant,
+  terminalOpen,
+  onToggleTerminal,
+  desktop,
+  openingFolder,
+  onOpenFolder,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
-  const wideSidebar = useMediaQuery('(min-width: 980px)');
-  const hoverTimer = useRef<number | null>(null);
-
-  const cancelHoverOpen = () => {
-    if (hoverTimer.current !== null) {
-      window.clearTimeout(hoverTimer.current);
-      hoverTimer.current = null;
-    }
-  };
-
-  // Opening on hover is a wide-window affordance; narrow windows would flash a
-  // modal backdrop every time the pointer crossed the brand.
-  useEffect(() => {
-    if (!wideSidebar) cancelHoverOpen();
-  }, [wideSidebar]);
-
-  useEffect(
-    () => () => {
-      if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current);
-    },
-    [],
-  );
-
-  const openExplorerOnHover = () => {
-    if (!wideSidebar || sidebarOpen) return;
-    cancelHoverOpen();
-    hoverTimer.current = window.setTimeout(() => {
-      hoverTimer.current = null;
-      onOpenSidebar();
-    }, 180);
-  };
 
   const toggleExplorer = () => {
-    cancelHoverOpen();
     onToggleSidebar();
   };
 
@@ -103,11 +78,8 @@ export default function TopBar({
         aria-label="Toggle explorer"
         aria-expanded={sidebarOpen}
         aria-controls="fnscope-sidebar"
-        title="Hover to open the explorer; click to toggle"
+        title="Click to toggle the explorer"
         onClick={toggleExplorer}
-        onMouseEnter={openExplorerOnHover}
-        onMouseLeave={cancelHoverOpen}
-        onBlur={cancelHoverOpen}
         className="group grid h-9 w-9 shrink-0 place-items-center rounded-md border border-transparent transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
         <BrandMark className="h-8 w-8 group-hover:hidden group-focus-visible:hidden" />
@@ -143,6 +115,27 @@ export default function TopBar({
       <div className="flex-1 md:hidden" />
 
       <ViewSwitcher view={view} onChange={onChangeView} />
+
+      {desktop ? (
+        <IconButton
+          label="Open folder"
+          onClick={onOpenFolder}
+          disabled={openingFolder}
+          title="Open a folder and scan it with fnscope"
+        >
+          <FolderOpen className="h-4 w-4" aria-hidden="true" />
+        </IconButton>
+      ) : null}
+
+      <IconButton
+        label="Terminal"
+        aria-expanded={terminalOpen}
+        active={terminalOpen}
+        onClick={onToggleTerminal}
+        title="Toggle the integrated terminal (Ctrl+J)"
+      >
+        <Terminal className="h-4 w-4" aria-hidden="true" />
+      </IconButton>
 
       <IconButton
         label="Assistant"

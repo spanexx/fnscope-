@@ -504,6 +504,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "fnscope-core",
  "fnscope-model",
  "fnscope-store",
  "libc",

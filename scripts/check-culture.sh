@@ -323,6 +323,7 @@ ORIGIN_PATH_PACKS=(
   ui/src/components=workspace-ui
   ui/src/explorer=workspace-ui
   ui/src/views=workspace-ui
+  ui/src/terminal=desktop-ide
   ui/src/invoke=workspace-ui
   ui/src/styles=workspace-ui
   ui/src/assistant=assistant

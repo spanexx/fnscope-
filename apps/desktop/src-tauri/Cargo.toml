@@ -13,7 +13,10 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 fnscope-server = { path = "../../../crates/fnscope-server" }
 fnscope-store = { path = "../../../crates/fnscope-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 url = "2"
 

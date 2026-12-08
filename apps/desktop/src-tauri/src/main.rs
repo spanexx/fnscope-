@@ -3,20 +3,94 @@
 //! Desktop shell: start the existing local server, then point a native window at it.
 //!
 //! The browser/CLI paths remain the source of truth. The desktop app only owns
-//! the in-process listener lifetime and the native window around the same UI.
+//! the in-process listener lifetime, the native window, persisted UI state and
+//! the command runner behind the integrated terminal.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::Context;
 use fnscope_server::{stored_workspace_config, InvokeMode, WorkspaceServer};
 use fnscope_store::Store;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
+
+mod terminal;
 
 /// Keeps the server runtime and its shutdown handle alive for the window's lifetime.
 struct DesktopState {
     runtime: tokio::runtime::Runtime,
     server: Mutex<Option<WorkspaceServer>>,
+}
+
+/// Persisted UI state file name under the app data directory.
+const UI_STATE_FILE: &str = "ui-state.json";
+
+/// Absolute path of the persisted UI state; creates the parent directory.
+fn ui_state_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("cannot resolve the app data directory: {error}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    Ok(dir.join(UI_STATE_FILE))
+}
+
+/// Reads the saved state as raw JSON for the webview to hydrate.
+#[tauri::command]
+fn load_ui_state(app: AppHandle) -> Result<Option<String>, String> {
+    let path = ui_state_path(&app)?;
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// Writes the whole state object; a malformed payload is rejected before it lands.
+#[tauri::command]
+fn save_ui_state(app: AppHandle, state: String) -> Result<(), String> {
+    let parsed: serde_json::Value = serde_json::from_str(&state)
+        .map_err(|error| format!("UI state is not valid JSON: {error}"))?;
+    if !parsed.is_object() {
+        return Err("UI state must be a JSON object".to_owned());
+    }
+    let path = ui_state_path(&app)?;
+    std::fs::write(&path, state)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+/// Runs one terminal command off the UI thread.
+#[tauri::command]
+async fn terminal_run(
+    command: String,
+    cwd: Option<String>,
+) -> Result<terminal::TerminalResult, String> {
+    tokio::task::spawn_blocking(move || terminal::run(&command, cwd.as_deref()))
+        .await
+        .map_err(|error| format!("terminal task failed: {error}"))
+}
+
+/// Native folder picker; the blocking call is safe in an async command thread.
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .set_title("Open a folder in fnscope")
+        .blocking_pick_folder()
+        .and_then(|path| path.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Palette saved by the last session, used to avoid a paper flash on a graphite launch.
+fn saved_theme(app: &AppHandle) -> Option<String> {
+    let path = ui_state_path(app).ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let theme = value.get("theme")?.as_str()?;
+    matches!(theme, "paper" | "graphite").then(|| theme.to_owned())
 }
 
 fn main() {
@@ -41,6 +115,13 @@ fn main() {
         }
     };
 
+    // The terminal inherits the process directory, so start it in the default scope.
+    if let Some(scope) = config.scopes.first() {
+        if scope.scan_root.is_dir() {
+            let _ = std::env::set_current_dir(&scope.scan_root);
+        }
+    }
+
     let server = match runtime.block_on(WorkspaceServer::start(config)) {
         Ok(server) => server,
         Err(error) => {
@@ -57,11 +138,24 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            load_ui_state,
+            save_ui_state,
+            terminal_run,
+            pick_folder
+        ])
         .setup(move |app| {
+            // The palette query keeps the pre-paint script in sync with the saved state.
+            let mut window_url = url.clone();
+            if let Some(theme) = saved_theme(app.handle()) {
+                window_url.query_pairs_mut().append_pair("theme", &theme);
+            }
+
             // The app header is the title bar, so the OS draws no second bar above it.
             let mut builder =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(window_url))
                     .title("fnscope")
                     .inner_size(1280.0, 860.0)
                     .min_inner_size(900.0, 600.0);

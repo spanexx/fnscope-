@@ -1,5 +1,6 @@
 import type { Crumb } from '../components/BreadcrumbBar';
 import type { InvocationVisual } from '../lib/invocation';
+import type { NodeDirection } from '../lib/nodeView';
 import type { FnGraph, FnRecord, ViewId } from '../lib/types';
 
 /**
@@ -27,4 +28,8 @@ export interface CanvasViewProps {
   trail?: Crumb[];
   /** Visual state of the current live run; null when no run is being shown. */
   run?: InvocationVisual | null;
+  /** Persisted Node canvas direction. */
+  nodeDirection: NodeDirection;
+  /** Change the persisted Node canvas direction. */
+  onNodeDirectionChange: (direction: NodeDirection) => void;
 }

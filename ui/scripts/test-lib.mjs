@@ -59,6 +59,14 @@ const {
   zoomAtPoint,
 } = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
+const { clampSidebarWidth, clampTerminalHeight, normalizeUiState } = await bundle(
+  'src/state/uiState.ts',
+  'ui-state'
+);
+const { isWorkspaceCommand, promptFor, shortCwd, tokenizeCommand } = await bundle(
+  'src/lib/terminal.ts',
+  'terminal'
+);
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -355,10 +363,23 @@ test('node view walks forward and backward from the anchor only', () => {
 });
 
 test('node canvas fits and zooms around a point', () => {
-  assert.deepEqual(fitCanvas(1000, 800, 400, 200), { zoom: 1, x: 300, y: 300 });
-  const fitted = fitCanvas(400, 300, 800, 600);
-  assert.ok(fitted.zoom < 1);
-  assert.ok(fitted.x > 0 && fitted.y > 0);
+  const single = fitCanvas(1000, 800, 260, 116);
+  assert.ok(single.zoom > 1 && single.zoom <= 1.6, `single zoom ${single.zoom}`);
+  assert.ok(single.x > 0 && single.y > 0);
+
+  const pair = fitCanvas(1000, 800, 540, 116);
+  assert.ok(pair.zoom > 1 && pair.zoom <= 1.6);
+
+  const wide = fitCanvas(900, 600, 1380, 536);
+  assert.ok(wide.zoom < 1 && wide.zoom >= 0.1);
+  const centerX = wide.x + (1380 * wide.zoom) / 2;
+  const centerY = wide.y + (536 * wide.zoom) / 2;
+  assert.ok(Math.abs(centerX - 450) < 0.001);
+  assert.ok(Math.abs(centerY - 300) < 0.001);
+
+  const smallViewport = fitCanvas(400, 300, 800, 600);
+  assert.ok(smallViewport.zoom >= 0.1 && smallViewport.zoom < 1);
+  assert.ok(smallViewport.x > 0 && smallViewport.y > 0);
 
   assert.equal(clampZoom(99), MAX_ZOOM);
   const zoomed = zoomAtPoint({ zoom: 1, x: 0, y: 0 }, 2, 100, 100);
@@ -392,6 +413,64 @@ test('node blocks label kind and detect downstream leaves', () => {
   assert.equal(nodeKindLabel({ name: 'add', className: undefined }), 'FN');
   assert.equal(isLeafFunction({ steps: [] }), true);
   assert.equal(isLeafFunction({ steps: [{ id: 's', callsFnId: 'next' }] }), false);
+});
+
+test('ui state normalizes persisted values and clamps panel sizes', () => {
+  const saved = normalizeUiState({
+    scopeId: ' project-2 ',
+    selectedFnId: ' fn-1 ',
+    view: 'node',
+    nodeDirection: 'backward',
+    sidebarOpen: true,
+    sidebarWidth: 999,
+    terminalOpen: true,
+    terminalHeight: 4,
+    theme: 'graphite',
+  });
+  assert.equal(saved.scopeId, 'project-2');
+  assert.equal(saved.selectedFnId, 'fn-1');
+  assert.equal(saved.view, 'node');
+  assert.equal(saved.nodeDirection, 'backward');
+  assert.equal(saved.sidebarOpen, true);
+  assert.equal(saved.sidebarWidth, 480);
+  assert.equal(saved.terminalOpen, true);
+  assert.equal(saved.terminalHeight, 120);
+  assert.equal(saved.theme, 'graphite');
+
+  const fallback = normalizeUiState({
+    view: 'bogus',
+    nodeDirection: 'sideways',
+    sidebarOpen: 'yes',
+    sidebarWidth: Number.NaN,
+    terminalHeight: 9999,
+    theme: 'neon',
+  });
+  assert.equal(fallback.view, 'story');
+  assert.equal(fallback.nodeDirection, 'forward');
+  assert.equal(fallback.sidebarOpen, null);
+  assert.equal(fallback.sidebarWidth, 270);
+  assert.equal(fallback.terminalHeight, 480);
+  assert.equal(fallback.theme, 'paper');
+  assert.equal(normalizeUiState(null).scopeId, null);
+
+  assert.equal(clampSidebarWidth(100), 220);
+  assert.equal(clampSidebarWidth(500), 480);
+  assert.equal(clampTerminalHeight(4), 120);
+  assert.equal(clampTerminalHeight(9999), 480);
+});
+
+test('terminal tokenizes commands and shortens the prompt path', () => {
+  assert.deepEqual(tokenizeCommand('fnscope scan "my folder"'), ['fnscope', 'scan', 'my folder']);
+  assert.equal(isWorkspaceCommand('fnscope scan .'), true);
+  assert.equal(isWorkspaceCommand('./target/release/fnscope open src'), true);
+  assert.equal(isWorkspaceCommand('fnscope.exe scan .'), true);
+  assert.equal(isWorkspaceCommand('fnscope --help'), false);
+  assert.equal(isWorkspaceCommand('echo fnscope scan .'), false);
+  assert.equal(shortCwd('/home/user/project/src'), '…/project/src'); // culture-allow: absolute path: test input for POSIX cwd shortening
+  assert.equal(shortCwd('C:\\Users\\me\\app'), '…/me/app'); // culture-allow: absolute path: test input for Windows cwd shortening
+  assert.equal(shortCwd('/srv'), '/srv');
+  assert.equal(promptFor('/home/user/project'), '…/user/project $'); // culture-allow: absolute path: test input for the prompt path
+  assert.equal(promptFor(null), 'workspace $');
 });
 
 rmSync(outDir, { recursive: true, force: true });

@@ -10,7 +10,10 @@ interface AppShellProps {
   assistant: React.ReactNode;
   drawer: React.ReactNode;
   provenance: React.ReactNode;
+  terminal: React.ReactNode;
   sidebarOpen: boolean;
+  sidebarWidth: number;
+  onSidebarWidthChange: (width: number) => void;
   assistantOpen: boolean;
   drawerOpen: boolean;
   drawerExpanded: boolean;
@@ -19,9 +22,9 @@ interface AppShellProps {
 }
 
 /**
- * Layout and focus boundaries only: 270px sidebar, canvas, 320px drawer,
- * provenance footer. Below 1180px the drawer is modal; below 980px the
- * sidebar is modal. Closed panels stay mounted but inert.
+ * Layout and focus boundaries only: resizable sidebar, canvas, assistant dock,
+ * drawer, terminal and provenance footer. Below 1180px the drawer is modal;
+ * below 980px the sidebar is modal. Closed panels stay mounted but inert.
  */
 export default function AppShell({
   topBar,
@@ -30,7 +33,10 @@ export default function AppShell({
   assistant,
   drawer,
   provenance,
+  terminal,
   sidebarOpen,
+  sidebarWidth,
+  onSidebarWidthChange,
   assistantOpen,
   drawerOpen,
   drawerExpanded,
@@ -42,6 +48,7 @@ export default function AppShell({
   const sidebarRef = useRef<HTMLElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const resizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useFocusTrap(drawerRef, drawerOpen && overlayDrawer, onCloseDrawer, {
     initialFocus: true,
@@ -55,6 +62,32 @@ export default function AppShell({
     setInert(sidebarRef.current, !sidebarOpen || drawerModal);
     setInert(drawerRef.current, !drawerOpen);
   }, [drawerOpen, overlayDrawer, sidebarOpen, overlaySidebar]);
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    resizeRef.current = { startX: event.clientX, startWidth: sidebarWidth };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+
+  const moveResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const resize = resizeRef.current;
+    if (!resize) return;
+    onSidebarWidthChange(resize.startWidth + event.clientX - resize.startX);
+  };
+
+  const endResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    resizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const keyResize = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    onSidebarWidthChange(sidebarWidth + (event.key === 'ArrowRight' ? 16 : -16));
+  };
 
   return (
     <div className="ws-shell">
@@ -80,9 +113,28 @@ export default function AppShell({
           className="ws-sidebar"
           data-open={sidebarOpen ? 'true' : 'false'}
           aria-hidden={!sidebarOpen}
+          style={{ '--ws-sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
         >
           <div className="ws-sidebar-inner">{sidebar}</div>
         </aside>
+
+        {sidebarOpen && !overlaySidebar ? (
+          <div
+            className="ws-sidebar-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize explorer"
+            aria-valuemin={220}
+            aria-valuemax={480}
+            aria-valuenow={sidebarWidth}
+            tabIndex={0}
+            onPointerDown={startResize}
+            onPointerMove={moveResize}
+            onPointerUp={endResize}
+            onPointerCancel={endResize}
+            onKeyDown={keyResize}
+          />
+        ) : null}
 
         <main id="fnscope-canvas" ref={mainRef} tabIndex={-1} className="ws-canvas">
           {canvas}
@@ -119,6 +171,8 @@ export default function AppShell({
           <div className="ws-drawer-inner">{drawer}</div>
         </aside>
       </div>
+
+      {terminal}
 
       {provenance}
     </div>

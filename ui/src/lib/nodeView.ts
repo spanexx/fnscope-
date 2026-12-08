@@ -38,6 +38,10 @@ export const NODE_DEPTH = 4;
 export const MIN_ZOOM = 0.35;
 /** Upper zoom bound; blocks stay legible without turning into giant cards. */
 export const MAX_ZOOM = 2.5;
+/** Fit may magnify a tiny graph so one or two cards are not lost in the viewport. */
+export const FIT_MAX_ZOOM = 1.6;
+/** Fit may shrink below the manual floor so a large graph is fully visible. */
+export const FIT_MIN_ZOOM = 0.1;
 
 /** A pan/zoom transform in viewport pixels. */
 export interface CanvasTransform {
@@ -69,20 +73,29 @@ export function zoomAtPoint(
   };
 }
 
-/** Fit a world into a viewport with padding, never zooming past 100%. */
+/**
+ * Fit the visible world into a viewport with padding.
+ *
+ * A small graph is magnified up to 160% so one or two cards stay readable;
+ * a large graph shrinks to a 10% floor so the whole bounded reachability view
+ * fits. Manual zoom keeps its own 35–250% range in `clampZoom`.
+ */
 export function fitCanvas(
   viewportWidth: number,
   viewportHeight: number,
   worldWidth: number,
   worldHeight: number,
-  padding = 24
+  padding = 32,
+  maxZoom = FIT_MAX_ZOOM,
+  minZoom = FIT_MIN_ZOOM
 ): CanvasTransform {
   if (viewportWidth <= 0 || viewportHeight <= 0 || worldWidth <= 0 || worldHeight <= 0) {
     return { zoom: 1, x: 0, y: 0 };
   }
-  const zoom = clampZoom(
-    Math.min(1, (viewportWidth - padding * 2) / worldWidth, (viewportHeight - padding * 2) / worldHeight)
-  );
+  const availableWidth = Math.max(1, viewportWidth - padding * 2);
+  const availableHeight = Math.max(1, viewportHeight - padding * 2);
+  const fitted = Math.min(availableWidth / worldWidth, availableHeight / worldHeight);
+  const zoom = Math.min(maxZoom, Math.max(minZoom, fitted));
   return {
     zoom,
     x: (viewportWidth - worldWidth * zoom) / 2,

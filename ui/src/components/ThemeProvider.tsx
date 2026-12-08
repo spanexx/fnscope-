@@ -1,7 +1,18 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+} from 'react';
 import type { ThemeName } from '../lib/types';
-
-const THEME_STORAGE_KEY = 'fnscope-workspace-theme';
+import {
+  getUiState,
+  hydrateUiState,
+  setUiState,
+  subscribeUiState,
+} from '../state/uiState';
 
 interface ThemeContextValue {
   theme: ThemeName;
@@ -11,38 +22,29 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function readTheme(): ThemeName {
-  if (typeof document !== 'undefined') {
-    const attribute = document.documentElement.getAttribute('data-theme');
-    if (attribute === 'paper' || attribute === 'graphite') return attribute;
-  }
-  try {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'paper' || saved === 'graphite') return saved;
-  } catch {
-    // Storage can be blocked; Paper stays the default.
-  }
-  return 'paper';
-}
-
-/** Owns the Paper/Graphite palette and persists the user's choice. */
+/** Owns the Paper/Graphite palette through the shared persisted state. */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<ThemeName>(readTheme);
+  const theme = useSyncExternalStore(
+    subscribeUiState,
+    () => getUiState().theme,
+    () => getUiState().theme
+  );
+
+  // ThemeProvider is the outermost consumer, so it also starts hydration.
+  useEffect(() => {
+    void hydrateUiState();
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Persisting is a convenience; the active palette still applies.
-    }
   }, [theme]);
 
+  const setTheme = useCallback((next: ThemeName) => setUiState({ theme: next }), []);
   const toggleTheme = useCallback(() => {
-    setTheme((current) => (current === 'paper' ? 'graphite' : 'paper'));
+    setUiState({ theme: getUiState().theme === 'paper' ? 'graphite' : 'paper' });
   }, []);
 
-  const value = useMemo(() => ({ theme, setTheme, toggleTheme }), [theme, toggleTheme]);
+  const value = useMemo(() => ({ theme, setTheme, toggleTheme }), [theme, setTheme, toggleTheme]);
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 

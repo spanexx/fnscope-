@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 use axum::Router;
@@ -345,9 +345,12 @@ impl ScopeError {
 }
 
 /// The per-server scope registry and its validated-manifest cache.
+///
+/// Scopes and the default are locked because a terminal scan or a folder open can
+/// rebuild them while the server keeps serving the same webview session.
 pub(crate) struct ScopeRegistry {
-    scopes: Vec<ScopeConfig>,
-    default_scope: String,
+    scopes: RwLock<Vec<ScopeConfig>>,
+    default_scope: RwLock<String>,
     workspace_invoke_mode: InvokeMode,
     cache: Mutex<HashMap<String, CacheEntry>>,
     store: Option<Arc<fnscope_store::Store>>,
@@ -382,8 +385,8 @@ impl ScopeRegistry {
         };
 
         Self {
-            scopes,
-            default_scope,
+            scopes: RwLock::new(scopes),
+            default_scope: RwLock::new(default_scope),
             workspace_invoke_mode: config.invoke_mode,
             cache: Mutex::new(HashMap::new()),
             store: store.0,
@@ -391,19 +394,62 @@ impl ScopeRegistry {
         }
     }
 
-    /// Scopes in configured order, used to build the list response.
-    pub(crate) fn scopes(&self) -> &[ScopeConfig] {
-        &self.scopes
+    /// Scopes in configured order, cloned so callers never hold the lock across an await.
+    pub(crate) fn scopes(&self) -> Vec<ScopeConfig> {
+        self.scopes
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Scope served by the compatibility routes.
-    pub(crate) fn default_scope(&self) -> &str {
-        &self.default_scope
+    pub(crate) fn default_scope(&self) -> String {
+        self.default_scope
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Looks up a scope by its whitelisted id; never treats the id as a path.
-    pub(crate) fn scope(&self, id: &str) -> Option<&ScopeConfig> {
-        self.scopes.iter().find(|scope| scope.id == id)
+    pub(crate) fn scope(&self, id: &str) -> Option<ScopeConfig> {
+        self.scopes
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find(|scope| scope.id == id)
+            .cloned()
+    }
+
+    /// Rebuilds the registry from the store after a scan or an explicit refresh.
+    ///
+    /// The `project-N` ids stay stable because projects are listed in insertion
+    /// order; a newly scanned folder simply appends the next id.
+    pub(crate) fn refresh_from_store(&self) -> Result<usize, String> {
+        let Some(store) = self.store.as_ref() else {
+            return Err("the system store is unavailable".to_owned());
+        };
+        let projects = store.list_projects().map_err(|error| error.to_string())?;
+        let scopes = scopes_from_projects(projects, self.workspace_invoke_mode);
+        let current = self.default_scope();
+        let default_scope = if scopes.iter().any(|scope| scope.id == current) {
+            current
+        } else {
+            scopes
+                .first()
+                .map(|scope| scope.id.clone())
+                .unwrap_or_else(|| DEFAULT_SCOPE.to_owned())
+        };
+        let count = scopes.len();
+        *self
+            .scopes
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = scopes;
+        *self
+            .default_scope
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = default_scope;
+        self.lock_cache().clear();
+        Ok(count)
     }
 
     /// Store handle for removing a scanned project from the browser.
@@ -764,6 +810,44 @@ pub fn project_names(project: &ProjectSummary) -> (String, String) {
     (label, display_root)
 }
 
+/// Builds store-backed scopes with ids derived from the canonical root.
+///
+/// The store lists projects by `updated_at`, so an index id would move after a
+/// re-scan. A stable root hash keeps a persisted selection pointing at the same
+/// project even when the list order changes.
+fn scopes_from_projects(
+    projects: Vec<ProjectSummary>,
+    invoke_mode: InvokeMode,
+) -> Vec<ScopeConfig> {
+    projects
+        .into_iter()
+        .map(|project| {
+            let (label, display_root) = project_names(&project);
+            ScopeConfig {
+                id: scope_id_for_root(&project.root),
+                label,
+                note: project.note,
+                scan_root: PathBuf::from(&project.root),
+                display_root,
+                manifest_path: PathBuf::new(),
+                project_root: Some(project.root),
+                default_function_id: None,
+                invoke_mode: Some(invoke_mode),
+            }
+        })
+        .collect()
+}
+
+/// Stable registry id for a canonical project root (FNV-1a, 16 hex chars).
+fn scope_id_for_root(root: &str) -> String {
+    let mut hash = 14_695_981_039_346_656_037_u64;
+    for byte in root.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    format!("project-{hash:016x}")
+}
+
 /// Builds the whole-DB workspace: every stored project becomes one scope.
 ///
 /// The desktop app calls this directly; the CLI keeps the same construction through a thin
@@ -779,24 +863,7 @@ pub fn stored_workspace_config(
             "no stored projects yet; run `fnscope scan <path>` first, or `fnscope open <path>`"
         );
     }
-    let scopes = projects
-        .into_iter()
-        .enumerate()
-        .map(|(index, project)| {
-            let (label, display_root) = project_names(&project);
-            ScopeConfig {
-                id: format!("project-{}", index + 1),
-                label,
-                note: project.note,
-                scan_root: PathBuf::from(&project.root),
-                display_root,
-                manifest_path: PathBuf::new(),
-                project_root: Some(project.root),
-                default_function_id: None,
-                invoke_mode: Some(invoke_mode),
-            }
-        })
-        .collect::<Vec<_>>();
+    let scopes = scopes_from_projects(projects, invoke_mode);
     let default_scope = scopes[0].id.clone();
     Ok(WorkspaceConfig {
         scopes,

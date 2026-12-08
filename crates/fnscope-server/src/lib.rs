@@ -159,6 +159,8 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.js", get(app_js))
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
+        .route("/api/workspace/refresh", post(refresh_workspace))
+        .route("/api/workspace/open", post(open_workspace))
         .route("/api/scopes", get(scopes))
         .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
@@ -324,9 +326,9 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 /// Lists every configured scope with its availability and relative root.
 async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace::ScopeList> {
-    let mut descriptors = Vec::with_capacity(state.registry.scopes().len());
-    for index in 0..state.registry.scopes().len() {
-        let scope = &state.registry.scopes()[index];
+    let configured = state.registry.scopes();
+    let mut descriptors = Vec::with_capacity(configured.len());
+    for scope in &configured {
         // A browser removal deletes the store row; hide the stale scope until restart.
         if scope
             .project_root
@@ -337,21 +339,128 @@ async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace::ScopeList
         }
         descriptors.push(state.registry.descriptor(scope).await);
     }
-    let default_scope = if descriptors
-        .iter()
-        .any(|scope| scope.id == state.registry.default_scope())
-    {
-        state.registry.default_scope().to_owned()
+    let default_scope = state.registry.default_scope();
+    let default_scope = if descriptors.iter().any(|scope| scope.id == default_scope) {
+        default_scope
     } else {
         descriptors
             .first()
             .map(|scope| scope.id.clone())
-            .unwrap_or_else(|| state.registry.default_scope().to_owned())
+            .unwrap_or_else(|| state.registry.default_scope())
     };
     Json(workspace::ScopeList {
         scopes: descriptors,
         default_scope,
     })
+}
+
+/// Rebuilds the scope registry from the store after an out-of-process scan.
+async fn refresh_workspace(State(state): State<Arc<AppState>>) -> Response {
+    let refresh = tokio::task::spawn_blocking(move || state.registry.refresh_from_store()).await;
+    match refresh {
+        Ok(Ok(count)) => Json(json!({ "ok": true, "scopes": count })).into_response(),
+        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("refresh task failed: {error}"),
+        ),
+    }
+}
+
+/// Request body for opening a local folder in the workspace.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenWorkspaceRequest {
+    /// Absolute folder (or file whose parent folder is scanned).
+    path: String,
+}
+
+/// Scans a chosen folder into the store, then makes it the newest registered scope.
+async fn open_workspace(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<OpenWorkspaceRequest>,
+) -> Response {
+    let requested = request.path.trim().to_owned();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
+    }
+    let target = match PathBuf::from(&requested).canonicalize() {
+        Ok(path) if path.is_dir() => path,
+        Ok(path) if path.is_file() => match path.parent() {
+            Some(parent) => parent.to_path_buf(),
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "the file has no parent folder".to_owned(),
+                )
+            }
+        },
+        Ok(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "path is not a file or folder".to_owned(),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("cannot resolve {requested}: {error}"),
+            )
+        }
+    };
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let scan_target = target.clone();
+    let scanned = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let options = fnscope_core::ScanOptions {
+            target_dir: scan_target.clone(),
+            ..Default::default()
+        };
+        let (graph, _) =
+            fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
+        let display_root = scan_target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        store.upsert_graph(&scan_target, &display_root, "", "", &graph)?;
+        Ok(())
+    })
+    .await;
+    match scanned {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("scan failed: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("scan task failed: {error}"),
+            )
+        }
+    }
+    if let Err(message) = state.registry.refresh_from_store() {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+    let scope_id = fnscope_store::canonical_root(&target)
+        .ok()
+        .and_then(|root| {
+            state
+                .registry
+                .scopes()
+                .into_iter()
+                .find(|scope| scope.project_root.as_deref() == Some(root.as_str()))
+                .map(|scope| scope.id)
+        });
+    Json(json!({ "ok": true, "scopeId": scope_id })).into_response()
 }
 
 /// Removes one scanned project from the store; source files are untouched.
@@ -362,7 +471,7 @@ async fn remove_scope(
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
     }
-    let Some(scope) = state.registry.scope(&id).cloned() else {
+    let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
     };
     let Some(root) = scope.project_root.clone() else {
@@ -397,7 +506,7 @@ async fn remove_scope(
 
 /// Compatibility route: serves the workspace's default scope graph.
 async fn fn_graph(State(state): State<Arc<AppState>>) -> Response {
-    let default_scope = state.registry.default_scope().to_owned();
+    let default_scope = state.registry.default_scope();
     graph_for_scope(&state, &default_scope).await
 }
 
@@ -417,7 +526,7 @@ async fn graph_for_scope(state: &AppState, scope_id: &str) -> Response {
     let Some(scope) = state.registry.scope(scope_id) else {
         return unknown_scope(scope_id);
     };
-    match state.registry.load(scope).await {
+    match state.registry.load(&scope).await {
         Ok(graph) => match serde_json::to_string(graph.as_ref()) {
             Ok(body) => {
                 (StatusCode::OK, [("content-type", "application/json")], body).into_response()
@@ -446,7 +555,7 @@ async fn invoke(
     State(state): State<Arc<AppState>>,
     Json(request): Json<InvokeRequest>,
 ) -> Response {
-    let default_scope = state.registry.default_scope().to_owned();
+    let default_scope = state.registry.default_scope();
     invoke_in_scope(&state, &default_scope, request).await
 }
 
@@ -455,7 +564,7 @@ async fn invoke_stream(
     State(state): State<Arc<AppState>>,
     Json(request): Json<InvokeRequest>,
 ) -> Response {
-    let default_scope = state.registry.default_scope().to_owned();
+    let default_scope = state.registry.default_scope();
     stream_in_scope(state, default_scope, request)
 }
 
@@ -536,7 +645,7 @@ async fn invoke_result(
         return Err(unknown_scope(scope_id));
     };
     send_stage(progress, "loading").await;
-    let graph = match state.registry.load(scope).await {
+    let graph = match state.registry.load(&scope).await {
         Ok(graph) => graph,
         Err(error) => {
             return Ok(InvokeResponse {
@@ -551,7 +660,7 @@ async fn invoke_result(
     send_stage(progress, "preparing").await;
 
     let simulated = simulate(&graph, &request);
-    let mode = state.registry.invoke_mode(scope);
+    let mode = state.registry.invoke_mode(&scope);
     let mut response = match mode {
         InvokeMode::Simulate => simulated.clone(),
         mode => {
@@ -774,7 +883,7 @@ async fn assistant_compat(
     State(state): State<Arc<AppState>>,
     Json(request): Json<assistant::AssistantRequest>,
 ) -> Response {
-    let default_scope = state.registry.default_scope().to_owned();
+    let default_scope = state.registry.default_scope();
     answer_in_scope(&state, &default_scope, request).await
 }
 
@@ -820,7 +929,7 @@ async fn answer_in_scope(
                 .to_owned(),
         );
     };
-    let graph = match state.registry.load(scope).await {
+    let graph = match state.registry.load(&scope).await {
         Ok(graph) => graph,
         Err(error) => return assistant_error(error.status(), error.message()),
     };
@@ -1000,6 +1109,11 @@ mod tests {
             .await
             .expect("body must be readable");
         String::from_utf8(bytes.to_vec()).expect("body must be UTF-8")
+    }
+
+    /// Parses a response body as JSON for the route assertions.
+    async fn body_json(response: Response) -> Value {
+        serde_json::from_str(&body_text(response).await).expect("body must be JSON")
     }
 
     /// Sends a POST /api/invoke request with a JSON body.
@@ -2187,6 +2301,75 @@ mod tests {
 
         let _ = std::fs::remove_file(&manifest_path);
         let _ = std::fs::remove_file(&module_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn open_workspace_scans_a_folder_and_registers_it() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-open-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp project must be creatable");
+        std::fs::write(
+            dir.join("hello.ts"),
+            "export function hello(name: string) { return name; }\n",
+        )
+        .expect("source file must be writable");
+
+        let config = workspace::WorkspaceConfig {
+            scopes: Vec::new(),
+            default_scope: DEFAULT_SCOPE.to_owned(),
+            bind: "127.0.0.1:0".parse().expect("valid socket address"),
+            invoke_mode: InvokeMode::Simulate,
+            db_path: Some(dir.join("fnscope.db")),
+        };
+        let app = workspace::workspace_router(config);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/workspace/open")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "path": dir.to_string_lossy() }).to_string(),
+            ))
+            .expect("valid open request");
+
+        let response = call(app.clone(), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true, "body: {body}");
+        let scope_id = body["scopeId"]
+            .as_str()
+            .expect("a scope id is returned")
+            .to_owned();
+        assert!(scope_id.starts_with("project-"));
+
+        let list = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes")
+                    .body(Body::empty())
+                    .expect("valid list request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(list["scopes"][0]["id"].as_str(), Some(scope_id.as_str()));
+        assert_eq!(list["scopes"][0]["available"], true);
+        assert_eq!(list["scopes"][0]["functionCount"], 1);
+
+        let graph = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri(format!("/api/scopes/{scope_id}/fn-graph.json"))
+                    .body(Body::empty())
+                    .expect("valid graph request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(graph["functions"][0]["name"], "hello");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

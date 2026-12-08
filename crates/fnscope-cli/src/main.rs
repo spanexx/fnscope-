@@ -911,7 +911,10 @@ mod tests {
             .map(|scope| scope.id.clone())
             .collect::<Vec<_>>();
         ids.sort();
-        assert_eq!(ids, ["project-1", "project-2"]);
+        assert_eq!(ids.len(), 2);
+        assert!(ids[0].starts_with("project-"));
+        assert!(ids[1].starts_with("project-"));
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]

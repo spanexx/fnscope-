@@ -1,0 +1,47 @@
+fnscope desktop IDE — locked requirements (2026-12-08)
+
+Status: Locked
+
+Q: What should survive an app restart?
+A: The active scope, selected function, view mode, Node direction, explorer open/width,
+   terminal open/height and the light/dark theme. Restore them seamlessly on launch.
+Why: The desktop app is expected to behave like an IDE, not reset on every launch.
+Source: User request, 2026-12-08 ("Strong, Persistent Application State" + "state should include the theme light/dark").
+
+Q: How may the explorer open?
+A: Only by an explicit click on the logo/toggle (or a keyboard action). Hovering must not open it.
+   The panel is resizable by dragging its divider, within 220–480 px, and the width persists.
+Why: Hover-open fired while crossing the header and the fixed 270 px width wasted canvas space.
+Source: User request, 2026-12-08 ("Explorer: Click-Only Toggle & Drag-to-Resize").
+
+Q: What terminal is required?
+A: A bottom terminal toggled by Ctrl+J and a header button. Commands run in a real shell/command
+   runner in the Rust/Tauri backend. Running an `fnscope` scan/open command refreshes the loaded
+   workspace automatically.
+Why: Users should scan or inspect without leaving the app or switching to an external terminal.
+Source: User request, 2026-12-08 ("Integrated Terminal (Ctrl+J)").
+
+Q: How does opening a file or folder work?
+A: A native folder picker in the desktop shell; the server scans the chosen directory into the
+   store and refreshes the scope registry, and the UI selects the new scope.
+Why: A manual CLI scan before opening the app is friction; scanning should be one click.
+Source: User request, 2026-12-08 ("Open File / Folder with Auto-Scan").
+
+Q: How should Node view framing behave?
+A: Fit the actual block bounding box into the container on load and when the anchor or direction
+   changes. Small graphs may zoom above 100% up to a readable cap; large graphs scale down until
+   they fit. Manual zoom/pan is preserved, and the Fit button re-fits on demand.
+Why: "100%" was a fixed scale, so 1–2 nodes looked lost and large graphs overflowed.
+Source: User request, 2026-12-08 ("Viewport-Aware Node View").
+
+[agent decision] Persistence lives in the Tauri shell as a JSON file under the app data dir,
+   with a localStorage fallback for the browser lane. The desktop origin uses an ephemeral port,
+   so browser localStorage alone cannot survive a restart.
+Why: The server binds 127.0.0.1:0; the webview origin changes every launch.
+Source: apps/desktop/src-tauri/src/main.rs (ephemeral bind) and the existing localStorage scope helper.
+
+[agent decision] The terminal is a bounded command runner: each Enter runs one shell command in
+   the active workspace directory, streams the captured output back, and handles a simple `cd`
+   by updating the session directory. It is not a full PTY.
+Why: A real PTY adds a large dependency and platform work; the locked scope allows a command runner.
+Source: User request wording ("real shell/PTY or command runner").

@@ -1,0 +1,230 @@
+/**
+ * Persistent workspace state.
+ *
+ * The desktop window is served from an ephemeral loopback port, so localStorage
+ * is a per-launch cache there. The Tauri shell owns the durable copy; the browser
+ * lane keeps the same object in localStorage. One normalized snapshot drives both.
+ */
+import { desktopInvoke, isDesktopShell } from '../lib/desktop';
+import type { NodeDirection } from '../lib/nodeView';
+import type { ThemeName, ViewId } from '../lib/types';
+
+/** localStorage key for the whole snapshot. */
+export const UI_STATE_KEY = 'fnscope-ui-state';
+/** Existing theme key, kept so theme.js can paint before React mounts. */
+export const THEME_KEY = 'fnscope-workspace-theme';
+/** Legacy scope key; still read once so older sessions keep their scope. */
+const LEGACY_SCOPE_KEY = 'fnscope-workspace-scope';
+
+/** Sidebar width limits shared by the drag handler and the normalizer. */
+export const SIDEBAR_MIN = 220;
+/** Wide enough for a long module tree without eating the canvas. */
+export const SIDEBAR_MAX = 480;
+/** Terminal height limits shared by the splitter and the normalizer. */
+export const TERMINAL_MIN = 120;
+/** Leaves the canvas useful on a short window. */
+export const TERMINAL_MAX = 480;
+
+/** Everything restored on launch. */
+export interface UiState {
+  scopeId: string | null;
+  selectedFnId: string | null;
+  view: ViewId;
+  nodeDirection: NodeDirection;
+  /** null means "choose from the viewport", so a first launch is responsive. */
+  sidebarOpen: boolean | null;
+  sidebarWidth: number;
+  terminalOpen: boolean;
+  terminalHeight: number;
+  theme: ThemeName;
+}
+
+/** Defaults used until hydration completes (or when storage is blocked). */
+export function defaultUiState(): UiState {
+  return {
+    scopeId: null,
+    selectedFnId: null,
+    view: 'story',
+    nodeDirection: 'forward',
+    sidebarOpen: null,
+    sidebarWidth: 270,
+    terminalOpen: false,
+    terminalHeight: 240,
+    theme: 'paper',
+  };
+}
+
+/** Keep a width inside the panel's usable range. */
+export function clampSidebarWidth(value: number): number {
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(value)));
+}
+
+/** Keep a height inside the terminal's usable range. */
+export function clampTerminalHeight(value: number): number {
+  return Math.min(TERMINAL_MAX, Math.max(TERMINAL_MIN, Math.round(value)));
+}
+
+function isView(value: unknown): value is ViewId {
+  return value === 'story' || value === 'map' || value === 'split' || value === 'raw' || value === 'node';
+}
+
+function isDirection(value: unknown): value is NodeDirection {
+  return value === 'forward' || value === 'backward';
+}
+
+function isTheme(value: unknown): value is ThemeName {
+  return value === 'paper' || value === 'graphite';
+}
+
+/**
+ * Validate an arbitrary stored object field by field. Unknown or stale values
+ * fall back instead of poisoning the shell with an invalid view or NaN width.
+ */
+export function normalizeUiState(raw: unknown): UiState {
+  const base = defaultUiState();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return base;
+  const record = raw as Record<string, unknown>;
+  return {
+    scopeId:
+      typeof record.scopeId === 'string' && record.scopeId.trim()
+        ? record.scopeId.trim()
+        : null,
+    selectedFnId:
+      typeof record.selectedFnId === 'string' && record.selectedFnId.trim()
+        ? record.selectedFnId.trim()
+        : null,
+    view: isView(record.view) ? record.view : base.view,
+    nodeDirection: isDirection(record.nodeDirection) ? record.nodeDirection : base.nodeDirection,
+    sidebarOpen:
+      typeof record.sidebarOpen === 'boolean' ? record.sidebarOpen : null,
+    sidebarWidth:
+      typeof record.sidebarWidth === 'number' && Number.isFinite(record.sidebarWidth)
+        ? clampSidebarWidth(record.sidebarWidth)
+        : base.sidebarWidth,
+    terminalOpen: record.terminalOpen === true,
+    terminalHeight:
+      typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
+        ? clampTerminalHeight(record.terminalHeight)
+        : base.terminalHeight,
+    theme: isTheme(record.theme) ? record.theme : base.theme,
+  };
+}
+
+function readLocal(): UiState {
+  const state = defaultUiState();
+  try {
+    if (typeof document !== 'undefined') {
+      const attribute = document.documentElement.getAttribute('data-theme');
+      if (isTheme(attribute)) state.theme = attribute;
+    }
+    const raw = window.localStorage.getItem(UI_STATE_KEY);
+    if (raw) return normalizeUiState({ ...state, ...(JSON.parse(raw) as unknown) });
+    const legacyScope = window.localStorage.getItem(LEGACY_SCOPE_KEY);
+    if (legacyScope) state.scopeId = legacyScope;
+    const theme = window.localStorage.getItem(THEME_KEY);
+    if (isTheme(theme)) state.theme = theme;
+  } catch {
+    // Storage can be blocked; defaults still make a usable shell.
+  }
+  return state;
+}
+
+let current: UiState = typeof window === 'undefined' ? defaultUiState() : readLocal();
+const listeners = new Set<() => void>();
+let hydrated = !isDesktopShell();
+let saveTimer: number | null = null;
+let hydratePromise: Promise<void> | null = null;
+
+function sameState(left: UiState, right: UiState): boolean {
+  return (
+    left.scopeId === right.scopeId &&
+    left.selectedFnId === right.selectedFnId &&
+    left.view === right.view &&
+    left.nodeDirection === right.nodeDirection &&
+    left.sidebarOpen === right.sidebarOpen &&
+    left.sidebarWidth === right.sidebarWidth &&
+    left.terminalOpen === right.terminalOpen &&
+    left.terminalHeight === right.terminalHeight &&
+    left.theme === right.theme
+  );
+}
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+function mirrorTheme(theme: ThemeName): void {
+  try {
+    window.localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // The pre-paint mirror is a convenience; the live state is already updated.
+  }
+}
+
+function persist(): void {
+  try {
+    window.localStorage.setItem(UI_STATE_KEY, JSON.stringify(current));
+    window.localStorage.setItem(LEGACY_SCOPE_KEY, current.scopeId ?? '');
+  } catch {
+    // The in-memory snapshot and the Tauri save still work.
+  }
+  if (!isDesktopShell() || !hydrated) return;
+  if (saveTimer !== null) window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    void desktopInvoke('save_ui_state', { state: JSON.stringify(current) }).catch(() => {});
+  }, 200);
+}
+
+/** Current immutable-by-convention snapshot read by React. */
+export function getUiState(): UiState {
+  return current;
+}
+
+/** Subscribe to snapshot changes; returns the unsubscribe function. */
+export function subscribeUiState(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Merge a patch, validate it and persist it. */
+export function setUiState(patch: Partial<UiState>): void {
+  const next = normalizeUiState({ ...current, ...patch });
+  if (sameState(current, next)) return;
+  current = next;
+  mirrorTheme(next.theme);
+  persist();
+  notify();
+}
+
+/**
+ * Load the desktop copy once. Browser callers resolve immediately; a failed IPC
+ * call keeps the localStorage snapshot instead of blanking the app.
+ */
+export function hydrateUiState(): Promise<void> {
+  if (hydrated) return Promise.resolve();
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    try {
+      const raw = await desktopInvoke<string | null>('load_ui_state');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        current = normalizeUiState({ ...current, ...parsed });
+        mirrorTheme(current.theme);
+        notify();
+      }
+    } catch {
+      // Keep the local snapshot; the next save will rewrite the file.
+    } finally {
+      hydrated = true;
+      hydratePromise = null;
+    }
+  })();
+  return hydratePromise;
+}
+
+/** Test hook: replace the snapshot without touching storage. */
+export function replaceUiStateForTest(next: UiState): void {
+  current = normalizeUiState(next);
+  notify();
+}

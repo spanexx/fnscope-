@@ -35,3 +35,16 @@ export async function windowCommand<T = void>(command: string): Promise<T | null
     return null;
   }
 }
+
+/**
+ * Invokes one app command (`terminal_run`, `load_ui_state`, ...); throws in the
+ * browser lane so callers can show an honest "desktop only" message.
+ */
+export async function desktopInvoke<T = unknown>(
+  command: string,
+  args?: unknown
+): Promise<T> {
+  const internals = bridge();
+  if (!internals) throw new Error('the desktop shell is not available');
+  return (await internals.invoke(command, args)) as T;
+}

@@ -298,3 +298,7 @@ opensrc entry and IMPL update.
   mark for the `PanelLeft` toggle icon and opens the sidebar after 180ms on windows `>=980px`;
   clicking toggles it, and leaving restores the mark. Narrow windows stay click-only so a stray
   hover never flashes the modal backdrop. The separate `PanelLeft` button was removed.
+
+> 2026-12-08: the 180ms hover-open was removed; the explorer is click-only and resizable, and a
+> terminal, folder scan and viewport-fit Node view were added. Those changes are specified in
+> `docs/features/desktop-ide/`.
