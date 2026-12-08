@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowLeft, MessageSquare, Moon, PanelLeft, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
+import BrandMark from './BrandMark';
 import IconButton from './IconButton';
 import ScopeSwitcher from './ScopeSwitcher';
 import ViewSwitcher from './ViewSwitcher';
@@ -69,11 +70,7 @@ export default function TopBar({
       </IconButton>
 
       <div className="flex shrink-0 items-center gap-2 pl-0.5">
-        <div className="grid h-7 w-7 place-items-center rounded-sm bg-accent" aria-hidden="true">
-          <span className="-mt-px font-mono text-[12px] font-semibold tracking-tighter text-accent-ink">
-            {'{ }'}
-          </span>
-        </div>
+        <BrandMark className="h-8 w-8 shrink-0" />
         <span className="ws-brand-text font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
       </div>
 

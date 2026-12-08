@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="fnscope">
+  <!-- App icon source. Mirrors ui/src/components/BrandMark.tsx; keep the geometry in step. -->
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#24262b" />
+      <stop offset="1" stop-color="#141519" />
+    </linearGradient>
+  </defs>
+
+  <rect x="96" y="96" width="832" height="832" rx="196" fill="url(#plate)" />
+
+  <!-- Function graph: one entry node feeding two callees. -->
+  <g fill="#9ea1a8">
+    <rect x="340" y="312" width="176" height="116" rx="34" />
+    <rect x="198" y="598" width="158" height="116" rx="28" />
+    <rect x="392" y="598" width="158" height="116" rx="28" />
+  </g>
+  <g fill="none" stroke="#9ea1a8" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M428 428 V598" />
+    <path d="M428 536 H277 V598" />
+  </g>
+
+  <!-- Magnifier masks the graph behind it, then the code glyph sits inside. -->
+  <circle cx="664" cy="548" r="180" fill="#191a1e" stroke="#f1f2f4" stroke-width="26" />
+  <path d="M791 675 L897 781" stroke="#f1f2f4" stroke-width="46" stroke-linecap="round" />
+  <g fill="none" stroke="#ef7a2b" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M628 500 L576 560 L628 620" />
+    <path d="M700 500 L752 560 L700 620" />
+    <path d="M684 478 L640 642" />
+  </g>
+</svg>
