@@ -396,6 +396,17 @@
   }
 }
 
+/* Full-workspace view: fill the space between the header and footer. */
+.ws-terminal[data-maximized='true'] {
+  left: 0;
+  right: 0;
+  bottom: var(--ws-footer-h);
+  height: calc(100dvh - var(--ws-header-h) - var(--ws-footer-h));
+  max-height: none;
+  border-left-width: 0;
+  border-right-width: 0;
+}
+
 .ws-terminal-resizer {
   flex: 0 0 5px;
   cursor: row-resize;

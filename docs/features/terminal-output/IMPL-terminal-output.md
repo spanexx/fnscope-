@@ -37,7 +37,9 @@ panel do not change.
 
 `.ws-terminal` is `position: fixed` with side margins above the footer. It is no longer a flex
 sibling of `.ws-body`, so the canvas height is unchanged. The order is resize handle, header,
-input row, output. The panel stays bottom-docked; output scrolls under the input.
+output, input row; the input sits at the bottom and autocomplete opens upward from it. A maximize
+control expands the dock between header and footer (`data-maximized`), hides the resize handle,
+and restores the saved height on toggle.
 
 ## Runner
 

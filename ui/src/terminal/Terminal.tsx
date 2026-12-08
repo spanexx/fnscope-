@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Eye, History, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { Eye, History, Maximize2, Minimize2, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
 import { promptFor, shortCwd, suggestCommands } from '../lib/terminal';
 import type { TerminalDocument, TerminalTone } from './document';
@@ -98,6 +98,7 @@ const HELP_DOCUMENT: TerminalDocument = {
         { key: 'Ctrl+L', value: 'Clear the log (same as clear / cls)' },
         { key: 'Tab', value: 'Complete the highlighted command' },
         { key: 'Up / Down', value: 'Move through suggestions, then history' },
+        { key: 'Maximize', value: 'Expand the terminal to the workspace view' },
       ],
     },
     {
@@ -138,6 +139,7 @@ export default function Terminal({
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [jumpTarget, setJumpTarget] = useState<number | null>(null);
@@ -156,6 +158,10 @@ export default function Terminal({
     if (open) inputRef.current?.focus();
   }, [open]);
 
+  useEffect(() => {
+    if (!open) setMaximized(false);
+  }, [open]);
+
   // Always return to the newest command after an entry changes, even when the
   // user had scrolled into older output. A second frame covers taller documents.
   useLayoutEffect(() => {
@@ -172,7 +178,7 @@ export default function Terminal({
     snap();
     const frame = window.requestAnimationFrame(snap);
     return () => window.cancelAnimationFrame(frame);
-  }, [entries, showRaw, historyOpen, open]);
+  }, [entries, showRaw, historyOpen, open, maximized]);
 
   useEffect(() => {
     if (jumpTarget === null) return;
@@ -455,29 +461,32 @@ export default function Terminal({
     <section
       className="ws-terminal"
       data-open={open ? 'true' : 'false'}
+      data-maximized={maximized ? 'true' : 'false'}
       aria-label="Integrated terminal"
       aria-hidden={!open}
-      style={{ height }}
+      style={maximized ? undefined : { height }}
     >
-      <div
-        className="ws-terminal-resizer"
-        role="separator"
-        aria-orientation="horizontal"
-        aria-label="Resize terminal"
-        aria-valuemin={120}
-        aria-valuemax={480}
-        aria-valuenow={height}
-        tabIndex={0}
-        onPointerDown={startResize}
-        onPointerMove={moveResize}
-        onPointerUp={endResize}
-        onPointerCancel={endResize}
-        onKeyDown={(event) => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-          event.preventDefault();
-          onHeightChange(height + (event.key === 'ArrowUp' ? 16 : -16));
-        }}
-      />
+      {!maximized ? (
+        <div
+          className="ws-terminal-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize terminal"
+          aria-valuemin={120}
+          aria-valuemax={480}
+          aria-valuenow={height}
+          tabIndex={0}
+          onPointerDown={startResize}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            onHeightChange(height + (event.key === 'ArrowUp' ? 16 : -16));
+          }}
+        />
+      ) : null}
 
       <div className="flex shrink-0 items-center justify-between border-b border-line/70 px-2.5 py-1">
         <div className="flex min-w-0 items-center gap-2">
@@ -491,6 +500,20 @@ export default function Terminal({
           {busy ? <span className="text-[10.5px] text-accent">running…</span> : null}
         </div>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            aria-pressed={maximized}
+            onClick={() => setMaximized((current) => !current)}
+            title={maximized ? 'Restore terminal size' : 'Maximize terminal'}
+            aria-label={maximized ? 'Restore terminal size' : 'Maximize terminal'}
+            className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            {maximized ? (
+              <Minimize2 className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
           <button
             type="button"
             aria-pressed={historyOpen}
@@ -536,7 +559,7 @@ export default function Terminal({
         </div>
       </div>
 
-      <div className="relative flex shrink-0 items-center gap-1.5 border-b border-line/70 bg-bg/40 px-2.5 py-1.5">
+      <div className="relative order-2 flex shrink-0 items-center gap-1.5 border-t border-line/70 bg-bg/40 px-2.5 py-1.5">
         <span className="shrink-0 font-mono text-[12px] text-accent">{promptFor(sessionCwd)}</span>
         <input
           ref={inputRef}
@@ -571,7 +594,7 @@ export default function Terminal({
             id="terminal-suggestions"
             role="listbox"
             aria-label="Command suggestions"
-            className="absolute left-2.5 right-2.5 top-full z-30 max-h-56 overflow-y-auto border border-line-strong bg-panel shadow-xl"
+            className="absolute bottom-full left-2.5 right-2.5 z-30 mb-1 max-h-56 overflow-y-auto border border-line-strong bg-panel shadow-xl"
           >
             {suggestions.map((suggestion, index) => (
               <button
@@ -602,7 +625,7 @@ export default function Terminal({
         role="log"
         aria-live="polite"
         aria-label="Terminal output"
-        className="ws-terminal-log min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2"
+        className="ws-terminal-log order-1 min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2"
       >
         {historyOpen ? (
           <div className="flex h-full min-h-0 flex-col">

@@ -692,3 +692,9 @@ Action: Moved the terminal out of the canvas flex flow into a fixed dock above t
 Verification: UI **20 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`; root and desktop `cargo fmt` clean; `cargo test --workspace` -> **373 passed, 0 failed**; desktop-target check green; CI run `48024371994` green. Installed Windows bundle from Desktop run `48024372219`: canvas 960 px closed and open, fixed 304 px dock, input above output, `ls` -> one 29-row NAME/MODIFIED/SIZE/MODE table, JSON -> one JSON block, and zero visible console windows during a sleep command. Browser checks: `cl` -> clear/cls, Tab completes, Enter clears; `help` renders; 9 entries snap to the bottom, scrolling up then running one more snaps back; History lists all 10 and jumps to the oldest. Final `6f97966` bundle stripped the `\\?\` prefix from `cd` paths.
 Verdict: pass; commits `93dc05f` + `6f97966` + `e19fbb8` (autocomplete/history/snap). No tag cut.
 Next: leave the final app visible and tag the next release when approved.
+
+### 84 — 2026-12-08 (bottom input and full-view terminal)
+Action: Moved the typing row back to the bottom of the dock (output above it) and made autocomplete open upward. Added a maximize/restore control that fills the space between the app header and the provenance footer without reflowing the canvas. Snap-to-latest, history, clear/help and the formatter registry stay as-is.
+Verification: UI **20 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`. Browser: canvas 628 px in normal and maximized states; dock 422..662 (240 px) → 46..674 (628 px, full width) → restored 240 px; input below the output in every state; maximize/restore changed the icon and label; no console errors.
+Verdict: pass; pending the final Windows installer re-check.
+Next: build/install the final bundle and leave it visible.

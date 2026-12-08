@@ -17,8 +17,11 @@
 
 - Canvas measured **628 px before and after** opening the terminal; the dock is `position: fixed`
   and does not reflow Story, Split, Raw or Node.
-- Terminal dock bottom is 12 px above the provenance footer; input top (467) is above output top
-  (492); the input stays visible while output scrolls.
+- Terminal dock bottom is 12 px above the provenance footer; the output bottom (630) sits above
+  the input top (637). Autocomplete opens upward (list bottom 627 <= input top 637).
+- Maximize: the dock moved from `422..662` (240 px, 12 px margins) to `46..674` (628 px, full
+  width, directly between header and footer) and restored to the same 240 px panel. The canvas
+  stayed **628 px** and the input stayed below the log throughout.
 - Browser lane command rendered a **Desktop only** callout with the new formatter, not raw text;
   no console errors.
 - Formatter unit tests cover: PowerShell listing rows and dir/file markers, JSON, NDJSON,

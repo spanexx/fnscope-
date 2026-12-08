@@ -9,10 +9,17 @@ Why: The previous flex sibling shortened the canvas whenever the terminal opened
 Source: User, 2026-12-08 ("dragging the canvas ... I want it to be standalone, not affect the canvas view").
 
 Q: Where does typing happen?
-A: The panel stays bottom-docked; the typing line is at the top of the panel and the formatted
-   output scrolls below it. This is the inverse of the previous input-at-bottom layout.
-Why: Victor confirmed the inverse layout on 2026-12-08 ("yes this is correct").
-Source: User, 2026-12-08.
+A: The panel stays bottom-docked; the output scrolls above the typing line, which sits at the
+   bottom of the panel. Autocomplete opens upward from the input.
+Why: After using the top-input version Victor preferred the prompt anchored at the bottom, next to
+   the newest output.
+Source: User, 2026-12-08 ("move the input back to buttom ... better if the input is at the buttom").
+
+Q: How does the terminal use the whole workspace?
+A: A maximize control expands the dock between the header and footer; the restore icon returns to the
+   saved panel height. The canvas is never reflowed, and the bottom input stays visible.
+Why: Victor asked for a full-view control without giving up the floating dock.
+Source: User, 2026-12-08 ("add a maximize icon that gives terminal full view").
 
 Q: How should the terminal avoid the Windows console flash?
 A: The Rust runner must create no child console on Windows (`CREATE_NO_WINDOW`, hidden PowerShell)

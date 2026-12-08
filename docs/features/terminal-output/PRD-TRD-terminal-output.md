@@ -6,8 +6,11 @@
 
 - The terminal is a `position: fixed` dock above the provenance footer, with a top resize handle.
   It no longer participates in the `.ws-shell` flex column, so the canvas keeps its full height.
-- The panel stays bottom-docked. Order inside the panel: resize handle, header, input row, output.
-- Output scrolls below the input; the input stays visible.
+- The panel stays bottom-docked. Order inside the panel: resize handle, header, output, input row.
+- Output scrolls above the input; the input stays anchored at the bottom of the panel.
+- Autocomplete opens upward from the input so it stays inside the dock.
+- A maximize button fills the space between the header and footer (full width, no side margins);
+  the restore icon returns to the saved height. The resize handle is hidden while maximized.
 - Narrow windows keep the same dock with smaller side margins.
 
 ## Document format
