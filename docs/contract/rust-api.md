@@ -696,7 +696,8 @@ pub struct ProjectBlueprint {
 impl ProjectBlueprint {
     /// Trims every field and turns an empty optional into `None`.
     pub fn normalized(&self) -> Self;
-    /// Requires a non-empty name and language; never validates against a fixed list.
+    /// Requires a non-empty, single-component name and a non-empty language; never
+    /// validates the stack against a fixed list.
     pub fn validate(&self) -> Result<(), String>;
 }
 
