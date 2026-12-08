@@ -32,6 +32,11 @@
   quoting of spaces. UI state tests cover history filtering and the 50-entry cap.
 - Persisted history: the last 50 commands are stored with the UI state (theme/scope/etc.) and are
   reused by the next session's suggestions.
+- Desktop path completion: `cd ~` moved to the home directory, then `cd Vid` suggested
+  `cd Videos/`; Tab completed it and Enter moved into the Videos directory. After restarting the
+  app, typing `echo his` suggested `echo history-probe` from persisted history.
+- Enter now always runs exactly the typed command; Tab/click accepts a suggestion. This prevents a
+  history suggestion from hijacking a complete command such as `cd`.
 - Autocomplete: typing `cl` offered `clear`/`cls`; Tab completed to `clear`; Enter cleared the
   log. `help` rendered the shortcut/command reference with the same key/value and list blocks.
 - Snap-to-latest: after 9 entries the log sat at the bottom (scrollTop 814 of 983); after scrolling

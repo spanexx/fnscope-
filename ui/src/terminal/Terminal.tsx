@@ -123,7 +123,8 @@ const HELP_DOCUMENT: TerminalDocument = {
       entries: [
         { key: 'Ctrl+J', value: 'Toggle this terminal' },
         { key: 'Ctrl+L', value: 'Clear the log (same as clear / cls)' },
-        { key: 'Tab', value: 'Complete the highlighted command' },
+        { key: 'Tab', value: 'Complete the highlighted suggestion' },
+        { key: 'Enter', value: 'Run exactly what you typed' },
         { key: 'Up / Down', value: 'Move through suggestions, then history' },
         { key: 'Maximize', value: 'Expand the terminal to the workspace view' },
       ],
@@ -484,11 +485,6 @@ export default function Terminal({
         setSuggestionsOpen(false);
         return;
       }
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        acceptSuggestion(suggestions[suggestionIndex]);
-        return;
-      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -700,7 +696,7 @@ export default function Terminal({
               >
                 <span className="truncate">{suggestion.label}</span>
                 <span className="shrink-0 text-[9px] uppercase tracking-[0.1em] text-faint">
-                  {index === suggestionIndex ? 'Enter' : suggestion.detail}
+                  {index === suggestionIndex ? 'Tab' : suggestion.detail}
                 </span>
               </button>
             ))}

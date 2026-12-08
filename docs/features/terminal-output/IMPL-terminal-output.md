@@ -63,7 +63,7 @@ the raw text when Raw is on. A notice entry reports the workspace refresh. Brows
   entry, and **Copy log** copies the raw command/transcript text.
 - **Autocomplete** ranks recent history first, then a curated cross-platform starter list
   (`ls`, `dir`, `pwd`, `cd`, git/cargo/npm, `fnscope scan|open|projects|forget`). Up/Down moves
-  through suggestions, Tab completes, Enter runs the highlighted suggestion, Escape closes.
+  through suggestions, Tab completes, Enter runs exactly what is typed, Escape closes.
 - Path-aware completion: after a command that takes a path, the last token is completed from the
   current session directory. `cd` lists directories only; `ls`, `cat`, `type`, `code`, `node` etc.
   list files and directories. Quoted paths with spaces stay one argument. History is persisted
