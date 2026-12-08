@@ -15,6 +15,7 @@
     "core:window:allow-is-maximized",
     "core:window:allow-start-dragging",
     "dialog:default",
+    "window-state:default",
     "allow-desktop-commands"
   ]
 }

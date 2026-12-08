@@ -93,3 +93,9 @@
   The Windows NSIS installer was downloaded, installed silently (exit 0) and launched; the app is
   left visible.
 - Signing/notarization remains deferred.
+
+## Native window state (2026-12-08)
+
+- Added `tauri-plugin-window-state` and the `window-state:default` capability. The plugin restores
+  size, position and maximized state on launch; the terminal's full-view state remains in the UI
+  state. Desktop verification pending the final installer.

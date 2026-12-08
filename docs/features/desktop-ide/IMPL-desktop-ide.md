@@ -8,6 +8,7 @@
 | Explorer | `ui/src/components/TopBar.tsx`, `ui/src/components/AppShell.tsx`, `ui/src/input.css` |
 | Terminal | `ui/src/terminal/Terminal.tsx`, `ui/src/lib/terminal.ts`, desktop `terminal.rs`, `main.rs` |
 | Open/scan | `ui/src/api.ts`, `ui/src/components/TopBar.tsx`, server `lib.rs`/`workspace.rs` |
+| Window state | desktop `Cargo.toml`, `main.rs`, `capabilities/default.json` |
 | Node fit | `ui/src/lib/nodeView.ts`, `ui/src/views/NodeView.tsx`, `views/props.ts` |
 
 ## Decisions
@@ -26,6 +27,9 @@
 - **Bounded command runner.** `terminal_run` captures combined stdout/stderr with a 120 s deadline
   and kills the process tree on timeout. Each command is independent; only `cd` is interpreted to
   keep a session directory. This satisfies the locked "command runner" option without a PTY.
+- **Native window state.** `tauri-plugin-window-state` is registered before setup; it saves size,
+  position and maximized state on exit and restores it after window creation. The terminal's
+  `terminalMaximized` UI state is separate.
 - **Fit, then keep the user's view.** Auto-fit keys off anchor + direction + the first measured
   size. Wheel/drag/zoom set `userAdjusted`; a later container resize does not reset their view.
 - **Fit may zoom in.** `fitCanvas` uses a 1.6 cap so one or two cards fill a sensible share of the

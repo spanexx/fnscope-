@@ -29,6 +29,13 @@ the UI, and make Node view fit the viewport.
   resize by 16 px; the width persists.
 - The splitter is hidden while the sidebar is closed or in overlay mode.
 
+## 2b. Native window state
+
+- Tauri’s window-state plugin saves window size, position and maximized state on exit and restores
+  them at the next launch. The desktop window is created with the normal 1280×860 default only when
+  no saved state exists.
+- This is independent of the terminal’s `terminalMaximized` UI state.
+
 ## 3. Terminal
 
 - Floating dock, toggled by `Ctrl+J` and a header button; it overlays the canvas without changing

@@ -14,6 +14,12 @@ A: Only by an explicit click on the logo/toggle (or a keyboard action). Hovering
 Why: Hover-open fired while crossing the header and the fixed 270 px width wasted canvas space.
 Source: User request, 2026-12-08 ("Explorer: Click-Only Toggle & Drag-to-Resize").
 
+Q: Should the native app window remember its size and maximized state?
+A: Yes. The Tauri window-state plugin saves size, position and maximized state on exit and restores
+   them on the next launch; the terminal's own full-view state is separate.
+Why: The window always reopened at 1280x860 even after maximizing/closing it.
+Source: User, 2026-12-08 ("still opens in minimal all the time").
+
 Q: What terminal is required?
 A: A bottom terminal toggled by Ctrl+J and a header button. Commands run in a real shell/command
    runner in the Rust/Tauri backend. Running an `fnscope` scan/open command refreshes the loaded

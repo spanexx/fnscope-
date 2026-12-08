@@ -722,3 +722,9 @@ Action: Removed the `disabled` flag from the terminal input while a command runs
 Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`; desktop-target check unchanged. Final installer `48041079141`: after `ls` rendered a table, the terminal input remained `document.activeElement`, was not disabled, and accepted typing; busy Enter is still guarded.
 Verdict: pass; commit `0cfbf13`. No tag cut.
 Next: leave the final app visible and tag the next release when approved.
+
+### 89 — 2026-12-08 (persist native window size and maximized state)
+Action: Registered `tauri-plugin-window-state` and granted `window-state:default`; the plugin saves window size, position and maximized state on exit and restores them on launch. This is separate from the terminal's own `terminalMaximized` UI state.
+Verification: Desktop-target cross-check green; plugin 2.5.1 resolved; ACL manifest includes `window-state`. Desktop pending: maximize, close, relaunch, confirm maximized; resize, close, relaunch, confirm size.
+Verdict: implementation pass; pending Windows window-state check.
+Next: install the final bundle, verify maximize and size persistence, then leave it visible.
