@@ -64,13 +64,18 @@ the raw text when Raw is on. A notice entry reports the workspace refresh. Brows
 - **Autocomplete** ranks recent history first, then a curated cross-platform starter list
   (`ls`, `dir`, `pwd`, `cd`, git/cargo/npm, `fnscope scan|open|projects|forget`). Up/Down moves
   through suggestions, Tab completes, Enter runs the highlighted suggestion, Escape closes.
+- Path-aware completion: after a command that takes a path, the last token is completed from the
+  current session directory. `cd` lists directories only; `ls`, `cat`, `type`, `code`, `node` etc.
+  list files and directories. Quoted paths with spaces stay one argument. History is persisted
+  (last 50 commands) with the UI state.
 - Built-ins: `clear` / `cls` clear the log like the header button; `help` opens the shortcut and
   command reference. `Ctrl+L` still clears.
 
 ## Tests
 
 - `ui/scripts/test-lib.mjs`: listing table + row kinds, JSON, fnscope metrics/dedup, generic table,
-  error tone, ANSI stripping, suggestion ranking. UI suite now **20 passed**.
-- `apps/desktop/src-tauri/src/terminal.rs`: scan/cd tokenizer tests, bounded reader and extended
-  Windows-prefix tests.
+  error tone, ANSI stripping, suggestion ranking, path-context detection and quote handling. UI
+  suite now **21 passed**.
+- `apps/desktop/src-tauri/src/terminal.rs`: scan/cd tokenizer tests, bounded reader, extended
+  Windows-prefix and directory-completion tests.
 - Desktop crate cross-checked for `x86_64-pc-windows-gnu`; CI builds Windows/Linux/macOS.

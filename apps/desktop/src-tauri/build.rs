@@ -7,6 +7,7 @@ fn main() {
             "load_ui_state",
             "save_ui_state",
             "terminal_run",
+            "terminal_complete",
             "pick_folder",
         ]),
     ))

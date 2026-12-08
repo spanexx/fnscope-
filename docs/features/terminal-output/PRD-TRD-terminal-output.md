@@ -56,6 +56,10 @@ Unknown tools always fall through to generic, never to an error.
 
 - Each command is a card: prompt + command, running/ok/error status, duration, then the formatted
   document. `Clear` resets; `Raw` toggles the raw text for the current entries.
+- Autocomplete ranks recent history first, then a cross-platform starter list. Path-aware
+  completion asks the backend for entries under the session directory: `cd` directories only,
+  `ls`/`cat`/… files and directories, quoted spaces kept as one argument. Up/Down moves, Tab
+  completes, Enter runs. History is persisted with the UI state (last 50).
 - A successful `fnscope scan|open` refreshes the workspace as before.
 - Browser lane shows the desktop-only notice as a callout.
 

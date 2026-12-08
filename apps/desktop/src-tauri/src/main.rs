@@ -73,6 +73,17 @@ async fn terminal_run(
         .map_err(|error| format!("terminal task failed: {error}"))
 }
 
+/// Lists directory entries for context-aware prompt completion.
+#[tauri::command]
+async fn terminal_complete(
+    cwd: Option<String>,
+    prefix: String,
+) -> Result<Vec<terminal::Completion>, String> {
+    tokio::task::spawn_blocking(move || terminal::complete(&prefix, cwd.as_deref()))
+        .await
+        .map_err(|error| format!("completion task failed: {error}"))
+}
+
 /// Native folder picker; the blocking call is safe in an async command thread.
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Option<String> {
@@ -144,6 +155,7 @@ fn main() {
             load_ui_state,
             save_ui_state,
             terminal_run,
+            terminal_complete,
             pick_folder
         ])
         .setup(move |app| {

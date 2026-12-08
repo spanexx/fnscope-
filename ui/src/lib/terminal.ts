@@ -54,6 +54,68 @@ export function promptFor(cwd: string | null): string {
   return `${cwd ? shortCwd(cwd) : 'workspace'} $`;
 }
 
+/** Commands whose last argument is usually a filesystem path. */
+const PATH_COMMANDS = new Set([
+  'cd',
+  'ls',
+  'dir',
+  'cat',
+  'type',
+  'less',
+  'more',
+  'head',
+  'tail',
+  'open',
+  'code',
+  'node',
+  'python',
+  'python3',
+  'go',
+  'fnscope',
+]);
+
+/** A path-aware autocomplete request derived from the typed command line. */
+export interface PathCompletionContext {
+  command: string;
+  /** The last token, including any leading quote. */
+  prefix: string;
+  directoriesOnly: boolean;
+}
+
+/**
+ * Detect a path argument for commands that take one. Quotes are tracked so
+ * `cd "Program Files` keeps the whole path as the prefix instead of only `Files`.
+ */
+export function pathCompletionContext(value: string): PathCompletionContext | null {
+  const match = value.match(/^(\S+)([ \t]+)(.*)$/);
+  if (!match) return null;
+  const command = match[1].toLowerCase();
+  if (!PATH_COMMANDS.has(command)) return null;
+  const rest = match[3];
+  if (rest.startsWith('-')) return null;
+
+  let quote: '"' | "'" | null = null;
+  let start = 0;
+  for (let index = 0; index < rest.length; index += 1) {
+    const character = rest[index];
+    if (quote) {
+      if (character === quote) quote = null;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    } else if (character === ' ' || character === '\t') {
+      start = index + 1;
+    }
+  }
+  const prefix = rest.slice(start);
+  if (prefix.startsWith('-')) return null;
+  return { command, prefix, directoriesOnly: command === 'cd' };
+}
+
+/** Wrap a completion containing spaces so the shell keeps it one argument. */
+export function quoteCompletion(value: string): string {
+  return /\s/.test(value) ? `"${value}"` : value;
+}
+
 /**
  * Rank command completions: recent history first, then the starter list.
  * An exact match is omitted because Enter should run it, not suggest it.

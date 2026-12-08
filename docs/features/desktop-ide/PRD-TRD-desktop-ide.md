@@ -13,7 +13,7 @@ the UI, and make Node view fit the viewport.
 - One JSON object, persisted by the Tauri shell at `<app data>/ui-state.json`; the browser lane
   keeps the same shape in `localStorage` (`fnscope-ui-state`).
 - Fields: `scopeId`, `selectedFnId`, `view`, `nodeDirection`, `sidebarOpen`, `sidebarWidth`,
-  `terminalOpen`, `terminalHeight`, `theme`.
+  `terminalOpen`, `terminalHeight`, `terminalHistory`, `theme`.
 - Hydration is asynchronous on desktop (one `invoke('load_ui_state')`), synchronous from
   localStorage in the browser. The first boot waits for hydration so it does not flash a
   different scope.

@@ -63,7 +63,7 @@ const { clampSidebarWidth, clampTerminalHeight, normalizeUiState } = await bundl
   'src/state/uiState.ts',
   'ui-state'
 );
-const { isWorkspaceCommand, promptFor, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
+const { isWorkspaceCommand, pathCompletionContext, promptFor, quoteCompletion, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
   'src/lib/terminal.ts',
   'terminal'
 );
@@ -439,6 +439,7 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   assert.equal(saved.sidebarWidth, 480);
   assert.equal(saved.terminalOpen, true);
   assert.equal(saved.terminalHeight, 120);
+  assert.deepEqual(saved.terminalHistory, []);
   assert.equal(saved.theme, 'graphite');
 
   const fallback = normalizeUiState({
@@ -461,6 +462,35 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   assert.equal(clampSidebarWidth(500), 480);
   assert.equal(clampTerminalHeight(4), 120);
   assert.equal(clampTerminalHeight(9999), 480);
+
+  const historyState = normalizeUiState({
+    terminalHistory: [' ls ', '', 3, 'cd src'],
+  });
+  assert.deepEqual(historyState.terminalHistory, ['ls', 'cd src']);
+});
+
+test('terminal detects path completion context and quotes spaces', () => {
+  assert.deepEqual(pathCompletionContext('cd Vid'), {
+    command: 'cd',
+    prefix: 'Vid',
+    directoriesOnly: true,
+  });
+  assert.deepEqual(pathCompletionContext('cd '), {
+    command: 'cd',
+    prefix: '',
+    directoriesOnly: true,
+  });
+  assert.deepEqual(pathCompletionContext('ls Do'), {
+    command: 'ls',
+    prefix: 'Do',
+    directoriesOnly: false,
+  });
+  assert.equal(pathCompletionContext('echo hi'), null);
+  assert.equal(pathCompletionContext('ls -l'), null);
+  assert.equal(pathCompletionContext('cd'), null);
+  assert.equal(pathCompletionContext('cd "Program Files').prefix, '"Program Files');
+  assert.equal(quoteCompletion('Program Files'), '"Program Files"');
+  assert.equal(quoteCompletion('Videos'), 'Videos');
 });
 
 test('terminal tokenizes commands and shortens the prompt path', () => {

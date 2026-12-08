@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | UI build | `bash ui/build.sh` | `dist/app.js` ~537 kB, `dist/app.css` ~42 kB |
 | UI source/dist | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (86 source files)` |
-| UI tests | `node --test ui/scripts/test-lib.mjs` | **20 passed** |
+| UI tests | `node --test ui/scripts/test-lib.mjs` | **21 passed** |
 | Rust | `cargo test --workspace` | **373 passed, 0 failed** |
 | Format | root + desktop `cargo fmt -- --check` | clean |
 | Desktop target | `cargo check --target x86_64-pc-windows-gnu` | green |
@@ -27,6 +27,11 @@
 - Formatter unit tests cover: PowerShell listing rows and dir/file markers, JSON, NDJSON,
   fnscope metrics (deduped to the stored counts), generic aligned tables, error tone, ANSI
   stripping, and suggestion ranking.
+- Context autocomplete unit tests cover `cd Vid` → command `cd` with prefix `Vid`, `cd ` → empty
+  prefix, `ls Do` → files+dirs, `ls -l`/`echo` → no path context, quoted `"Program Files`, and
+  quoting of spaces. UI state tests cover history filtering and the 50-entry cap.
+- Persisted history: the last 50 commands are stored with the UI state (theme/scope/etc.) and are
+  reused by the next session's suggestions.
 - Autocomplete: typing `cl` offered `clear`/`cls`; Tab completed to `clear`; Enter cleared the
   log. `help` rendered the shortcut/command reference with the same key/value and list blocks.
 - Snap-to-latest: after 9 entries the log sat at the bottom (scrollTop 814 of 983); after scrolling

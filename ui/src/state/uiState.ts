@@ -36,6 +36,8 @@ export interface UiState {
   sidebarWidth: number;
   terminalOpen: boolean;
   terminalHeight: number;
+  /** Recent terminal commands, newest last; survives app restarts. */
+  terminalHistory: string[];
   theme: ThemeName;
 }
 
@@ -50,6 +52,7 @@ export function defaultUiState(): UiState {
     sidebarWidth: 270,
     terminalOpen: false,
     terminalHeight: 240,
+    terminalHistory: [],
     theme: 'paper',
   };
 }
@@ -106,6 +109,15 @@ export function normalizeUiState(raw: unknown): UiState {
       typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
         ? clampTerminalHeight(record.terminalHeight)
         : base.terminalHeight,
+    terminalHistory: Array.isArray(record.terminalHistory)
+      ? record.terminalHistory
+          .filter(
+            (entry): entry is string =>
+              typeof entry === 'string' && entry.trim().length > 0
+          )
+          .map((entry) => entry.trim())
+          .slice(-50)
+      : base.terminalHistory,
     theme: isTheme(record.theme) ? record.theme : base.theme,
   };
 }
@@ -145,6 +157,8 @@ function sameState(left: UiState, right: UiState): boolean {
     left.sidebarWidth === right.sidebarWidth &&
     left.terminalOpen === right.terminalOpen &&
     left.terminalHeight === right.terminalHeight &&
+    left.terminalHistory.length === right.terminalHistory.length &&
+    left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
     left.theme === right.theme
   );
 }

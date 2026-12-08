@@ -5,10 +5,22 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { Eye, History, Maximize2, Minimize2, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
-import { promptFor, shortCwd, suggestCommands } from '../lib/terminal';
+import {
+  pathCompletionContext,
+  promptFor,
+  quoteCompletion,
+  shortCwd,
+  suggestCommands,
+} from '../lib/terminal';
+import {
+  getUiState,
+  setUiState,
+  subscribeUiState,
+} from '../state/uiState';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
 import { formatTerminalOutput } from './registry';
@@ -42,6 +54,19 @@ interface NoticeEntry {
 }
 
 type TerminalEntry = CommandEntry | NoticeEntry;
+
+/** One row in the prompt completion list. */
+interface Suggestion {
+  value: string;
+  label: string;
+  detail?: string;
+}
+
+/** One filesystem completion returned by Rust. */
+interface PathCompletion {
+  value: string;
+  isDir: boolean;
+}
 
 export interface TerminalProps {
   open: boolean;
@@ -137,12 +162,14 @@ export default function Terminal({
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [sessionCwd, setSessionCwd] = useState<string | null>(cwd);
   const [value, setValue] = useState('');
-  const [history, setHistory] = useState<string[]>([]);
+  const uiState = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
+  const history = uiState.terminalHistory;
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
+  const [pathSuggestions, setPathSuggestions] = useState<PathCompletion[]>([]);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [jumpTarget, setJumpTarget] = useState<number | null>(null);
@@ -196,10 +223,62 @@ export default function Terminal({
     setSuggestionIndex(0);
   }, [value]);
 
-  const suggestions = useMemo(() => {
+  const pathContext = useMemo(() => pathCompletionContext(value), [value]);
+
+  useEffect(() => {
+    if (!pathContext || !isDesktopShell() || busy || historyOpen) {
+      setPathSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void desktopInvoke<PathCompletion[]>('terminal_complete', {
+        prefix: pathContext.prefix,
+        cwd: sessionCwd,
+      })
+        .then((entries) => {
+          if (cancelled) return;
+          setPathSuggestions(
+            pathContext.directoriesOnly ? entries.filter((entry) => entry.isDir) : entries
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setPathSuggestions([]);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [pathContext, sessionCwd, busy, historyOpen]);
+
+  const suggestions = useMemo<Suggestion[]>(() => {
     if (!value.trim() || busy || historyOpen) return [];
-    return suggestCommands(value, history, COMMON_COMMANDS);
-  }, [busy, history, historyOpen, value]);
+    const commands: Suggestion[] = suggestCommands(value, history, COMMON_COMMANDS).map(
+      (command) => ({ value: command, label: command, detail: 'command' })
+    );
+    const paths: Suggestion[] = [];
+    if (pathContext) {
+      const head = value.slice(0, value.length - pathContext.prefix.length);
+      for (const entry of pathSuggestions) {
+        const suffix = pathContext.directoriesOnly && entry.isDir ? '/' : '';
+        const completed = `${head}${quoteCompletion(entry.value + suffix)}`;
+        paths.push({
+          value: completed,
+          label: completed,
+          detail: entry.isDir ? 'folder' : 'file',
+        });
+      }
+    }
+    const seen = new Set<string>();
+    return [...paths, ...commands]
+      .filter((suggestion) => {
+        if (seen.has(suggestion.value)) return false;
+        seen.add(suggestion.value);
+        return true;
+      })
+      .slice(0, 10);
+  }, [busy, history, historyOpen, pathContext, pathSuggestions, value]);
   const suggestionsVisible = suggestions.length > 0 && suggestionsOpen;
 
   const commandEntries = useMemo(
@@ -242,7 +321,9 @@ export default function Terminal({
       setSuggestionsOpen(false);
       setHistoryOpen(false);
       setValue('');
-      setHistory((current) => [...current, command]);
+      setUiState({
+        terminalHistory: [...getUiState().terminalHistory, command].slice(-50),
+      });
       setHistoryIndex(-1);
 
       if (command === 'clear' || command === 'cls') {
@@ -358,10 +439,10 @@ export default function Terminal({
     ]
   );
 
-  const acceptSuggestion = (suggestion: string) => {
+  const acceptSuggestion = (suggestion: Suggestion) => {
     setValue('');
     setSuggestionsOpen(false);
-    void run(suggestion);
+    void run(suggestion.value);
   };
 
   const jumpToEntry = (id: number) => {
@@ -399,7 +480,7 @@ export default function Terminal({
       }
       if (event.key === 'Tab') {
         event.preventDefault();
-        setValue(suggestions[suggestionIndex]);
+        setValue(suggestions[suggestionIndex].value);
         setSuggestionsOpen(false);
         return;
       }
@@ -605,7 +686,7 @@ export default function Terminal({
           >
             {suggestions.map((suggestion, index) => (
               <button
-                key={suggestion}
+                key={suggestion.value}
                 id={`terminal-suggestion-${index}`}
                 type="button"
                 role="option"
@@ -617,9 +698,9 @@ export default function Terminal({
                   index === suggestionIndex ? 'bg-active text-ink' : 'text-muted hover:bg-raised hover:text-ink'
                 }`}
               >
-                <span className="truncate">{suggestion}</span>
+                <span className="truncate">{suggestion.label}</span>
                 <span className="shrink-0 text-[9px] uppercase tracking-[0.1em] text-faint">
-                  {index === suggestionIndex ? 'Enter' : ''}
+                  {index === suggestionIndex ? 'Enter' : suggestion.detail}
                 </span>
               </button>
             ))}

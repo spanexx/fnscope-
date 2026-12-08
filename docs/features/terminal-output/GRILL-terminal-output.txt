@@ -15,6 +15,14 @@ Why: After using the top-input version Victor preferred the prompt anchored at t
    the newest output.
 Source: User, 2026-12-08 ("move the input back to buttom ... better if the input is at the buttom").
 
+Q: What powers autocomplete?
+A: Persisted command history plus context-aware filesystem completion. `cd` suggests directories,
+   `ls`/`cat`/`type`/`code`/`node`/… suggest files and directories, and quoted paths with spaces
+   are completed as one argument. History is stored with the rest of the UI state so it survives
+   an app restart.
+Why: Command-name-only suggestions could not help with `cd Vid` or `ls Doc`.
+Source: User, 2026-12-08 ("i dont see autocomplete and suggestions based on history and context").
+
 Q: How does the terminal use the whole workspace?
 A: A maximize control expands the dock between the header and footer; the restore icon returns to the
    saved panel height. The canvas is never reflowed, and the bottom input stays visible.

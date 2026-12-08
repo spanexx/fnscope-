@@ -207,6 +207,91 @@ fn read_bounded(stream: &mut impl Read, limit: usize) -> (String, bool) {
     (String::from_utf8_lossy(&buffer).into_owned(), truncated)
 }
 
+/// One path completion returned to the prompt.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Completion {
+    /// Replacement for the last token, preserving the typed directory prefix.
+    pub value: String,
+    /// Whether the entry is a directory (useful for `cd`).
+    pub is_dir: bool,
+}
+
+/// Lists directory entries matching the last path token for prompt completion.
+pub fn complete(prefix: &str, cwd: Option<&str>) -> Vec<Completion> {
+    let base = cwd
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let (dir_part, leaf) = split_completion_prefix(prefix);
+    let search = completion_dir(&dir_part, &base);
+    let Ok(entries) = std::fs::read_dir(&search) else {
+        return Vec::new();
+    };
+    let leaf = leaf.to_lowercase();
+    let mut completions = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !leaf.is_empty() && !name.to_lowercase().starts_with(&leaf) {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        completions.push(Completion {
+            value: format!("{dir_part}{name}"),
+            is_dir,
+        });
+    }
+    completions.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.value.to_lowercase().cmp(&right.value.to_lowercase()))
+    });
+    completions.truncate(30);
+    completions
+}
+
+/// Separates the typed directory prefix from the leaf being completed.
+fn split_completion_prefix(prefix: &str) -> (String, String) {
+    let mut raw = prefix.trim();
+    if let Some(rest) = raw.strip_prefix('"').or_else(|| raw.strip_prefix('\'')) {
+        raw = rest;
+    }
+    if let Some(rest) = raw.strip_suffix('"').or_else(|| raw.strip_suffix('\'')) {
+        raw = rest;
+    }
+    let separator = raw
+        .char_indices()
+        .filter(|(_, character)| *character == '/' || *character == '\\')
+        .map(|(index, _)| index)
+        .last();
+    match separator {
+        Some(index) => (raw[..=index].to_owned(), raw[index + 1..].to_owned()),
+        None => (String::new(), raw.to_owned()),
+    }
+}
+
+/// Resolves the directory to list, including `~` and relative prefixes.
+fn completion_dir(dir_part: &str, base: &Path) -> PathBuf {
+    if dir_part.is_empty() {
+        return base.to_path_buf();
+    }
+    for prefix in ["~/", "~\\"] {
+        if let Some(rest) = dir_part.strip_prefix(prefix) {
+            if let Some(home) = home_dir() {
+                return home.join(rest);
+            }
+        }
+    }
+    let path = PathBuf::from(dir_part);
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
 /// Platform shell used for one command; the output is captured, not streamed.
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
@@ -400,5 +485,36 @@ mod tests {
             r"\\server\share"
         );
         assert_eq!(strip_extended_prefix("./src"), "./src");
+    }
+
+    #[test]
+    fn completes_directories_from_a_prefix() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("fnscope-complete-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(base.join("Videos")).expect("Videos");
+        std::fs::create_dir_all(base.join("Documents")).expect("Documents");
+        std::fs::write(base.join("report.txt"), "x").expect("file");
+
+        let videos = complete("Vid", Some(base.to_str().expect("utf8 temp path")));
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].value, "Videos");
+        assert!(videos[0].is_dir);
+
+        let docs = complete("Do", Some(base.to_str().expect("utf8 temp path")));
+        assert!(docs.iter().any(|entry| entry.value == "Documents"));
+
+        let all = complete("", Some(base.to_str().expect("utf8 temp path")));
+        assert!(all
+            .iter()
+            .any(|entry| entry.value == "report.txt" && !entry.is_dir));
+        assert!(all
+            .iter()
+            .any(|entry| entry.value == "Videos" && entry.is_dir));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
