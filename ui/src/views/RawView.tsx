@@ -9,7 +9,7 @@ export default function RawView({ fn, run }: CanvasViewProps) {
   const json = JSON.stringify(fn, null, 2);
 
   return (
-    <div className="mx-auto w-full max-w-[1000px] px-5 py-5 sm:px-7">
+    <div className="ws-canvas-frame">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <span className="text-[12px] font-semibold uppercase tracking-[0.14em] text-muted">

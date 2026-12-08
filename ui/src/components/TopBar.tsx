@@ -5,7 +5,9 @@ import type { Crumb } from './BreadcrumbBar';
 import IconButton from './IconButton';
 import ScopeSwitcher from './ScopeSwitcher';
 import ViewSwitcher from './ViewSwitcher';
+import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
+import { isMacDesktop } from '../lib/desktop';
 import type { ScopeDescriptor, ViewId } from '../lib/types';
 
 interface TopBarProps {
@@ -27,7 +29,7 @@ interface TopBarProps {
   onToggleAssistant: () => void;
 }
 
-/** 52px workspace header: brand, scopes, call path, views, palette, drawer. */
+/** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
 export default function TopBar({
   scopes,
   activeScope,
@@ -48,9 +50,14 @@ export default function TopBar({
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
+  const mac = isMacDesktop();
 
   return (
-    <header className="ws-topbar" role="banner">
+    <header
+      className={`ws-topbar${mac ? ' ws-topbar-macos' : ''}`}
+      role="banner"
+      data-tauri-drag-region="deep"
+    >
       <IconButton
         label="Toggle explorer"
         aria-pressed={sidebarOpen}
@@ -118,6 +125,7 @@ export default function TopBar({
         )}
       </IconButton>
 
+      <WindowControls />
     </header>
   );
 }

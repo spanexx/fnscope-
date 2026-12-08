@@ -175,6 +175,44 @@
   border-bottom: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
   padding: 0 0.625rem;
+  user-select: none;
+}
+
+/* macOS keeps its traffic lights over the header, so the brand starts after them. */
+.ws-topbar-macos {
+  padding-left: 5rem;
+}
+
+/* Window buttons live at the header's right edge; they only exist in the desktop shell. */
+.ws-window-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 0.25rem;
+  margin-right: -0.625rem;
+  border-left: 1px solid rgb(var(--line));
+}
+
+.ws-window-button {
+  display: grid;
+  width: 46px;
+  place-items: center;
+  color: rgb(var(--muted));
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.ws-window-button:hover {
+  background: rgb(var(--panel));
+  color: rgb(var(--ink));
+}
+
+.ws-window-button-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.ws-window-button:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: -2px;
 }
 
 .ws-body {
@@ -240,10 +278,47 @@
   flex: 1;
   overflow-y: auto;
   background: rgb(var(--bg));
+  container-type: inline-size;
+  container-name: fnscope-canvas;
 }
 
 .ws-canvas:focus {
   outline: none;
+}
+
+/*
+ * Canvas frame: fills the viewport instead of a fixed centred column.
+ * Wide windows get more room, not more gutter.
+ */
+.ws-canvas-frame {
+  width: 100%;
+  padding: 1rem 1.25rem 2rem;
+}
+
+@media (min-width: 640px) {
+  .ws-canvas-frame {
+    padding: 1.25rem 1.75rem 2.5rem;
+  }
+}
+
+/* Story: stacked when narrow, main column plus a context rail when the canvas has room. */
+.ws-story {
+  display: grid;
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.ws-story-main,
+.ws-story-rail {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+@container fnscope-canvas (min-width: 1120px) {
+  .ws-story {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+  }
 }
 
 .ws-provenance {

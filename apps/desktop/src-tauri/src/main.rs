@@ -59,11 +59,27 @@ fn main() {
     tauri::Builder::default()
         .manage(state)
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
-                .title("fnscope")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(900.0, 600.0)
-                .build()?;
+            // The app header is the title bar, so the OS draws no second bar above it.
+            let mut builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
+                    .title("fnscope")
+                    .inner_size(1280.0, 860.0)
+                    .min_inner_size(900.0, 600.0);
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                builder = builder.decorations(false).shadow(true);
+            }
+
+            // macOS keeps its traffic lights; the overlay puts them over our header.
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+
+            builder.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())

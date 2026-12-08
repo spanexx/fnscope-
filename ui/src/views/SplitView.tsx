@@ -15,7 +15,7 @@ export default function SplitView({ graph, fn, onSelect, run }: CanvasViewProps)
   const language = languageForPath(fn.filePath);
 
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-5 py-5 sm:px-7">
+    <div className="ws-canvas-frame">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <div className="flex items-center gap-2">

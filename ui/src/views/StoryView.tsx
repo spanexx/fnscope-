@@ -18,13 +18,26 @@ export default function StoryView({
   const index = indexFunctions(graph);
 
   return (
-    <div className="mx-auto w-full max-w-[1020px] px-4 py-4 sm:px-5">
-      <HeaderCard fn={fn} onInvoke={onInvoke} run={run} />
-      <div className="mt-3 divide-y divide-line rounded-xl border border-line bg-panel">
-        <TriggeredBySection fn={fn} index={index} onCaller={onCaller} />
-        <InputsSection fn={fn} />
-        <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
-        <OutputsSection fn={fn} />
+    <div className="ws-canvas-frame">
+      <div className="ws-story">
+        <div className="ws-story-main">
+          <HeaderCard fn={fn} onInvoke={onInvoke} run={run} />
+          <section className="overflow-hidden rounded-xl border border-line bg-panel">
+            <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
+          </section>
+          <section className="overflow-hidden rounded-xl border border-line bg-panel">
+            <OutputsSection fn={fn} />
+          </section>
+        </div>
+
+        <aside className="ws-story-rail" aria-label="Function context">
+          <section className="overflow-hidden rounded-xl border border-line bg-panel">
+            <TriggeredBySection fn={fn} index={index} onCaller={onCaller} />
+          </section>
+          <section className="overflow-hidden rounded-xl border border-line bg-panel">
+            <InputsSection fn={fn} />
+          </section>
+        </aside>
       </div>
     </div>
   );
