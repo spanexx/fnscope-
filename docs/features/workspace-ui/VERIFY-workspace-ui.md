@@ -112,3 +112,14 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
   hover reopened it; the maximize/restore header buttons changed `is_maximized`
   false -> true -> false and the window 1280x860 -> 1920x1032 -> 1280x860.
 - Gates: UI 16 passed; `UI_CHECK_OK (72 source files)`; `CULTURE_OK`.
+
+## Status bar activity and footer cleanup (2026-12-08)
+
+- The explorer footer duplication was removed; the provenance footer is now the only place that
+  shows the root, counts and invoke mode.
+- Live activity uses the same footer: `Scanning folder · <name>` during a picker scan and
+  `Running command · <command>` while a terminal command runs, each with a spinner and elapsed
+  seconds (`role="status"`). The idle state is the green-shield `Local only` label.
+- Browser smoke: the explorer no longer renders the duplicate root/`no sample graph` footer; the
+  status bar still shows `root: …`, counts and invoke mode. Desktop runtime evidence follows the
+  final installer check.

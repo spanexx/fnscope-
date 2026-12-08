@@ -52,6 +52,8 @@ export interface TerminalProps {
   onHeightChange: (height: number) => void;
   /** Called after a successful fnscope scan/open so the workspace can reload. */
   onWorkspaceChanged: () => void | Promise<void>;
+  /** Reports the running command so the status bar can show it. */
+  onActivity?: (activity: { command: string; startedAt: number } | null) => void;
 }
 
 /** Maps a notice tone to the small left border used by the entry list. */
@@ -130,6 +132,7 @@ export default function Terminal({
   onClose,
   onHeightChange,
   onWorkspaceChanged,
+  onActivity,
 }: TerminalProps) {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [sessionCwd, setSessionCwd] = useState<string | null>(cwd);
@@ -253,6 +256,8 @@ export default function Terminal({
 
       const id = nextId.current++;
       const prompt = promptFor(sessionCwd);
+      const startedAt = Date.now();
+      onActivity?.({ command, startedAt });
       setEntries((current) => [
         ...current,
         { kind: 'command', id, command, prompt, status: 'running' },
@@ -337,6 +342,7 @@ export default function Terminal({
         });
       } finally {
         setBusy(false);
+        onActivity?.(null);
         inputRef.current?.focus();
       }
     },
@@ -344,6 +350,7 @@ export default function Terminal({
       appendHelp,
       appendNotice,
       busy,
+      onActivity,
       onWorkspaceChanged,
       sessionCwd,
       updateEntry,

@@ -302,3 +302,14 @@ opensrc entry and IMPL update.
 > 2026-12-08: the 180ms hover-open was removed; the explorer is click-only and resizable, and a
 > terminal, folder scan and viewport-fit Node view were added. Those changes are specified in
 > `docs/features/desktop-ide/`.
+
+## Status bar activity and footer cleanup (2026-12-08)
+
+- The provenance footer is the single canonical place for the scope root, counts, generated time
+  and invoke mode. The explorer's own bottom footer repeated the root and carried a development
+  note (`local manifest only / no sample graph`), so it was removed.
+- `ActivityState` is passed to the status bar for live work: a folder scan (`Scanning folder ·
+  <name>`) or a terminal command (`Running command · <command>`). It renders a spinner, detail and
+  elapsed seconds with `role="status"`; the idle shield returns when nothing is active.
+- Scanning starts the activity after the native picker returns and clears it in `finally`, so a
+  slow scan has a visible, honest indicator without a fake progress percentage.

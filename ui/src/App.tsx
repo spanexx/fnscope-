@@ -7,7 +7,7 @@ import AppShell from './components/AppShell';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { Crumb } from './components/BreadcrumbBar';
 import EmptyState from './components/EmptyState';
-import ProvenanceStrip from './components/ProvenanceStrip';
+import ProvenanceStrip, { type ActivityState } from './components/ProvenanceStrip';
 import { ErrorState, LoadingState } from './components/StatusState';
 import { ThemeProvider } from './components/ThemeProvider';
 import { ToastProvider, useToast } from './components/Toast';
@@ -97,6 +97,9 @@ function WorkspaceApp() {
   });
   const [terminalCwd, setTerminalCwd] = useState<string | null>(null);
   const [openingFolder, setOpeningFolder] = useState(false);
+  const [scanActivity, setScanActivity] = useState<ActivityState | null>(null);
+  const [terminalActivity, setTerminalActivity] = useState<ActivityState | null>(null);
+  const activity = scanActivity ?? terminalActivity;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
@@ -277,6 +280,12 @@ function WorkspaceApp() {
     try {
       const path = await desktopInvoke<string | null>('pick_folder');
       if (!path) return;
+      const folder = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+      setScanActivity({
+        label: 'Scanning folder',
+        detail: folder,
+        startedAt: Date.now(),
+      });
       const newScopeId = await openWorkspace(path);
       if (newScopeId) {
         rememberScopeId(newScopeId);
@@ -288,9 +297,22 @@ function WorkspaceApp() {
     } catch (error) {
       push(errorMessage(error), 'error');
     } finally {
+      setScanActivity(null);
       setOpeningFolder(false);
     }
   }, [openingFolder, push, requestReload]);
+
+  /** Mirror the terminal's running command into the status bar. */
+  const handleTerminalActivity = useCallback(
+    (next: { command: string; startedAt: number } | null) => {
+      setTerminalActivity(
+        next
+          ? { label: 'Running command', detail: next.command, startedAt: next.startedAt }
+          : null
+      );
+    },
+    []
+  );
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
@@ -671,6 +693,7 @@ function WorkspaceApp() {
           scope={scope}
           graph={graph}
           compatibility={compatibility}
+          activity={activity}
         />
       }
       terminal={
@@ -681,6 +704,7 @@ function WorkspaceApp() {
           onClose={() => setUiState({ terminalOpen: false })}
           onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
           onWorkspaceChanged={refreshAfterTerminal}
+          onActivity={handleTerminalActivity}
         />
       }
         sidebarOpen={sidebarOpen}

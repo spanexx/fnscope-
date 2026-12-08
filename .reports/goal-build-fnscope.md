@@ -698,3 +698,9 @@ Action: Moved the typing row back to the bottom of the dock (output above it) an
 Verification: UI **20 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`. Browser: canvas 628 px in normal and maximized states; dock 422..662 (240 px) → 46..674 (628 px, full width) → restored 240 px; input below the output in every state; maximize/restore changed the icon and label; no console errors.
 Verdict: pass; pending the final Windows installer re-check.
 Next: build/install the final bundle and leave it visible.
+
+### 85 — 2026-12-08 (status bar activity and duplicate footer cleanup)
+Action: Removed the explorer's bottom footer (it repeated the scope root and a development-only `local manifest only / no sample graph` note) so the provenance footer is the single canonical place for root/counts/mode. Added live activity to that status bar: a spinner + detail + elapsed seconds for a folder scan or a running terminal command, with the idle Local only shield returning afterward.
+Verification: UI **20 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`; browser shows the explorer without the duplicate footer and the status bar still carries root/counts/invoke. Desktop scan/command activity evidence follows the final installer check.
+Verdict: pass; pending final Windows runtime evidence.
+Next: install the final bundle, observe the scan activity, and leave the app visible.

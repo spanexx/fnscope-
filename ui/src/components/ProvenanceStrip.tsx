@@ -1,26 +1,43 @@
 import React from 'react';
-import { Shield } from 'lucide-react';
+import { Loader2, Shield } from 'lucide-react';
 import Badge from './Badge';
 import { formatCount } from '../lib/format';
 import { formatGeneratedAt, graphSummary } from '../lib/graph';
 import { isLiveMode, liveRunnerLabel } from '../lib/invokeMode';
 import type { FnGraph, ScopeDescriptor, ShellStatus } from '../lib/types';
 
+/** One live operation shown in the status bar. */
+export interface ActivityState {
+  label: string;
+  detail?: string;
+  startedAt: number;
+}
+
 interface ProvenanceStripProps {
   status: ShellStatus;
   scope: ScopeDescriptor | null;
   graph: FnGraph | null;
   compatibility: boolean;
+  activity?: ActivityState | null;
 }
 
-/** Footer proving where the data came from and what mode is active. */
+/** Footer proving where the data came from and what is currently active. */
 export default function ProvenanceStrip({
   status,
   scope,
   graph,
   compatibility,
+  activity = null,
 }: ProvenanceStripProps) {
   const summary = graph ? graphSummary(graph) : null;
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!activity) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activity]);
+  const elapsed = activity ? Math.max(0, Math.floor((now - activity.startedAt) / 1000)) : 0;
   const invokeLabel = scope
     ? scope.invokeMode === 'simulate'
       ? 'invoke: simulate'
@@ -31,10 +48,30 @@ export default function ProvenanceStrip({
 
   return (
     <footer className="ws-provenance" aria-label="Data provenance">
-      <span className="inline-flex shrink-0 items-center gap-1 text-muted">
-        <Shield className="h-3 w-3 text-ok" aria-hidden="true" />
-        Local only
-      </span>
+      {activity ? (
+        <span
+          role="status"
+          aria-live="polite"
+          className="inline-flex min-w-0 shrink-0 items-center gap-1.5 text-accent"
+        >
+          <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          <span className="shrink-0 font-medium">{activity.label}</span>
+          {activity.detail ? (
+            <span
+              className="hidden min-w-0 max-w-[260px] truncate text-muted sm:inline"
+              title={activity.detail}
+            >
+              {activity.detail}
+            </span>
+          ) : null}
+          <span className="shrink-0 tabular-nums text-faint">{elapsed}s</span>
+        </span>
+      ) : (
+        <span className="inline-flex shrink-0 items-center gap-1 text-muted">
+          <Shield className="h-3 w-3 text-ok" aria-hidden="true" />
+          Local only
+        </span>
+      )}
       <span className="hidden h-3 w-px shrink-0 bg-line sm:block" />
       <span className="min-w-0 truncate" title={scope?.rootDir || undefined}>
         root: {scope?.rootDir || '\u2014'}

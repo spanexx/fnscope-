@@ -204,15 +204,6 @@ export default function Explorer({
           />
         )}
       </div>
-
-      <div className="border-t border-line/70 p-2.5">
-        <p className="truncate text-[11.5px] leading-4 text-faint">
-          {scope ? scope.rootDir || scope.label : 'No manifest root'}
-        </p>
-        <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-faint">
-          local manifest only / no sample graph
-        </p>
-      </div>
     </div>
   );
 }
