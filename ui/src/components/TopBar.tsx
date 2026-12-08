@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ArrowLeft, MessageSquare, Moon, Sun } from 'lucide-react';
+import { ArrowLeft, MessageSquare, Moon, PanelLeft, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -108,11 +108,17 @@ export default function TopBar({
         onMouseEnter={openExplorerOnHover}
         onMouseLeave={cancelHoverOpen}
         onBlur={cancelHoverOpen}
-        className="flex shrink-0 items-center gap-2 rounded-md border border-transparent py-0.5 pl-0.5 pr-1.5 text-left transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        className="group grid h-9 w-9 shrink-0 place-items-center rounded-md border border-transparent transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
-        <BrandMark className="h-8 w-8 shrink-0" />
-        <span className="ws-brand-text font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
+        <BrandMark className="h-8 w-8 group-hover:hidden group-focus-visible:hidden" />
+        <PanelLeft
+          className="hidden h-4 w-4 text-ink group-hover:block group-focus-visible:block"
+          aria-hidden="true"
+        />
       </button>
+      <span className="ws-brand-text shrink-0 font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">
+        fnscope
+      </span>
 
       <span className="mx-1 hidden h-5 w-px bg-line sm:block" />
 
