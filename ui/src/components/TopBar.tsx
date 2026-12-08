@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowLeft, MessageSquare, Moon, PanelLeft, Sun } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { ArrowLeft, MessageSquare, Moon, Sun } from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -9,6 +9,7 @@ import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
 import { useTheme } from './ThemeProvider';
 import { isMacDesktop } from '../lib/desktop';
+import { useMediaQuery } from '../state/useMediaQuery';
 import type { ScopeDescriptor, ViewId } from '../lib/types';
 
 interface TopBarProps {
@@ -25,6 +26,7 @@ interface TopBarProps {
   onBack: () => void;
   backDisabled: boolean;
   sidebarOpen: boolean;
+  onOpenSidebar: () => void;
   onToggleSidebar: () => void;
   assistantOpen: boolean;
   onToggleAssistant: () => void;
@@ -45,6 +47,7 @@ export default function TopBar({
   onBack,
   backDisabled,
   sidebarOpen,
+  onOpenSidebar,
   onToggleSidebar,
   assistantOpen,
   onToggleAssistant,
@@ -52,6 +55,42 @@ export default function TopBar({
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
+  const wideSidebar = useMediaQuery('(min-width: 980px)');
+  const hoverTimer = useRef<number | null>(null);
+
+  const cancelHoverOpen = () => {
+    if (hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
+
+  // Opening on hover is a wide-window affordance; narrow windows would flash a
+  // modal backdrop every time the pointer crossed the brand.
+  useEffect(() => {
+    if (!wideSidebar) cancelHoverOpen();
+  }, [wideSidebar]);
+
+  useEffect(
+    () => () => {
+      if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current);
+    },
+    [],
+  );
+
+  const openExplorerOnHover = () => {
+    if (!wideSidebar || sidebarOpen) return;
+    cancelHoverOpen();
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      onOpenSidebar();
+    }, 180);
+  };
+
+  const toggleExplorer = () => {
+    cancelHoverOpen();
+    onToggleSidebar();
+  };
 
   return (
     <header
@@ -59,20 +98,21 @@ export default function TopBar({
       role="banner"
       data-tauri-drag-region="deep"
     >
-      <IconButton
-        label="Toggle explorer"
-        aria-pressed={sidebarOpen}
+      <button
+        type="button"
+        aria-label="Toggle explorer"
+        aria-expanded={sidebarOpen}
         aria-controls="fnscope-sidebar"
-        onClick={onToggleSidebar}
-        title="Toggle explorer"
+        title="Hover to open the explorer; click to toggle"
+        onClick={toggleExplorer}
+        onMouseEnter={openExplorerOnHover}
+        onMouseLeave={cancelHoverOpen}
+        onBlur={cancelHoverOpen}
+        className="flex shrink-0 items-center gap-2 rounded-md border border-transparent py-0.5 pl-0.5 pr-1.5 text-left transition-colors hover:border-line hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
-        <PanelLeft className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
-
-      <div className="flex shrink-0 items-center gap-2 pl-0.5">
         <BrandMark className="h-8 w-8 shrink-0" />
         <span className="ws-brand-text font-serif text-[18px] font-semibold tracking-[-0.01em] text-ink">fnscope</span>
-      </div>
+      </button>
 
       <span className="mx-1 hidden h-5 w-px bg-line sm:block" />
 

@@ -469,6 +469,7 @@ function WorkspaceApp() {
           onBack={goBack}
           backDisabled={trail.length <= 1}
           sidebarOpen={sidebarOpen}
+          onOpenSidebar={() => setSidebarOpen(true)}
           onToggleSidebar={() => setSidebarOpen((open) => !open)}
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
