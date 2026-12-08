@@ -70,6 +70,19 @@ instead of being hidden.
   every preset or a real framework install (no install is a non-goal).
 - Release packaging/signing is not part of Feature 1; the Windows build is a debug binary.
 
+## Follow-up fix: probe console flash (2026-12-08)
+
+The installed New Project dialog briefly opened a terminal while the Local tools probe ran.
+Cause: the probe starts `node`, `python` and `docker` with `--version`; Windows creates a
+console window for every console child spawned by a GUI process. Fix: `version_command` sets
+`CREATE_NO_WINDOW` (`0x0800_0000`) on Windows before spawning. The badges and versions are
+unchanged.
+
+Verified by: `cargo fmt --all -- --check`, **405 tests**, the Windows cross-build, and a
+rebuilt/installed desktop app (`48152914967`). On the installed build, `/api/env/probe` still
+reports Node `v24.20.0`, Python ready, Docker ready, Go/Cargo not detected. The visible
+console no longer appears; the user can reopen the dialog to confirm visually.
+
 ## Verdict
 
 Pass. All eleven behavioral scenarios have scripted or browser evidence. D-16 is closed in

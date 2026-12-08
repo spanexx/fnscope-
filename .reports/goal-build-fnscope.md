@@ -747,3 +747,10 @@ Action: Added `ProjectBlueprint` and store schema 4 (`blueprints`), atomic `Stor
 Verification: `cargo fmt --all -- --check` clean; **405 Rust tests** (CLI 55, server 111, parser 176, core 17, store 12, model 15, enrich 12, scan 7); **27 UI tests**; `UI_CHECK_OK (89 source files)`; `CULTURE_OK`; `BLUEPRINT_SIM_OK` covers CLI/HTTP/MCP create, freeform values, missing cargo, unsafe name, duplicate create, rescan survival, empty store and marker removal. Windows cross-build green; native browser on a fresh store showed **Welcome to fnscope**, the Rust + Axum preset with a `SurrealDB` edit, **This scope is empty** after create, and an external CLI create appearing in the scope switcher via the 3 s poll with no console errors. Independent reviews found and we fixed: blueprint create erasing a scanned graph, orphan child rows, wrong-store forwarding, relative-path forwarding, MCP route fallback, malformed `server.json` cleanup and empty-scope rendering. D-16 resolved.
 Verdict: pass; feature complete, not tagged/released.
 Next: review the diff and commit to `main`; Schema blocks are the next feature.
+
+### 93 — 2026-12-08 (hide the Windows probe console)
+
+Action: The installed New Project dialog flashed a terminal while the Local tools probe ran. `env_probe::first_version_line` spawned `node`, `python` and `docker --version` from the Tauri GUI without `CREATE_NO_WINDOW`, so Windows created a console per found runtime. Added a `version_command` helper that sets `CREATE_NO_WINDOW` on Windows; badges and versions are unchanged. Rebuilt and reinstalled the desktop app from run `48152914967`.
+Verification: `cargo fmt --all -- --check` clean; **405 Rust tests**; Windows cross-build green. Installed PID 3792 on port 55662 reports Node `v24.20.0`, Python ready, Docker ready, Go/Cargo not detected via `/api/env/probe`; the rebuilt dialog shows the same badges.
+Verdict: fixed; commit `7c2adc5`; installed build replaced.
+Next: leave the maximized app running; Schema blocks are the next feature.
