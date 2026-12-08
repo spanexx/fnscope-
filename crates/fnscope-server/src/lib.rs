@@ -22,18 +22,21 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use fnscope_model::{FnGraph, FnRecord, InvokeRequest, InvokeResponse, TraceEntry};
+use fnscope_model::{
+    FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint, TraceEntry,
+};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 pub mod ai_settings;
 pub mod assistant;
+pub mod env_probe;
 mod runner;
 mod workspace;
 
 pub use workspace::{
-    is_valid_scope_id, project_names, serve_workspace, serve_workspace_with,
+    is_valid_scope_id, project_names, scope_id_for_root, serve_workspace, serve_workspace_with,
     stored_workspace_config, validate_workspace_config, workspace_router, LanguageCount,
     ScopeConfig, ScopeDescriptor, ScopeList, WorkspaceConfig, WorkspaceServer, DEFAULT_SCOPE,
 };
@@ -161,9 +164,13 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/workspace/refresh", post(refresh_workspace))
         .route("/api/workspace/open", post(open_workspace))
+        .route("/api/workspace/create", post(create_workspace))
+        .route("/api/workspace/blueprint", get(workspace_blueprint))
+        .route("/api/env/probe", get(env_probe_handler))
         .route("/api/scopes", get(scopes))
         .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
+        .route("/api/scopes/{id}/blueprint", get(scoped_blueprint))
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
@@ -461,6 +468,236 @@ async fn open_workspace(
                 .map(|scope| scope.id)
         });
     Json(json!({ "ok": true, "scopeId": scope_id })).into_response()
+}
+
+/// Request body for creating a project with its intended stack before any code exists.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateWorkspaceRequest {
+    /// Folder to create: an existing directory or a missing leaf inside an existing parent.
+    path: String,
+    /// Human-readable project name.
+    name: String,
+    /// Intended implementation language, freeform and never validated against a list.
+    language: String,
+    /// Optional framework choice.
+    #[serde(default)]
+    framework: Option<String>,
+    /// Optional database choice.
+    #[serde(default)]
+    database: Option<String>,
+    /// Optional freeform notes.
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+/// Query for resolving a project blueprint from a directory path.
+#[derive(serde::Deserialize)]
+struct WorkspaceBlueprintQuery {
+    /// Directory whose canonical root is looked up in the store.
+    path: String,
+}
+
+/// Rejects a value that cannot be a single safe directory component.
+fn validate_single_component(value: &str, field: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    if value == "." || value == ".." {
+        return Err(format!("{field} must be a single path component"));
+    }
+    if value.contains('/') || value.contains('\\') || value.contains('\0') {
+        return Err(format!("{field} must be a single path component"));
+    }
+    Ok(())
+}
+
+/// Resolves a create target: an existing directory, or a missing leaf inside an existing parent.
+fn resolve_create_target(requested: &str) -> Result<PathBuf, String> {
+    let path = Path::new(requested);
+    if path.exists() {
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve {requested}: {error}"))?;
+        if !canonical.is_dir() {
+            return Err("path is not a directory".to_owned());
+        }
+        return Ok(canonical);
+    }
+    let leaf = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "path must end with a directory name".to_owned())?;
+    validate_single_component(leaf, "path")?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve parent of {requested}: {error}"))?;
+    if !canonical_parent.is_dir() {
+        return Err("the parent path is not a directory".to_owned());
+    }
+    Ok(canonical_parent.join(leaf))
+}
+
+/// Creates a project and its blueprint, then makes it the newest registered scope.
+async fn create_workspace(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<CreateWorkspaceRequest>,
+) -> Response {
+    let blueprint = ProjectBlueprint {
+        name: request.name,
+        language: request.language,
+        framework: request.framework,
+        database: request.database,
+        notes: request.notes,
+    }
+    .normalized();
+
+    if let Err(message) = blueprint.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    if let Err(message) = validate_single_component(&blueprint.name, "name") {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+
+    let requested = request.path.trim().to_owned();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
+    }
+    let target = match resolve_create_target(&requested) {
+        Ok(target) => target,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+
+    let blueprint_for_store = blueprint.clone();
+    let created =
+        tokio::task::spawn_blocking(move || store.create_project(&target, &blueprint_for_store))
+            .await;
+
+    let summary = match created {
+        Ok(Ok(summary)) => summary,
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not create project: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("create task failed: {error}"),
+            )
+        }
+    };
+
+    if let Err(message) = state.registry.refresh_from_store() {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+
+    Json(json!({
+        "ok": true,
+        "scopeId": workspace::scope_id_for_root(&summary.root),
+        "project": blueprint,
+    }))
+    .into_response()
+}
+
+/// Reports every probeable runtime so the UI can badge availability without blocking.
+async fn env_probe_handler() -> Json<Value> {
+    let runtimes = tokio::task::spawn_blocking(env_probe::probe)
+        .await
+        .unwrap_or_default();
+    Json(json!({ "ok": true, "runtimes": runtimes }))
+}
+
+/// Serves one store-backed scope's blueprint, or 404 for unknown/manifest-only scopes.
+async fn scoped_blueprint(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(root) = scope.project_root.clone() else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let loaded = tokio::task::spawn_blocking(move || store.blueprint(Path::new(&root))).await;
+    match loaded {
+        Ok(Ok(Some(blueprint))) => Json(blueprint).into_response(),
+        Ok(Ok(None)) => error_response(
+            StatusCode::NOT_FOUND,
+            "no blueprint saved for this scope".to_owned(),
+        ),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read blueprint: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint task failed: {error}"),
+        ),
+    }
+}
+
+/// Resolves a directory to its stored blueprint and scope id.
+async fn workspace_blueprint(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<WorkspaceBlueprintQuery>,
+) -> Response {
+    let requested = query.path.trim().to_owned();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
+    }
+    let canonical = match PathBuf::from(&requested).canonicalize() {
+        Ok(path) if path.is_dir() => path,
+        _ => return error_response(StatusCode::NOT_FOUND, "project not found".to_owned()),
+    };
+    let key = match fnscope_store::canonical_root(&canonical) {
+        Ok(key) => key,
+        Err(_) => return error_response(StatusCode::NOT_FOUND, "project not found".to_owned()),
+    };
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let lookup = key.clone();
+    let loaded = tokio::task::spawn_blocking(move || store.blueprint(Path::new(&lookup))).await;
+    match loaded {
+        Ok(Ok(Some(project))) => {
+            let scope_id = workspace::scope_id_for_root(&key);
+            Json(json!({ "ok": true, "scopeId": scope_id, "project": project })).into_response()
+        }
+        Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "project not found".to_owned()),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read blueprint: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint task failed: {error}"),
+        ),
+    }
 }
 
 /// Removes one scanned project from the store; source files are untouched.
@@ -2369,6 +2606,183 @@ mod tests {
         )
         .await;
         assert_eq!(graph["functions"][0]["name"], "hello");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Builds a `/api/workspace/blueprint` URI with a query-encoded local path.
+    fn blueprint_uri(path: &Path) -> String {
+        let encoded = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        format!("/api/workspace/blueprint?path={encoded}")
+    }
+
+    /// Builds an empty store-backed workspace config rooted at a temp database.
+    fn store_workspace_config(dir: &Path) -> workspace::WorkspaceConfig {
+        workspace::WorkspaceConfig {
+            scopes: Vec::new(),
+            default_scope: DEFAULT_SCOPE.to_owned(),
+            bind: "127.0.0.1:0".parse().expect("valid socket address"),
+            invoke_mode: InvokeMode::Simulate,
+            db_path: Some(dir.join("fnscope.db")),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_workspace_registers_an_empty_scope_and_returns_its_blueprint() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-create-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+
+        let app = workspace::workspace_router(store_workspace_config(&dir));
+        let target = dir.join("demo");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/workspace/create")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "path": target.to_string_lossy(),
+                    "name": "demo",
+                    "language": "TypeScript",
+                    "framework": "NestJS",
+                    "database": "PostgreSQL + Prisma",
+                    "notes": "orders API",
+                })
+                .to_string(),
+            ))
+            .expect("valid create request");
+
+        let response = call(app.clone(), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        let scope_id = body["scopeId"]
+            .as_str()
+            .expect("a scope id is returned")
+            .to_owned();
+        assert!(scope_id.starts_with("project-"));
+        assert_eq!(body["project"]["language"], "TypeScript");
+        assert!(target.is_dir(), "the project directory must be created");
+
+        let list = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes")
+                    .body(Body::empty())
+                    .expect("valid list request"),
+            )
+            .await,
+        )
+        .await;
+        let scopes = list["scopes"].as_array().expect("scope array");
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0]["id"].as_str(), Some(scope_id.as_str()));
+        assert_eq!(scopes[0]["functionCount"], 0);
+        assert_eq!(scopes[0]["available"], true);
+        assert_eq!(scopes[0]["blueprint"]["name"], "demo");
+        assert_eq!(scopes[0]["blueprint"]["language"], "TypeScript");
+
+        let blueprint = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri(format!("/api/scopes/{scope_id}/blueprint"))
+                    .body(Body::empty())
+                    .expect("valid blueprint request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(blueprint["language"], "TypeScript");
+        assert_eq!(blueprint["framework"], "NestJS");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_workspace_rejects_an_unsafe_name() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-create-bad-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+
+        let app = workspace::workspace_router(store_workspace_config(&dir));
+        for name in ["../escape", "a/b", ".."] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/workspace/create")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "path": dir.join("unsafe").to_string_lossy(),
+                        "name": name,
+                        "language": "Rust",
+                    })
+                    .to_string(),
+                ))
+                .expect("valid create request");
+            let response = call(app.clone(), request).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "name {name:?}");
+        }
+
+        assert!(!dir.join("unsafe").exists(), "no directory may be created");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn workspace_blueprint_route_resolves_a_path() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-ws-bp-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+
+        let app = workspace::workspace_router(store_workspace_config(&dir));
+        let target = dir.join("demo");
+        let create = Request::builder()
+            .method("POST")
+            .uri("/api/workspace/create")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "path": target.to_string_lossy(),
+                    "name": "demo",
+                    "language": "Go",
+                })
+                .to_string(),
+            ))
+            .expect("valid create request");
+        let created = body_json(call(app.clone(), create).await).await;
+        let scope_id = created["scopeId"].as_str().expect("scopeId").to_owned();
+
+        let response = call(
+            app.clone(),
+            Request::builder()
+                .uri(blueprint_uri(&target))
+                .body(Body::empty())
+                .expect("valid blueprint request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["scopeId"].as_str(), Some(scope_id.as_str()));
+        assert_eq!(body["project"]["language"], "Go");
+
+        let missing = call(
+            app,
+            Request::builder()
+                .uri(blueprint_uri(&dir.join("absent")))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

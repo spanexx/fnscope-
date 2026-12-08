@@ -147,6 +147,14 @@ Append one row per completed child. Link the job/commit/review where possible.
 | 2026-11-27 | J5 explorer | impl | hy4-flash-free#high | greenfield UI implementation | — | — | — | — | — | 1 | fail | Max steps after reading only; zero files/commit. Re-dispatched paid. |
 | 2026-11-27 | J6 views | impl | hy4-flash-free#high | greenfield UI implementation | 3 | 4 | 4 | n/a | 4 | 1 | fail | Partial: 4 of 10 files, no commit; max steps. Paid continuation. |
 | 2026-11-27 | J7 invoke | impl | hy4-flash-free#high | greenfield UI implementation | — | — | — | — | — | 1 | fail | Completed silently with no files/commit. Re-dispatched paid. |
+| 2026-12-08 | S1–S4 blueprint scouts | scout | claude-haiku-5-5#high / gpt-6-luna#high | deep research | 5 | 5 | 5 | n/a | 5 | 5 | pass | Exact file:line seams; all four reports used. |
+| 2026-12-08 | P2 store foundation | impl | deepseek-v4-pro#high | Rust implementation | 4 | 4 | 5 | 5 | 5 | 5 | pass with fixes | Data-loss on existing root found by review and fixed; strong schema/test work. |
+| 2026-12-08 | P3 server routes | impl | deepseek-v4-pro#high | Rust implementation | 4 | 4 | 4 | 5 | 5 | 4 | pass with fixes | One borrow error and two review findings fixed by orchestrator. |
+| 2026-12-08 | P4 CLI/MCP | impl | deepseek-v4-pro#high | Rust implementation | 3 | 4 | 4 | 4 | 4 | 4 | pass with fixes | ureq API misuse and path/fallback holes; fixed. |
+| 2026-12-08 | P5 UI flow | impl | claude-haiku-5-5#high | UI implementation | 4 | 5 | 5 | 4 | 5 | 5 | pass with fixes | Empty-state render gap found in browser; fixed. |
+| 2026-12-08 | R1 store/server review | review | claude-haiku-5-5#high | code review | 5 | 5 | 5 | n/a | 5 | 5 | pass | Found the HIGH data-loss bug and orphan-row gap. |
+| 2026-12-08 | R2 CLI/UI review | review | gpt-6-luna#high | code review | 5 | 5 | 5 | n/a | 5 | 5 | pass | Found the marker/DB collision, path and MCP fallback gaps. |
+| 2026-12-08 | C1 topology critic | critic | mimo-v2.6-pro | process review | 5 | 5 | 5 | n/a | 4 | 4 | pass | Caught doc-lock bypass, fallback hole and verification theatre. |
 
 ## Calibration queue
 

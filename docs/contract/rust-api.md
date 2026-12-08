@@ -284,6 +284,8 @@ pub struct ScopeDescriptor {
     pub error: Option<String>,
     pub default_function_id: Option<String>,
     pub invoke_mode: InvokeMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ProjectBlueprint>, // section 17; store-backed scopes only
 }
 
 #[serde(rename_all = "camelCase")]
@@ -344,12 +346,15 @@ Database paths:
   `~/.local/share/fnscope/fnscope.db`
 - `--db <FILE>` and `FNSCOPE_DB` override the path.
 
-Schema v3 (normalized; child rows carry `project_id`):
+Schema v4 (normalized; child rows carry `project_id`). A v3 database gains the
+`blueprints` table in place on the next open; no data is rewritten.
 
 ```text
 meta(key, value)
 projects(id, root UNIQUE, display_root, label, note, tool, schema_version,
          generated_at, function_count, file_count, revision, updated_at)
+blueprints(project_id PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+           name, language, framework, database, notes, updated_at)
 functions(project_id, id, position, name, module, class_name, file_path, line, ast_hash,
           version, runtime, purity, timeout_ms, description, source_code,
           returns_type, permissions_json, tags_json, PRIMARY KEY(project_id, id))
@@ -667,3 +672,150 @@ directed SVG edges.
   that step read.
 - No step-level stream events are invented. The NDJSON stages remain `loading`,
   `preparing` and `running`; step highlighting uses the returned trace.
+
+## 17. Project blueprint and creation (2026-12-08, additive to 0.12.0)
+
+A project can be created before any source exists. Its intended stack is stored as
+freeform metadata; no language, framework, database or runtime is required or validated
+against a fixed list. Creation never installs anything.
+
+```rust
+/// Intended stack saved before any code exists.
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBlueprint {
+    pub name: String,
+    pub language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+impl ProjectBlueprint {
+    /// Trims every field and turns an empty optional into `None`.
+    pub fn normalized(&self) -> Self;
+    /// Requires a non-empty name and language; never validates against a fixed list.
+    pub fn validate(&self) -> Result<(), String>;
+}
+
+impl Store {
+    /// Creates the folder when missing and stores an empty graph plus the blueprint.
+    pub fn create_project(
+        &self,
+        path: &std::path::Path,
+        blueprint: &ProjectBlueprint,
+    ) -> anyhow::Result<ProjectSummary>;
+
+    /// Reads the blueprint for a canonical project root.
+    pub fn blueprint(&self, path: &std::path::Path) -> anyhow::Result<Option<ProjectBlueprint>>;
+}
+
+/// Stable registry id for a canonical project root, shared by CLI and MCP.
+pub fn scope_id_for_root(root: &str) -> String;
+
+/// One runtime row from the read-only PATH probe.
+pub struct RuntimeStatus {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    pub ready: bool,
+    pub version: Option<String>,
+}
+pub fn probe() -> Vec<RuntimeStatus>; // in fnscope_server::env_probe
+```
+
+Store schema 4 adds the `blueprints` table shown in section 9. `FnGraph`,
+`FnRecord`, `InvokeRequest`, `InvokeResponse`, `TraceEntry` and
+`schemaVersion: "1.0.0"` are unchanged. A project with a blueprint but no code stores a
+valid `FnGraph` with `functions: []`, `tool: "fnscope"` and `schemaVersion: "1.0.0"`.
+`create_project` is atomic: a new root writes the empty graph and the blueprint in one
+transaction; an already-scanned root keeps its graph and updates only the project label,
+note and blueprint. `upsert_graph` never deletes or rewrites the blueprint, so a later scan
+preserves it.
+
+Routes (additive):
+
+- `POST /api/workspace/create` — body
+  `{"path","name","language","framework"?,"database"?,"notes"?}`. The path may be an
+  existing directory or a missing leaf inside an existing parent. `name` must be a single
+  normal component (no separators, `.` or `..`). Success `200 {"ok":true,"scopeId",
+  "project":<ProjectBlueprint>}` after the registry refresh. `400` for blank
+  name/language, unsafe name, a non-directory path or a path that escapes its parent;
+  `503` when the store is unavailable. It never scans and never scaffolds source.
+- `GET /api/env/probe` — `200 {"ok":true,"runtimes":[
+  {"id","label","command","ready","version"}]}` for `node`, `python`, `go`, `cargo`,
+  `docker`. `ready` is a `PATH`/override lookup (`FNSCOPE_NODE`, `FNSCOPE_PYTHON`,
+  `FNSCOPE_GO`, `FNSCOPE_CARGO`); `version` is the first `--version` line or `null`.
+  No absolute paths are returned, nothing is installed, and every child call is bounded.
+- `GET /api/scopes/{id}/blueprint` — the `ProjectBlueprint`, `404` for an unknown or
+  manifest-only scope. `ScopeDescriptor.blueprint` carries the same value when listing.
+- `GET /api/workspace/blueprint?path=<path>` — resolves an existing directory to its
+  canonical root and returns `{"ok":true,"scopeId","project":<ProjectBlueprint>}`;
+  `404` when the project or blueprint is absent.
+- With zero stored projects, the store-backed workspace config is valid and
+  `GET /api/scopes` returns `{"scopes":[],"defaultScope":"default"}`.
+
+Active server file (additive, 2026-12-08):
+
+- `WorkspaceServer::start` writes a marker after the listener binds:
+  `<data dir>/server.json` for the default store, or `<db file>.server.json` beside an
+  explicit `--db` (for example `team.db.server.json`). The payload is
+  `{"port":<u16>,"pid":<u32>,"db":"<canonical db path>"}`. It is written for Tauri and CLI
+  servers alike, because both call `WorkspaceServer::start`. The `db` field is additive;
+  `port` and `pid` are always present. The per-database name prevents two stores in one
+  directory from overwriting each other's marker.
+- `WorkspaceServer::shutdown` removes the file; `Drop` removes it only when the file still
+  names this process. A crash may leave a stale file.
+- `fnscope mcp` and `fnscope create` resolve it first: read the file, then require a bounded
+  `GET /api/health` returning `{"ok":true,"tool":"fnscope"}`. When the `db` field is present
+  and the caller named a different database, the record is not used (the write would land in
+  the wrong store). If healthy and the database matches, forward the mutation to that port
+  (`POST /api/workspace/create`, or the local store plus `POST /api/workspace/refresh` when
+  the route is unavailable); `fnscope mcp` must not bind a second listener. If absent,
+  unreadable, unhealthy or incompatible, ignore and delete the stale file and use the local
+  store; `fnscope mcp` then starts its own server on `--port`.
+- `ActiveServer {port,pid,db}` and `active_server_path/read_active_server/
+  write_active_server/remove_active_server` live in `fnscope-store`; the health check and
+  forwarding live in the CLI.
+
+```rust
+pub struct ActiveServer {
+    pub port: u16,
+    pub pid: u32,
+    pub db: Option<std::path::PathBuf>, // canonical store owned by the server
+}
+pub fn active_server_path(db_path: Option<&std::path::Path>) -> std::path::PathBuf;
+pub fn read_active_server(path: &std::path::Path) -> anyhow::Result<Option<ActiveServer>>;
+pub fn write_active_server(path: &std::path::Path, server: &ActiveServer) -> anyhow::Result<()>;
+pub fn remove_active_server(path: &std::path::Path) -> anyhow::Result<()>;
+```
+
+CLI (additive):
+
+```text
+fnscope create --path <PATH> --name <NAME> --language <LANG>
+               [--framework <F>] [--database <DB>] [--notes <N>]
+               [--db <FILE>] [--json]
+fnscope env [--json]
+fnscope mcp [--db <FILE>] [--port 4310] [--host 127.0.0.1]
+```
+
+`create` and `env` are thin wrappers over `Store::create_project` and the probe. `create`
+first tries the active server from `server.json`; if none is healthy it writes the local
+store. `mcp` starts the normal workspace server in stored mode (empty allowed) only when no
+healthy server is active, and otherwise forwards mutations to the running one. It speaks MCP
+over stdio: JSON-RPC 2.0, newline-delimited, stdout reserved for protocol frames, status on
+stderr. Tools: `create_project`, `get_project_blueprint`, `list_projects`,
+`probe_environment`. `initialize` reports protocol `2025-06-18`, `capabilities.tools = {}`
+and `serverInfo {name:"fnscope", version}`. Notifications get no response; malformed
+JSON is `-32700`, unknown method `-32601`, bad params `-32602`; tool failures return
+`isError:true` with a text content block.
+
+UI contract: a **New project** action in the top bar, the empty canvas and the zero-scope
+welcome state. The dialog offers freeform language/framework/database inputs with
+`datalist` presets and four preset cards, a native folder picker on desktop plus a typed
+path in the browser, optional notes, and non-blocking probe badges. On success the new
+scope is selected and the empty-project state is shown. An empty scope list is a welcome
+state, never a fallback to `/api/fn-graph.json`.

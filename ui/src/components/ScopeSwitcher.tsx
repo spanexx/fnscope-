@@ -57,7 +57,9 @@ export default function ScopeSwitcher({
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [open]);
 
-  const label = activeScope ? activeScope.label : scopes.length ? 'Select scope' : 'Loading scopes\u2026';
+  // `disabled` is the not-yet-ready signal from the shell; an empty list after load is a real state.
+  const emptyLabel = disabled ? 'Loading scopes\u2026' : 'No projects yet';
+  const label = activeScope ? activeScope.label : scopes.length ? 'Select scope' : emptyLabel;
 
   return (
     <div ref={rootRef} className="relative shrink-0">
@@ -67,7 +69,7 @@ export default function ScopeSwitcher({
         disabled={disabled || scopes.length === 0}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={activeScope ? `Scope: ${activeScope.label}. Switch scope` : 'Select scope'}
+        aria-label={activeScope ? `Scope: ${activeScope.label}. Switch scope` : label}
         className="flex items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />

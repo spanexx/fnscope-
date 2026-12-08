@@ -114,6 +114,12 @@ D-15 was additive: the old `InvokeRequest`/`InvokeResponse` shapes and every fal
 
 **D-15 -> Resolved 2026-12-07.** Verified by: `runner::node::tests::named_constructor_arguments_map_by_parameter`, `runner::go::tests::pointer_method_receives_json_state`, `runner::rust::tests::wide_primitive_parameters_run`, `workspace::tests::invoke_stream_emits_stages_then_the_response`, the Windows cross-check `cargo check -p fnscope-server --target x86_64-pc-windows-gnu`, and the full suite recorded in `docs/STATUS.md`.
 
+    D-16 | 2026-12-08 | docs/contract/rust-api.md section 8 defines `GET /api/scopes` -> `ScopeList`, and the server legitimately returns `scopes: []` when the store has no projects | ui/src/api.ts:135 throws on an empty list and `fetchScopeList` treats that `SyntaxError` as a missing route (api.ts:195-197), so it falls back to `/api/fn-graph.json` and shows "Could not load the workspace" instead of a welcome/empty state | Resolved | blueprint-project
+
+D-16 closure requires `normalizeScopeList` to accept an empty list, `fetchScopeList` to return it as a real workspace result rather than a compatibility fallback, and the app to render a welcome state with a New Project action. Verified by the UI helper test and a browser check.
+
+**D-16 -> Resolved 2026-12-08.** Verified by: `normalizeScopeList({scopes:[],defaultScope:""})` returns an empty list and `normalizeScopeList([])` is no longer a `SyntaxError`; `fetchScopeList` keeps an empty `/api/scopes` response instead of falling through to `/api/fn-graph.json`; `npm --prefix ui test` covers the empty list (27 tests); the Windows build served a fresh store at `127.0.0.1:4333` and the browser rendered **Welcome to fnscope** with a **New project** action and no console errors. Creating a project then showed **This scope is empty** with the same action, and a CLI create forwarded to the running server appeared in the scope switcher after the 3 s poll without a reload.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

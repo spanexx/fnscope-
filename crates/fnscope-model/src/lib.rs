@@ -457,6 +457,65 @@ pub struct TraceEntry {
     pub input_ids: Vec<String>,
 }
 
+/// Intended stack saved before any code exists.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBlueprint {
+    /// Human-readable project name shown in the scope list.
+    pub name: String,
+    /// Intended implementation language, freeform and never validated against a list.
+    pub language: String,
+    /// Optional framework choice, omitted when the user left it blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework: Option<String>,
+    /// Optional database choice, omitted when the user left it blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Optional freeform notes, omitted when the user left them blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Trims an optional string and drops it once it becomes empty.
+fn trimmed_optional(value: &Option<String>) -> Option<String> {
+    value
+        .as_ref()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+impl ProjectBlueprint {
+    /// Trims every field and turns an empty optional into `None`, so blanks never reach storage.
+    pub fn normalized(&self) -> Self {
+        Self {
+            name: self.name.trim().to_owned(),
+            language: self.language.trim().to_owned(),
+            framework: trimmed_optional(&self.framework),
+            database: trimmed_optional(&self.database),
+            notes: trimmed_optional(&self.notes),
+        }
+    }
+
+    /// Requires a non-empty, single-component name and a non-empty language.
+    /// The name is never checked against a fixed list, only against path rules.
+    pub fn validate(&self) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("name must not be empty".to_owned());
+        }
+        if name == "." || name == ".." {
+            return Err("name must be a single path component".to_owned());
+        }
+        if name.contains('/') || name.contains('\\') || name.contains('\0') {
+            return Err("name must be a single path component".to_owned());
+        }
+        if self.language.trim().is_empty() {
+            return Err("language must not be empty".to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,5 +894,110 @@ mod tests {
         let shape = ReturnShape::default();
         assert_eq!(shape.type_, "void");
         assert!(shape.fields.is_empty());
+    }
+
+    #[test]
+    fn blueprint_round_trips_through_camel_case() {
+        let blueprint = ProjectBlueprint {
+            name: "orders".to_owned(),
+            language: "TypeScript".to_owned(),
+            framework: Some("NestJS".to_owned()),
+            database: Some("PostgreSQL".to_owned()),
+            notes: Some("orders API".to_owned()),
+        };
+        let json = serde_json::to_value(&blueprint).expect("blueprint must serialize");
+        assert_eq!(json["name"], "orders");
+        assert_eq!(json["language"], "TypeScript");
+        assert_eq!(json["framework"], "NestJS");
+        assert_eq!(json["database"], "PostgreSQL");
+        assert_eq!(json["notes"], "orders API");
+        assert_no_snake_case_keys(&json);
+        let decoded: ProjectBlueprint = serde_json::from_value(json).expect("must deserialize");
+        assert_eq!(decoded, blueprint);
+    }
+
+    #[test]
+    fn blueprint_omits_empty_options() {
+        let blueprint = ProjectBlueprint {
+            name: "demo".to_owned(),
+            language: "Rust".to_owned(),
+            framework: None,
+            database: None,
+            notes: None,
+        };
+        let json = serde_json::to_value(&blueprint).expect("blueprint must serialize");
+        assert!(json.get("framework").is_none());
+        assert!(json.get("database").is_none());
+        assert!(json.get("notes").is_none());
+    }
+
+    #[test]
+    fn blueprint_normalizes_whitespace_and_empties() {
+        let blueprint = ProjectBlueprint {
+            name: "  demo  ".to_owned(),
+            language: " Rust ".to_owned(),
+            framework: Some("  Axum  ".to_owned()),
+            database: Some("   ".to_owned()),
+            notes: None,
+        };
+        let normalized = blueprint.normalized();
+        assert_eq!(normalized.name, "demo");
+        assert_eq!(normalized.language, "Rust");
+        assert_eq!(normalized.framework.as_deref(), Some("Axum"));
+        assert_eq!(
+            normalized.database, None,
+            "whitespace-only optional must become None"
+        );
+        assert_eq!(normalized.notes, None);
+    }
+
+    #[test]
+    fn blueprint_rejects_blank_name_or_language() {
+        let blank_name = ProjectBlueprint {
+            name: "  ".to_owned(),
+            language: "Go".to_owned(),
+            framework: None,
+            database: None,
+            notes: None,
+        };
+        assert!(blank_name.validate().is_err());
+
+        let blank_language = ProjectBlueprint {
+            name: "demo".to_owned(),
+            language: String::new(),
+            framework: None,
+            database: None,
+            notes: None,
+        };
+        assert!(blank_language.validate().is_err());
+
+        let freeform = ProjectBlueprint {
+            name: "demo".to_owned(),
+            language: "Elixir".to_owned(),
+            framework: Some("Phoenix".to_owned()),
+            database: Some("SurrealDB".to_owned()),
+            notes: None,
+        };
+        assert!(
+            freeform.validate().is_ok(),
+            "freeform values must never be rejected against a fixed list"
+        );
+    }
+
+    #[test]
+    fn blueprint_rejects_a_name_that_is_not_one_component() {
+        for name in ["..", ".", "../escape", "a/b", "a\\b"] {
+            let blueprint = ProjectBlueprint {
+                name: name.to_owned(),
+                language: "Rust".to_owned(),
+                framework: None,
+                database: None,
+                notes: None,
+            };
+            assert!(
+                blueprint.validate().is_err(),
+                "{name:?} must not be accepted as a project name"
+            );
+        }
     }
 }

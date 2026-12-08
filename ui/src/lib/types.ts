@@ -168,6 +168,31 @@ export interface ScopeDescriptor {
   compatibility?: boolean;
   /** True when the browser may remove this stored project from the database. */
   removable?: boolean;
+  /** Intended stack saved at creation; present only for store-backed projects. */
+  blueprint?: ProjectBlueprint;
+}
+
+/** Intended stack saved before any code exists; every value is freeform text. */
+export interface ProjectBlueprint {
+  name: string;
+  language: string;
+  framework?: string;
+  database?: string;
+  notes?: string;
+}
+
+/** Body for POST /api/workspace/create; the server never scans or scaffolds the folder. */
+export interface CreateProjectPayload extends ProjectBlueprint {
+  path: string;
+}
+
+/** One local toolchain from /api/env/probe; advice only, never a creation gate. */
+export interface EnvRuntime {
+  id: string;
+  label: string;
+  command: string;
+  ready: boolean;
+  version: string | null;
 }
 
 export interface ScopeList {

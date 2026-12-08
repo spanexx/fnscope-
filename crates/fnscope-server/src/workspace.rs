@@ -217,6 +217,9 @@ pub struct ScopeDescriptor {
     pub invoke_mode: InvokeMode,
     /// Whether this scope can be removed from the store by the browser.
     pub removable: bool,
+    /// Intended stack saved for a store-backed scope; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<fnscope_model::ProjectBlueprint>,
 }
 
 /// One language bucket in a scope descriptor.
@@ -254,10 +257,6 @@ pub fn is_valid_scope_id(id: &str) -> bool {
 
 /// Checks a workspace before binding, so a bad config fails at startup instead of per request.
 pub fn validate_workspace_config(config: &WorkspaceConfig) -> Result<(), String> {
-    if config.scopes.is_empty() {
-        return Err("workspace must configure at least one scope".to_owned());
-    }
-
     let mut seen: HashSet<&str> = HashSet::new();
     for scope in &config.scopes {
         if !is_valid_scope_id(&scope.id) {
@@ -283,7 +282,8 @@ pub fn validate_workspace_config(config: &WorkspaceConfig) -> Result<(), String>
         }
     }
 
-    if !seen.contains(config.default_scope.as_str()) {
+    // An empty store is a valid welcome state; the default scope has no configured entry.
+    if !config.scopes.is_empty() && !seen.contains(config.default_scope.as_str()) {
         return Err(format!(
             "default scope {:?} is not configured",
             config.default_scope
@@ -458,11 +458,17 @@ impl ScopeRegistry {
     }
 
     /// True when a store-backed project still exists after a removal or forget.
+    ///
+    /// A transient store error must not hide a scope; only a confirmed missing row does.
     pub(crate) fn project_exists(&self, root: &str) -> bool {
-        self.store
-            .as_ref()
-            .and_then(|store| store.revision(root).ok().flatten())
-            .is_some()
+        match self.store.as_ref() {
+            Some(store) => match store.revision(root) {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(_) => true,
+            },
+            None => true,
+        }
     }
 
     /// Capability for one scope, falling back to the workspace-wide mode.
@@ -481,6 +487,7 @@ impl ScopeRegistry {
         };
         let note = scope.note.clone();
         let root_dir = relative_display_root(&scope.display_root);
+        let blueprint = self.blueprint_for(scope).await;
 
         match self.load(scope).await {
             Ok(graph) => {
@@ -511,6 +518,7 @@ impl ScopeRegistry {
                     default_function_id,
                     invoke_mode,
                     removable: scope.project_root.is_some(),
+                    blueprint,
                 }
             }
             Err(error) => ScopeDescriptor {
@@ -527,7 +535,22 @@ impl ScopeRegistry {
                 default_function_id: None,
                 invoke_mode,
                 removable: scope.project_root.is_some(),
+                blueprint,
             },
+        }
+    }
+
+    /// Reads the stored blueprint for a store-backed scope, or `None` when absent.
+    async fn blueprint_for(&self, scope: &ScopeConfig) -> Option<fnscope_model::ProjectBlueprint> {
+        let root = scope.project_root.as_ref()?;
+        let store = self.store.as_ref()?;
+        let store = Arc::clone(store);
+        let key = root.clone();
+        let loaded = tokio::task::spawn_blocking(move || store.blueprint(Path::new(&key))).await;
+        match loaded {
+            Ok(Ok(blueprint)) => blueprint,
+            Ok(Err(_)) => None,
+            Err(_) => None,
         }
     }
 
@@ -839,7 +862,7 @@ fn scopes_from_projects(
 }
 
 /// Stable registry id for a canonical project root (FNV-1a, 16 hex chars).
-fn scope_id_for_root(root: &str) -> String {
+pub fn scope_id_for_root(root: &str) -> String {
     let mut hash = 14_695_981_039_346_656_037_u64;
     for byte in root.bytes() {
         hash ^= u64::from(byte);
@@ -858,13 +881,11 @@ pub fn stored_workspace_config(
     invoke_mode: InvokeMode,
 ) -> anyhow::Result<WorkspaceConfig> {
     let projects = store.list_projects()?;
-    if projects.is_empty() {
-        anyhow::bail!(
-            "no stored projects yet; run `fnscope scan <path>` first, or `fnscope open <path>`"
-        );
-    }
     let scopes = scopes_from_projects(projects, invoke_mode);
-    let default_scope = scopes[0].id.clone();
+    let default_scope = scopes
+        .first()
+        .map(|scope| scope.id.clone())
+        .unwrap_or_else(|| DEFAULT_SCOPE.to_owned());
     Ok(WorkspaceConfig {
         scopes,
         default_scope,
@@ -885,6 +906,26 @@ pub struct WorkspaceServer {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     /// The axum task, joined after the shutdown signal.
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    /// Removes `server.json` on Drop only while it still names this process.
+    active_server: Option<ActiveServerGuard>,
+}
+
+/// Removes the active `server.json` on Drop, but only while it still names this process.
+struct ActiveServerGuard {
+    /// Path written by `WorkspaceServer::start`.
+    path: PathBuf,
+    /// Process id recorded at startup, so a replacement server is never deleted.
+    pid: u32,
+}
+
+impl Drop for ActiveServerGuard {
+    fn drop(&mut self) {
+        if let Ok(Some(server)) = fnscope_store::read_active_server(&self.path) {
+            if server.pid == self.pid {
+                let _ = fnscope_store::remove_active_server(&self.path);
+            }
+        }
+    }
 }
 
 impl WorkspaceServer {
@@ -898,6 +939,27 @@ impl WorkspaceServer {
         let addr = listener.local_addr()?;
         let mut config = config;
         config.bind = addr;
+
+        // Publish the active server for CLI/MCP discovery; only a DB path names a data dir.
+        let active_server = match config.db_path.as_deref() {
+            Some(db) => {
+                let path = fnscope_store::active_server_path(Some(db));
+                let server = fnscope_store::ActiveServer {
+                    port: addr.port(),
+                    pid: std::process::id(),
+                    db: Some(db.to_path_buf()),
+                };
+                match fnscope_store::write_active_server(&path, &server) {
+                    Ok(()) => Some(ActiveServerGuard {
+                        path,
+                        pid: server.pid,
+                    }),
+                    Err(_) => None,
+                }
+            }
+            None => None,
+        };
+
         let router = workspace_router(config);
         let (shutdown, receiver) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -912,6 +974,7 @@ impl WorkspaceServer {
             addr,
             shutdown: Some(shutdown),
             task,
+            active_server,
         })
     }
 
@@ -922,8 +985,14 @@ impl WorkspaceServer {
 
     /// Waits until the server stops; used by the CLI's forever-running browser lane.
     pub async fn wait(self) -> anyhow::Result<()> {
-        let Self { task, shutdown, .. } = self;
+        let Self {
+            task,
+            shutdown,
+            active_server,
+            ..
+        } = self;
         let _keep_shutdown = shutdown;
+        let _keep_active_server = active_server;
         task.await??;
         Ok(())
     }
@@ -934,6 +1003,7 @@ impl WorkspaceServer {
             let _ = sender.send(());
         }
         let _ = self.task.await;
+        // `self` drops here; the guard removes server.json only if it still names this pid.
     }
 }
 
@@ -1725,7 +1795,7 @@ mod tests {
     #[test]
     fn strict_workspace_validation_names_the_problem() {
         let empty = workspace(Vec::new(), "default");
-        assert!(validate_workspace_config(&empty).is_err());
+        assert!(validate_workspace_config(&empty).is_ok());
 
         let mut duplicate = workspace(
             vec![
@@ -1842,5 +1912,56 @@ mod tests {
         assert!(store.revision(&summary.root).expect("revision").is_none());
         let body = body_json(call(app, get("/api/scopes")).await).await;
         assert_eq!(body["scopes"].as_array().expect("scopes").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn stored_workspace_config_allows_zero_projects() {
+        let temp = TempDir::new();
+        let db = temp.path().join("fnscope.db");
+        let store = fnscope_store::Store::open(&db).expect("store opens");
+
+        let config = stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("bind"),
+            InvokeMode::Simulate,
+        )
+        .expect("an empty store is a valid workspace");
+        assert!(config.scopes.is_empty());
+        assert_eq!(config.default_scope, DEFAULT_SCOPE);
+        assert!(validate_workspace_config(&config).is_ok());
+
+        let app = workspace_router(config);
+        let body = body_json(call(app, get("/api/scopes")).await).await;
+        assert_eq!(body["scopes"].as_array().expect("scopes").len(), 0);
+        assert_eq!(body["defaultScope"], "default");
+    }
+
+    #[tokio::test]
+    async fn workspace_server_writes_and_removes_server_json() {
+        let temp = TempDir::new();
+        let db = temp.path().join("fnscope.db");
+        let store = fnscope_store::Store::open(&db).expect("store opens");
+        let config = stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("bind"),
+            InvokeMode::Simulate,
+        )
+        .expect("config");
+
+        let active_path = fnscope_store::active_server_path(Some(&db));
+        assert!(!active_path.exists(), "no server.json before binding");
+
+        let server = WorkspaceServer::start(config)
+            .await
+            .expect("server must start");
+        assert!(active_path.exists(), "start must write server.json");
+        let active = fnscope_store::read_active_server(&active_path)
+            .expect("read server.json")
+            .expect("server.json must be present");
+        assert_eq!(active.port, server.addr().port());
+        assert_eq!(active.pid, std::process::id());
+
+        server.shutdown().await;
+        assert!(!active_path.exists(), "shutdown must remove server.json");
     }
 }

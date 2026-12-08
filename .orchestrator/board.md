@@ -133,3 +133,24 @@ user asked for sequential delivery, so no parallel wave or worktree was used for
 All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
 registry, or the shared feature pack. No worker committed or pushed. The 0.10.0 branch is merged
 into `main` (`ae62d84`) and the published tag is `v0.10.0`. N10 is additive and unreleased.
+
+## Feature 1 — blueprint-project (2026-12-08)
+
+Worktree: `fnscope-worktrees/fnscope/feature-blueprint-project`, branch
+`feature/blueprint-project`, base `aeab9d6`. One orchestrator; workers wrote files only
+(no commits, no cargo), per `AGENTS.md`; the orchestrator ran every gate.
+
+| Job | Work | Model | Status |
+|---|---|---|---|
+| S1–S4 | Store, server, CLI/MCP, UI seam scouts | Haiku 5.5 / GPT-6 Luna | complete; file:line maps in the run log |
+| P2 | `ProjectBlueprint`, store schema 4, create/blueprint, active-server file | DeepSeek V4 Pro | complete; review found data-loss bug, fixed |
+| P3 | create/env/blueprint routes, env probe, scope descriptor, `server.json` | DeepSeek V4 Pro | complete; one borrow fix by orchestrator |
+| P4 | CLI `create`/`env`/`mcp`, forwarding, JSON-RPC, tests | DeepSeek V4 Pro | complete; ureq API + path fixes by orchestrator |
+| P5 | New Project dialog, presets, empty-store welcome, 3 s poll | Haiku 5.5 | complete |
+| R1 | Store/server source audit | Haiku 5.5 | PASS WITH FIXES; 1 HIGH + 3 MEDIUM fixed |
+| R2 | CLI/MCP/UI source audit | GPT-6 Luna | FAIL; 1 BLOCKER + 3 HIGH fixed |
+| C1 | Topology/process critic | MiMo V2.6 Pro | BLOCKERS/CONCERNS; wire-format docs, fallback, sim gaps fixed |
+
+Gate on the fixed tree: `cargo fmt --check`, 405 Rust tests, 27 UI tests,
+`UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `BLUEPRINT_SIM_OK`. Browser check and final
+commit follow. Drift D-16 closed with the empty-list fix.

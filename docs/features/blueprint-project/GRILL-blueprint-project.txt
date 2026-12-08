@@ -1,0 +1,165 @@
+# GRILL — blueprint-project (Feature 1: Project Blueprint & Stack Selection)
+
+Status: Locked
+Date: 2026-12-08
+Owner: orchestrator + blueprint-project pack
+
+## User request (verbatim)
+
+> We are starting a new major direction for fnscope: evolving it from a read-only code
+> inspector into a visual system architect. ... Feature 1: Project Blueprint & Stack
+> Selection ... every authoring feature we build—starting with Feature 1—must be exposed
+> through HTTP API endpoints, CLI commands, and MCP tools.
+
+## Locked answers
+
+Q: Is the language/framework/database list a closed enum?
+A: No. Language, framework and database are freeform strings. Presets only fill the inputs;
+the user may type anything ("Elixir", "Phoenix", "None"). Framework and database are
+optional. Validation rejects empty required strings, never unknown values.
+WHY: The brief forbids a hardcoded framework list and requires custom input.
+SOURCE: user brief §1, §6.
+
+Q: Does project creation require the selected runtime or framework to be installed?
+A: No. Creation never probes, installs or blocks on a runtime. The environment check is a
+separate read-only probe shown as advice. Missing runtimes produce a "not detected" badge,
+not an error.
+WHY: The brief says never auto-install and never block on a missing runtime.
+SOURCE: user brief §1, §3, §6.
+
+Q: Does create scaffold source files or a framework project?
+A: No. It creates the target folder when it does not exist, writes blueprint metadata and an
+empty graph. It does not run templates, package managers or installers.
+WHY: The brief forbids auto-install and defers code generation to a later feature.
+SOURCE: user brief §1, §4, §7.
+
+Q: Where is the blueprint stored?
+A: In the existing SQLite store as a new additive `blueprints` table keyed by `project_id`,
+with `ON DELETE CASCADE`. The store schema version becomes 4. The `FnGraph` JSON schema stays
+`schemaVersion: "1.0.0"`; no existing column changes meaning. A later scan of the same root
+preserves the blueprint.
+WHY: SQLite is the single source behind scopes and already has additive migrations.
+SOURCE: user brief §2.
+
+Q: What does an empty project store as its graph?
+A: A valid `FnGraph` with zero functions, `tool: "fnscope"`, `schemaVersion: "1.0.0"` and a
+generated timestamp. The project appears in `GET /api/scopes` with `available: true` and
+`functionCount: 0`; the UI shows the empty-project state.
+WHY: The brief calls an empty graph with 0 functions valid and requires a clean empty state.
+SOURCE: user brief §3, §6.
+
+Q: Which surface owns creation logic?
+A: One store-level function (`Store::create_project`) owns the folder check, empty graph
+upsert and blueprint write. HTTP, CLI and MCP are thin adapters over it.
+WHY: Three surfaces must not drift.
+SOURCE: user brief §3, §4, §5.
+
+Q: How does an external agent connect over MCP?
+A: `fnscope mcp` speaks JSON-RPC 2.0 over stdio, one JSON object per line. It is a small
+in-repo implementation with no new dependency. If no fnscope server is already running, it
+also starts the normal local workspace server (default `127.0.0.1:4310`) so the user can watch
+the UI while the agent works; if one is running, it joins that server instead. Protocol JSON
+goes to stdout; status lines go to stderr.
+WHY: The brief allows the official Rust SDK or a clean JSON-RPC stdio implementation; a small
+implementation keeps the dependency surface and the gate deterministic.
+SOURCE: user brief §5; user follow-up 2026-12-08; orchestrator decision.
+
+Q: Which MCP tools are exposed in Feature 1?
+A: `create_project`, `get_project_blueprint`, `list_projects`, `probe_environment`. Each
+returns MCP `content: [{type:"text", text:"<json>"}]`. Unknown tools and bad arguments return
+a JSON-RPC error or `isError: true`, never a panic.
+WHY: These are the four capabilities the brief names for external agents.
+SOURCE: user brief §5.
+
+Q: How do we avoid a second server when Tauri is already running?
+A: The running `WorkspaceServer` (including the one inside Tauri) writes a marker after it
+binds and removes it on a graceful shutdown. The default store uses
+`<data dir>/server.json`; an explicit `--db` uses `<db file>.server.json` beside that
+database, so two stores in one directory never overwrite each other. The record is
+`{"port":<u16>,"pid":<u32>,"db":"<canonical db path>"}`. `fnscope mcp` and `fnscope create`
+read the matching marker first. If the process is alive, `GET /api/health` reports fnscope on
+that port, and the record names the same database, they forward the mutation to it
+(`POST /api/workspace/create`, or `POST /api/workspace/refresh`) and never bind a second
+port. A record for a different database is ignored, so a `--db` write can never land in the
+wrong store. If the file is absent, stale or the server is incompatible, they fall back to
+the local store; `fnscope mcp` then starts the normal server on `--port` (4310 by default).
+WHY: Two servers on different stores make the UI stale and split the workspace the user is
+watching. The desktop app is the long-running host; CLI and MCP must join it, but only for
+the store it actually owns.
+SOURCE: user follow-up 2026-12-08; review finding; orchestrator decision.
+
+Q: What exactly is in server.json, and when is it stale?
+A: `port`, `pid` and the additive `db` path. It is stale when the file is unreadable, the
+port does not answer `/api/health` with `tool:"fnscope"` within a short bound, or the PID is
+no longer running. A stale file is ignored and removed by the next reader; it never blocks
+creation. A malformed file is treated the same way.
+WHY: A crash can leave the file behind; health is a stronger signal than a PID alone.
+SOURCE: user follow-up 2026-12-08; review finding; orchestrator decision.
+
+Q: Which HTTP routes and CLI commands are added?
+A: `POST /api/workspace/create`, `GET /api/env/probe`,
+`GET /api/scopes/{id}/blueprint`, and `GET /api/workspace/blueprint?path=<path>` (used by
+MCP to resolve a directory to its project). `ScopeDescriptor` gains an optional `blueprint`
+field so listing scopes also returns the stack. Existing routes and payloads are unchanged;
+the create body is flattened (`path`, `name`, `language`, `framework`, `database`, `notes`).
+The CLI adds `fnscope create`, `fnscope env` and `fnscope mcp`.
+WHY: The brief requires the same capability through HTTP, CLI and MCP; the path lookup lets
+an external agent read a project it knows by directory.
+SOURCE: user brief §3, §4, §5; review finding.
+
+Q: What happens after creation in the UI?
+A: The modal closes, the scope list refreshes, the new scope becomes selected, and the canvas
+shows the empty-project state. The user can reopen the blueprint from the scope switcher or the
+empty state.
+WHY: The brief requires the project to open immediately in the workspace.
+SOURCE: user brief §6.
+
+Q: Where is the New Project entry point?
+A: A labelled **New project** button in the top bar, plus the same action in the empty canvas
+state and the zero-scope welcome state. The desktop shell may use the native folder picker;
+the browser always offers a typed path.
+WHY: The brief asks for it in the Explorer/welcome state and requires both native and typed
+paths.
+SOURCE: user brief §6.
+
+Q: What if the store has zero projects when fnscope starts?
+A: The server serves an empty scope list and the UI shows the welcome state; bare `fnscope`
+no longer exits with "no stored projects yet". The New Project flow is the next action.
+WHY: The new product direction starts from zero; an empty store is a valid starting point.
+SOURCE: user brief §1, §6; closes D-16.
+
+Q: Can a project be created where the folder already exists?
+A: Yes, if the path is an existing directory and is not already registered. The create call
+reuses it, writes/overwrites the blueprint and keeps any scanned graph. It refuses a
+non-directory path and refuses to create outside the requested parent. `name` is the project
+label and one folder component: spaces and any letters are fine, but `/`, `\`, `.` and `..`
+are rejected. Only the stack fields are completely freeform.
+WHY: Reusing an existing empty folder is the normal operator flow; a name with a separator
+would silently name a different directory than `path`.
+SOURCE: user brief §3; review finding; orchestrator decision.
+
+Q: What is the environment probe's output?
+A: `{ok, runtimes:[{id,label,command,ready,version}]}` for `node`, `python`, `go`, `cargo`
+and `docker`. It only reads `PATH` (honouring the existing
+`FNSCOPE_NODE`/`FNSCOPE_PYTHON`/`FNSCOPE_GO`/`FNSCOPE_CARGO` overrides), never installs
+anything, bounds the optional `--version` call and returns no absolute paths.
+WHY: The badge needs a simple ready/not-detected signal without exposing machine paths.
+SOURCE: user brief §3, §4, §5.
+
+Q: What is explicitly NOT in this pack?
+A: Schema blocks, controller/function blocks, AI gap-checking, code generation, auto-scan and
+verification after generation, authentication and multi-user sync. Those are later features.
+WHY: The brief says build Feature 1 incrementally and do not jump ahead.
+SOURCE: user brief preamble; orchestrator decision.
+
+Q: How is the feature proven?
+A: Store tests (create/reload/migrate/forget), server tests (create empty project, probe,
+blueprint route, path rejection), CLI tests (create/env and MCP tool calls), UI helper tests
+(presets, freeform, empty list) and a post-impl `simulate.sh` that drives CLI -> HTTP -> UI
+data. Gates: `cargo fmt --all -- --check`, `cargo test --workspace`,
+`npm --prefix ui test`, `node ui/scripts/check-ui.mjs`, `bash scripts/check-culture.sh`.
+WHY: The brief lists the required verification and the repo gates are non-negotiable.
+SOURCE: user brief §7; AGENTS.md.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.

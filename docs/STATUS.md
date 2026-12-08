@@ -49,6 +49,21 @@
 > all images. Default remains the process runner. Evidence:
 > `docs/features/container-sandbox/` (PLAN, IMPL, VERIFY).
 
+> **Project blueprint update (2026-12-08, unreleased).** Feature 1 of the visual
+> system-architect direction: a project can be created with a freeform stack before any code
+> exists. `ProjectBlueprint` (name, language, framework, database, notes) is stored in SQLite
+> schema 4 beside an empty `FnGraph`; an existing scan keeps its graph. `POST
+> /api/workspace/create`, `GET /api/env/probe`, `GET /api/scopes/{id}/blueprint` and
+> `GET /api/workspace/blueprint?path=` are additive. The CLI adds `fnscope create`,
+> `fnscope env` and `fnscope mcp` (JSON-RPC 2.0 over stdio with `create_project`,
+> `get_project_blueprint`, `list_projects`, `probe_environment`). A running server writes a
+> per-database `server.json`; the CLI and MCP join it instead of binding a second server, and
+> the UI polls `/api/scopes` every 3 s so external creates appear live. The New Project dialog
+> offers four presets, freeform stack inputs and non-blocking PATH badges; an empty store is a
+> welcome state, not an error. Evidence: `docs/features/blueprint-project/` (GRILL, PRD-TRD,
+> IMPL, VERIFY, `simulate.sh`). Gates: 405 Rust tests, 27 UI tests,
+> `UI_CHECK_OK (89 source files)`, `CULTURE_OK`, `BLUEPRINT_SIM_OK`; D-16 resolved.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace
@@ -220,6 +235,10 @@ WSL Debian while writing this file.
   limits. Go runs methods with receiver state, Rust captures stdout on Windows, Windows children
   get a Job Object cap, Node maps named constructor keys, and the drawer persists drafts and
   renders real run stages. Version 0.10.0.
+- **Project blueprint:** `fnscope create` / `POST /api/workspace/create` saves a freeform stack
+  and an empty graph, `fnscope env` probes PATH, and `fnscope mcp` exposes the same actions over
+  stdio. A running server shares `server.json`; the CLI/MCP join it, and the UI polls scopes.
+  Version unreleased.
 - **Release:** `v0.10.0` is published. GitHub Actions built Windows x64, macOS Intel/ARM and
   Linux x64; the Linux and Windows archive checksums were verified locally and both installed
   binaries report `fnscope 0.10.0`. `v0.9.0` remains the previous release.

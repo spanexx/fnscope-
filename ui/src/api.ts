@@ -5,6 +5,8 @@ import type {
   AiTestResult,
   AssistantRequest,
   AssistantResponse,
+  CreateProjectPayload,
+  EnvRuntime,
   FnGraph,
   FnRecord,
   HealthStatus,
@@ -13,6 +15,7 @@ import type {
   InvokeRequest,
   InvokeResponse,
   InvokeStage,
+  ProjectBlueprint,
   ScopeDescriptor,
   ScopeLanguage,
   ScopeList,
@@ -97,12 +100,29 @@ function normalizeLanguages(value: unknown): ScopeLanguage[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
+function normalizeBlueprint(value: unknown): ProjectBlueprint | undefined {
+  if (!isRecord(value)) return undefined;
+  const name = asString(value.name).trim();
+  const language = asString(value.language).trim();
+  if (!name || !language) return undefined;
+
+  const blueprint: ProjectBlueprint = { name, language };
+  const framework = asString(value.framework).trim();
+  if (framework) blueprint.framework = framework;
+  const database = asString(value.database).trim();
+  if (database) blueprint.database = database;
+  const notes = asString(value.notes).trim();
+  if (notes) blueprint.notes = notes;
+  return blueprint;
+}
+
 function normalizeScope(value: unknown): ScopeDescriptor | null {
   if (!isRecord(value)) return null;
   const id = asString(value.id).trim();
   if (!id) return null;
 
   const counts = isRecord(value.counts) ? value.counts : {};
+  const blueprint = normalizeBlueprint(value.blueprint);
   return {
     id,
     label: asString(value.label, id) || id,
@@ -122,30 +142,37 @@ function normalizeScope(value: unknown): ScopeDescriptor | null {
     error: typeof value.error === 'string' ? value.error : null,
     compatibility: false,
     removable: value.removable === true,
+    ...(blueprint ? { blueprint } : {}),
   };
 }
 
-/** Validate the additive scope list instead of trusting an arbitrary payload. */
+/**
+ * Validate the additive scope list instead of trusting an arbitrary payload. An
+ * empty list is a real workspace with no projects yet, not a missing route.
+ */
 export function normalizeScopeList(raw: unknown): ScopeList {
   const entries = Array.isArray(raw)
     ? raw
     : isRecord(raw) && Array.isArray(raw.scopes)
       ? raw.scopes
       : null;
-  if (!entries || entries.length === 0) {
-    throw new SyntaxError('/api/scopes did not return a non-empty scope list');
-  }
-
-  const scopes = entries
-    .map(normalizeScope)
-    .filter((scope): scope is ScopeDescriptor => scope !== null);
-  if (scopes.length === 0) {
-    throw new SyntaxError('/api/scopes returned no usable scope descriptors');
+  if (!entries) {
+    throw new Error('/api/scopes did not return a scope list');
   }
 
   const requestedDefault = isRecord(raw)
     ? asString(firstDefined(raw.defaultScope, raw.default_scope))
     : '';
+  const scopes = entries
+    .map(normalizeScope)
+    .filter((scope): scope is ScopeDescriptor => scope !== null);
+  if (entries.length > 0 && scopes.length === 0) {
+    throw new Error('/api/scopes returned no usable scope descriptors');
+  }
+  if (scopes.length === 0) {
+    return { scopes: [], defaultScope: requestedDefault || 'default' };
+  }
+
   const defaultScope = scopes.some((scope) => scope.id === requestedDefault)
     ? requestedDefault
     : scopes[0].id;
@@ -201,10 +228,6 @@ function isAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-/**
- * Fetch /api/scopes, falling back to /api/fn-graph.json only when the route is
- * absent. Any other server error is surfaced rather than hidden by demo data.
- */
 /** Removes one scanned project from the store; source files are untouched. */
 export async function removeScope(scopeId: string, signal?: AbortSignal): Promise<void> {
   await requestJsonDetailed(`${SCOPES_URL}/${encodeURIComponent(scopeId)}`, {
@@ -232,6 +255,10 @@ export async function refreshWorkspace(signal?: AbortSignal): Promise<void> {
   await requestJsonDetailed('/api/workspace/refresh', { method: 'POST', signal });
 }
 
+/**
+ * Fetch /api/scopes, falling back to /api/fn-graph.json only when the route is
+ * absent. Any other server error, including a valid empty list, is not hidden.
+ */
 export async function fetchScopeList(signal?: AbortSignal): Promise<ScopeListResult> {
   try {
     const raw = await requestJson(SCOPES_URL, { signal });
@@ -424,6 +451,58 @@ async function requestJsonDetailed(url: string, init?: RequestInit): Promise<unk
     throw new ApiError(message, response.status);
   }
   return raw;
+}
+
+/** Create a stored project; the server writes the blueprint and never scans or scaffolds. */
+export async function createProject(
+  payload: CreateProjectPayload,
+  signal?: AbortSignal
+): Promise<{ scopeId: string; project: ProjectBlueprint }> {
+  const raw = await requestJsonDetailed('/api/workspace/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!isRecord(raw) || raw.ok !== true) {
+    const message =
+      isRecord(raw) && typeof raw.error === 'string'
+        ? raw.error
+        : '/api/workspace/create did not create the project';
+    throw new Error(message);
+  }
+  const project = normalizeBlueprint(raw.project);
+  if (typeof raw.scopeId !== 'string' || !raw.scopeId || !project) {
+    throw new SyntaxError('/api/workspace/create did not return a project');
+  }
+  return { scopeId: raw.scopeId, project };
+}
+
+/** Read the intended stack for one stored scope; a manifest-only scope has none. */
+export async function fetchBlueprint(
+  scopeId: string,
+  signal?: AbortSignal
+): Promise<ProjectBlueprint> {
+  const url = `${SCOPES_URL}/${encodeURIComponent(scopeId)}/blueprint`;
+  const raw = await requestJson(url, { signal });
+  const blueprint = normalizeBlueprint(raw);
+  if (!blueprint) throw new SyntaxError(`${url} did not return a blueprint`);
+  return blueprint;
+}
+
+/** Read-only toolchain check; it reports PATH readiness and never installs anything. */
+export async function probeEnvironment(signal?: AbortSignal): Promise<EnvRuntime[]> {
+  const raw = await requestJson('/api/env/probe', { signal });
+  if (!isRecord(raw) || raw.ok !== true || !Array.isArray(raw.runtimes)) {
+    throw new SyntaxError('/api/env/probe did not return runtimes');
+  }
+  return raw.runtimes.filter(isRecord).map((runtime) => ({
+    id: asString(runtime.id),
+    label: asString(runtime.label, asString(runtime.id)),
+    command: asString(runtime.command),
+    ready: runtime.ready === true,
+    version: typeof runtime.version === 'string' ? runtime.version : null,
+  }));
 }
 
 /** Read the effective AI setup; the key is always masked. */

@@ -166,6 +166,63 @@ pub enum Commands {
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
     },
+
+    /// Create a project and record its intended stack before any code exists.
+    Create {
+        /// Directory to create (an existing directory or a missing leaf).
+        #[arg(long, value_name = "PATH")]
+        path: PathBuf,
+
+        /// Single-component project name.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+
+        /// Intended implementation language, freeform and never validated.
+        #[arg(long, value_name = "LANG")]
+        language: String,
+
+        /// Optional framework choice.
+        #[arg(long, value_name = "F")]
+        framework: Option<String>,
+
+        /// Optional database choice.
+        #[arg(long, value_name = "DB")]
+        database: Option<String>,
+
+        /// Optional freeform notes.
+        #[arg(long, value_name = "N")]
+        notes: Option<String>,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Report which language runtimes are available on PATH.
+    Env {
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Serve the workspace over MCP on stdio.
+    Mcp {
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Port for the workspace UI server.
+        #[arg(long, default_value_t = 4310)]
+        port: u16,
+
+        /// Host address to bind.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+    },
 }
 
 /// Execution backend selected by `--invoke`.
@@ -438,6 +495,140 @@ mod tests {
                 assert_eq!(db, Some(PathBuf::from("four.db")));
             }
             other => panic!("expected Forget, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_parses_every_flag() {
+        let cli = Cli::try_parse_from([
+            "fnscope",
+            "create",
+            "--path",
+            "./demo",
+            "--name",
+            "demo",
+            "--language",
+            "TypeScript",
+            "--framework",
+            "NestJS",
+            "--database",
+            "PostgreSQL + Prisma",
+            "--notes",
+            "orders API",
+            "--db",
+            "one.db",
+            "--json",
+        ])
+        .expect("create arguments should parse");
+
+        match cli.command.expect("create is a subcommand") {
+            Commands::Create {
+                path,
+                name,
+                language,
+                framework,
+                database,
+                notes,
+                db,
+                json,
+            } => {
+                assert_eq!(path, PathBuf::from("./demo"));
+                assert_eq!(name, "demo");
+                assert_eq!(language, "TypeScript");
+                assert_eq!(framework.as_deref(), Some("NestJS"));
+                assert_eq!(database.as_deref(), Some("PostgreSQL + Prisma"));
+                assert_eq!(notes.as_deref(), Some("orders API"));
+                assert_eq!(db, Some(PathBuf::from("one.db")));
+                assert!(json);
+            }
+            other => panic!("expected Create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_requires_path_name_language_and_defaults_optionals() {
+        let cli = Cli::try_parse_from([
+            "fnscope",
+            "create",
+            "--path",
+            "p",
+            "--name",
+            "n",
+            "--language",
+            "Rust",
+        ])
+        .expect("create minimal arguments should parse");
+
+        match cli.command.expect("create is a subcommand") {
+            Commands::Create {
+                framework,
+                database,
+                notes,
+                db,
+                json,
+                ..
+            } => {
+                assert!(framework.is_none());
+                assert!(database.is_none());
+                assert!(notes.is_none());
+                assert!(db.is_none());
+                assert!(!json);
+            }
+            other => panic!("expected Create, got {other:?}"),
+        }
+
+        // path/name/language are required.
+        assert!(
+            Cli::try_parse_from(["fnscope", "create", "--name", "n", "--language", "Rust"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn env_parses_json_flag() {
+        let with_json = Cli::try_parse_from(["fnscope", "env", "--json"]).expect("env --json");
+        match with_json.command.expect("env is a subcommand") {
+            Commands::Env { json } => assert!(json),
+            other => panic!("expected Env, got {other:?}"),
+        }
+
+        let plain = Cli::try_parse_from(["fnscope", "env"]).expect("env");
+        match plain.command.expect("env is a subcommand") {
+            Commands::Env { json } => assert!(!json),
+            other => panic!("expected Env, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_parses_flags_and_defaults() {
+        let cli = Cli::try_parse_from([
+            "fnscope",
+            "mcp",
+            "--db",
+            "mcp.db",
+            "--port",
+            "0",
+            "--host",
+            "localhost",
+        ])
+        .expect("mcp arguments should parse");
+        match cli.command.expect("mcp is a subcommand") {
+            Commands::Mcp { db, port, host } => {
+                assert_eq!(db, Some(PathBuf::from("mcp.db")));
+                assert_eq!(port, 0);
+                assert_eq!(host, "localhost");
+            }
+            other => panic!("expected Mcp, got {other:?}"),
+        }
+
+        let defaults = Cli::try_parse_from(["fnscope", "mcp"]).expect("mcp defaults");
+        match defaults.command.expect("mcp is a subcommand") {
+            Commands::Mcp { db, port, host } => {
+                assert!(db.is_none());
+                assert_eq!(port, 4310);
+                assert_eq!(host, "127.0.0.1");
+            }
+            other => panic!("expected Mcp, got {other:?}"),
         }
     }
 }

@@ -134,6 +134,41 @@ fnscope projects [--db FILE]
 Lists every stored project with its function/file counts, scan time and canonical root. Run
 `fnscope` with no target to serve all of them in the UI.
 
+### `create`
+
+```text
+fnscope create --path <PATH> --name <NAME> --language <LANG>
+               [--framework <F>] [--database <DB>] [--notes <N>]
+               [--db <FILE>] [--json]
+```
+
+Creates the folder when it does not exist and stores a `ProjectBlueprint` (freeform language,
+framework and database plus optional notes) with a valid empty graph. Nothing is installed,
+scaffolded or executed. If a fnscope workspace server is already running (including the desktop
+app), `create` forwards to it so the open UI updates instead of writing to a second server.
+`--json` prints `{ok, scopeId, project}`.
+
+### `env`
+
+```text
+fnscope env [--json]
+```
+
+Read-only probe of `node`, `python`, `go`, `cargo` and `docker` on `PATH` (honouring the
+`FNSCOPE_*` overrides). It reports Ready / Not detected and an optional version; it never
+installs anything. `--json` prints `{ok, runtimes:[...]}`.
+
+### `mcp`
+
+```text
+fnscope mcp [--db FILE] [--port 4310] [--host 127.0.0.1]
+```
+
+Runs a Model Context Protocol server over stdio so an external coding agent can create and
+inspect projects. If a fnscope server is already running, it joins that port; otherwise it starts
+the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
+`list_projects`, `probe_environment`. Status lines go to stderr; stdout is protocol-only.
+
 ### `forget`
 
 ```text
@@ -163,7 +198,7 @@ before.
 | `--port <PORT>` | Port to listen on (default `4310`) |
 | `--host <HOST>` | Host address to bind (default `127.0.0.1`) |
 | `--no-watch` | Disable the live file watcher |
-| `--invoke <INVOKE>` | How `/api/invoke` executes functions: `simulate` or `node` (default `simulate`) |
+| `--invoke <INVOKE>` | How `/api/invoke` executes functions: `simulate`, `node`, `python`, `go` or `rust` (default `simulate`) |
 | `--workspace <FILE>` | Serve the scopes listed in a `fnscope.workspace.json` |
 | `--scope <ID=PATH>` | Add or override one scope; repeatable |
 | `--default-scope <ID>` | Pick the scope used by the compatibility routes |

@@ -1,5 +1,14 @@
 import React from 'react';
-import { ArrowLeft, FolderOpen, MessageSquare, Moon, PanelLeft, Sun, Terminal } from 'lucide-react';
+import {
+  ArrowLeft,
+  FolderOpen,
+  FolderPlus,
+  MessageSquare,
+  Moon,
+  PanelLeft,
+  Sun,
+  Terminal,
+} from 'lucide-react';
 import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
@@ -35,6 +44,7 @@ interface TopBarProps {
   desktop: boolean;
   openingFolder: boolean;
   onOpenFolder: () => void;
+  onNewProject: () => void;
 }
 
 /** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
@@ -62,6 +72,7 @@ export default function TopBar({
   desktop,
   openingFolder,
   onOpenFolder,
+  onNewProject,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
@@ -124,6 +135,17 @@ export default function TopBar({
       <div className="flex-1 md:hidden" />
 
       <ViewSwitcher view={view} onChange={onChangeView} />
+
+      <button
+        type="button"
+        aria-label="New project"
+        title="Create a project and design its blueprint"
+        onClick={onNewProject}
+        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="hidden lg:inline">New project</span>
+      </button>
 
       {desktop ? (
         <IconButton

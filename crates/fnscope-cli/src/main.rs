@@ -1,7 +1,9 @@
 //! `fnscope` binary: scan a source tree, optionally enrich it, and serve the UI.
 
+mod active_server;
 mod cli;
 mod launch;
+mod mcp;
 mod source;
 mod watch;
 mod workspace;
@@ -16,7 +18,7 @@ use anyhow::Result;
 use clap::Parser;
 use fnscope_core::ScanOptions;
 use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, FileCache, NoopEnricher};
-use fnscope_model::EnrichCache;
+use fnscope_model::{EnrichCache, ProjectBlueprint};
 use fnscope_server::ai_settings::{self, AiSettings};
 use fnscope_store::Store;
 
@@ -338,6 +340,183 @@ fn run_forget(target_dir: PathBuf, db: Option<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
+
+/// Creates a project blueprint, forwarding to a healthy active server when one exists.
+///
+/// A healthy `server.json` owns the write so a second listener is never started; an
+/// older server without the create route falls back to the local store plus a refresh.
+pub fn run_create(
+    path: PathBuf,
+    name: String,
+    language: String,
+    framework: Option<String>,
+    database: Option<String>,
+    notes: Option<String>,
+    db: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let blueprint = ProjectBlueprint {
+        name,
+        language,
+        framework,
+        database,
+        notes,
+    }
+    .normalized();
+    blueprint.validate().map_err(anyhow::Error::msg)?;
+
+    // A forwarded path is resolved by the server, so make it independent of either cwd.
+    let path = match std::path::absolute(&path) {
+        Ok(absolute) => absolute,
+        Err(_) => path,
+    };
+    let active = active_server::resolve(db.as_deref());
+
+    // Forward to a healthy active server; any failure degrades to the local store so a
+    // server that dies mid-create cannot block the project.
+    if let Some(server) = &active {
+        let payload = create_payload(&path, &blueprint);
+        match active_server::create_remote(server.port, &payload) {
+            Ok((scope_id, body)) => return print_create(&scope_id, &body, json),
+            Err(error) => {
+                eprintln!(
+                    "forwarding to the active server on port {} failed ({error}); using the local store",
+                    server.port
+                );
+            }
+        }
+    }
+
+    // No healthy active server (or an older one): write the local store directly.
+    let store = open_store(db)?;
+    let summary = store.create_project(&path, &blueprint)?;
+    let scope_id = fnscope_server::scope_id_for_root(&summary.root);
+    let body = serde_json::json!({
+        "ok": true,
+        "scopeId": scope_id,
+        "project": serde_json::to_value(&blueprint)?,
+    });
+
+    // After a local write behind an older server, ask it to refresh (best effort).
+    if let Some(server) = &active {
+        if let Err(error) = active_server::refresh_remote(server.port) {
+            eprintln!("warning: could not refresh the active server: {error}");
+        }
+    }
+
+    print_create(&scope_id, &body, json)
+}
+
+/// Builds the flattened wire payload for `POST /api/workspace/create`.
+fn create_payload(path: &Path, blueprint: &ProjectBlueprint) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "path": path.to_string_lossy(),
+        "name": &blueprint.name,
+        "language": &blueprint.language,
+    });
+    if let Some(value) = &blueprint.framework {
+        payload["framework"] = serde_json::json!(value);
+    }
+    if let Some(value) = &blueprint.database {
+        payload["database"] = serde_json::json!(value);
+    }
+    if let Some(value) = &blueprint.notes {
+        payload["notes"] = serde_json::json!(value);
+    }
+    payload
+}
+
+/// Prints a create result as a single JSON object or as labelled human lines.
+fn print_create(scope_id: &str, body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let project = &body["project"];
+    let text = |key: &str| {
+        project
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    println!("created project {} (scopeId: {scope_id})", text("name"));
+    println!("  language: {}", text("language"));
+    for key in ["framework", "database", "notes"] {
+        if let Some(value) = project.get(key).and_then(|value| value.as_str()) {
+            println!("  {key}: {value}");
+        }
+    }
+    Ok(())
+}
+
+/// Reports which language runtimes are available on PATH.
+pub fn run_env(json: bool) -> Result<()> {
+    let runtimes = fnscope_server::env_probe::probe();
+    if json {
+        let runtimes: Vec<serde_json::Value> = runtimes
+            .iter()
+            .map(|runtime| {
+                serde_json::json!({
+                    "id": &runtime.id,
+                    "label": &runtime.label,
+                    "command": &runtime.command,
+                    "ready": runtime.ready,
+                    "version": &runtime.version,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({ "ok": true, "runtimes": runtimes });
+        println!("{}", serde_json::to_string(&body)?);
+    } else {
+        for runtime in &runtimes {
+            let version = runtime.version.as_deref().unwrap_or("not found");
+            println!(
+                "{:<10} {:<12} ready={} {}",
+                runtime.id, runtime.label, runtime.ready, version
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Serves the workspace over MCP on stdio, reusing an active server when one exists.
+///
+/// When no server is healthy it starts a stored-mode workspace (empty allowed) and
+/// shuts it down after the stdio loop ends; stdout carries only protocol frames.
+pub async fn run_mcp(db: Option<PathBuf>, port: u16, host: String) -> Result<()> {
+    let bind: SocketAddr = format!("{host}:{port}").parse()?;
+    let active = active_server::resolve(db.as_deref());
+    let store = Store::open(db.unwrap_or_else(fnscope_store::default_path))?;
+
+    if let Some(server) = active {
+        // Join the running server: never bind a second listener.
+        eprintln!("fnscope mcp: joined active server on port {}", server.port);
+        let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(server)));
+        handle.await?;
+        return Ok(());
+    }
+
+    let config = fnscope_server::stored_workspace_config(
+        &store,
+        bind,
+        fnscope_server::InvokeMode::Simulate,
+    )?;
+    let server = fnscope_server::WorkspaceServer::start(config).await?;
+    eprintln!("fnscope mcp UI on http://{}", server.addr());
+    // Treat the server we just started as the active one so every tool goes through
+    // its routes and a create refreshes the registry the UI reads.
+    let started = fnscope_store::ActiveServer {
+        port: server.addr().port(),
+        pid: std::process::id(),
+        db: Some(store.path().to_path_buf()),
+    };
+    let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(started)));
+    handle.await?;
+    server.shutdown().await;
+    Ok(())
+}
+
 /// File-backed scan helper retained for the workspace plan tests.
 #[cfg(test)]
 fn scan_plan(
@@ -499,6 +678,18 @@ async fn main() -> Result<()> {
         }
         Commands::Projects { db } => run_projects(db),
         Commands::Forget { target_dir, db } => run_forget(target_dir, db),
+        Commands::Create {
+            path,
+            name,
+            language,
+            framework,
+            database,
+            notes,
+            db,
+            json,
+        } => run_create(path, name, language, framework, database, notes, db, json),
+        Commands::Env { json } => run_env(json),
+        Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
     }
 }
 
@@ -918,16 +1109,18 @@ mod tests {
     }
 
     #[test]
-    fn stored_workspace_requires_a_scanned_project() {
+    fn stored_workspace_allows_an_empty_store() {
         let out = TestDir::new("stored-empty");
         let store = Arc::new(Store::open(out.path().join("fnscope.db")).expect("store opens"));
-        let error = stored_workspace_config(
+        let config = stored_workspace_config(
             &store,
             "127.0.0.1:4310".parse().expect("address"),
             InvokeMode::Simulate,
         )
-        .expect_err("empty store must be rejected");
-        assert!(error.to_string().contains("no stored projects"));
+        .expect("an empty store is a valid workspace");
+        assert!(config.scopes.is_empty());
+        assert_eq!(config.default_scope, "default");
+        assert_eq!(config.db_path.as_deref(), Some(store.path()));
     }
 
     #[test]
@@ -951,5 +1144,110 @@ mod tests {
             assert!(!graph.functions.is_empty());
         }
         assert_eq!(store.list_projects().expect("list").len(), 2);
+    }
+
+    #[test]
+    fn run_create_writes_the_blueprint_and_an_empty_graph() {
+        let out = TestDir::new("create-local");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "TypeScript".to_owned(),
+            Some("NestJS".to_owned()),
+            Some("PostgreSQL".to_owned()),
+            Some("orders API".to_owned()),
+            Some(db.clone()),
+            true,
+        )
+        .expect("create succeeds");
+
+        assert!(target.is_dir(), "the project directory must exist");
+        let store = Store::open(&db).expect("store opens");
+        let blueprint = store
+            .blueprint(&target)
+            .expect("blueprint")
+            .expect("blueprint present");
+        assert_eq!(blueprint.name, "demo");
+        assert_eq!(blueprint.language, "TypeScript");
+        assert_eq!(blueprint.framework.as_deref(), Some("NestJS"));
+        assert_eq!(blueprint.database.as_deref(), Some("PostgreSQL"));
+        assert_eq!(blueprint.notes.as_deref(), Some("orders API"));
+
+        let graph = store.load_graph(&target).expect("graph").expect("present");
+        assert!(graph.functions.is_empty());
+        assert_eq!(graph.tool, "fnscope");
+        assert_eq!(graph.schema_version, "1.0.0");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_forwards_to_a_healthy_active_server() {
+        let out = TestDir::new("create-forward");
+        let db = out.path().join("fnscope.db");
+        let store = Store::open(&db).expect("store opens");
+
+        let config = fnscope_server::stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("address"),
+            InvokeMode::Simulate,
+        )
+        .expect("empty stored config is valid");
+        let server = fnscope_server::WorkspaceServer::start(config)
+            .await
+            .expect("server starts");
+        let port = server.addr().port();
+
+        let target = out.path().join("forwarded");
+        run_create(
+            target.clone(),
+            "forwarded".to_owned(),
+            "Go".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            false,
+        )
+        .expect("forwarded create");
+
+        // The same store backs the server, so the forwarded project must be visible.
+        let projects = store.list_projects().expect("list");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].label, "forwarded");
+
+        // No second server was started: server.json still names the original listener.
+        let path = fnscope_store::active_server_path(Some(&db));
+        let recorded = fnscope_store::read_active_server(&path)
+            .expect("read")
+            .expect("present");
+        assert_eq!(recorded.port, port);
+
+        server.shutdown().await;
+        assert!(!path.exists(), "server.json is removed on shutdown");
+    }
+
+    #[test]
+    fn stale_server_json_is_ignored_and_removed() {
+        let out = TestDir::new("stale-server");
+        let db = out.path().join("fnscope.db");
+        // Reserve a port, then release it so nothing answers the health check.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let path = fnscope_store::active_server_path(Some(&db));
+        fs::write(
+            &path,
+            serde_json::json!({ "port": port, "pid": 12345 }).to_string(),
+        )
+        .expect("write server.json");
+
+        assert!(
+            active_server::resolve(Some(&db)).is_none(),
+            "a stale server must be ignored"
+        );
+        assert!(!path.exists(), "the stale server.json must be removed");
     }
 }

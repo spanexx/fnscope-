@@ -1,0 +1,744 @@
+//! Model Context Protocol (MCP) server over stdio.
+//!
+//! JSON-RPC 2.0, newline-delimited: one request per line, one response per line.
+//! stdout is reserved for protocol frames; every diagnostic goes to stderr.
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use anyhow::Result;
+use fnscope_model::ProjectBlueprint;
+use fnscope_store::Store;
+use serde_json::{json, Value};
+
+use crate::active_server::{self, ActiveServer};
+
+/// MCP protocol revision this server advertises.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// JSON-RPC parse error code.
+const PARSE_ERROR: i64 = -32700;
+/// JSON-RPC method-not-found code.
+const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC invalid-params code.
+const INVALID_PARAMS: i64 = -32602;
+
+/// Handles one newline-terminated JSON-RPC line, returning the response line when any.
+///
+/// Notifications (no `id`) produce `None`. `store` is the local store and `remote`
+/// names an already-running server to forward tool calls to; when `remote` is set,
+/// every tool goes over that server's HTTP routes instead of the local store.
+pub fn handle_line(store: &Store, remote: Option<&ActiveServer>, line: &str) -> Option<String> {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(error) => {
+            return Some(rpc_error(
+                None,
+                PARSE_ERROR,
+                &format!("parse error: {error}"),
+            ));
+        }
+    };
+    let Some(method) = value.get("method").and_then(|method| method.as_str()) else {
+        // Not a request (a response or an unknown frame); nothing to answer.
+        return None;
+    };
+    let Some(id) = value.get("id") else {
+        // A notification carries no id and expects no response.
+        return None;
+    };
+    Some(dispatch(store, remote, method, value.get("params"), id))
+}
+
+/// Routes a request to its handler and builds the JSON-RPC response.
+fn dispatch(
+    store: &Store,
+    remote: Option<&ActiveServer>,
+    method: &str,
+    params: Option<&Value>,
+    id: &Value,
+) -> String {
+    match method {
+        "initialize" => respond(
+            id,
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "fnscope", "version": env!("CARGO_PKG_VERSION") },
+            }),
+        ),
+        "ping" => respond(id, json!({})),
+        "tools/list" => respond(id, tools_list()),
+        "tools/call" => match tool_request(params) {
+            Ok((name, arguments)) => {
+                respond(id, tool_result(call_tool(store, remote, &name, arguments)))
+            }
+            Err(message) => rpc_error(Some(id), INVALID_PARAMS, &message),
+        },
+        _ => rpc_error(
+            Some(id),
+            METHOD_NOT_FOUND,
+            &format!("unknown method: {method}"),
+        ),
+    }
+}
+
+/// Extracts the tool name and argument object from a `tools/call` params value.
+fn tool_request(params: Option<&Value>) -> std::result::Result<(String, Value), String> {
+    let Some(params) = params else {
+        return Err("tools/call requires a params object".to_owned());
+    };
+    let name = params
+        .get("name")
+        .and_then(|name| name.as_str())
+        .ok_or_else(|| "tools/call requires a tool name".to_owned())?;
+    let arguments = match params.get("arguments") {
+        Some(arguments) if arguments.is_object() => arguments.clone(),
+        Some(_) => return Err("tools/call arguments must be an object".to_owned()),
+        None => json!({}),
+    };
+    Ok((name.to_owned(), arguments))
+}
+
+/// Executes one tool against the active server (when set) or the local store.
+fn call_tool(
+    store: &Store,
+    remote: Option<&ActiveServer>,
+    name: &str,
+    arguments: Value,
+) -> Result<Value> {
+    match name {
+        "create_project" => match remote {
+            Some(server) => remote_create_project(store, server.port, arguments),
+            None => local_create_project(store, arguments),
+        },
+        "get_project_blueprint" => match remote {
+            Some(server) => remote_get_blueprint(server.port, arguments),
+            None => local_get_blueprint(store, arguments),
+        },
+        "list_projects" => match remote {
+            Some(server) => remote_list_projects(server.port),
+            None => local_list_projects(store),
+        },
+        "probe_environment" => match remote {
+            Some(server) => active_server::get_json(server.port, "/api/env/probe"),
+            None => local_probe(),
+        },
+        _ => anyhow::bail!("unknown tool: {name}"),
+    }
+}
+
+/// Creates a project through the active server's HTTP route.
+///
+/// An older server without the create route falls back to the local store and asks
+/// that server to refresh, so a shared workspace still sees the project.
+fn remote_create_project(store: &Store, port: u16, arguments: Value) -> Result<Value> {
+    let payload = create_payload_from_arguments(&arguments)?;
+    match active_server::create_remote(port, &payload) {
+        Ok((_scope_id, body)) => Ok(body),
+        Err(error) => {
+            // A server that died, or predates the route, degrades to the shared store.
+            eprintln!("active server create failed ({error}); using the local store");
+            let created = local_create_project(store, arguments)?;
+            let _ = active_server::refresh_remote(port);
+            Ok(created)
+        }
+    }
+}
+
+/// Reads the active server's scope list and normalizes it to the local tool shape.
+fn remote_list_projects(port: u16) -> Result<Value> {
+    let value = active_server::get_json(port, "/api/scopes")?;
+    let projects: Vec<Value> = value
+        .get("scopes")
+        .and_then(|scopes| scopes.as_array())
+        .map(|scopes| {
+            scopes
+                .iter()
+                .map(|scope| {
+                    json!({
+                        "id": scope.get("id").cloned().unwrap_or(Value::Null),
+                        "name": scope.get("label").cloned().unwrap_or(Value::Null),
+                        "path": scope.get("rootDir").cloned().unwrap_or(Value::Null),
+                        "functionCount": scope.get("functionCount").cloned().unwrap_or(Value::Null),
+                        "fileCount": scope.get("fileCount").cloned().unwrap_or(Value::Null),
+                        "blueprint": scope.get("blueprint").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({ "projects": projects }))
+}
+
+/// Creates a project in the local store and returns the shared response shape.
+fn local_create_project(store: &Store, arguments: Value) -> Result<Value> {
+    let blueprint = blueprint_from_arguments(&arguments)?;
+    let path = absolute_path(&arguments)?;
+    let summary = store.create_project(&path, &blueprint)?;
+    let scope_id = fnscope_server::scope_id_for_root(&summary.root);
+    Ok(json!({
+        "ok": true,
+        "scopeId": scope_id,
+        "project": serde_json::to_value(&blueprint)?,
+    }))
+}
+
+/// Builds the wire payload for `POST /api/workspace/create` from tool arguments.
+fn create_payload_from_arguments(arguments: &Value) -> Result<Value> {
+    let path = absolute_path(arguments)?;
+    let blueprint = blueprint_from_arguments(arguments)?;
+    let mut payload = json!({
+        "path": path.to_string_lossy(),
+        "name": &blueprint.name,
+        "language": &blueprint.language,
+    });
+    if let Some(value) = &blueprint.framework {
+        payload["framework"] = json!(value);
+    }
+    if let Some(value) = &blueprint.database {
+        payload["database"] = json!(value);
+    }
+    if let Some(value) = &blueprint.notes {
+        payload["notes"] = json!(value);
+    }
+    Ok(payload)
+}
+
+/// Reads and validates a blueprint from tool arguments.
+fn blueprint_from_arguments(arguments: &Value) -> Result<ProjectBlueprint> {
+    let blueprint = ProjectBlueprint {
+        name: required_string(arguments, "name")?,
+        language: required_string(arguments, "language")?,
+        framework: optional_string(arguments, "framework"),
+        database: optional_string(arguments, "database"),
+        notes: optional_string(arguments, "notes"),
+    }
+    .normalized();
+    blueprint.validate().map_err(anyhow::Error::msg)?;
+    Ok(blueprint)
+}
+
+/// Reads the blueprint for a path from the active server.
+fn remote_get_blueprint(port: u16, arguments: Value) -> Result<Value> {
+    let path = absolute_path(&arguments)?;
+    active_server::get_json(
+        port,
+        &format!(
+            "/api/workspace/blueprint?path={}",
+            percent_encode(&path.to_string_lossy())
+        ),
+    )
+}
+
+/// Reads the blueprint for a path from the local store.
+fn local_get_blueprint(store: &Store, arguments: Value) -> Result<Value> {
+    let path = absolute_path(&arguments)?;
+    match store.blueprint(&path)? {
+        Some(blueprint) => {
+            let root = fnscope_store::canonical_root(&path)?;
+            let scope_id = fnscope_server::scope_id_for_root(&root);
+            Ok(json!({
+                "ok": true,
+                "scopeId": scope_id,
+                "project": serde_json::to_value(&blueprint)?,
+            }))
+        }
+        None => anyhow::bail!("no blueprint for {}", path.display()),
+    }
+}
+
+/// Lists every project in the local store with its stable scope id.
+fn local_list_projects(store: &Store) -> Result<Value> {
+    let projects: Vec<Value> = store
+        .list_projects()?
+        .into_iter()
+        .map(|project| {
+            let name = if project.label.trim().is_empty() {
+                project.display_root.trim().to_owned()
+            } else {
+                project.label.trim().to_owned()
+            };
+            json!({
+                "id": fnscope_server::scope_id_for_root(&project.root),
+                "name": name,
+                "path": project.root,
+                "functionCount": project.function_count,
+                "fileCount": project.file_count,
+            })
+        })
+        .collect();
+    Ok(json!({ "projects": projects }))
+}
+
+/// Reports the local PATH probe in the shared runtimes shape.
+fn local_probe() -> Result<Value> {
+    let runtimes: Vec<Value> = fnscope_server::env_probe::probe()
+        .iter()
+        .map(|runtime| {
+            json!({
+                "id": &runtime.id,
+                "label": &runtime.label,
+                "command": &runtime.command,
+                "ready": runtime.ready,
+                "version": &runtime.version,
+            })
+        })
+        .collect();
+    Ok(json!({ "ok": true, "runtimes": runtimes }))
+}
+
+/// Reads a required, non-empty string argument.
+fn required_string(arguments: &Value, key: &str) -> Result<String> {
+    arguments
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("{key} is required"))
+}
+
+/// Reads a required path argument and makes it independent of either process's cwd.
+fn absolute_path(arguments: &Value) -> Result<PathBuf> {
+    let path = required_string(arguments, "path")?;
+    Ok(std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(path)))
+}
+
+/// Reads an optional, trimmed, non-empty string argument.
+fn optional_string(arguments: &Value, key: &str) -> Option<String> {
+    arguments
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// Wraps a tool outcome in the MCP content result shape.
+fn tool_result(outcome: Result<Value>) -> Value {
+    match outcome {
+        Ok(value) => json!({
+            "content": [{ "type": "text", "text": value.to_string() }],
+            "isError": false,
+        }),
+        Err(error) => json!({
+            "content": [{ "type": "text", "text": error.to_string() }],
+            "isError": true,
+        }),
+    }
+}
+
+/// Builds a successful JSON-RPC response echoing the request id.
+fn respond(id: &Value, result: Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+}
+
+/// Builds a JSON-RPC error response; a missing id is reported as null.
+fn rpc_error(id: Option<&Value>, code: i64, message: &str) -> String {
+    match id {
+        Some(id) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message },
+        })
+        .to_string(),
+        None => json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": code, "message": message },
+        })
+        .to_string(),
+    }
+}
+
+/// Returns the four-tool list with JSON Schemas.
+fn tools_list() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "create_project",
+                "description": "Create a project and record its intended stack before any code exists.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Filesystem path for the new project folder." },
+                        "name": { "type": "string", "description": "Single-component project name." },
+                        "language": { "type": "string" },
+                        "framework": { "type": "string" },
+                        "database": { "type": "string" },
+                        "notes": { "type": "string" }
+                    },
+                    "required": ["path", "name", "language"]
+                }
+            },
+            {
+                "name": "get_project_blueprint",
+                "description": "Read the intended stack recorded for an existing project.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "list_projects",
+                "description": "List every project in the workspace.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "probe_environment",
+                "description": "Report which language runtimes are available on PATH.",
+                "inputSchema": { "type": "object", "properties": {} }
+            }
+        ]
+    })
+}
+
+/// Percent-encodes a path for use in a URL query string.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Runs the newline-delimited stdio loop until EOF, writing responses to stdout.
+///
+/// Status and errors go to stderr so stdout stays pure protocol frames.
+pub fn serve(store: Store, remote: Option<ActiveServer>) {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                eprintln!("fnscope mcp: read error: {error}");
+                break;
+            }
+        };
+        if let Some(response) = handle_line(&store, remote.as_ref(), &line) {
+            if let Err(error) = writeln!(stdout, "{response}") {
+                eprintln!("fnscope mcp: write error: {error}");
+                break;
+            }
+            if let Err(error) = stdout.flush() {
+                eprintln!("fnscope mcp: write error: {error}");
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use fnscope_store::Store;
+
+    /// A uniquely named temp directory that cleans itself up.
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "fnscope-mcp-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn blueprint() -> ProjectBlueprint {
+        ProjectBlueprint {
+            name: "orders".to_owned(),
+            language: "Rust".to_owned(),
+            framework: Some("Axum".to_owned()),
+            database: Some("SurrealDB".to_owned()),
+            notes: Some("orders API".to_owned()),
+        }
+    }
+
+    #[test]
+    fn mcp_initialize_and_tools_list_are_valid_json_rpc() {
+        let dir = TestDir::new("init");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+
+        let init = handle_line(
+            &store,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        )
+        .expect("initialize response");
+        let value: Value = serde_json::from_str(&init).expect("valid JSON-RPC");
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["id"], 1);
+        assert_eq!(value["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(value["result"]["capabilities"]["tools"], json!({}));
+        assert_eq!(value["result"]["serverInfo"]["name"], "fnscope");
+
+        let list = handle_line(
+            &store,
+            None,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        )
+        .expect("tools/list response");
+        let value: Value = serde_json::from_str(&list).expect("valid JSON-RPC");
+        let names: Vec<&str> = value["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "create_project",
+                "get_project_blueprint",
+                "list_projects",
+                "probe_environment"
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_create_project_then_get_and_list_round_trip() {
+        let dir = TestDir::new("round-trip");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        let target = dir.path().join("demo");
+
+        let create = handle_line(
+            &store,
+            None,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_project",
+                    "arguments": {
+                        "path": target.display().to_string(),
+                        "name": "demo",
+                        "language": "Rust",
+                        "framework": "Axum"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("create response");
+        let value: Value = serde_json::from_str(&create).expect("valid JSON-RPC");
+        assert_eq!(value["result"]["isError"], false);
+        let text: Value = serde_json::from_str(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("text is JSON");
+        assert_eq!(text["ok"], true);
+        let scope_id = text["scopeId"].as_str().expect("scopeId").to_owned();
+        assert!(scope_id.starts_with("project-"));
+
+        let get = handle_line(
+            &store,
+            None,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_project_blueprint",
+                    "arguments": { "path": target.display().to_string() }
+                }
+            })
+            .to_string(),
+        )
+        .expect("get response");
+        let value: Value = serde_json::from_str(&get).expect("valid JSON-RPC");
+        let text: Value = serde_json::from_str(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("text is JSON");
+        assert_eq!(text["project"]["name"], "demo");
+        assert_eq!(text["project"]["language"], "Rust");
+        assert_eq!(text["project"]["framework"], "Axum");
+
+        let list = handle_line(
+            &store,
+            None,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#,
+        )
+        .expect("list response");
+        let value: Value = serde_json::from_str(&list).expect("valid JSON-RPC");
+        let text: Value = serde_json::from_str(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("text is JSON");
+        let projects = text["projects"].as_array().expect("projects array");
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0]["id"], scope_id);
+        assert_eq!(projects[0]["name"], "demo");
+    }
+
+    #[test]
+    fn mcp_notifications_get_no_response() {
+        let dir = TestDir::new("notify");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+
+        assert_eq!(
+            handle_line(
+                &store,
+                None,
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+            ),
+            None
+        );
+
+        // ping still answers, proving requests are not swallowed by the notification path.
+        let ping = handle_line(&store, None, r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#)
+            .expect("ping response");
+        let value: Value = serde_json::from_str(&ping).expect("valid JSON-RPC");
+        assert_eq!(value["result"], json!({}));
+    }
+
+    #[test]
+    fn mcp_reports_parse_method_and_params_errors() {
+        let dir = TestDir::new("rpc-errors");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+
+        let parse = handle_line(&store, None, "{not json").expect("parse error response");
+        let value: Value = serde_json::from_str(&parse).expect("valid JSON-RPC");
+        assert_eq!(value["error"]["code"], -32700);
+
+        let unknown = handle_line(
+            &store,
+            None,
+            r#"{"jsonrpc":"2.0","id":1,"method":"no/such"}"#,
+        )
+        .expect("method error response");
+        let value: Value = serde_json::from_str(&unknown).expect("valid JSON-RPC");
+        assert_eq!(value["error"]["code"], -32601);
+
+        let bad = handle_line(
+            &store,
+            None,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"arguments":{}}}"#,
+        )
+        .expect("params error response");
+        let value: Value = serde_json::from_str(&bad).expect("valid JSON-RPC");
+        assert_eq!(value["error"]["code"], -32602);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_remote_mode_uses_a_healthy_server() {
+        let dir = TestDir::new("remote-healthy");
+        let db = dir.path().join("fnscope.db");
+        let store = Store::open(&db).expect("store opens");
+        let config = fnscope_server::stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("address"),
+            fnscope_server::InvokeMode::Simulate,
+        )
+        .expect("empty config");
+        let server = fnscope_server::WorkspaceServer::start(config)
+            .await
+            .expect("server starts");
+        let remote = ActiveServer {
+            port: server.addr().port(),
+            pid: std::process::id(),
+            db: Some(db.clone()),
+        };
+        let target = dir.path().join("agent-project");
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_project",
+                "arguments": {
+                    "path": target.to_string_lossy(),
+                    "name": "agent-project",
+                    "language": "Go"
+                }
+            }
+        });
+        let created = handle_line(&store, Some(&remote), &request.to_string()).expect("create");
+        let value: Value = serde_json::from_str(&created).expect("valid JSON-RPC");
+        assert_eq!(value["result"]["isError"], false);
+
+        let list = handle_line(
+            &store,
+            Some(&remote),
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#,
+        )
+        .expect("list");
+        let value: Value = serde_json::from_str(&list).expect("valid JSON-RPC");
+        let text: Value = serde_json::from_str(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("text is JSON");
+        assert_eq!(text["projects"][0]["name"], "agent-project");
+
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn mcp_reuses_an_active_server_instead_of_binding() {
+        let dir = TestDir::new("remote");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        // Seed a project so a local read would succeed.
+        store
+            .create_project(&dir.path().join("proj"), &blueprint())
+            .expect("seed project");
+        // Point at a freshly closed port: remote mode must fail over HTTP, not read the store.
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let remote = ActiveServer {
+            port,
+            pid: 12345,
+            db: None,
+        };
+        let list = handle_line(
+            &store,
+            Some(&remote),
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}"#,
+        )
+        .expect("list response");
+        let value: Value = serde_json::from_str(&list).expect("valid JSON-RPC");
+        assert_eq!(
+            value["result"]["isError"], true,
+            "remote mode must attempt HTTP rather than read the local store"
+        );
+    }
+}

@@ -15,13 +15,13 @@ use std::{
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    CallerRef, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, Parameter, Purity,
-    ReturnField, ReturnShape, Step, StepKind,
+    CallerRef, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, Parameter, ProjectBlueprint,
+    Purity, ReturnField, ReturnShape, Step, StepKind,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 3;
+pub const STORE_SCHEMA_VERSION: i64 = 4;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -187,6 +187,15 @@ impl Store {
                 type TEXT NOT NULL,
                 PRIMARY KEY (project_id, function_id, position)
             );
+            CREATE TABLE IF NOT EXISTS blueprints (
+                project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                language TEXT NOT NULL,
+                framework TEXT,
+                database TEXT,
+                notes TEXT,
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS enrich_cache (
                 ast_hash TEXT PRIMARY KEY,
                 description TEXT,
@@ -243,6 +252,23 @@ impl Store {
         note: &str,
         graph: &FnGraph,
     ) -> Result<ProjectSummary> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let summary = self.upsert_graph_in(&transaction, root, display_root, label, note, graph)?;
+        transaction.commit()?;
+        Ok(summary)
+    }
+
+    /// Writes one graph inside a caller-owned transaction so a create can add its blueprint atomically.
+    fn upsert_graph_in(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+        root: &Path,
+        display_root: &str,
+        label: &str,
+        note: &str,
+        graph: &FnGraph,
+    ) -> Result<ProjectSummary> {
         graph.validate().map_err(anyhow::Error::msg)?;
         let root = canonical_root(root)?;
         let display_root = if display_root.trim().is_empty() {
@@ -258,8 +284,6 @@ impl Store {
             .len();
         let now = Utc::now().to_rfc3339();
 
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
         transaction.execute(
             "INSERT INTO projects
              (root, display_root, label, note, tool, schema_version, generated_at,
@@ -433,7 +457,6 @@ impl Store {
             }
         }
 
-        transaction.commit()?;
         Ok(ProjectSummary {
             root,
             display_root,
@@ -445,6 +468,152 @@ impl Store {
             revision,
             updated_at: now,
         })
+    }
+
+    /// Creates the folder when missing and stores a blueprint without replacing a scanned graph.
+    pub fn create_project(
+        &self,
+        path: &Path,
+        blueprint: &ProjectBlueprint,
+    ) -> Result<ProjectSummary> {
+        // Normalize and validate first so no blank or unsafe value can reach storage.
+        let blueprint = blueprint.normalized();
+        blueprint.validate().map_err(anyhow::Error::msg)?;
+
+        if !path.exists() {
+            fs::create_dir_all(path)
+                .with_context(|| format!("creating project directory {}", path.display()))?;
+        }
+        let canonical = fs::canonicalize(path)
+            .with_context(|| format!("resolving project root {}", path.display()))?;
+        if !canonical.is_dir() {
+            bail!("project path {} is not a directory", canonical.display());
+        }
+        let root = root_text(&canonical);
+        let display_root = canonical
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".to_owned());
+        let now = Utc::now().to_rfc3339();
+
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let existing: Option<i64> = transaction
+            .query_row("SELECT id FROM projects WHERE root = ?1", [&root], |row| {
+                row.get(0)
+            })
+            .optional()?;
+
+        // An existing scan keeps its graph; only the blueprint metadata is refreshed.
+        let summary = match existing {
+            Some(project_id) => {
+                transaction.execute(
+                    "UPDATE projects SET label = ?1, note = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![
+                        blueprint.name,
+                        blueprint.notes.as_deref().unwrap_or(""),
+                        now,
+                        project_id,
+                    ],
+                )?;
+                let (stored_display, generated_at, function_count, file_count, revision) =
+                    transaction.query_row(
+                        "SELECT display_root, generated_at, function_count, file_count, revision
+                         FROM projects WHERE id = ?1",
+                        [project_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, i64>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, i64>(4)?,
+                            ))
+                        },
+                    )?;
+                ProjectSummary {
+                    root: root.clone(),
+                    display_root: stored_display,
+                    label: blueprint.name.clone(),
+                    note: blueprint.notes.clone().unwrap_or_default(),
+                    generated_at,
+                    function_count: function_count.max(0) as usize,
+                    file_count: file_count.max(0) as usize,
+                    revision,
+                    updated_at: now.clone(),
+                }
+            }
+            None => {
+                let graph = FnGraph {
+                    tool: "fnscope".to_owned(),
+                    schema_version: "1.0.0".to_owned(),
+                    generated_at: now.clone(),
+                    root_dir: root.clone(),
+                    functions: Vec::new(),
+                };
+                self.upsert_graph_in(
+                    &transaction,
+                    Path::new(&root),
+                    &display_root,
+                    &blueprint.name,
+                    blueprint.notes.as_deref().unwrap_or(""),
+                    &graph,
+                )?
+            }
+        };
+
+        let project_id: i64 =
+            transaction.query_row("SELECT id FROM projects WHERE root = ?1", [&root], |row| {
+                row.get(0)
+            })?;
+        transaction.execute(
+            "INSERT INTO blueprints
+             (project_id, name, language, framework, database, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(project_id) DO UPDATE SET
+                name = excluded.name,
+                language = excluded.language,
+                framework = excluded.framework,
+                database = excluded.database,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                blueprint.name,
+                blueprint.language,
+                blueprint.framework,
+                blueprint.database,
+                blueprint.notes,
+                now,
+            ],
+        )?;
+        transaction.commit()?;
+
+        Ok(summary)
+    }
+
+    /// Reads the blueprint for a canonical project root.
+    pub fn blueprint(&self, path: &Path) -> Result<Option<ProjectBlueprint>> {
+        let key = canonical_root(path)?;
+        let connection = self.lock();
+        let blueprint = connection
+            .query_row(
+                "SELECT name, language, framework, database, notes
+                 FROM blueprints
+                 WHERE project_id = (SELECT id FROM projects WHERE root = ?1)",
+                [&key],
+                |row| {
+                    Ok(ProjectBlueprint {
+                        name: row.get(0)?,
+                        language: row.get(1)?,
+                        framework: row.get(2)?,
+                        database: row.get(3)?,
+                        notes: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(blueprint)
     }
 
     /// Loads one graph by canonical root, or `None` when it was never scanned.
@@ -768,12 +937,36 @@ impl Store {
         Ok(projects)
     }
 
-    /// Removes one project and all its child rows.
+    /// Removes one project and every child row, including tables without a foreign key.
     pub fn forget(&self, root: &Path) -> Result<bool> {
         let key = canonical_root(root)?;
-        let connection = self.lock();
-        let changed = connection.execute("DELETE FROM projects WHERE root = ?1", [key])?;
-        Ok(changed > 0)
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id: Option<i64> = transaction
+            .query_row("SELECT id FROM projects WHERE root = ?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(project_id) = project_id else {
+            return Ok(false);
+        };
+        for table in [
+            "parameters",
+            "steps",
+            "callers",
+            "errors",
+            "return_fields",
+            "blueprints",
+            "functions",
+        ] {
+            transaction.execute(
+                &format!("DELETE FROM {table} WHERE project_id = ?1"),
+                [project_id],
+            )?;
+        }
+        transaction.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     /// Loads the whole enrichment cache.
@@ -905,6 +1098,115 @@ pub fn default_path() -> PathBuf {
             })
             .unwrap_or_else(|| PathBuf::from("."));
         base.join("fnscope").join(DB_FILE)
+    }
+}
+
+/// A live workspace server record, written beside the store so clients can find the port and process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveServer {
+    /// Loopback port the workspace server is bound to.
+    pub port: u16,
+    /// Host process id owning the server, used to detect a stale record.
+    pub pid: u32,
+    /// Canonical database path the server owns, so a client can reject a split store.
+    pub db: Option<PathBuf>,
+}
+
+/// Path of the active-server file: `server.json` for the default store, a per-database
+/// name for an explicit `--db`, so two stores in one directory never overwrite each other.
+pub fn active_server_path(db_path: Option<&Path>) -> PathBuf {
+    let db = db_path.map(Path::to_path_buf).unwrap_or_else(default_path);
+    let parent = db.parent().unwrap_or_else(|| Path::new("."));
+    let is_default = db_path.is_none() || same_path(&db, &default_path());
+    if is_default {
+        parent.join("server.json")
+    } else {
+        let name = db
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("fnscope.db");
+        parent.join(format!("{name}.server.json"))
+    }
+}
+
+/// Compares two paths without requiring either file to exist.
+fn same_path(left: &Path, right: &Path) -> bool {
+    fn absolute(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                env::current_dir()
+                    .map(|cwd| cwd.join(path))
+                    .unwrap_or_else(|_| path.to_path_buf())
+            }
+        })
+    }
+    absolute(left) == absolute(right)
+}
+
+/// Writes the active-server record atomically, creating the parent directory when missing.
+pub fn write_active_server(path: &Path, server: &ActiveServer) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("creating active-server directory {}", parent.display())
+            })?;
+        }
+    }
+    let mut value = serde_json::json!({ "port": server.port, "pid": server.pid });
+    if let Some(db) = &server.db {
+        value["db"] = serde_json::Value::String(db.to_string_lossy().into_owned());
+    }
+    let temp = path.with_file_name(format!(
+        ".{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("server.json")
+    ));
+    fs::write(&temp, value.to_string())
+        .with_context(|| format!("writing active-server record {}", temp.display()))?;
+    let _ = fs::remove_file(path);
+    fs::rename(&temp, path)
+        .with_context(|| format!("installing active-server record {}", path.display()))
+}
+
+/// Reads the active-server record: `Ok(None)` for a missing file, an error for a malformed one.
+pub fn read_active_server(path: &Path) -> Result<Option<ActiveServer>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("reading active-server record {}", path.display()));
+        }
+    };
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("parsing active-server record {}", path.display()))?;
+    let port = value
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow::anyhow!("active-server record is missing a valid \"port\""))?;
+    let pid = value
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| anyhow::anyhow!("active-server record is missing a valid \"pid\""))?;
+    let port = u16::try_from(port)
+        .map_err(|_| anyhow::anyhow!("active-server port {port} is out of range"))?;
+    let pid = u32::try_from(pid)
+        .map_err(|_| anyhow::anyhow!("active-server pid {pid} is out of range"))?;
+    let db = value.get("db").and_then(|v| v.as_str()).map(PathBuf::from);
+    Ok(Some(ActiveServer { port, pid, db }))
+}
+
+/// Removes the active-server record, ignoring a missing file.
+pub fn remove_active_server(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => {
+            Err(err).with_context(|| format!("removing active-server record {}", path.display()))
+        }
     }
 }
 
@@ -1173,5 +1475,281 @@ mod tests {
         assert!(store.load_graph(&first).expect("load").is_none());
         assert!(store.load_graph(&second).expect("load").is_some());
         assert!(!store.forget(&first).expect("second forget"));
+    }
+
+    fn sample_blueprint() -> ProjectBlueprint {
+        ProjectBlueprint {
+            name: "orders".to_owned(),
+            language: "Rust".to_owned(),
+            framework: Some("Axum".to_owned()),
+            database: Some("SurrealDB".to_owned()),
+            notes: Some("orders API".to_owned()),
+        }
+    }
+
+    #[test]
+    fn create_project_makes_a_missing_directory_and_an_empty_graph() {
+        let dir = TestDir::new("create-missing");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let target = dir.path().join("nested").join("deep").join("demo");
+
+        let summary = store
+            .create_project(&target, &sample_blueprint())
+            .expect("create project");
+        assert!(
+            target.is_dir(),
+            "the missing nested directory must be created"
+        );
+        assert_eq!(summary.function_count, 0);
+        assert_eq!(summary.file_count, 0);
+        assert_eq!(summary.label, "orders");
+
+        let graph = store.load_graph(&target).expect("load").expect("present");
+        assert!(graph.functions.is_empty());
+        assert_eq!(graph.tool, "fnscope");
+        assert_eq!(graph.schema_version, "1.0.0");
+
+        let loaded = store
+            .blueprint(&target)
+            .expect("blueprint")
+            .expect("present");
+        assert_eq!(loaded, sample_blueprint());
+    }
+
+    #[test]
+    fn blueprint_round_trips_and_survives_a_rescan() {
+        let dir = TestDir::new("blueprint-rescan");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+
+        store
+            .create_project(&target, &sample_blueprint())
+            .expect("create");
+
+        // A later scan replaces the graph but must never touch the blueprint.
+        store
+            .upsert_graph(&target, "project", "orders", "", &sample_graph())
+            .expect("rescan");
+
+        assert_eq!(
+            store
+                .blueprint(&target)
+                .expect("blueprint")
+                .expect("present"),
+            sample_blueprint(),
+            "the blueprint must survive a rescan"
+        );
+        let graph = store.load_graph(&target).expect("load").expect("present");
+        assert_eq!(graph.functions.len(), 1);
+    }
+
+    #[test]
+    fn create_project_preserves_an_existing_scanned_graph() {
+        let dir = TestDir::new("create-existing-graph");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+
+        store
+            .upsert_graph(&target, "project", "orders", "", &sample_graph())
+            .expect("scan");
+        let mut changed = sample_blueprint();
+        changed.framework = Some("Actix".to_owned());
+        store.create_project(&target, &changed).expect("create");
+
+        let graph = store.load_graph(&target).expect("load").expect("present");
+        assert_eq!(
+            graph.functions.len(),
+            1,
+            "creating a blueprint must never erase an existing scan"
+        );
+        assert_eq!(
+            store
+                .blueprint(&target)
+                .expect("blueprint")
+                .expect("present")
+                .framework
+                .as_deref(),
+            Some("Actix"),
+            "the blueprint still updates"
+        );
+    }
+
+    #[test]
+    fn forget_removes_child_rows_without_foreign_keys() {
+        let dir = TestDir::new("forget-children");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .upsert_graph(&target, "project", "orders", "", &sample_graph())
+            .expect("scan");
+        let key = canonical_root(&target).expect("canonical root");
+        let project_id: i64 = {
+            let connection = store.lock();
+            connection
+                .query_row("SELECT id FROM projects WHERE root = ?1", [&key], |row| {
+                    row.get(0)
+                })
+                .expect("project id")
+        };
+
+        assert!(store.forget(&target).expect("forget"));
+
+        let connection = Connection::open(store.path()).expect("reopen store");
+        for table in [
+            "parameters",
+            "steps",
+            "callers",
+            "errors",
+            "return_fields",
+            "blueprints",
+            "functions",
+        ] {
+            let count: i64 = connection
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE project_id = ?1"),
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .expect("count child rows");
+            assert_eq!(count, 0, "{table} must not keep orphan rows");
+        }
+    }
+
+    #[test]
+    fn schema_three_store_gains_the_blueprints_table() {
+        let dir = TestDir::new("migrate-blueprints");
+        let path = dir.path().join("fnscope.db");
+        {
+            let connection = Connection::open(&path).expect("open raw connection");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+                    CREATE TABLE projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        root TEXT NOT NULL UNIQUE,
+                        display_root TEXT NOT NULL,
+                        label TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        tool TEXT NOT NULL,
+                        schema_version TEXT NOT NULL,
+                        generated_at TEXT NOT NULL,
+                        function_count INTEGER NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
+                    "#,
+                )
+                .expect("create schema-three tables");
+        }
+
+        let store = Store::open(&path).expect("migrate the store");
+        let connection = store.lock();
+        let blueprints_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'blueprints'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count blueprints table");
+        assert_eq!(
+            blueprints_table, 1,
+            "migration must add the blueprints table"
+        );
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "4", "the schema version must bump to 4");
+        drop(connection);
+
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        assert!(
+            store.blueprint(&target).expect("blueprint").is_none(),
+            "a migrated database has no blueprint rows"
+        );
+    }
+
+    #[test]
+    fn forget_removes_the_blueprint_row() {
+        let dir = TestDir::new("forget-blueprint");
+        let target = dir.path().join("project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .create_project(&target, &sample_blueprint())
+            .expect("create");
+        assert!(store.blueprint(&target).expect("blueprint").is_some());
+
+        assert!(store.forget(&target).expect("forget"));
+        assert!(
+            store.blueprint(&target).expect("blueprint").is_none(),
+            "forget must cascade to the blueprint row"
+        );
+    }
+
+    #[test]
+    fn active_server_round_trips_and_removes() {
+        let dir = TestDir::new("active-server");
+        let path = dir.path().join("server.json");
+        let server = ActiveServer {
+            port: 4310,
+            pid: 42,
+            db: Some(dir.path().join("fnscope.db")),
+        };
+
+        write_active_server(&path, &server).expect("write");
+        assert_eq!(
+            read_active_server(&path).expect("read"),
+            Some(server.clone()),
+            "the record must round-trip"
+        );
+
+        remove_active_server(&path).expect("remove");
+        assert!(
+            read_active_server(&path).expect("read").is_none(),
+            "a removed record must read as None"
+        );
+        remove_active_server(&path).expect("remove again is Ok");
+    }
+
+    #[test]
+    fn active_server_path_sits_beside_the_database() {
+        let dir = TestDir::new("active-server-path");
+        let db = dir.path().join("fnscope.db");
+
+        let explicit = active_server_path(Some(&db));
+        assert_eq!(explicit, dir.path().join("fnscope.db.server.json"));
+        assert_eq!(
+            explicit.file_name().and_then(|n| n.to_str()),
+            Some("fnscope.db.server.json"),
+            "a custom database gets its own marker"
+        );
+
+        // The default path keeps the plain server.json name.
+        let default = active_server_path(None);
+        let default_db = default_path();
+        assert_eq!(
+            default.file_name().and_then(|n| n.to_str()),
+            Some("server.json")
+        );
+        assert_eq!(default.parent(), default_db.parent());
+        assert_eq!(active_server_path(Some(&default_db)), default);
+
+        // A database literally named server.json never collides with the marker.
+        let collision = active_server_path(Some(Path::new("server.json")));
+        assert_eq!(
+            collision.file_name().and_then(|name| name.to_str()),
+            Some("server.json.server.json")
+        );
     }
 }

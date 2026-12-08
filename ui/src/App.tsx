@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Inbox } from 'lucide-react';
+import { FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
 import type { AssistantMention } from './assistant';
 import AppShell from './components/AppShell';
+import Button from './components/Button';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { Crumb } from './components/BreadcrumbBar';
 import EmptyState from './components/EmptyState';
@@ -25,6 +26,7 @@ import {
 } from './explorer/trail';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
+import { NewProjectDialog } from './projects';
 import {
   fetchScopeGraph,
   fetchScopeList,
@@ -36,7 +38,14 @@ import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
-import type { FnGraph, ScopeDescriptor, ScopeList, ShellStatus, ViewId } from './lib/types';
+import type {
+  FnGraph,
+  ScopeDescriptor,
+  ScopeList,
+  ScopeListResult,
+  ShellStatus,
+  ViewId,
+} from './lib/types';
 import {
   clampSidebarWidth,
   clampTerminalHeight,
@@ -76,6 +85,17 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
+/** The shared server can gain or lose projects while the window is open. */
+const LIVE_SCOPE_INTERVAL_MS = 3000;
+
+/** Sorted ids: two registry snapshots with the same key need no state change. */
+function scopeIdKey(scopes: { id: string }[]): string {
+  return scopes
+    .map((scope) => scope.id)
+    .sort()
+    .join(',');
+}
+
 function WorkspaceApp() {
   const { push } = useToast();
   const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
@@ -108,6 +128,7 @@ function WorkspaceApp() {
     useInvocationVisual();
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMention, setAssistantMention] = useState<AssistantMention | null>(null);
   const assistantSeq = useRef(0);
@@ -115,6 +136,8 @@ function WorkspaceApp() {
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
+  const scopeIdRef = useRef<string | null>(null);
+  scopeIdRef.current = scopeId;
 
   const narrowSidebar = useMediaQuery('(max-width: 979px)');
   const narrowDrawer = useMediaQuery('(max-width: 1179px)');
@@ -178,8 +201,10 @@ function WorkspaceApp() {
           result.list.defaultScope,
           getUiState().scopeId
         );
-        if (!initialId) throw new Error('The workspace did not list an available scope.');
-        rememberScopeId(initialId);
+        if (!initialId && result.list.scopes.length > 0) {
+          throw new Error('The workspace did not list an available scope.');
+        }
+        if (initialId) rememberScopeId(initialId);
         setBoot({
           status: 'ready',
           list: result.list,
@@ -206,6 +231,78 @@ function WorkspaceApp() {
     };
   }, [reloadKey, hydrated]);
 
+  // Only the registry list changes here; the selected scope, function, trail and
+  // loaded graph stay put. A legacy single-scope server has no list to refresh.
+  useEffect(() => {
+    if (boot.status !== 'ready' || boot.compatibility) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    let inFlight: AbortController | null = null;
+
+    const applyLiveScopes = (result: ScopeListResult) => {
+      const selected = scopeIdRef.current;
+      setBoot((current) => {
+        if (current.status !== 'ready') return current;
+        if (scopeIdKey(current.list.scopes) === scopeIdKey(result.list.scopes)) return current;
+        return { ...current, list: result.list, compatibility: result.compatibility };
+      });
+      if (!selected || result.list.scopes.some((entry) => entry.id === selected)) return;
+      const next = pickInitialScopeId(result.list.scopes, result.list.defaultScope, '');
+      if (next) rememberScopeId(next);
+      setScopeId(next);
+      setSelectedId(null);
+      setTrail([]);
+    };
+
+    const refresh = () => {
+      if (inFlight || document.visibilityState === 'hidden') return;
+      const controller = new AbortController();
+      inFlight = controller;
+      fetchScopeList(controller.signal)
+        .then((result) => {
+          if (!cancelled) applyLiveScopes(result);
+        })
+        .catch(() => {
+          // A background poll never reports; the next tick simply tries again.
+        })
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+        });
+    };
+
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      inFlight?.abort();
+      inFlight = null;
+    };
+
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === 'hidden') return;
+      timer = window.setInterval(refresh, LIVE_SCOPE_INTERVAL_MS);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop();
+        return;
+      }
+      start();
+      refresh();
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stop();
+    };
+  }, [boot.status, boot.compatibility]);
+
+  // Narrow deps on purpose: a background list refresh must not refetch the loaded graph.
+  const bootPrefetched = boot.status === 'ready' ? boot.prefetched : undefined;
+
   useEffect(() => {
     if (boot.status !== 'ready' || !scopeId) return;
     const scope = boot.list.scopes.find((entry) => entry.id === scopeId);
@@ -219,8 +316,8 @@ function WorkspaceApp() {
       return;
     }
 
-    if (boot.prefetched && boot.prefetched.scopeId === scopeId) {
-      setGraphLoad({ status: 'ready', scopeId, graph: boot.prefetched.graph });
+    if (bootPrefetched && bootPrefetched.scopeId === scopeId) {
+      setGraphLoad({ status: 'ready', scopeId, graph: bootPrefetched.graph });
       return;
     }
 
@@ -244,7 +341,7 @@ function WorkspaceApp() {
       });
 
     return () => controller.abort();
-  }, [boot, scopeId]);
+  }, [boot.status, bootPrefetched, scopeId]);
 
   useEffect(() => {
     if (!focusSearchRequested) return;
@@ -314,6 +411,20 @@ function WorkspaceApp() {
     []
   );
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
+  const openNewProject = useCallback(() => setNewProjectOpen(true), []);
+  /** A created project is selected at once; the reload then shows its empty canvas. */
+  const newProjectCreated = useCallback(
+    (createdId: string) => {
+      rememberScopeId(createdId);
+      setUiState({ scopeId: createdId, selectedFnId: null });
+      setNewProjectOpen(false);
+      setSelectedId(null);
+      setTrail([]);
+      push('Project created. Its blueprint is saved.', 'info');
+      requestReload();
+    },
+    [push, requestReload]
+  );
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
     // A finished run stays on the canvas; an in-flight one is cancelled and cleared.
@@ -404,6 +515,7 @@ function WorkspaceApp() {
   if (boot.status === 'error') status = 'error';
   else if (boot.status === 'ready' && graphError) status = 'error';
   else if (graph) status = graph.functions.length > 0 ? 'ready' : 'empty';
+  else if (boot.status === 'ready' && !scope) status = 'ready';
 
   const error: ExplorerError | null =
     boot.status === 'error'
@@ -608,6 +720,7 @@ function WorkspaceApp() {
           desktop={isDesktopShell()}
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
+          onNewProject={openNewProject}
         />
       }
       sidebar={
@@ -625,7 +738,7 @@ function WorkspaceApp() {
         />
       }
       canvas={
-        graph ? (
+        graph && graph.functions.length > 0 ? (
           <CanvasViews
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
@@ -642,7 +755,13 @@ function WorkspaceApp() {
             onNodeDirectionChange={setNodeDirection}
           />
         ) : (
-          <CanvasStatus status={status} scope={scope} error={error} onRetry={requestReload} />
+          <CanvasStatus
+            status={status}
+            scope={scope}
+            error={error}
+            onRetry={requestReload}
+            onNewProject={openNewProject}
+          />
         )
       }
       assistant={
@@ -722,6 +841,11 @@ function WorkspaceApp() {
         onClose={() => setAiSettingsOpen(false)}
         onSaved={aiSettingsSaved}
       />
+      <NewProjectDialog
+        open={newProjectOpen}
+        onClose={() => setNewProjectOpen(false)}
+        onCreated={newProjectCreated}
+      />
       <ConfirmDialog
         open={Boolean(removeTarget)}
         title="Remove scanned scope?"
@@ -747,10 +871,11 @@ interface CanvasStatusProps {
   scope: ScopeDescriptor | null;
   error: ExplorerError | null;
   onRetry: () => void;
+  onNewProject: () => void;
 }
 
 /** Canvas states that precede a loaded graph; no view can invent facts without it. */
-function CanvasStatus({ status, scope, error, onRetry }: CanvasStatusProps) {
+function CanvasStatus({ status, scope, error, onRetry, onNewProject }: CanvasStatusProps) {
   if (status === 'loading') {
     return (
       <LoadingState
@@ -771,15 +896,40 @@ function CanvasStatus({ status, scope, error, onRetry }: CanvasStatusProps) {
     );
   }
 
+  const newProjectAction = (
+    <Button variant="primary" onClick={onNewProject}>
+      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+      New project
+    </Button>
+  );
+
+  if (!scope) {
+    return (
+      <EmptyState
+        icon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
+        title="Welcome to fnscope"
+        description="No projects are stored yet. Create one to save its intended stack and design it here, or open a folder that already has code."
+        action={newProjectAction}
+      />
+    );
+  }
+
+  if (status === 'empty') {
+    return (
+      <EmptyState
+        icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
+        title="This scope is empty"
+        description="No functions yet. Create a blueprint for this project and design it here; scanning real code adds functions later."
+        action={newProjectAction}
+      />
+    );
+  }
+
   return (
     <EmptyState
       icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
-      title={status === 'empty' ? 'This scope is empty' : 'No scope selected'}
-      description={
-        status === 'empty'
-          ? 'No function records exist, so there is nothing to show here. Scan a directory with fnscope before opening it.'
-          : 'The workspace did not return an available scope.'
-      }
+      title="No scope selected"
+      description="The workspace did not return an available scope."
     />
   );
 }

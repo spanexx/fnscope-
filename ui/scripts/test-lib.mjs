@@ -71,6 +71,15 @@ const { formatTerminalOutput, stripAnsi } = await bundle(
   'src/terminal/registry.ts',
   'terminal-registry'
 );
+const {
+  PROJECT_PRESETS,
+  applyPreset,
+  buildCreatePayload,
+  isSafeProjectName,
+  normalizeBlueprintDraft,
+  validateBlueprintDraft,
+} = await bundle('src/lib/blueprint.ts', 'blueprint');
+const { normalizeScopeList } = await bundle('src/api.ts', 'api');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -574,6 +583,104 @@ test('terminal suggestions rank history and skip exact commands', () => {
     'clear',
   ]);
   assert.deepEqual(suggestCommands('', ['clear'], ['clear']), []);
+});
+
+test('every project preset fills the stack and keeps the typed fields', () => {
+  assert.equal(PROJECT_PRESETS.length, 4);
+  const base = { path: './demo', name: 'demo', language: '', framework: '', database: '', notes: 'orders API' };
+  for (const preset of PROJECT_PRESETS) {
+    const applied = applyPreset(base, preset);
+    assert.equal(applied.language, preset.language);
+    assert.equal(applied.framework, preset.framework);
+    assert.equal(applied.database, preset.database);
+    assert.equal(applied.path, './demo');
+    assert.equal(applied.name, 'demo');
+    assert.equal(applied.notes, 'orders API');
+  }
+  assert.deepEqual(
+    PROJECT_PRESETS.map((preset) => preset.label),
+    [
+      'TypeScript + NestJS + Prisma',
+      'Python + FastAPI + SQLAlchemy',
+      'Go + Gin',
+      'Rust + Axum',
+    ]
+  );
+});
+
+test('freeform stack values survive edits and are never rejected', () => {
+  const rust = applyPreset(
+    { path: './demo', name: 'demo', language: '' },
+    PROJECT_PRESETS[3]
+  );
+  const edited = { ...rust, database: 'SurrealDB' };
+  assert.deepEqual(validateBlueprintDraft(edited), {});
+  assert.equal(buildCreatePayload(edited).database, 'SurrealDB');
+  assert.equal(buildCreatePayload(edited).framework, 'Axum');
+
+  const unknown = { path: './x', name: 'x', language: 'Elixir', framework: 'Phoenix', database: 'None' };
+  assert.deepEqual(validateBlueprintDraft(unknown), {});
+  assert.equal(buildCreatePayload(unknown).language, 'Elixir');
+});
+
+test('blank path, name or language is rejected field by field', () => {
+  const errors = validateBlueprintDraft({ path: '  ', name: '', language: '\t' });
+  assert.deepEqual(Object.keys(errors).sort(), ['language', 'name', 'path']);
+  assert.ok(errors.path && errors.name && errors.language);
+  assert.deepEqual(validateBlueprintDraft({ path: './demo', name: 'demo', language: 'Go' }), {});
+});
+
+test('project names must be one normal folder component', () => {
+  for (const name of ['../escape', 'a/b', 'a\\b', '.', '..', '   ']) {
+    assert.equal(isSafeProjectName(name), false, `"${name}" should be unsafe`);
+  }
+  assert.equal(isSafeProjectName('demo'), true);
+  assert.equal(isSafeProjectName(' my-api '), true);
+  const errors = validateBlueprintDraft({ path: './x', name: '../escape', language: 'Go' });
+  assert.ok(errors.name);
+  assert.equal(errors.path, undefined);
+});
+
+test('create payload trims values and omits empty optional fields', () => {
+  const payload = buildCreatePayload({
+    path: ' ./demo ',
+    name: ' demo ',
+    language: 'TypeScript',
+    framework: '  ',
+    database: '',
+    notes: ' orders API ',
+  });
+  assert.deepEqual(payload, {
+    path: './demo',
+    name: 'demo',
+    language: 'TypeScript',
+    notes: 'orders API',
+  });
+  assert.equal('framework' in payload, false);
+  assert.equal('database' in payload, false);
+  assert.deepEqual(
+    normalizeBlueprintDraft({ path: './demo', name: 'demo', language: 'Go' }),
+    { path: './demo', name: 'demo', language: 'Go' }
+  );
+});
+
+test('an empty scope list is a welcome state, not a legacy fallback', () => {
+  assert.deepEqual(normalizeScopeList({ scopes: [], defaultScope: '' }), {
+    scopes: [],
+    defaultScope: 'default',
+  });
+  assert.deepEqual(normalizeScopeList([]), { scopes: [], defaultScope: 'default' });
+  assert.equal(
+    normalizeScopeList({ scopes: [], defaultScope: 'project-1' }).defaultScope,
+    'project-1'
+  );
+  const single = normalizeScopeList({
+    scopes: [{ id: 'project-1', label: 'demo', available: true, functionCount: 0 }],
+    defaultScope: 'project-1',
+  });
+  assert.equal(single.scopes.length, 1);
+  assert.equal(single.defaultScope, 'project-1');
+  assert.throws(() => normalizeScopeList({ ok: true }), /scope list/);
 });
 
 rmSync(outDir, { recursive: true, force: true });
