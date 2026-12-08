@@ -1,0 +1,14 @@
+# App-command permissions for the loopback-served desktop UI.
+#
+# The webview uses a remote origin (http://127.0.0.1:<ephemeral>), so Tauri's
+# ACL applies even to commands registered on the app builder.
+
+[[permission]]
+identifier = "allow-desktop-commands"
+description = "Persisted UI state, the integrated terminal runner and the native folder picker."
+commands.allow = [
+  "load_ui_state",
+  "save_ui_state",
+  "terminal_run",
+  "pick_folder",
+]
