@@ -123,3 +123,15 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
 - Browser smoke: the explorer no longer renders the duplicate root/`no sample graph` footer; the
   status bar still shows `root: …`, counts and invoke mode. Desktop runtime evidence follows the
   final installer check.
+
+## Desktop status-bar evidence (2026-12-08)
+
+- Installed the final Windows bundle from Desktop run `48034956894`.
+- Idle: `Local only · root · counts · generated · invoke`; the explorer footer duplication is gone.
+- Terminal: `Start-Sleep -Seconds 4` showed `Running command / Start-Sleep -Seconds 4 / 0s` in the
+  status bar with `role="status"`, then returned to Local only.
+- Scan: the native picker selected `setup`; the status bar showed `Scanning folder / setup / 0s`
+  then `2s`, and after completion became `Local only` with the new root `setup` and 184 functions.
+  The test scope was removed afterward and the original project restored.
+- Maximize/restore: canvas stayed 788 px; the dock went from 120 px to the full 46..834 workspace
+  band and back. Input stayed below the output.

@@ -47,8 +47,10 @@
   during, and after the run; `CREATE_NO_WINDOW` + hidden PowerShell works.
 - The session `cd` output is rendered as a Working directory block with the readable home path;
   the extended `\\?\` prefix is stripped by the final build.
-- Final install `48028557227` (autocomplete/history/snap) on Windows: canvas **788 px both closed
-  and open**; `cl` offered `clear`/`cls`, Tab completed to `clear`, Enter cleared; `help` rendered;
-  `ls` produced a 2-row formatted table; after 5+ entries, scrolling to the top and running one
-  more command snapped back to the bottom (347 of 608); History listed the commands and jumping to
-  the oldest returned to the top. No console errors.
+- Final install `48034956894` (bottom input, maximize, status bar) on Windows: canvas **788 px in
+  normal and maximized states**; output above the input; maximize moved the dock from 120 px to the
+  full 46..834 workspace band; `Start-Sleep -Seconds 4` showed `Running command` in the status bar
+  and returned to Local only; a picker scan showed `Scanning folder / setup / 0s → 2s`, then the new
+  root/counts. The test scope was removed.
+- The previous install `48028557227` confirmed `cl` autocomplete, `clear`, `help`, a 2-row `ls`
+  table, snap-to-latest and history jump with the canvas unchanged.
