@@ -36,6 +36,7 @@
 - `Write-Output '{"ok":true,"count":2}'` produced **one JSON block** with pretty-printed keys.
 - A `Start-Sleep -Seconds 6` command produced **zero visible console windows** in the baseline,
   during, and after the run; `CREATE_NO_WINDOW` + hidden PowerShell works.
-- The session `cd` output is rendered as a Working directory block; the extended `\\?\` prefix is
-  stripped in the final build.
-- Remaining desktop check: reinstall the final prefix-polish build and leave it visible.
+- The session `cd` output is rendered as a Working directory block with the readable home path;
+  the extended `\\?\` prefix is stripped by the final build.
+- Final install `48026336073` confirmed `cd` + 29-row `ls` with the canvas still 960 px and the
+  input above the output.
