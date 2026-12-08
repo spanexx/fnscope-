@@ -131,6 +131,6 @@ jobs:
             artifacts/**/*.exe
             artifacts/**/*.msi
             artifacts/**/*.deb
-            artifacts/**/*.AppImage
+            artifacts/**/fnscope_*.AppImage
             artifacts/**/*.dmg
           fail_on_unmatched_files: false

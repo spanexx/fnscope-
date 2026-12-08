@@ -731,6 +731,12 @@ Next: leave the maximized app visible and tag the next release when approved.
 
 ### 90 — 2026-12-08 (scope search, function picker, toast wrapping)
 Action: Wrapped long toast messages with `overflow-wrap:anywhere`; rebuilt the scope popover with a fixed header/search, capped scrolling body and fixed footer; made the current breadcrumb a folder/scope function picker with filter and selection.
-Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`. Browser: scope search filtered `abp` to no matches; menu capped at 560 px with an `overflow-y:auto` body; the current `add()` crumb opened Folder/Scope tabs, listed five other functions and selecting `classify()` updated the crumb and canvas.
-Verdict: pass; toast wrap pending the 0.12.0 install.
-Next: release 0.12.0 and verify the published installers.
+Verification: UI **21 passed**; `UI_CHECK_OK (86 source files)`; `CULTURE_OK`. Browser: scope search filtered `abp` to no matches; menu capped at 560 px with an `overflow-y:auto` body; the current `add()` crumb opened Folder/Scope tabs, listed five other functions and selecting `classify()` updated the crumb and canvas. Installed 0.12.0 toast: long path wrapped inside the 320 px card; message 248 px, `overflow-wrap:anywhere`, no horizontal overflow.
+Verdict: pass; released in 0.12.0.
+Next: no action; part of the 0.12.0 release.
+
+### 91 — 2026-12-08 (release 0.12.0)
+Action: Ran `scripts/release.sh 0.12.0`, pushed `main` and tag `v0.12.0`. The Release workflow published the four CLI archives and `SHA256SUMS`; the tag Desktop build produced MSI/NSIS, deb/AppImage and both DMGs. The first tag publish job failed because the release glob uploaded bundle internals (`AppRun`, gschema files, DMG scripts) and hit duplicate asset names. Fixed `desktop.yml` to upload only `.exe/.msi/.deb/.AppImage/.dmg`, added an explicit manual `publish`/`release_tag` input, deleted the junk assets, and started a manual fixed publish run.
+Verification: tag `v0.12.0`; Release workflow green; main CI green after re-running the canceled concurrency job; Windows 0.12.0 installed and toast wrapping verified (long path inside a 320px toast). The first tag publish job failed because its broad glob uploaded bundle internals; fixed `desktop.yml` to installer-only patterns, added manual `publish`/`release_tag` inputs, cleaned junk assets, and republished. Manual Desktop run `48050873491` is green; the release now carries only the four CLI archives + `SHA256SUMS`, the Windows exe/msi, Linux deb/AppImage and both DMGs. A second pass removed two `linuxdeploy-*.AppImage` tools and narrowed that glob to `fnscope_*.AppImage`.
+Verdict: released as `v0.12.0`; republish and release assets verified.
+Next: start the visual system architect phase.

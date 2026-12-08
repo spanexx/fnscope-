@@ -146,4 +146,6 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
 - Function picker: the current `add()` crumb opened Folder 6 / Scope 6 tabs, listed the other five
   functions, filtered by name, and selecting `classify()` changed the crumb and canvas to
   `classify()`. No console errors.
-- Toast visual verification on the installed `0.12.0` build follows the release install.
+- Toast visual verification on the installed `0.12.0` build: the long scanned-path message wrapped
+  inside the 320 px toast (message 248 px wide, `overflow-wrap: anywhere`, scrollWidth ==
+  clientWidth). The test scan was removed and the original scope restored.
