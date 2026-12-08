@@ -83,6 +83,11 @@
   1920x1032, and restore returned `false` at 1280x860.
 - The icon artwork is `apps/desktop/src-tauri/icon-source.svg`; `icons/*` and the web favicon are
   generated from it, so the installer, taskbar and header show the same mark.
+- The first install over the old build still showed the old `{ }` in the taskbar even though the
+  installed exe (`ExtractAssociatedIcon`) and the live window (`WM_GETICON`) both reported the new
+  mark. Windows had cached the shell icon. Removing `%LOCALAPPDATA%\Microsoft\Windows\Explorer\
+  iconcache_*.db` and restarting Explorer made the taskbar show the new icon; the app itself did
+  not change. This is a Windows cache behavior, not an embedded-icon mismatch.
 - Desktop run `47987939775` is green on all four jobs (Windows 3m10s, Linux 3m44s, macOS Intel
   3m9s, Apple Silicon 1m53s); the publish job is skipped because the run was manual, not a tag.
   The Windows NSIS installer was downloaded, installed silently (exit 0) and launched; the app is
