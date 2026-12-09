@@ -138,6 +138,18 @@ D-19 is a deliberate reversal of the earlier GRILL sentence, not a code gap. The
 
 **D-19 -> Resolved 2026-12-09.** Verified by: GRILL updated; `checkConnection` returns a `Self-relation` warning, the drag path opens the form, and the helper test covers the warning.
 
+    D-20 | 2026-12-09 | docs/features/schema-blocks/GRILL-schema-blocks.txt said constraints are flat key/value rows with presets, and the field row rendered unique/min/max/default plus a custom key/value and `+ add` | The `+ add` button silently did nothing when the custom key was empty; the flat controls consumed every field row | Resolved | schema-blocks
+
+D-20 was reported by the operator. The field row now shows only active constraints as removable pills; `+ Rule` offers `unique`, `min`, `max`, `default`, `pattern`, `enum` and Custom; enum/custom values use the existing JSON explorer; the stored `SchemaField.constraints` map is unchanged.
+
+**D-20 -> Resolved 2026-12-09.** Verified by: `constraintPillLabel` and `parsePresetValue` helper tests, the 38-test UI suite, and browser add/edit/remove/save/reload of preset and custom rules.
+
+    D-21 | 2026-12-09 | docs/features/schema-blocks/GRILL-schema-blocks.txt said a card click selects and opens the inspector, blocks were fixed 224x112 and no hover popover existed | The operator asked for single-click selection, double-click edit, resizable/minimizable blocks persisted in UI state, and a scrollable collision-aware hover popover | Resolved | schema-blocks
+
+D-21 changes the interaction model. Single click now selects and highlights connected wires, double-click opens the inspector, a bottom-right handle stores a per-scope footprint in `UiState.schemaSizes`, compact cards hide the field preview, and hover shows every field, type, required flag and constraint. The canvas also gained a transform-aligned dot grid, responsive pluralised card text that fits the current footprint, dimmed-until-hover ports, a directional `→ kind` relation pill, and the floating in-scene "Data model" label was removed.
+
+**D-21 -> Resolved 2026-12-09.** Verified by: `clampSchemaSize`/`isCompactSchemaSize` and size-normalizer tests, the 38-test UI suite, and browser single-click, double-click, resize/minimize and hover checks, including a clamped-axis reversal and persisted footprint.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

@@ -780,3 +780,10 @@ Review note: two independent source audits found compatibility Add Schema still 
 Verdict: pass; feature complete, not tagged or released.
 Next: PR #3 squash-merged as `0dc2258`; the feature worktree was removed. No installer
 was rebuilt yet.
+
+### 97 — 2026-12-09 (surgical: constraint pills and window-style schema blocks)
+
+Action: Replaced the flat constraint inputs in `SchemaInspector` with active-constraint pills and a `+ Rule` menu (`unique`, `min`, `max`, `default`, `pattern`, `enum`, Custom); enum/custom values reuse the JSON explorer and the stored `constraints` JSON map is unchanged. Field rows became slim cards with a drag-grip reorder, borderless name, type datalist pill, `✓ req` toggle, arrows and trash. Schema Blocks now select on single click (Connected wires highlight), open the inspector on double-click/Enter, expose a bottom-right resize handle persisted per scope in `UiState.schemaSizes` (140×56…520×420, compact below 168×84), and show a collision-aware scrollable hover popover. Resize uses window listeners with one rAF paint, a clamped-axis origin slide and a release commit. Cards reflow their text (plural counts, narrow abbreviations, row budget), ports dim until hover, relation pills read `→ kind · label`, the canvas gained a transform-aligned dot grid, and the floating in-scene "Data model" label was removed.
+Verification: `cargo fmt --all -- --check` clean; **422 Rust tests**; **38 UI tests**; `UI_CHECK_OK (92 source files)`; `CULTURE_OK`; `SCHEMA_BLOCKS_SIM_OK`. Browser evidence: preset + custom pills saved as `{"min":3,"validate":"isEmail"}`, pill removal and reload; single click selected only, double-click opened the drawer; resize tracked 1:1 across eight steps, reversed immediately after the 140×56 clamp and persisted 369×166 on reload; compact card hid the fields; hover listed every field/type/constraint; zero console errors.
+Verdict: pass; not tagged or released. D-20 and D-21 resolved.
+Next: PR #4 on `fix/schema-constraint-rules`; Feature 4 (draft functions) is stacked on this branch.

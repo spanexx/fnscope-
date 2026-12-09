@@ -3,12 +3,16 @@ import { createPortal } from 'react-dom';
 import { Database } from 'lucide-react';
 import {
   checkConnection,
+  clampSchemaSize,
+  constraintPillLabel,
+  isCompactSchemaSize,
   schemaFieldPreview,
   SCHEMA_CARD_HEIGHT,
   SCHEMA_CARD_WIDTH,
   type ConnectionCheck,
   type SchemaLayout,
 } from '../../lib/schema';
+import { placePopover, type Rect } from '../../lib/nodeView';
 import { isTypingTarget } from '../../lib/shortcuts';
 import type { SchemaRecord, SchemaRelation } from '../../lib/types';
 
@@ -19,7 +23,9 @@ interface SchemaLayerProps {
   zoom: number;
   onFocusSchema: (schemaId: string) => void;
   onSelectSchema: (schemaId: string, additive: boolean) => void;
+  onOpenSchema: (schemaId: string) => void;
   onMoveSchemas: (positions: Record<string, { x: number; y: number }>) => void;
+  onResizeSchema: (schemaId: string, size: { width: number; height: number }) => void;
   /** Tell the canvas a human moved something, so auto-fit must not recenter. */
   onManualAdjust: () => void;
   onAddRelation: (sourceId: string, targetId: string, kind: string, label?: string) => void;
@@ -69,8 +75,29 @@ interface WireSelection {
   relationId: string;
 }
 
+interface ResizeDrag {
+  id: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  width: number;
+  height: number;
+  moved: boolean;
+}
+
+interface SchemaHover {
+  id: string;
+  rect: Rect;
+  blockers: Rect[];
+}
+
 const KIND_OPTIONS = ['hasOne', 'hasMany', 'belongsTo', 'manyToMany'];
 const MOVE_THRESHOLD = 3;
+
+/** `1 field` / `2 fields` keeps the compact card counts reading naturally. */
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
 
 /** Cards, ports, wires, freeform dragging and live target validation. */
 export default function SchemaLayer({
@@ -80,7 +107,9 @@ export default function SchemaLayer({
   zoom,
   onFocusSchema,
   onSelectSchema,
+  onOpenSchema,
   onMoveSchemas,
+  onResizeSchema,
   onManualAdjust,
   onAddRelation,
   onUpdateRelation,
@@ -96,24 +125,46 @@ export default function SchemaLayer({
   const [popover, setPopover] = useState<PopoverState | null>(null);
   const [kind, setKind] = useState('belongsTo');
   const [label, setLabel] = useState('');
+  const [resizeDrag, setResizeDrag] = useState<ResizeDrag | null>(null);
+  const resizeRef = useRef<ResizeDrag | null>(null);
+  const resizeFrame = useRef<number | null>(null);
+  const resizeListeners = useRef<{
+    move: (event: PointerEvent) => void;
+    end: () => void;
+  } | null>(null);
+  const [hover, setHover] = useState<SchemaHover | null>(null);
+  const hoverTimer = useRef<number | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const display = useMemo(() => {
     const map = new Map(layout.positions);
-    if (!cardDrag) return map;
-    for (const id of cardDrag.ids) {
-      const base = map.get(id);
-      if (!base) continue;
-      map.set(id, { ...base, x: base.x + cardDrag.dx, y: base.y + cardDrag.dy });
+    if (cardDrag) {
+      for (const id of cardDrag.ids) {
+        const base = map.get(id);
+        if (!base) continue;
+        map.set(id, { ...base, x: base.x + cardDrag.dx, y: base.y + cardDrag.dy });
+      }
+    }
+    if (resizeDrag) {
+      const base = map.get(resizeDrag.id);
+      if (base) {
+        const size = clampSchemaSize(resizeDrag.width, resizeDrag.height);
+        map.set(resizeDrag.id, { ...base, width: size.width, height: size.height });
+      }
     }
     return map;
-  }, [layout.positions, cardDrag]);
+  }, [layout.positions, cardDrag, resizeDrag]);
 
   const selectedRelation = selection
     ? schemas
         .find((schema) => schema.id === selection.sourceId)
         ?.relations.find((relation) => relation.id === selection.relationId) ?? null
     : null;
+  const hoverSchema = hover ? schemas.find((schema) => schema.id === hover.id) ?? null : null;
+  const hoverPosition =
+    hover && typeof window !== 'undefined'
+      ? placePopover(hover.rect, hover.blockers, window.innerWidth, window.innerHeight)
+      : { left: 0, top: 0 };
 
   const editingRelation = popover?.relationId
     ? schemas
@@ -179,6 +230,105 @@ export default function SchemaLayer({
       window.removeEventListener('pointerup', drop);
     };
   }, [cardDrag, zoom, onMoveSchemas, onSelectSchema, onManualAdjust]);
+
+  const cancelHoverClose = () => {
+    if (hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
+
+  const scheduleHoverClose = () => {
+    cancelHoverClose();
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      setHover(null);
+    }, 160);
+  };
+
+  useEffect(
+    () => () => {
+      cancelHoverClose();
+      if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
+      const listeners = resizeListeners.current;
+      if (listeners) {
+        window.removeEventListener('pointermove', listeners.move);
+        window.removeEventListener('pointerup', listeners.end);
+        window.removeEventListener('pointercancel', listeners.end);
+      }
+    },
+    []
+  );
+
+  /** Ends the gesture, drops its listeners and persists the final footprint. */
+  const commitResize = () => {
+    const drag = resizeRef.current;
+    const listeners = resizeListeners.current;
+    resizeRef.current = null;
+    resizeListeners.current = null;
+    if (listeners) {
+      window.removeEventListener('pointermove', listeners.move);
+      window.removeEventListener('pointerup', listeners.end);
+      window.removeEventListener('pointercancel', listeners.end);
+    }
+    if (resizeFrame.current !== null) {
+      window.cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = null;
+    }
+    setResizeDrag(null);
+    if (drag?.moved) onResizeSchema(drag.id, clampSchemaSize(drag.width, drag.height));
+  };
+
+  const startResize = (schemaId: string, event: React.PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const position = display.get(schemaId);
+    if (!position) return;
+    if (resizeListeners.current) commitResize();
+    onManualAdjust();
+    setHover(null);
+    const drag: ResizeDrag = {
+      id: schemaId,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      width: position.width,
+      height: position.height,
+      moved: false,
+    };
+    resizeRef.current = drag;
+    setResizeDrag({ ...drag });
+
+    /**
+     * Window listeners own the whole gesture: the handle can leave the pointer,
+     * and React re-renders cannot orphan the move handler mid-drag. A clamped
+     * axis slides its own origin so reversing answers on the next pixel.
+     */
+    const move = (native: PointerEvent) => {
+      if (native.pointerId !== drag.pointerId) return;
+      const rawWidth = drag.width + (native.clientX - drag.startX) / zoom;
+      const rawHeight = drag.height + (native.clientY - drag.startY) / zoom;
+      const size = clampSchemaSize(rawWidth, rawHeight);
+      if (size.width !== rawWidth) drag.startX = native.clientX;
+      if (size.height !== rawHeight) drag.startY = native.clientY;
+      drag.width = size.width;
+      drag.height = size.height;
+      drag.moved = true;
+      // Coalesce to one paint per frame so a fast drag cannot outrun React.
+      if (resizeFrame.current === null) {
+        resizeFrame.current = window.requestAnimationFrame(() => {
+          resizeFrame.current = null;
+          if (resizeRef.current === drag) setResizeDrag({ ...drag });
+        });
+      }
+    };
+    const end = () => commitResize();
+    resizeListeners.current = { move, end };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end, { once: true });
+    window.addEventListener('pointercancel', end, { once: true });
+  };
 
   // Wire drag: outbound port or a detached target endpoint.
   useEffect(() => {
@@ -269,6 +419,7 @@ export default function SchemaLayer({
   }, [wireDrag, schemas, zoom, onWarning, onRerouteRelation, onRemoveRelation, onManualAdjust]);
 
   const startCardDrag = (schemaId: string, event: React.PointerEvent) => {
+    setHover(null);
     const additive = event.shiftKey;
     if (additive) {
       onSelectSchema(schemaId, true);
@@ -296,6 +447,7 @@ export default function SchemaLayer({
   const startWire = (sourceId: string, event: React.PointerEvent) => {
     event.stopPropagation();
     event.preventDefault();
+    setHover(null);
     const point = toScene(event.nativeEvent);
     setSelection(null);
     setWireDrag({
@@ -341,6 +493,7 @@ export default function SchemaLayer({
     relation: SchemaRelation,
     event: React.MouseEvent
   ) => {
+    setHover(null);
     setSelection({ sourceId, relationId: relation.id });
     setKind(relation.kind);
     setLabel(relation.label || '');
@@ -444,14 +597,14 @@ export default function SchemaLayer({
         <defs>
           <marker
             id={markerId}
-            viewBox="0 0 8 8"
-            refX="7"
-            refY="4"
-            markerWidth="7"
-            markerHeight="7"
+            viewBox="0 0 7 7"
+            refX="6"
+            refY="3.5"
+            markerWidth="6"
+            markerHeight="6"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor" />
+            <path d="M 0 0.6 L 7 3.5 L 0 6.4 z" fill="currentColor" />
           </marker>
         </defs>
         {layout.wires.map((wire) => {
@@ -469,10 +622,13 @@ export default function SchemaLayer({
           const source = schemas.find((schema) => schema.id === wire.from);
           const active =
             selection?.sourceId === wire.from && selection.relationId === wire.relationId;
+          const touchesSelection =
+            selectedSet.has(wire.from) || selectedSet.has(wire.to);
+          const highlighted = active || touchesSelection;
           return (
             <g
               key={`${wire.from}:${wire.relationId}:${wire.to}`}
-              className={active ? 'text-accent' : 'text-accent/70'}
+              className={highlighted ? 'text-accent' : 'text-accent/70'}
             >
               <path
                 d={geometry.path}
@@ -491,7 +647,7 @@ export default function SchemaLayer({
                 d={geometry.path}
                 fill="none"
                 stroke="currentColor"
-                strokeWidth={active ? 2.4 : 1.6}
+                strokeWidth={highlighted ? 2.4 : 1.6}
                 markerEnd={`url(#${markerId})`}
               />
               <text
@@ -515,7 +671,7 @@ export default function SchemaLayer({
                   if (relation) openRelation(wire.from, relation, event);
                 }}
               >
-                {wire.kind}
+                → {wire.kind}
                 {wire.label ? ` · ${wire.label}` : ''}
               </text>
               {active ? (
@@ -569,6 +725,17 @@ export default function SchemaLayer({
         const position = display.get(schema.id);
         if (!position) return null;
         const preview = schemaFieldPreview(schema);
+        const compact = isCompactSchemaSize(position.width, position.height);
+        const resizing = resizeDrag?.id === schema.id;
+        // The card reflows with its footprint: labels abbreviate, the icon drops,
+        // and the preview shows only the rows that fit the current height.
+        const narrow = position.width < 205;
+        const stacked = position.width < 168;
+        const rowBudget = compact
+          ? 0
+          : Math.max(0, Math.floor((position.height - 60) / 13));
+        const visibleFields = preview.slice(0, rowBudget);
+        const hiddenFields = schema.fields.length - visibleFields.length;
         const selected = selectedSet.has(schema.id);
         const hovered = wireDrag?.hoverId === schema.id;
         const verdict = hovered ? wireDrag?.check?.verdict ?? 'valid' : null;
@@ -589,59 +756,120 @@ export default function SchemaLayer({
             role="button"
             tabIndex={0}
             aria-label={`Schema ${schema.name}`}
-            className={`absolute cursor-grab border bg-panel px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${border}`}
+            className={`group absolute overflow-hidden border bg-panel px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              resizing
+                ? 'z-20 cursor-nwse-resize select-none border-accent shadow-[0_0_0_1px_rgb(var(--accent))]'
+                : 'cursor-grab transition-colors'
+            } ${border}`}
             style={{
               left: position.x,
               top: position.y,
               width: position.width,
               height: position.height,
             }}
+            onMouseEnter={(event) => {
+              if (resizing) return;
+              cancelHoverClose();
+              const rect = event.currentTarget.getBoundingClientRect();
+              const blockers = Array.from(
+                document.querySelectorAll<HTMLElement>('[data-schema-card]')
+              ).map((card) => {
+                const box = card.getBoundingClientRect();
+                return {
+                  left: box.left,
+                  top: box.top,
+                  width: box.width,
+                  height: box.height,
+                };
+              });
+              setHover({
+                id: schema.id,
+                rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+                blockers,
+              });
+            }}
+            onMouseLeave={scheduleHoverClose}
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              if ((event.target as HTMLElement).closest('[data-schema-resize]')) return;
+              onOpenSchema(schema.id);
+            }}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               if ((event.target as HTMLElement).closest('[data-schema-port]')) return;
+              if ((event.target as HTMLElement).closest('[data-schema-resize]')) return;
               event.stopPropagation();
               startCardDrag(schema.id, event);
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                onOpenSchema(schema.id);
+              } else if (event.key === ' ') {
                 event.preventDefault();
                 onSelectSchema(schema.id, event.shiftKey);
               }
             }}
           >
-            <div className="flex items-center gap-2">
-              <span className="border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
                 SCHEMA
               </span>
-              <span className="truncate font-mono text-[12.5px] font-semibold text-ink">
+              <span
+                className={`min-w-0 flex-1 truncate font-mono font-semibold text-ink ${
+                  narrow ? 'text-[11.5px]' : 'text-[12.5px]'
+                }`}
+                title={schema.name}
+              >
                 {schema.name}
               </span>
-              <Database className="ml-auto h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-            </div>
-            <div className="mt-1 font-mono text-[9.5px] text-faint">
-              {schema.fields.length} fields · {schema.relations.length} relations
-            </div>
-            <div className="mt-1 space-y-0.5">
-              {preview.length ? (
-                preview.map((field) => (
-                  <div
-                    key={field.name}
-                    className="flex items-baseline gap-1 font-mono text-[10px] text-muted"
-                  >
-                    <span className="truncate text-ink">{field.name}</span>
-                    <span className="shrink-0 text-faint">{field.fieldType}</span>
-                    {field.required ? <span className="shrink-0 text-faint">· req</span> : null}
-                  </div>
-                ))
-              ) : (
-                <div className="font-mono text-[10px] text-faint">No fields yet</div>
+              {stacked ? null : (
+                <Database className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
               )}
-              {schema.fields.length > preview.length ? (
-                <div className="font-mono text-[9.5px] text-accent">
-                  +{schema.fields.length - preview.length} more
-                </div>
-              ) : null}
             </div>
+            <div
+              className="mt-1 flex items-center gap-1 overflow-hidden whitespace-nowrap font-mono text-[9.5px] text-faint"
+              title={`${plural(schema.fields.length, 'field')} · ${plural(schema.relations.length, 'relation')}`}
+            >
+              <span className="truncate text-ink/70">
+                {narrow ? `${schema.fields.length}f` : plural(schema.fields.length, 'field')}
+              </span>
+              <span className="shrink-0">·</span>
+              <span className="truncate">
+                {narrow ? `${schema.relations.length}r` : plural(schema.relations.length, 'relation')}
+              </span>
+            </div>
+            {compact || rowBudget <= 0 ? null : (
+              <div className="mt-1 overflow-hidden">
+                {visibleFields.length ? (
+                  visibleFields.map((field) => (
+                    <div
+                      key={field.name}
+                      className="flex min-w-0 items-baseline gap-1 font-mono text-[10px] leading-[13px] text-muted"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-ink">{field.name}</span>
+                      {narrow ? null : (
+                        <span className="max-w-[46%] shrink-0 truncate text-faint">
+                          {field.fieldType}
+                        </span>
+                      )}
+                      {field.required ? (
+                        <span className="shrink-0 text-faint">{narrow ? 'req' : '· req'}</span>
+                      ) : null}
+                    </div>
+                  ))
+                ) : (
+                  <div className="font-mono text-[10px] leading-[13px] text-faint">
+                    No fields yet
+                  </div>
+                )}
+                {hiddenFields > 0 ? (
+                  <div className="truncate font-mono text-[9.5px] leading-[13px] text-accent">
+                    +{hiddenFields} more
+                  </div>
+                ) : null}
+              </div>
+            )}
             <div
               data-schema-port
               data-schema-out
@@ -649,7 +877,7 @@ export default function SchemaLayer({
               tabIndex={-1}
               aria-label={`Drag from ${schema.name} to add a relation`}
               title="Drag to another schema to add a relation"
-              className="absolute -right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2 border-bg bg-accent"
+              className="absolute -right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2 border-bg bg-accent opacity-50 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
               onPointerDown={(event) => startWire(schema.id, event)}
             />
             <div
@@ -657,8 +885,21 @@ export default function SchemaLayer({
               data-schema-in
               role="presentation"
               title="Inbound relation"
-              className="absolute -left-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border border-line-strong bg-panel"
+              className="absolute -left-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border border-line-strong bg-panel opacity-50 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
             />
+            <div
+              data-schema-resize
+              role="button"
+              tabIndex={-1}
+              aria-label={`Resize ${schema.name}`}
+              title="Drag to resize; minimize to hide the field list"
+              className={`absolute bottom-0 right-0 h-5 w-5 cursor-nwse-resize touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                resizing ? 'text-accent' : 'text-muted/70 hover:text-ink'
+              }`}
+              onPointerDown={(event) => startResize(schema.id, event)}
+            >
+              <span className="pointer-events-none absolute bottom-[3px] right-[3px] h-2.5 w-2.5 border-b-2 border-r-2 border-current" />
+            </div>
           </div>
         );
       })}
@@ -677,6 +918,69 @@ export default function SchemaLayer({
           {wireDrag.check.reason}
         </div>
       ) : null}
+
+      {hover && hoverSchema
+        ? createPortal(
+            <div
+              role="tooltip"
+              data-schema-hover
+              aria-label={`${hoverSchema.name} fields`}
+              className="fixed z-50 max-h-[260px] w-[320px] overflow-y-auto overscroll-contain border border-line-strong bg-panel p-2.5 shadow-2xl"
+              style={{ left: hoverPosition.left, top: hoverPosition.top }}
+              onMouseEnter={cancelHoverClose}
+              onMouseLeave={scheduleHoverClose}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
+                  SCHEMA
+                </span>
+                <span className="font-mono text-[12px] font-semibold text-ink">
+                  {hoverSchema.name}
+                </span>
+                <span className="font-mono text-[9.5px] text-faint">
+                  {plural(hoverSchema.fields.length, 'field')} ·{' '}
+                  {plural(hoverSchema.relations.length, 'relation')}
+                </span>
+              </div>
+              {hoverSchema.description ? (
+                <p className="mt-1 text-[11.5px] leading-4 text-muted">{hoverSchema.description}</p>
+              ) : null}
+              <div className="mt-2 font-mono text-[9px] uppercase tracking-[0.12em] text-faint">
+                Fields
+              </div>
+              <div className="mt-1 space-y-1">
+                {hoverSchema.fields.length ? (
+                  hoverSchema.fields.map((field) => (
+                    <div key={field.id || field.name}>
+                      <div className="flex items-baseline gap-1 font-mono text-[10.5px]">
+                        <span className="truncate text-ink">{field.name}</span>
+                        <span className="shrink-0 text-faint">{field.fieldType}</span>
+                        {field.required ? (
+                          <span className="shrink-0 text-faint">· required</span>
+                        ) : null}
+                      </div>
+                      {Object.keys(field.constraints).length ? (
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {Object.entries(field.constraints).map(([key, value]) => (
+                            <span
+                              key={key}
+                              className="border border-line px-1 py-0.5 font-mono text-[9px] text-muted"
+                            >
+                              {constraintPillLabel(key, value)}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))
+                ) : (
+                  <div className="font-mono text-[10px] text-faint">No fields yet</div>
+                )}
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
 
       {popover
         ? createPortal(

@@ -31,8 +31,17 @@ export interface SchemaPosition {
   y: number;
 }
 
+/** One manually resized schema card footprint. */
+export interface SchemaSize {
+  width: number;
+  height: number;
+}
+
 /** Saved schema positions keyed by scope id, then schema id. */
 export type SchemaPositions = Record<string, Record<string, SchemaPosition>>;
+
+/** Saved schema sizes keyed by scope id, then schema id. */
+export type SchemaSizes = Record<string, Record<string, SchemaSize>>;
 
 /** Everything restored on launch. */
 export interface UiState {
@@ -52,6 +61,8 @@ export interface UiState {
   theme: ThemeName;
   /** User-placed Schema Blocks; a saved coordinate always beats auto-layout. */
   schemaPositions: SchemaPositions;
+  /** User-resized Schema Blocks; the saved footprint beats the default card. */
+  schemaSizes: SchemaSizes;
 }
 
 /** Defaults used until hydration completes (or when storage is blocked). */
@@ -69,6 +80,7 @@ export function defaultUiState(): UiState {
     terminalHistory: [],
     theme: 'paper',
     schemaPositions: {},
+    schemaSizes: {},
   };
 }
 
@@ -92,6 +104,40 @@ function isDirection(value: unknown): value is NodeDirection {
 
 function isTheme(value: unknown): value is ThemeName {
   return value === 'paper' || value === 'graphite';
+}
+
+/** Keeps only finite, positive sizes for non-empty scope and schema ids. */
+export function normalizeSchemaSizes(value: unknown): SchemaSizes {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const sizes: SchemaSizes = {};
+  for (const [scopeId, entries] of Object.entries(value as Record<string, unknown>)) {
+    if (!scopeId.trim() || typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
+      continue;
+    }
+    const scoped: Record<string, SchemaSize> = {};
+    for (const [schemaId, raw] of Object.entries(entries as Record<string, unknown>)) {
+      if (!schemaId.trim() || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const record = raw as Record<string, unknown>;
+      if (
+        typeof record.width !== 'number' ||
+        !Number.isFinite(record.width) ||
+        record.width <= 0 ||
+        typeof record.height !== 'number' ||
+        !Number.isFinite(record.height) ||
+        record.height <= 0
+      ) {
+        continue;
+      }
+      scoped[schemaId] = {
+        width: Math.round(record.width),
+        height: Math.round(record.height),
+      };
+    }
+    if (Object.keys(scoped).length) sizes[scopeId] = scoped;
+  }
+  return sizes;
 }
 
 /** Keeps only finite coordinates for non-empty scope and schema ids. */
@@ -165,6 +211,7 @@ export function normalizeUiState(raw: unknown): UiState {
       : base.terminalHistory,
     theme: isTheme(record.theme) ? record.theme : base.theme,
     schemaPositions: normalizeSchemaPositions(record.schemaPositions),
+    schemaSizes: normalizeSchemaSizes(record.schemaSizes),
   };
 }
 
@@ -207,7 +254,8 @@ function sameState(left: UiState, right: UiState): boolean {
     left.terminalHistory.length === right.terminalHistory.length &&
     left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
     left.theme === right.theme &&
-    JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions)
+    JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions) &&
+    JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes)
   );
 }
 

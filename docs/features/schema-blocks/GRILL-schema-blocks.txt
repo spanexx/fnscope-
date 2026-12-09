@@ -186,5 +186,50 @@ successful response replaces the optimistic record with the server record.
 WHY: The addendum requires atomic commit and rollback with the exact error.
 SOURCE: user addendum §4.
 
+Q: How are field constraints edited?
+A: Each field shows only its **active** constraints as compact removable pills
+(`unique`, `min: 3`, `validate: isEmail`). A `+ Rule` menu offers the presets
+`unique`, `min`, `max`, `default`, `pattern`, `enum` and `Custom`. `unique` is a
+boolean; `min`/`max` take a number; `default`/`pattern` take text; `enum` and
+`Custom` are edited with the existing JSON explorer, so arrays, objects and custom
+validation expressions stay valid JSON. Clicking a pill edits or removes that key.
+The stored `SchemaField.constraints` JSON map and its wire format are unchanged.
+WHY: The flat preset inputs were visually noisy and the old `+ add` did nothing when
+the key was empty. Pills make the active state explicit and keep custom values
+structured through the existing JSON explorer.
+SOURCE: user request 2026-12-09; orchestrator decision.
+
+Q: How does a Schema Block select and open?
+A: Single-click selects the block on the canvas and highlights its connected wires;
+double-click opens the Schema Inspector. Keyboard `Enter` opens it and `Space`
+selects it. Dragging still moves the selected set.
+WHY: The earlier single click opened the drawer, so selecting a block for wiring also
+opened an editor. Separating select from edit matches the canvas interaction model.
+SOURCE: user request 2026-12-09.
+
+Q: Are Schema Blocks resizable or minimizable?
+A: Each block has a bottom-right resize handle. Its footprint is stored per scope and
+per block in `UiState.schemaSizes` beside `schemaPositions`; the default is 224x112,
+clamped to 140..520 wide and 56..420 tall. Below 168 wide or 84 tall the card is
+compact: it keeps the SCHEMA badge, name, field/relation counts and ports, and hides
+the field preview. Hovering any block shows a collision-aware, scrollable popover with
+every field, type, required flag and constraint.
+WHY: The user asked for window-style sizing persisted alongside position, and the
+hover popover matches the existing function-block behaviour for minimized cards.
+SOURCE: user request 2026-12-09.
+
+Q: How does the schema canvas read at a glance?
+A: A faint dot grid marks the pannable/zoomable canvas, aligned to the current
+transform. Blocks show pluralised counts (`1 field · 1 relation`), abbreviate to
+`2f · 0r` when narrow, and hide the field preview when compact; the field list
+shows only the rows that fit the current height. Relation pills read
+`→ belongsTo · owner`, ports dim until the block is hovered or focused, and the
+old floating "Data model · N schemas" label inside the scene is gone; the header
+already states the count.
+WHY: A flat black void made dragging feel ungrounded, and fixed text either
+wrapped or clipped once a block was resized. Responsive text keeps every card
+readable at any size.
+SOURCE: user request 2026-12-09.
+
 LOCKED. No open questions. Any change to these answers is a new decision recorded in
 docs/drift.md before code moves.

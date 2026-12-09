@@ -196,3 +196,43 @@ Gate: 422 Rust tests, 34 UI tests, `UI_CHECK_OK (92 source files)`, `CULTURE_OK`
 `SCHEMA_BLOCKS_SIM_OK`. Addendum folded in before commit; browser evidence covers
 freeform drag persistence, multi-drag, duplicate/warning verdicts, rollback, and the
 409 panel. No Rust, store, route or MCP change.
+
+## Surgical batch — schema-constraint-rules (2026-12-09)
+
+Worktree: `fnscope-worktrees/fnscope/fix-schema-constraint-rules`, branch
+`fix/schema-constraint-rules`, base `956a7ea`. Serial UI lane; no Rust change.
+
+| Job | Work | Status |
+|---|---|---|
+| U1 | Tag-based constraint pills, `+ Rule` presets, JSON explorer for enum/custom | complete |
+| U2 | Single-click select, double-click edit, per-scope `schemaSizes`, compact cards | complete |
+| U3 | Window-listener resize with rAF, clamped-axis origin slide, responsive card text | complete |
+| U4 | Canvas dot grid, pluralised counts, dimmed ports, `→ kind` pill, remove scene label | complete |
+| U5 | Docs, drift D-20/D-21, browser evidence, gate, PR | complete |
+
+## Stacked delivery — Features 4 → 6 (2026-12-09)
+
+Decision: build as a three-item stack. Feature 5 and 6 read draft functions and
+edges from Feature 4, so the order is a real dependency, not only review latency.
+Bases:
+
+1. `fix/schema-constraint-rules` → `main` (bottom)
+2. `feat/draft-functions` → `fix/schema-constraint-rules`
+3. `feat/blueprint-gap-checker` → `feat/draft-functions`
+4. `feat/codegen-loop` → `feat/blueprint-gap-checker`
+
+Roster for this run (environment verified 2026-12-09; the profile's free DeepSeek
+IDs are not in the catalog):
+
+| Role | Model |
+|---|---|
+| Orchestrator | current session |
+| Implementation | `opencode-go/claude-haiku-5-5#high` |
+| Scout | `opencode-go/gpt-6-luna#high` |
+| Reviewer | `opencode-go/hy4#high` |
+| Critic | `opencode-go/minimax-m3.1-flash#high` |
+| Free bulk fallback | `opencode-go/subq-savant-1.4-free#high` |
+
+Job board for Feature 4 is opened in the `feat/draft-functions` worktree; workers
+own disjoint crates and `ui/src` subtrees, and the orchestrator owns the contract,
+drift, status, feature docs and final gate.

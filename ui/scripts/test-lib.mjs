@@ -82,16 +82,21 @@ const {
 const {
   buildSchemaPayload,
   checkConnection,
+  clampSchemaSize,
+  constraintPillLabel,
   draftFromSchema,
   emptySchemaDraft,
   formatSchemaReferrers,
+  isCompactSchemaSize,
   layoutSchemaBlocks,
   normalizeSchemaRecord,
   parseConstraintValue,
+  parsePresetValue,
   schemaFieldPreview,
   schemaListsEqual,
+  withConstraint,
 } = await bundle('src/lib/schema.ts', 'schema');
-const { normalizeSchemaPositions } = await bundle('src/state/uiState.ts', 'ui-state');
+const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
 const { fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
@@ -766,6 +771,31 @@ test('constraint parsing keeps booleans, numbers, JSON and text', () => {
   assert.equal(parseConstraintValue('  '), '');
 });
 
+test('constraint pills label presets and custom rules', () => {
+  assert.equal(constraintPillLabel('unique', true), 'unique');
+  assert.equal(constraintPillLabel('min', 3), 'min: 3');
+  assert.equal(constraintPillLabel('default', 'free'), 'default: free');
+  assert.equal(constraintPillLabel('pattern', '^a+$'), 'pattern: ^a+$');
+  assert.equal(constraintPillLabel('validate', 'isEmail'), 'validate: isEmail');
+  assert.equal(constraintPillLabel('enum', ['a', 'b']), 'enum: ["a","b"]');
+  assert.equal(parsePresetValue('min', '3'), 3);
+  assert.equal(parsePresetValue('max', '10'), 10);
+  assert.equal(parsePresetValue('default', 'free'), 'free');
+  assert.equal(parsePresetValue('pattern', '^a+$'), '^a+$');
+  assert.throws(() => parsePresetValue('min', 'abc'), /number/);
+  assert.throws(() => parsePresetValue('pattern', '  '), /empty/);
+
+  const constraints = { unique: true, min: 1, validate: 'isEmail' };
+  assert.deepEqual(withConstraint(constraints, 'validate', undefined), { unique: true, min: 1 });
+  assert.deepEqual(withConstraint(constraints, 'max', 9), {
+    unique: true,
+    min: 1,
+    validate: 'isEmail',
+    max: 9,
+  });
+  assert.deepEqual(constraints, { unique: true, min: 1, validate: 'isEmail' });
+});
+
 test('409 referrers format as schema plus relation ids', () => {
   assert.deepEqual(
     formatSchemaReferrers({
@@ -886,6 +916,42 @@ test('schema lists compare by value and saved positions are sanitized', () => {
     }),
     { 'project-1': { sch_user: { x: 12, y: -4 } } }
   );
+  assert.deepEqual(
+    normalizeSchemaSizes({
+      'project-1': {
+        sch_user: { width: 300.4, height: 90.2 },
+        bad: { width: -1, height: 40 },
+      },
+      '': { sch_user: { width: 200, height: 80 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { sch_user: { width: 300, height: 90 } } }
+  );
+});
+
+test('schema sizes clamp and decide the compact card', () => {
+  assert.deepEqual(clampSchemaSize(10, 10), { width: 140, height: 56 });
+  assert.deepEqual(clampSchemaSize(900, 900), { width: 520, height: 420 });
+  assert.equal(isCompactSchemaSize(140, 56), true);
+  assert.equal(isCompactSchemaSize(224, 112), false);
+
+  const user = normalizeSchemaRecord(SAMPLE_USER);
+  const wallet = normalizeSchemaRecord({
+    id: 'sch_wallet',
+    name: 'Wallet',
+    fields: [{ id: 'fld_balance', name: 'balance', fieldType: 'money', required: true }],
+    relations: [],
+  });
+  assert.ok(user && wallet);
+  const layout = layoutSchemaBlocks(
+    [user, wallet],
+    { sch_user: { x: 24, y: 24 }, sch_wallet: { x: 500, y: 24 } },
+    { sch_user: { width: 300, height: 90 } }
+  );
+  assert.equal(layout.positions.get('sch_user').width, 300);
+  assert.equal(layout.positions.get('sch_user').height, 90);
+  assert.equal(layout.positions.get('sch_wallet').width, 224);
+  assert.ok(layout.width >= 500 + 224);
 });
 
 test('a compatibility scope never requests schemas', async () => {

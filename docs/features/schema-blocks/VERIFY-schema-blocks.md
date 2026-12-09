@@ -11,15 +11,16 @@ No Rust model, store, route or MCP change.
 |---|---|---|
 | Format | `cargo fmt --all -- --check` | clean |
 | Rust tests | `FNSCOPE_PYTHON=/usr/bin/python3 cargo test --workspace` | **422 passed, 0 failed** |
-| UI helper tests | `npm --prefix ui test` | **36 passed, 0 failed** |
+| UI helper tests | `npm --prefix ui test` | **38 passed, 0 failed** |
 | UI build | `bash ui/build.sh` | `dist/app.js` rebuilt |
 | UI source check | `node ui/scripts/check-ui.mjs` | `UI_CHECK_OK (92 source files)` |
 | Culture gate | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | Post-impl simulation | `bash docs/features/schema-blocks/simulate.sh` | `SCHEMA_BLOCKS_SIM_OK` |
 
-UI helper growth: 27 -> 36 tests (schema normalization, payload ids, drafts,
+UI helper growth: 27 -> 38 tests (schema normalization, payload ids, drafts,
 constraints, referrers, layout, saved positions, connection rules, list equality,
-compatibility, and the UI-state position normalizer).
+compatibility, the UI-state position/size normalizers, pill labels, preset parsing,
+size clamping and compact thresholds).
 
 ## Evidence model
 
@@ -87,6 +88,24 @@ compatibility, and the UI-state position normalizer).
     previous schema, restores it on failure and pushes the server message. Browser:
     deleted the target via CLI before saving; the 400 text appeared and Wallet's
     relations stayed empty.
+18. **Constraint pills and Rule menu** — the field row renders only active constraints
+    as removable pills; `+ Rule` adds `unique`, `min`, `max`, `default`, `pattern`,
+    `enum` or Custom; enum/custom values use the JSON explorer. Browser: added
+    `unique`, `min: 3`, a custom `validate: isEmail`, removed one, saved and reloaded
+    with the same JSON map.
+19. **Select, resize, hover** — single-click selects without opening the drawer,
+    double-click opens it, the bottom-right handle persists a footprint, compact cards
+    hide the field list, and the hover popover lists fields/types/constraints inside
+    the viewport. Browser: single-click selected Account and its wire only;
+    double-click opened the inspector; resizing below 84px hid the fields and survived
+    reload; hover showed every field and constraint.
+20. **Seamless resize and canvas reading** — the resize gesture runs on window
+    listeners with one paint per frame, slides a clamped axis' origin, and commits on
+    release; the card reflows its text (plural counts, abbreviation, row budget) and
+    the canvas shows a transform-aligned dot grid with a `→ kind` pill.
+    Browser: eight-step drag moved 1:1, reversing after the 140x56 clamp answered on
+    the next step, the final 369x166 footprint persisted, `1 field · 1 relation`
+    rendered without wrapping, and single-click/double-click stayed distinct.
 
 ## Simulation output
 
