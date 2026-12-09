@@ -1290,3 +1290,104 @@ the HTTP shape. Joins a healthy active server first, else runs locally.
 MCP tool (additive): `generate_code`, accepting exactly one of `scopeId` or `path`, plus
 optional `dryRun` and `overwrite`; the result carries the JSON body and failures are
 `isError:true`.
+
+## 22. Scanned schemas and function–schema links (2026-12-09, additive to 0.12.0)
+
+Existing codebases can populate the Data Model canvas without manual entry. The scanner
+extracts neutral schema candidates and function→schema touchpoints; the store merges them
+without ever overwriting authored schemas. `FnGraph` and `schemaVersion: "1.0.0"` are
+unchanged: scan artifacts travel beside the graph.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct SchemaRecord {
+    // existing id/name/description/fields/relations unchanged
+    #[serde(default = "default_schema_origin")]
+    pub origin: String, // authored | scanned | synced
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "sourceFile")]
+    pub source_file: Option<String>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct FunctionSchemaLink {
+    #[serde(rename = "fnId")]
+    pub fn_id: String,
+    #[serde(rename = "schemaId")]
+    pub schema_id: String,
+    pub kind: String, // reads | writes | creates | deletes
+}
+
+pub struct ScannedMerge {
+    pub created: usize,
+    pub updated: usize,
+    pub protected: usize, // authored matches left untouched
+    pub links: usize,
+}
+
+impl Store {
+    /// Merges scanned candidates beside authored schemas; authored rows are never modified.
+    pub fn upsert_scanned_schemas(
+        &self,
+        root: &Path,
+        schemas: &[SchemaRecord],
+        links: &[FunctionSchemaLink],
+    ) -> anyhow::Result<ScannedMerge>;
+
+    /// Touchpoints inferred by the last scan, for One Hop / Split / Node badges.
+    pub fn schema_links(&self, root: &Path) -> anyhow::Result<Vec<FunctionSchemaLink>>;
+}
+```
+
+`ScanReport` gains two additive fields:
+
+```rust
+pub struct ScanReport {
+    // manifest_path/function_count/file_count/warnings unchanged
+    pub schemas: Vec<SchemaRecord>,
+    pub schema_links: Vec<FunctionSchemaLink>,
+}
+```
+
+Store schema 7 adds `schemas.origin TEXT NOT NULL DEFAULT 'authored'`,
+`schemas.source_file TEXT`, and:
+
+```text
+function_schema_links(project_id, fn_id, schema_id, kind)
+  PRIMARY KEY (project_id, fn_id, schema_id, kind)
+```
+
+Merge rules:
+
+- Default origin is `authored`; a scan candidate is `scanned`, or `synced` when its source
+  file starts with the `fnscope:generated` marker.
+- Match a candidate by `(source_file, name)`, then by `name`. A match whose origin is
+  `authored` is **protected**: fields, relations, id, constraints and description are not
+  changed; only links may reference it.
+- A `scanned`/`synced` match keeps its schema id; fields are matched by name and keep their
+  field id and constraint map, take the new type/required, gain new fields and drop fields
+  that no longer exist in the scan. Relations match by `(target name, kind, label)` and keep
+  their relation id the same way.
+- A candidate with no match is inserted with generated ids.
+- Canvas positions live in UI state and are never touched by a scan.
+- Links for the project are replaced from the scan (they are derived data, not authored).
+
+Parser formats (v1): Prisma `model`, SQL `CREATE TABLE` (+ `FOREIGN KEY`), exported
+TypeScript interfaces/type aliases/classes, Python classes inheriting
+Pydantic/SQLAlchemy bases or `@dataclass`, exported Go structs, and Rust `pub struct`s with
+public fields. Noise filter: exported/public types with at least two fields, or files named
+`schema.prisma`/`*.sql`; internal helper types are skipped.
+
+Touchpoints: a scanned function links to a schema when the schema name (word-boundary,
+case-insensitive, singular/plural) appears in its parameters, return type, module/file or
+body. Kind is `deletes`/`creates` when the function name or the nearby body verbs say so,
+`writes` for update/save/insert/mutate verbs, otherwise `reads`; the strongest kind wins per
+pair.
+
+HTTP (additive): `GET /api/scopes/{id}/schema-links` returns
+`{"links":[{"fnId","schemaId","kind"}]}`. The schemas list carries `origin` and `sourceFile`
+on each record.
+
+CLI (additive): `fnscope schema links --path <DIR> [--db <FILE>] [--json]`, with the same
+active-server forwarding and local fallback as the other schema commands.
+
+MCP tool (additive): `list_schema_links`, accepting exactly one of `scopeId` or `path`.
