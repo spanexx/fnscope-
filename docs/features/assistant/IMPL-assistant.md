@@ -83,4 +83,7 @@ and API are unchanged.
   longer erases its own chips; the next request still carries the current `fnId` and context header.
 - A vision model may receive one compact viewport image per request; `ui.captureViewport` and the
   camera toggle are gated by `AiSettingsView.vision`. Contract §24.
-- Evidence: `docs/features/assistant-actions/` and `docs/features/vision-hook/`.
+- An optional Speech Spark proxy adds mic/speaker controls only when a provider resolves; no
+  provider means no control and no error. Contract §25.
+- Evidence: `docs/features/assistant-actions/`, `docs/features/vision-hook/` and
+  `docs/features/voice-adapter/`.

@@ -89,6 +89,7 @@ const {
 } = await bundle('src/actions/contextHeader.ts', 'action-context');
 const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
 const { shouldAttachViewport, VISION_QUESTION } = await bundle('src/vision/gate.ts', 'vision-gate');
+const { chooseVoiceProvider, encodeWav } = await bundle('src/voice/index.ts', 'voice');
 const {
   applyChipOutcome,
   cancelChip,
@@ -2035,6 +2036,36 @@ test('the viewport action is part of the closed catalog', () => {
     validateEnvelope({ verb: 'ui', action: 'captureViewport', args: { target: 'monitor' } }).ok,
     false
   );
+});
+
+test('voice provider resolution prefers Speech Spark and hides the mic otherwise', () => {
+  const full = { available: true, provider: 'speechspark', tts: true, stt: true };
+  assert.equal(chooseVoiceProvider(full), 'speechspark');
+  assert.equal(chooseVoiceProvider({ ...full, stt: false }), null);
+  assert.equal(chooseVoiceProvider({ ...full, available: false }), null);
+  assert.equal(chooseVoiceProvider(null), null);
+});
+
+test('encodeWav writes a mono 16-bit PCM header and little-endian samples', () => {
+  const samples = new Float32Array([0, 0.5, -0.5]);
+  const buffer = encodeWav(samples, 22050);
+  assert.equal(buffer.byteLength, 44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const ascii = (offset, length) =>
+    Array.from({ length }, (_, index) => String.fromCharCode(view.getUint8(offset + index))).join('');
+  assert.equal(ascii(0, 4), 'RIFF');
+  assert.equal(ascii(8, 4), 'WAVE');
+  assert.equal(ascii(12, 4), 'fmt ');
+  assert.equal(ascii(36, 4), 'data');
+  assert.equal(view.getUint32(4, true), 36 + samples.length * 2);
+  assert.equal(view.getUint16(20, true), 1);
+  assert.equal(view.getUint16(22, true), 1);
+  assert.equal(view.getUint32(24, true), 22050);
+  assert.equal(view.getUint16(34, true), 16);
+  assert.equal(view.getUint32(40, true), samples.length * 2);
+  assert.equal(view.getInt16(44, true), 0);
+  assert.equal(view.getInt16(46, true), Math.floor(0.5 * 0x7fff));
+  assert.equal(view.getInt16(48, true), Math.floor(-0.5 * 0x8000));
 });
 
 test('the active context header dedupes, caps and stays valid JSON', () => {

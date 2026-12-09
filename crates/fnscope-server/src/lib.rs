@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -38,6 +38,7 @@ pub mod ai_settings;
 pub mod assistant;
 pub mod env_probe;
 mod runner;
+mod voice;
 mod workspace;
 
 pub use workspace::{
@@ -201,6 +202,9 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
+        .route("/api/voice/status", get(voice_status))
+        .route("/api/voice/tts", post(voice_tts))
+        .route("/api/voice/stt", post(voice_stt))
         .route(
             "/api/ai/settings",
             get(ai_settings_get)
@@ -1908,6 +1912,58 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
         }),
     )
         .into_response()
+}
+
+/// Reports whether the optional local voice provider is reachable.
+async fn voice_status() -> Json<voice::VoiceStatus> {
+    let config = voice::VoiceConfig::from_env();
+    let status = tokio::task::spawn_blocking(move || config.status())
+        .await
+        .unwrap_or_else(|_| voice::VoiceStatus::unavailable());
+    Json(status)
+}
+
+/// Proxies one synthesis call; the provider's WAV bytes go back unchanged.
+async fn voice_tts(Json(request): Json<voice::VoiceTtsRequest>) -> Response {
+    let config = voice::VoiceConfig::from_env();
+    match tokio::task::spawn_blocking(move || config.synthesize(&request)).await {
+        Ok(Ok(bytes)) => {
+            ([(header::CONTENT_TYPE, "audio/wav")], Bytes::from(bytes)).into_response()
+        }
+        Ok(Err(message)) => voice_error(StatusCode::BAD_GATEWAY, message),
+        Err(error) => voice_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("voice task failed: {error}"),
+        ),
+    }
+}
+
+/// Proxies one raw audio window to the provider and returns its transcript JSON.
+async fn voice_stt(
+    Query(query): Query<voice::VoiceSttQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("audio/wav")
+        .to_owned();
+    let config = voice::VoiceConfig::from_env();
+    match tokio::task::spawn_blocking(move || config.transcribe(&query, &body, &content_type)).await
+    {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(message)) => voice_error(StatusCode::BAD_GATEWAY, message),
+        Err(error) => voice_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("voice task failed: {error}"),
+        ),
+    }
+}
+
+/// One small error shape; it never includes the provider token.
+fn voice_error(status: StatusCode, message: String) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
 }
 
 /// Builds a deterministic trace from the manifest's steps without executing code.

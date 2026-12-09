@@ -1453,3 +1453,24 @@ user message `content` as a string, unchanged; image requests use the OpenAI con
 The UI exposes no camera control when `vision` is false. `ui.captureViewport` accepts an optional
 `target` of `canvas`, `drawer` or `auto`; the handler captures the open drawer for `auto`, otherwise
 the canvas, as a JPEG no wider than 1024 px at quality 0.62.
+
+## 25. Optional voice proxy (2026-12-09, additive to 0.13.1)
+
+The embedded UI cannot call a third-party voice service directly: the CSP is
+`connect-src 'self'`. Three additive routes proxy Speech Spark from the local server.
+
+- `GET /api/voice/status` → `{"available","provider","tts","stt"}`. It probes
+  `{FNSCOPE_SPEECHSPARK_URL}/api/health` with a 2 s timeout; any failure returns
+  `available:false`. The token is never returned.
+- `POST /api/voice/tts` with `{"text","voiceId"?}` → the provider's WAV bytes as `audio/wav`.
+  Text is trimmed and capped at 600 characters.
+- `POST /api/voice/stt?sessionId={id}&sequence={n}` with a raw `audio/wav` body → the provider's
+  transcript JSON. The body is capped at 512 KiB; the session id is 1-64 ASCII letters, digits,
+  dashes or underscores.
+
+Configuration environment: `FNSCOPE_SPEECHSPARK_URL` (default `http://127.0.0.1:3847`),
+`FNSCOPE_SPEECHSPARK_TOKEN` (optional bearer, never echoed) and `FNSCOPE_SPEECHSPARK_VOICE`
+(default `en_US-lessac-medium`). A missing or unreachable provider hides every voice control.
+The UI plugin contract is `isAvailable / startListening / stopListening / speak`; Speech Spark is
+preferred when both directions answer, otherwise the browser's own recognition is the fallback, and
+otherwise no mic is rendered.
