@@ -1,0 +1,52 @@
+GRILL — terminal-tabs
+
+Status: Locked
+Source: hybrid_multi_terminal_agent_control_specification.md, optimized in
+docs/features/hybrid-terminal/PLAN-hybrid-terminal.md (prompt 2)
+
+Q: Why xterm.js instead of rendering PTY text in React?
+A: Real terminals need cursor addressing, colors and scrollback; xterm is the terminal emulator.
+WHY: A text `<pre>` cannot run `vim`, `htop` or `ssh` sanely.
+SOURCE: spec §3B; plan prompt 2.
+
+Q: Which tab is the default?
+A: PTY. Cards stays pinned but is not the default.
+WHY: Manual typing and interactive commands need a tty; the spec says manual typing defaults to a
+persistent PTY tab.
+SOURCE: critic finding 4; spec §3B.
+
+Q: How are inactive tabs handled?
+A: DOM-mounted and hidden with CSS, not unmounted.
+WHY: Scrollback, cursor and colors must survive switching; remounting loses them.
+SOURCE: spec §3B "Persistent xterm.js Instances".
+
+Q: How does a new tab get its first screen?
+A: Fetch the stripped `output` tail, write it, then attach SSE for live raw bytes.
+WHY: SSE is live-only and does not replay the buffer; without the tail, an existing session looks
+blank until it writes again.
+SOURCE: VERIFY-pty-sessions "SSE live-only"; plan prompt 2.
+
+Q: Can the xterm CSS come through Tailwind?
+A: No. `build.sh` appends `@xterm/xterm/css/xterm.css` to `dist/app.css`.
+WHY: The project has no PostCSS node_modules import pipeline; the server embeds one CSS asset.
+SOURCE: ui/build.sh; plan facts.
+
+Q: What happens in the browser lane?
+A: PTY tabs work through the same-origin server routes. The Cards tab still shows the existing
+"Desktop only" notice because it uses the Tauri command.
+WHY: The PTY registry is server-owned; Cards is desktop-specific.
+SOURCE: plan decisions; current Terminal.tsx Cards path.
+
+Q: How is user takeover detected?
+A: A tiny pub/sub emits the session id on the first manual key in an agent-owned tab.
+WHY: The assistant must stop waiting to send input when the user takes the prompt.
+SOURCE: spec §4 "Keyboard Takeover".
+
+[agent decision] No worker addon in xterm.
+WHY: CSP is `worker-src 'none'`; using a worker would require weakening the policy.
+SOURCE: `lib.rs` CSP.
+
+[agent decision] The tab strip reuses the existing terminal header instead of a new panel.
+WHY: The terminal already owns height, maximize, resize and close behavior; a second chrome would
+fight it.
+SOURCE: ui/src/terminal/Terminal.tsx header.

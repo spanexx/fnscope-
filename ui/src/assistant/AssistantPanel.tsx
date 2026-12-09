@@ -60,6 +60,7 @@ import type {
 } from '../lib/types';
 import { assistantContextLine, assistantNeighbours } from './context';
 import type { AssistantMention } from './askContext';
+import { subscribeTakeover } from '../terminal/takeover';
 
 export interface AssistantPanelProps {
   scope: ScopeDescriptor;
@@ -269,6 +270,29 @@ export default function AssistantPanel({
       for (const chip of chips.slice(start)) updateChip(turnId, chip.id, cancelChip);
     },
     [updateChip]
+  );
+
+  // Typing in the target session is consent withdrawal: the pending send chip
+  // is cancelled before its Allow click can race the user's own keystrokes.
+  useEffect(
+    () =>
+      subscribeTakeover((sessionId) => {
+        setTurns((previous) =>
+          previous.map((turn) => {
+            if (!turn.actions?.length) return turn;
+            let changed = false;
+            const actions = turn.actions.map((chip) => {
+              if (chip.status !== 'confirmation-required') return chip;
+              if (chip.envelope.verb !== 'terminal' || chip.envelope.action !== 'send') return chip;
+              if (chip.envelope.args.sessionId !== sessionId) return chip;
+              changed = true;
+              return { ...cancelChip(chip), message: 'You took over this prompt' };
+            });
+            return changed ? { ...turn, actions } : turn;
+          })
+        );
+      }),
+    []
   );
 
   /** Starts one dictation window, or stops the active one. */

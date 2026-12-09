@@ -339,6 +339,33 @@ export interface AssistantResponse {
   actions?: AssistantAction[];
 }
 
+/** Who opened a PTY session; agent sessions are background by default. */
+export type TerminalOwner = 'user' | 'agent';
+
+/** Lifecycle the server reports for one PTY session. */
+export type TerminalStatus = 'idle' | 'running' | 'awaiting_input' | 'exited';
+
+/** One row from GET /api/terminal/sessions. */
+export interface TerminalSessionView {
+  id: string;
+  title: string;
+  owner: TerminalOwner;
+  status: TerminalStatus;
+  exitCode: number | null;
+  command: string | null;
+}
+
+/** The stripped tail plus the post-exit digest from the output route. */
+export interface TerminalOutput {
+  sessionId: string;
+  status: TerminalStatus;
+  exitCode: number | null;
+  command: string | null;
+  digest: string | null;
+  durationMs: number | null;
+  text: string;
+}
+
 /** Health payload; assistant setup is separate from server liveness. */
 export interface HealthStatus {
   ok: boolean;

@@ -1,0 +1,40 @@
+# PRD-TRD — hybrid terminal tabs (item 2)
+
+## Goal
+
+Put persistent xterm.js PTY tabs beside the existing Cards terminal, using the server's session
+registry, without losing the Cards runner or browser-lane honesty.
+
+## Behaviour
+
+- The terminal header hosts a tab strip: pinned `Cards`, PTY tabs with title/owner/status/close, `+`.
+- PTY is the default tab; the first open creates one user shell if none exists.
+- Inactive PTY tabs stay mounted and hidden, preserving scrollback.
+- Each tab has an xterm instance, fit addon, resize POST, input POST, and SSE output/status.
+- On mount, the stripped output tail seeds the screen before SSE attaches.
+- `Ctrl+C` arrives as `\x03` through `onData` like any other key.
+- A first manual key in an agent-owned tab emits a takeover event.
+- Cards remains exactly the existing start/poll/cancel runner and "Desktop only" browser notice.
+- xterm CSS is appended to the embedded stylesheet; no worker.
+
+## Non-goals
+
+- No agent verbs (`run/send/read`) in this item.
+- No session persistence across server restart.
+- No xterm addon that needs a worker.
+- No remote terminal.
+
+## Acceptance
+
+1. Two PTY tabs can run independently; `cd` in one does not affect the other.
+2. `Ctrl+C` stops a looping command through the PTY.
+3. Switching to Cards and back preserves PTY scrollback and Cards entries.
+4. Closing a tab deletes the session; inactive tabs do not leak SSE connections.
+5. The first open of the panel selects a working PTY tab; failure falls back to Cards with a plain
+   message.
+6. Browser lane shows Cards "Desktop only" but PTY tabs work.
+7. `npm test`, `UI_CHECK_OK`, `ui/build.sh`, `check-culture` pass.
+
+## Evidence
+
+`docs/features/terminal-tabs/VERIFY-terminal-tabs.md`.

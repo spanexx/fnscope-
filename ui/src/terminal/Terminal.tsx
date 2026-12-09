@@ -8,6 +8,12 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { Eye, History, Maximize2, Minimize2, Square, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import {
+  ApiError,
+  createTerminalSession,
+  deleteTerminalSession,
+  listTerminalSessions,
+} from '../api';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
 import {
   pathCompletionContext,
@@ -21,9 +27,12 @@ import {
   setUiState,
   subscribeUiState,
 } from '../state/uiState';
+import type { TerminalSessionView, TerminalStatus } from '../lib/types';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
 import { formatTerminalOutput, stripAnsi } from './registry';
+import PtyTerminal from './PtyTerminal';
+import TerminalTabs from './TerminalTabs';
 
 /** Shape returned by the Rust `terminal_run` command. */
 interface TerminalResult {
@@ -197,6 +206,11 @@ export default function Terminal({
   const uiState = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
   const history = uiState.terminalHistory;
   const maximized = uiState.terminalMaximized;
+  const terminalTab = uiState.terminalTab;
+  const terminalSessionId = uiState.terminalSessionId;
+  const [ptySessions, setPtySessions] = useState<TerminalSessionView[]>([]);
+  const [ptyNotice, setPtyNotice] = useState<string | null>(null);
+  const [ptyLoading, setPtyLoading] = useState(false);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
@@ -215,10 +229,151 @@ export default function Terminal({
   const pendingSeq = useRef(0);
   /** The one streamed command this panel is polling. */
   const activeRun = useRef<ActiveRun | null>(null);
+  /** True once this opening of the panel has listed/created PTY sessions. */
+  const ptyOpened = useRef(false);
+  /** Guards double clicks on `+` and the first-open create. */
+  const creatingShell = useRef(false);
+  const terminalCwdRef = useRef(cwd);
+  terminalCwdRef.current = cwd;
 
   useEffect(() => {
     if (cwd) setSessionCwd(cwd);
   }, [cwd]);
+
+  /** Creates one user shell and selects it; failure keeps Cards with a notice. */
+  const createShell = useCallback(async (): Promise<TerminalSessionView | null> => {
+    if (creatingShell.current) return null;
+    creatingShell.current = true;
+    setPtyNotice(null);
+    try {
+      const created = await createTerminalSession({
+        owner: 'user',
+        cwd: terminalCwdRef.current ?? undefined,
+        rows: 24,
+        cols: 80,
+      });
+      setPtySessions((current) =>
+        current.some((session) => session.id === created.id) ? current : [...current, created]
+      );
+      setUiState({ terminalTab: 'pty', terminalSessionId: created.id });
+      return created;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setPtyNotice(`Could not start a shell: ${message}`);
+      setUiState({ terminalTab: 'cards' });
+      return null;
+    } finally {
+      creatingShell.current = false;
+    }
+  }, []);
+
+  // PTY sessions are server-owned; list once per opening so a server restart
+  // does not leave a stale tab, then create the first shell when none exists.
+  useEffect(() => {
+    if (!open) {
+      ptyOpened.current = false;
+      return;
+    }
+    if (ptyOpened.current) return;
+    ptyOpened.current = true;
+    let cancelled = false;
+    setPtyLoading(true);
+    setPtyNotice(null);
+    void listTerminalSessions()
+      .then(async (sessions) => {
+        if (cancelled) return;
+        setPtySessions(sessions);
+        const saved = getUiState().terminalSessionId;
+        const known = saved ? sessions.some((session) => session.id === saved) : false;
+        if (known) return;
+        if (sessions.length) {
+          setUiState({ terminalSessionId: sessions[0].id });
+          return;
+        }
+        await createShell();
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setPtyNotice(`Terminal sessions unavailable: ${message}`);
+        setUiState({ terminalTab: 'cards' });
+      })
+      .finally(() => {
+        if (!cancelled) setPtyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, createShell]);
+
+  // A persisted id may point at a dead server session; never show a blank PTY.
+  useEffect(() => {
+    if (!open || terminalTab !== 'pty' || ptySessions.length === 0) return;
+    if (terminalSessionId && ptySessions.some((session) => session.id === terminalSessionId)) return;
+    setUiState({ terminalSessionId: ptySessions[0].id });
+  }, [open, terminalTab, terminalSessionId, ptySessions]);
+
+  const handleSessionStatus = useCallback(
+    (sessionId: string, status: TerminalStatus, exitCode: number | null) => {
+      setPtySessions((current) =>
+        current.map((session) =>
+          session.id === sessionId &&
+          (session.status !== status || session.exitCode !== exitCode)
+            ? { ...session, status, exitCode }
+            : session
+        )
+      );
+    },
+    []
+  );
+
+  const handleSessionGone = useCallback(
+    (sessionId: string) => {
+      const remaining = ptySessions.filter((session) => session.id !== sessionId);
+      setPtySessions(remaining);
+      if (terminalSessionId === sessionId) {
+        const next = remaining[0] ?? null;
+        setUiState({
+          terminalSessionId: next?.id ?? null,
+          terminalTab: next ? 'pty' : 'cards',
+        });
+      }
+    },
+    [ptySessions, terminalSessionId]
+  );
+
+  const selectSession = useCallback((sessionId: string) => {
+    setUiState({ terminalTab: 'pty', terminalSessionId: sessionId });
+  }, []);
+
+  const selectCards = useCallback(() => {
+    setUiState({ terminalTab: 'cards' });
+  }, []);
+
+  const closeSession = useCallback(
+    async (sessionId: string) => {
+      setPtyNotice(null);
+      try {
+        await deleteTerminalSession(sessionId);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          const message = error instanceof Error ? error.message : String(error);
+          setPtyNotice(`Could not close the tab: ${message}`);
+          return;
+        }
+      }
+      const remaining = ptySessions.filter((session) => session.id !== sessionId);
+      setPtySessions(remaining);
+      if (terminalSessionId === sessionId) {
+        const next = remaining[remaining.length - 1] ?? null;
+        setUiState({
+          terminalSessionId: next?.id ?? null,
+          terminalTab: next ? 'pty' : 'cards',
+        });
+      }
+    },
+    [ptySessions, terminalSessionId]
+  );
 
   // Never leave a process polling after the panel is torn down.
   useEffect(
@@ -237,8 +392,8 @@ export default function Terminal({
   );
 
   useEffect(() => {
-    if (open && !busy) inputRef.current?.focus();
-  }, [open, busy]);
+    if (open && !busy && terminalTab === 'cards') inputRef.current?.focus();
+  }, [open, busy, terminalTab]);
 
   // Always return to the newest command after an entry changes, even when the
   // user had scrolled into older output. A second frame covers taller documents.
@@ -721,7 +876,8 @@ export default function Terminal({
         />
       ) : null}
 
-      <div className="flex shrink-0 items-center justify-between border-b border-line/70 px-2.5 py-1">
+      <div className="shrink-0 border-b border-line/70">
+        <div className="flex items-center justify-between px-2.5 py-1">
         <div className="flex min-w-0 items-center gap-2">
           <TerminalIcon className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
           <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-faint">
@@ -730,7 +886,7 @@ export default function Terminal({
           <span className="truncate font-mono text-[10.5px] text-faint" title={sessionCwd ?? cwd ?? undefined}>
             {sessionCwd || cwd ? shortCwd(sessionCwd ?? cwd ?? '') : 'workspace'}
           </span>
-          {busy ? (
+          {terminalTab === 'cards' && busy ? (
             <span className="flex items-center gap-1">
               <span className="text-[10.5px] text-accent">running…</span>
               <button
@@ -760,6 +916,8 @@ export default function Terminal({
               <Maximize2 className="h-3 w-3" aria-hidden="true" />
             )}
           </button>
+          {terminalTab === 'cards' ? (
+            <>
           <button
             type="button"
             aria-pressed={historyOpen}
@@ -793,6 +951,8 @@ export default function Terminal({
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
           </button>
+            </>
+          ) : null}
           <button
             type="button"
             onClick={onClose}
@@ -803,8 +963,25 @@ export default function Terminal({
             <X className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
+        </div>
+        <TerminalTabs
+          tab={terminalTab}
+          sessions={ptySessions}
+          sessionId={terminalSessionId}
+          notice={ptyNotice}
+          busy={ptyLoading}
+          onSelectCards={selectCards}
+          onSelectSession={selectSession}
+          onCreate={() => void createShell()}
+          onClose={(sessionId) => void closeSession(sessionId)}
+        />
       </div>
 
+      <div
+        className={`flex min-h-0 flex-1 flex-col ${
+          terminalTab === 'cards' ? '' : 'hidden'
+        }`}
+      >
       <div className="relative order-2 flex shrink-0 items-center gap-1.5 border-t border-line/70 bg-bg/40 px-2.5 py-1.5">
         <span className="shrink-0 font-mono text-[12px] text-accent">{promptFor(sessionCwd)}</span>
         <input
@@ -1003,6 +1180,43 @@ export default function Terminal({
               </article>
             )
           )
+        )}
+      </div>
+      </div>
+
+      <div
+        className={`relative min-h-0 flex-1 ${
+          terminalTab === 'pty' ? '' : 'hidden'
+        }`}
+        aria-label="Interactive terminal sessions"
+      >
+        {ptySessions.length === 0 ? (
+          <div className="grid h-full place-items-center px-3 text-center">
+            <p className="font-mono text-[11px] text-muted">
+              {ptyLoading
+                ? 'Starting a terminal…'
+                : ptyNotice ?? 'No terminal is running. Use + to start one.'}
+            </p>
+          </div>
+        ) : (
+          ptySessions.map((session) => {
+            const selected = terminalSessionId === session.id;
+            return (
+              <div
+                key={session.id}
+                className={selected ? 'absolute inset-0' : 'hidden'}
+                data-active={selected ? 'true' : 'false'}
+              >
+                <PtyTerminal
+                  session={session}
+                  active={open && terminalTab === 'pty' && selected}
+                  theme={uiState.theme}
+                  onStatus={handleSessionStatus}
+                  onGone={handleSessionGone}
+                />
+              </div>
+            );
+          })
         )}
       </div>
     </section>

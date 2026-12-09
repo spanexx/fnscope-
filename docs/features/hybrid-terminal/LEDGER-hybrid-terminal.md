@@ -74,9 +74,20 @@
 ## 2026-12-09 — item 1 review (DeepSeek Free): PASS WITH FIXES
 
 - `done.send` → `send_replace` so an early exit is not lost before `wait_done`.
-- Reader EOF must join the exit before `mark_exited`; otherwise the last bytes can miss the digest
-  and SSE can report `exited` before output.
-- SSE needs an initial status snapshot and an explicit `gap` event on broadcast lag.
-- Route tests and a real `cwd` 400 were missing; the user-shell test wrote `\n`, not `\r`.
-- Fix worker `ses_da41fd25bffe144QkU9vKFijQP` (DeepSeek Free) owns these; item 2 continues in its
+- Reader EOF joins the exit before `mark_exited`; otherwise the last bytes can miss the digest and
+  SSE can report `exited` before output.
+- SSE has an initial status snapshot and an explicit `gap` event on broadcast lag.
+- Route tests and a real `cwd` 400 were added; the user-shell test writes `\r` and asserts output.
+- Fix worker `ses_da41fd25bffe144QkU9vKFijQP` (DeepSeek Free) closed these; item 2 continued in its
   own worktree.
+
+## 2026-12-09 — item 1 committed; item 2 dispatched
+
+- **Item 1:** `d13c9d6` plus the race fix `27401b3` on `feat/pty-sessions`.
+  Full gate after the fix: 533 Rust tests, 86 UI, `UI_CHECK_OK (127)`, `CULTURE_OK`, `FMT_OK`.
+  Real smoke: command digest `exit 0 · 51 ms`, user shell echo, 204 deletes, 403 on `0.0.0.0`.
+- **Item 2:** worktree `terminal-tabs`, branch `feat/terminal-tabs`; worker
+  `ses_da42b3b8bffe2bnHUM9kdrlalV` on `deepseek-v4.1-flash-free#max`. Owns the xterm UI only.
+- **Review:** item 1 source review by `deepseek-v4.1-flash-free#max`, session
+  `ses_da42a3a01ffeinQRQ9wFeInSSh`.
+- **Known:** SSE live-only (UI seeds from output tail); Windows teardown compile-only.

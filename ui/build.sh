@@ -28,6 +28,11 @@ cp src/theme.js dist/theme.js
 # only the utility classes the explorer actually uses.
 ./node_modules/.bin/tailwindcss -i ./src/input.css -o ./dist/app.css --minify
 
+# xterm ships its own structural CSS. The project has no PostCSS node_modules
+# import pipeline, so append it to the one stylesheet the server embeds. This
+# must happen after Tailwind and before esbuild (which only writes app.js).
+cat ./node_modules/@xterm/xterm/css/xterm.css >> ./dist/app.css
+
 # esbuild bundles React, ReactDOM, lucide-react and the explorer into one ESM
 # file that the browser loads directly from the Rust server.
 ./node_modules/.bin/esbuild src/main.tsx \

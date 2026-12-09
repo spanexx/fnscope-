@@ -22,6 +22,10 @@ import type {
   ScopeList,
   ScopeListResult,
   SchemaRecord,
+  TerminalOutput,
+  TerminalOwner,
+  TerminalSessionView,
+  TerminalStatus,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
@@ -860,6 +864,226 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
     throw new SyntaxError('/api/health did not return a status');
   }
   return raw as unknown as HealthStatus;
+}
+
+const TERMINAL_SESSIONS_URL = '/api/terminal/sessions';
+
+function normalizeTerminalOwner(value: unknown): TerminalOwner | null {
+  return value === 'user' || value === 'agent' ? value : null;
+}
+
+function normalizeTerminalStatus(value: unknown): TerminalStatus | null {
+  return value === 'idle' || value === 'running' || value === 'awaiting_input' || value === 'exited'
+    ? value
+    : null;
+}
+
+/** Validates one session row; malformed rows never become tabs. */
+export function normalizeTerminalSession(raw: unknown): TerminalSessionView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const owner = normalizeTerminalOwner(raw.owner);
+  const status = normalizeTerminalStatus(raw.status);
+  if (!id || !owner || !status) return null;
+  return {
+    id,
+    title: asString(raw.title, id).trim() || id,
+    owner,
+    status,
+    exitCode:
+      typeof raw.exitCode === 'number' && Number.isFinite(raw.exitCode)
+        ? raw.exitCode
+        : null,
+    command: typeof raw.command === 'string' ? raw.command : null,
+  };
+}
+
+function normalizeTerminalOutput(raw: unknown, url: string): TerminalOutput {
+  if (!isRecord(raw) || typeof raw.sessionId !== 'string' || typeof raw.text !== 'string') {
+    throw new SyntaxError(`${url} did not return a terminal output tail`);
+  }
+  const status = normalizeTerminalStatus(raw.status);
+  if (!status) throw new SyntaxError(`${url} returned an unknown terminal status`);
+  return {
+    sessionId: raw.sessionId,
+    status,
+    exitCode:
+      typeof raw.exitCode === 'number' && Number.isFinite(raw.exitCode)
+        ? raw.exitCode
+        : null,
+    command: typeof raw.command === 'string' ? raw.command : null,
+    digest: typeof raw.digest === 'string' ? raw.digest : null,
+    durationMs:
+      typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs)
+        ? raw.durationMs
+        : null,
+    text: raw.text,
+  };
+}
+
+/** Lists live PTY sessions; a malformed row is skipped, not rendered. */
+export async function listTerminalSessions(signal?: AbortSignal): Promise<TerminalSessionView[]> {
+  const raw = await requestJson(TERMINAL_SESSIONS_URL, { signal });
+  if (!isRecord(raw) || !Array.isArray(raw.sessions)) {
+    throw new SyntaxError('/api/terminal/sessions did not return a session list');
+  }
+  const sessions = raw.sessions
+    .map(normalizeTerminalSession)
+    .filter((session): session is TerminalSessionView => session !== null);
+  if (raw.sessions.length > 0 && sessions.length === 0) {
+    throw new SyntaxError('/api/terminal/sessions returned no usable sessions');
+  }
+  return sessions;
+}
+
+/** Spawns one user shell or agent command session. */
+export async function createTerminalSession(
+  payload: {
+    owner: TerminalOwner;
+    title?: string;
+    command?: string;
+    cwd?: string;
+    rows?: number;
+    cols?: number;
+  },
+  signal?: AbortSignal
+): Promise<TerminalSessionView> {
+  const raw = await requestJsonDetailed(TERMINAL_SESSIONS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  const session = normalizeTerminalSession(raw);
+  if (!session) throw new SyntaxError('/api/terminal/sessions did not return a session');
+  return session;
+}
+
+/** Writes raw bytes, including `\x03` for Ctrl+C. */
+export async function writeTerminalInput(
+  sessionId: string,
+  input: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(
+    `${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}/input`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input }),
+      signal,
+    }
+  );
+}
+
+/** Keeps the PTY size in step with the visible xterm. */
+export async function resizeTerminalSession(
+  sessionId: string,
+  rows: number,
+  cols: number,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(
+    `${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}/resize`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, cols }),
+      signal,
+    }
+  );
+}
+
+/** Reads the ANSI-stripped tail used to seed a reopened tab. */
+export async function fetchTerminalOutput(
+  sessionId: string,
+  lines = 100,
+  signal?: AbortSignal
+): Promise<TerminalOutput> {
+  const url = `${TERMINAL_SESSIONS_URL}/${encodeURIComponent(
+    sessionId
+  )}/output?lines=${encodeURIComponent(String(lines))}`;
+  return normalizeTerminalOutput(await requestJson(url, { signal }), url);
+}
+
+/** Kills and removes one session. */
+export async function deleteTerminalSession(
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(`${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+/** Same-origin SSE URL for one session. */
+export function terminalSessionStreamUrl(sessionId: string): string {
+  return `${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}/stream`;
+}
+
+/** Decodes the base64 payload of one `output` event into raw PTY bytes. */
+export function decodeTerminalBytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index) & 0xff;
+  }
+  return bytes;
+}
+
+export interface TerminalStreamHandlers {
+  onOutput: (bytes: Uint8Array) => void;
+  onStatus: (status: TerminalStatus, exitCode: number | null) => void;
+}
+
+/** Opens the live SSE stream; the caller owns and closes the EventSource. */
+export function subscribeTerminalSession(
+  sessionId: string,
+  handlers: TerminalStreamHandlers
+): EventSource {
+  const source = new EventSource(terminalSessionStreamUrl(sessionId));
+  source.addEventListener('output', (event) => {
+    const encoded = (event as MessageEvent<string>).data;
+    try {
+      handlers.onOutput(decodeTerminalBytes(encoded));
+    } catch {
+      // A malformed frame is dropped; the next frame still renders.
+    }
+  });
+  source.addEventListener('status', (event) => {
+    try {
+      const payload: unknown = JSON.parse((event as MessageEvent<string>).data);
+      if (!isRecord(payload)) return;
+      const status = normalizeTerminalStatus(payload.status);
+      if (!status) return;
+      const exitCode =
+        typeof payload.exitCode === 'number' && Number.isFinite(payload.exitCode)
+          ? payload.exitCode
+          : null;
+      handlers.onStatus(status, exitCode);
+    } catch {
+      // Ignore a malformed status frame; the next one may be valid.
+    }
+  });
+  return source;
+}
+
+/** Fetch wrapper for 204 routes; keeps the server's JSON error text. */
+async function requestNoContent(url: string, init?: RequestInit): Promise<void> {
+  const response = await fetch(url, {
+    ...init,
+    headers: { Accept: 'application/json', ...(init?.headers || {}) },
+  });
+  if (response.ok) return;
+  let raw: unknown = null;
+  try {
+    raw = await response.json();
+  } catch {
+    // A non-JSON error still carries its status.
+  }
+  const message = isRecord(raw) ? asString(raw.error, `${url} returned HTTP ${response.status}`) : `${url} returned HTTP ${response.status}`;
+  throw new ApiError(message, response.status, raw);
 }
 
 function buildObjectArg(

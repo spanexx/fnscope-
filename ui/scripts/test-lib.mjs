@@ -74,6 +74,10 @@ const { formatTerminalOutput, stripAnsi } = await bundle(
   'src/terminal/registry.ts',
   'terminal-registry'
 );
+const { reportTakeover, subscribeTakeover } = await bundle(
+  'src/terminal/takeover.ts',
+  'terminal-takeover'
+);
 const {
   ACTION_CATALOG,
   isDestructiveEnvelope,
@@ -536,6 +540,8 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
     sidebarWidth: 999,
     terminalOpen: true,
     terminalHeight: 4,
+    terminalTab: 'cards',
+    terminalSessionId: ' term-7 ',
     theme: 'graphite',
   });
   assert.equal(saved.scopeId, 'project-2');
@@ -548,6 +554,8 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   assert.equal(saved.terminalHeight, 120);
   assert.equal(saved.terminalMaximized, false);
   assert.deepEqual(saved.terminalHistory, []);
+  assert.equal(saved.terminalTab, 'cards');
+  assert.equal(saved.terminalSessionId, 'term-7');
   assert.equal(saved.theme, 'graphite');
 
   const fallback = normalizeUiState({
@@ -556,6 +564,8 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
     sidebarOpen: 'yes',
     sidebarWidth: Number.NaN,
     terminalHeight: 9999,
+    terminalTab: 'sideways',
+    terminalSessionId: 42,
     theme: 'neon',
   });
   assert.equal(fallback.view, 'story');
@@ -563,8 +573,11 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   assert.equal(fallback.sidebarOpen, null);
   assert.equal(fallback.sidebarWidth, 270);
   assert.equal(fallback.terminalHeight, 480);
+  assert.equal(fallback.terminalTab, 'pty');
+  assert.equal(fallback.terminalSessionId, null);
   assert.equal(fallback.theme, 'paper');
   assert.equal(normalizeUiState(null).scopeId, null);
+  assert.equal(normalizeUiState({}).terminalTab, 'pty');
 
   assert.equal(clampSidebarWidth(100), 220);
   assert.equal(clampSidebarWidth(500), 480);
@@ -577,6 +590,29 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   });
   assert.deepEqual(historyState.terminalHistory, ['ls', 'cd src']);
   assert.equal(historyState.terminalMaximized, true);
+});
+
+test('takeover pub/sub reports the session once per event and unsubscribes', () => {
+  const seen = [];
+  const unsubscribe = subscribeTakeover((sessionId) => seen.push(sessionId));
+  reportTakeover('term-1');
+  reportTakeover(' term-2 ');
+  reportTakeover('   ');
+  assert.deepEqual(seen, ['term-1', 'term-2']);
+
+  unsubscribe();
+  reportTakeover('term-3');
+  assert.deepEqual(seen, ['term-1', 'term-2']);
+
+  const survived = [];
+  const broken = subscribeTakeover(() => {
+    throw new Error('listener failed');
+  });
+  const healthy = subscribeTakeover((sessionId) => survived.push(sessionId));
+  reportTakeover('term-4');
+  broken();
+  healthy();
+  assert.deepEqual(survived, ['term-4']);
 });
 
 test('terminal detects path completion context and quotes spaces', () => {
