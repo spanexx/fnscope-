@@ -166,18 +166,35 @@ export function withConstraint(
   return next;
 }
 
-/** Formats a 409 body as `Wallet (rel_owner), Order (rel_x)`. */
+/** Formats a 409 body as `Wallet (rel_owner)` and draft lines `draft name (edgeId)`. */
 export function formatSchemaReferrers(body: unknown): string[] {
-  if (!isRecord(body) || !Array.isArray(body.referrers)) return [];
-  return body.referrers.flatMap((referrer) => {
-    if (!isRecord(referrer)) return [];
-    const name = asString(referrer.name).trim();
-    if (!name) return [];
-    const ids = Array.isArray(referrer.relationIds)
-      ? referrer.relationIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-      : [];
-    return [ids.length ? `${name} (${ids.join(', ')})` : name];
-  });
+  if (!isRecord(body)) return [];
+  const lines: string[] = [];
+  if (Array.isArray(body.referrers)) {
+    for (const referrer of body.referrers) {
+      if (!isRecord(referrer)) continue;
+      const name = asString(referrer.name).trim();
+      if (!name) continue;
+      const ids = Array.isArray(referrer.relationIds)
+        ? referrer.relationIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      lines.push(ids.length ? `${name} (${ids.join(', ')})` : name);
+    }
+  }
+  // A draft edge blocks the delete too; name the draft and its edge ids so the
+  // author can find the wire on the canvas.
+  if (Array.isArray(body.draftReferrers)) {
+    for (const referrer of body.draftReferrers) {
+      if (!isRecord(referrer)) continue;
+      const name = asString(referrer.name).trim() || asString(referrer.fnId).trim();
+      if (!name) continue;
+      const ids = Array.isArray(referrer.edgeIds)
+        ? referrer.edgeIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      lines.push(`draft ${name}${ids.length ? ` (${ids.join(', ')})` : ''}`);
+    }
+  }
+  return lines;
 }
 
 /** One card preview row: the field name and its freeform type. */

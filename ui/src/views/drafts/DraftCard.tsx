@@ -37,6 +37,26 @@ export default function DraftCard({
 }: DraftCardProps) {
   const compact = isCompactDraftSize(position.width, position.height);
   const narrow = position.width < 205;
+  // Fill the card with as many input/step preview lines as its height allows;
+  // compact keeps only the badge, name and counts.
+  const rowBudget = compact ? 0 : Math.max(0, Math.floor((position.height - 96) / 13));
+  const previewRows: Array<{ key: string; text: string; muted: string }> = [];
+  for (const input of draft.inputs) {
+    if (previewRows.length >= rowBudget) break;
+    previewRows.push({
+      key: `in:${input.id || input.name}`,
+      text: input.name,
+      muted: `${input.fieldType}${input.required ? ' · req' : ''}`,
+    });
+  }
+  for (const [index, step] of draft.steps.entries()) {
+    if (previewRows.length >= rowBudget) break;
+    previewRows.push({
+      key: `st:${step.id || index}`,
+      text: `${index + 1}. ${step.title}`,
+      muted: '',
+    });
+  }
 
   return (
     <div
@@ -108,6 +128,19 @@ export default function DraftCard({
           {narrow ? `${draft.steps.length}st` : plural(draft.steps.length, 'step')}
         </span>
       </div>
+      {previewRows.length ? (
+        <div className="mt-1 overflow-hidden">
+          {previewRows.map((row) => (
+            <div
+              key={row.key}
+              className="flex min-w-0 items-baseline gap-1 font-mono text-[10px] leading-[13px] text-muted"
+            >
+              <span className="min-w-0 flex-1 truncate text-ink">{row.text}</span>
+              {row.muted ? <span className="shrink-0 text-faint">{row.muted}</span> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div
         data-draft-port
         role="button"

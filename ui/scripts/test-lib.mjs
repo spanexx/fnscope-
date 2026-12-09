@@ -839,6 +839,16 @@ test('409 referrers format as schema plus relation ids', () => {
     ['Wallet (rel_owner)', 'Order']
   );
   assert.deepEqual(formatSchemaReferrers({ error: 'nope' }), []);
+  assert.deepEqual(
+    formatSchemaReferrers({
+      referrers: [],
+      draftReferrers: [
+        { fnId: 'dfn_checkout', name: 'POST /checkout', edgeIds: ['fse_wallet'] },
+        { fnId: 'dfn_x', name: '', edgeIds: [] },
+      ],
+    }),
+    ['draft POST /checkout (fse_wallet)', 'draft dfn_x']
+  );
 });
 
 test('schema layout is a deterministic wrapped grid with relation wires', () => {

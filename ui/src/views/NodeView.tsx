@@ -456,13 +456,13 @@ export default function NodeView({
                 Anchored on {fn.id} · {view.nodes.length} blocks · {view.edges.length} edges ·
                 depth {NODE_DEPTH} · max {NODE_LIMIT}
                 {hasSchemas ? ` · ${schemas.length} schemas` : ''}
-                {hasDrafts ? ` · ${drafts.length} drafts` : ''}
+                {hasDrafts ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'}` : ''}
               </>
             ) : (
               <>
                 {schemas.length} schemas · {schemaLayout.wires.length} relation
                 {schemaLayout.wires.length === 1 ? '' : 's'} · {graph.functions.length} functions
-                {hasDrafts ? ` · ${drafts.length} drafts` : ''}
+                {hasDrafts ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'}` : ''}
               </>
             )}
           </p>
