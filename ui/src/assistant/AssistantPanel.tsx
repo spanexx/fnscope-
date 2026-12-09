@@ -14,9 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
-import { askAssistant, fetchBlueprintCheck, fetchHealth } from '../api';
+import { applyBlueprintPatch, askAssistant, fetchBlueprintCheck, fetchHealth } from '../api';
 import {
-  applyPatch,
   sortFindings,
   type BlueprintCheckResult,
   type BlueprintFinding,
@@ -34,7 +33,8 @@ import type { AssistantMention } from './askContext';
 
 export interface AssistantPanelProps {
   scope: ScopeDescriptor;
-  fn: FnRecord;
+  /** The focused function; null on a data-only project where only the audit runs. */
+  fn: FnRecord | null;
   graph: FnGraph;
   /** Whether the persistent right dock is visible. */
   open: boolean;
@@ -107,7 +107,7 @@ export default function AssistantPanel({
     return counts;
   }, [blueprint]);
 
-  const neighbours = useMemo(() => assistantNeighbours(graph, fn), [graph, fn]);
+  const neighbours = useMemo(() => (fn ? assistantNeighbours(graph, fn) : []), [graph, fn]);
 
   // A different function is a different conversation; context must not leak across selections.
   useEffect(() => {
@@ -118,7 +118,7 @@ export default function AssistantPanel({
     setInclude([]);
     setError(null);
     setBusy(false);
-  }, [scope.id, fn.id]);
+  }, [scope.id, fn?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -155,7 +155,7 @@ export default function AssistantPanel({
   const ask = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed || busy || configured === false) return;
+      if (!fn || !trimmed || busy || configured === false) return;
       const activeMentions = mentions;
       const focus = activeMentions.length
         ? `The user explicitly mentioned: ${activeMentions
@@ -206,7 +206,7 @@ export default function AssistantPanel({
         if (!controller.signal.aborted) setBusy(false);
       }
     },
-    [busy, configured, fn.id, include, mentions, scope, turns]
+    [busy, configured, fn, include, mentions, scope, turns]
   );
 
   const toggleNeighbour = useCallback((id: string) => {
@@ -246,7 +246,7 @@ export default function AssistantPanel({
       setApplyingFix(finding.id);
       setBlueprintError(null);
       try {
-        await applyPatch(finding.patch, scope);
+        await applyBlueprintPatch(scope, finding.patch);
         await runBlueprintCheck();
       } catch (caught) {
         setBlueprintError(caught instanceof Error ? caught.message : String(caught));
@@ -281,8 +281,8 @@ export default function AssistantPanel({
               </span>
               <span className="text-[13.5px] font-medium text-ink">fnscope assistant</span>
             </div>
-            <p className="mt-1 truncate font-mono text-[11.5px] text-muted" title={`${scope.label} \u00b7 ${fn.filePath}:${fn.line}`}>
-              {fn.name}() {'\u00b7'} {scope.label}
+            <p className="mt-1 truncate font-mono text-[11.5px] text-muted" title={`${scope.label}${fn ? ` \u00b7 ${fn.filePath}:${fn.line}` : ''}`}>
+              {fn ? `${fn.name}() \u00b7 ` : ''}{scope.label}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
@@ -429,7 +429,9 @@ export default function AssistantPanel({
           ) : turns.length === 0 && !busy ? (
             <p className="flex items-center gap-1.5 px-1 text-[11.5px] text-faint">
               <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
-              Ask about {fn.name}(); context stays local to this function.
+              {fn
+                ? `Ask about ${fn.name}(); context stays local to this function.`
+                : 'Inspect the blueprint above, or select a function to ask questions about it.'}
             </p>
           ) : null}
 
@@ -574,18 +576,20 @@ export default function AssistantPanel({
               }}
               rows={2}
               maxLength={2000}
-              disabled={busy || configured === false}
+              disabled={busy || configured === false || !fn}
               placeholder={
-                configured === false
-                  ? 'Configure a model backend first'
-                  : `Ask about ${fn.name}()…`
+                !fn
+                  ? 'Select a function to ask questions'
+                  : configured === false
+                    ? 'Configure a model backend first'
+                    : `Ask about ${fn.name}()…`
               }
-              aria-label={`Ask about ${fn.name}`}
+              aria-label={fn ? `Ask about ${fn.name}` : 'Blueprint assistant question'}
               className="max-h-28 min-h-[46px] flex-1 resize-y rounded-md border border-line bg-bg px-2 py-1.5 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={busy || configured === false || !question.trim()}
+              disabled={busy || configured === false || !fn || !question.trim()}
               aria-label="Send question"
               title="Send (Enter)"
               className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-accent bg-accent text-accent-ink transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"

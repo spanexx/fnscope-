@@ -1533,7 +1533,7 @@ function WorkspaceApp() {
         )
       }
       assistant={
-        scope && selectedFn && graph ? (
+        scope && graph ? (
           <AssistantPanel
             key={scope.id}
             scope={scope}
@@ -1551,7 +1551,7 @@ function WorkspaceApp() {
           />
         ) : null
       }
-      assistantOpen={assistantOpen && Boolean(scope && selectedFn && graph)}
+      assistantOpen={assistantOpen && Boolean(scope)}
       drawer={
         draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
           <DraftInspector
