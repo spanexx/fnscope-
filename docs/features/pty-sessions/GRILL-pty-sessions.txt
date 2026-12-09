@@ -1,0 +1,59 @@
+GRILL — pty-sessions
+
+Status: Locked
+Source: hybrid_multi_terminal_agent_control_specification.md, optimized in
+docs/features/hybrid-terminal/PLAN-hybrid-terminal.md
+
+Q: Why move PTY sessions to fnscope-server?
+A: Both browser and desktop then share one registry; the assistant can target a session without a
+Tauri bridge, and the routes are testable with the real router.
+WHY: The existing terminal is desktop-only and one command. The spec needs detached, multi-session
+control.
+SOURCE: `apps/desktop/src-tauri/src/terminal.rs`; spec §3A; plan facts.
+
+Q: Are PTY routes safe on a shared host?
+A: No. They return 403 unless the listener is loopback-only.
+WHY: `security_guard` allows any IP Host when bound to 0.0.0.0, and Origin-less clients bypass the
+browser checks. An unauthenticated shell would otherwise be exposed.
+SOURCE: critic finding 1; `lib.rs:298-306`; plan §3.
+
+Q: Is a command a shell session?
+A: No. A `terminal.run` uses a one-off PTY (`-lc`, `-Command` or `/C`) so exit code and digest are
+knowable. User tabs are persistent interactive shells.
+WHY: Sentinel markers across three shell families are fragile; a real child exit is deterministic.
+SOURCE: plan prompt 1; spec §4.
+
+Q: What reaches the model?
+A: Only the ANSI-stripped digest: header + newest 5 lines on exit 0, newest 25 on non-zero, capped
+at 1,200 chars. Raw PTY bytes go only to xterm.js.
+WHY: Escape sequences and spinner redraws waste tokens and degrade reasoning.
+SOURCE: spec §4 "Terminal Digest Rules"; plan.
+
+Q: How is the UI fed raw output?
+A: SSE `event: output` with base64 bytes and `event: status`.
+WHY: Same-origin `EventSource` fits CSP `connect-src 'self'`; input is a POST, output is one-way.
+SOURCE: CSP `lib.rs:51`; critic/plan.
+
+Q: How does a command session report a stalled prompt?
+A: The run handler waits for exit; on timeout it returns `awaiting_input` when the tail matches a
+prompt pattern, otherwise `running`. `SessionStatus::AwaitingInput` is explicitly serialized as
+`awaiting_input`.
+WHY: The status is part of the API, not a UI label; `rename_all = "lowercase"` would emit
+`awaitinginput`.
+SOURCE: critic finding 2; plan.
+
+Q: What teardown is required?
+A: Kill the process group where the platform allows, then the child; remove the session and close
+its broadcast.
+WHY: Killing only the shell can orphan a running command.
+SOURCE: spec §3A "clean process-tree teardown"; critic finding 2.
+
+[agent decision] The output route carries command, digest and durationMs.
+WHY: Item 3 needs a digest without a second parsing pass in the UI, and the server already owns the
+ANSI buffer and exit code.
+SOURCE: plan prompt 1.
+
+[agent decision] Cards remains a separate desktop path in this pack.
+WHY: It is working, desktop-specific, and the PTY layer is additive; migrating it now would widen
+the risk.
+SOURCE: plan "Rejected alternatives".
