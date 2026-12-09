@@ -47,6 +47,15 @@ function text(args: Record<string, unknown>, key: string, fallback = 'unknown'):
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
+/** Keeps a confirmation line or chip summary short; exact bytes stay in the preview. */
+function clip(value: string, limit = 80): string {
+  return value.length > limit ? `${value.slice(0, limit - 1)}\u2026` : value;
+}
+
+function rawText(args: Record<string, unknown>, key: string): string {
+  return typeof args[key] === 'string' ? (args[key] as string) : '';
+}
+
 function nameOf(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -183,10 +192,47 @@ export const ACTION_CATALOG: Record<ActionVerb, Record<string, ActionSpec>> = {
       summary: () => 'Opened the terminal',
     },
     run: {
-      args: { command: { type: 'string', maxLength: 2_000 } },
+      args: {
+        command: { type: 'string', maxLength: 2_000 },
+        sessionId: { type: 'string', maxLength: 120, optional: true },
+        timeoutMs: { type: 'number', optional: true },
+      },
       destructive: true,
-      summary: (args) => `Ran: ${text(args, 'command')}`,
-      preview: (args) => `Run this shell command? ${text(args, 'command')}`,
+      summary: (args) => {
+        const target = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+        const command = clip(text(args, 'command'));
+        return target ? `Sent to ${target}: ${command}` : `Ran: ${command}`;
+      },
+      preview: (args) => {
+        const target = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+        const bytes = `${rawText(args, 'command')}\r`;
+        return target
+          ? `Write ${JSON.stringify(bytes)} to terminal session ${target}?`
+          : `Run this shell command in a new agent terminal? ${rawText(args, 'command')}`;
+      },
+    },
+    send: {
+      args: {
+        sessionId: { type: 'string', maxLength: 120 },
+        input: { type: 'string', maxLength: 2_000 },
+      },
+      destructive: true,
+      summary: (args) => {
+        const input = rawText(args, 'input');
+        return `Sent ${clip(JSON.stringify(input), 60)} to ${text(args, 'sessionId')}`;
+      },
+      preview: (args) =>
+        `Write exactly ${JSON.stringify(rawText(args, 'input'))} to terminal session ${text(
+          args,
+          'sessionId'
+        )}. No newline is added.`,
+    },
+    read: {
+      args: {
+        sessionId: { type: 'string', maxLength: 120 },
+        lines: { type: 'number', optional: true },
+      },
+      summary: (args) => `Read ${text(args, 'sessionId')}`,
     },
   },
 };

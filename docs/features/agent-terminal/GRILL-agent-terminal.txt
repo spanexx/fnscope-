@@ -1,0 +1,44 @@
+GRILL — agent-terminal
+
+Status: Locked
+Source: hybrid_multi_terminal_agent_control_specification.md, optimized in
+docs/features/hybrid-terminal/PLAN-hybrid-terminal.md (prompt 3)
+
+Q: Why three verbs instead of one blocking run?
+A: `run`, `send`, `read` cover start, answer and inspect without passing raw terminal text to the
+model.
+WHY: A stalled prompt needs a targeted reply; a long server command needs a clean tail; one verb
+cannot express both.
+SOURCE: spec §4; plan prompt 3.
+
+Q: Is `terminal.send` gated?
+A: Yes, always. It is destructive and waits for Allow; typing in the target session cancels the
+pending chip.
+WHY: Writing `y` or `Ctrl+C` into a live shell is consequential and can race the user.
+SOURCE: spec §4 "Always requires [Allow]/[Cancel]".
+
+Q: What does a run return?
+A: `{ status: done|awaiting_input|running, sessionId, exitCode?, digest?, tail }`.
+WHY: The assistant needs the exit and the stripped digest, not the raw stream.
+SOURCE: spec §4 table and digest rules.
+
+Q: How is a prompt detected?
+A: The run handler waits for exit up to timeoutMs; on timeout it classifies the tail with the prompt
+pattern; otherwise `running`.
+WHY: A real shell prompt detector is out of scope; a bounded heuristic is honest and keeps the
+session alive for `send`.
+SOURCE: plan prompt 1/3; critic finding 2.
+
+Q: How does the user see the session?
+A: A chip `Show Terminal` sets terminalOpen/tab/sessionId. Agent runs never change focus by
+themselves.
+WHY: Background work must not hijack the user's keyboard.
+SOURCE: spec §4 "Quiet Isolation"; plan prompt 3.
+
+[agent decision] `terminal.read` is read-only and not gated.
+WHY: It returns the same stripped tail the model could request; it cannot mutate the shell.
+SOURCE: plan prompt 3.
+
+[agent decision] Chip data holds the digest/tail; chat prose stays short.
+WHY: Long terminal text in chat bloats the transcript and hides the action status.
+SOURCE: spec §4 "Context Protection".

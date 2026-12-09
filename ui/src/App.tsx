@@ -3,6 +3,7 @@ import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
 import type { AssistantMention } from './assistant';
+import { terminalShowState, terminalTimeoutStatus } from './assistant/actions';
 import {
   ActionBusProvider,
   buildContextHeader,
@@ -38,6 +39,7 @@ import {
   applyBlueprintPatch,
   createDraft,
   createSchema,
+  createTerminalSession,
   deleteDraft as deleteDraftRequest,
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
@@ -46,6 +48,7 @@ import {
   fetchScopeList,
   fetchSchemaLinks,
   fetchSchemas,
+  fetchTerminalOutput,
   generateCode,
   invokeFunction,
   openWorkspace,
@@ -53,6 +56,7 @@ import {
   removeScope as removeScopeRequest,
   updateDraft,
   updateSchema,
+  writeTerminalInput,
 } from './api';
 import {
   buildDraftPayload,
@@ -85,6 +89,8 @@ import type {
   ScopeList,
   ScopeListResult,
   ShellStatus,
+  TerminalOutput,
+  TerminalStatus,
   ViewId,
 } from './lib/types';
 import DraftInspector from './drafts/DraftInspector';
@@ -140,6 +146,57 @@ function scopeIdKey(scopes: { id: string }[]): string {
     .join(',');
 }
 
+/** Poll cadence for a background agent command; the server owns the real status. */
+const TERMINAL_POLL_MS = 150;
+/** A background run waits 30 s by default and never longer than two minutes. */
+const TERMINAL_RUN_DEFAULT_MS = 30_000;
+const TERMINAL_RUN_MAX_MS = 120_000;
+/** Quiet window after writing into an existing PTY before reading its tail. */
+const TERMINAL_TARGET_WAIT_MS = 400;
+
+interface TerminalVerbResult {
+  status: 'done' | 'awaiting_input' | 'running';
+  sessionId: string;
+  exitCode?: number;
+  digest?: string;
+  tail: string;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Bounded run timeout; a missing or malformed value means the 30 s default. */
+function clampRunTimeout(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return TERMINAL_RUN_DEFAULT_MS;
+  return Math.min(Math.max(Math.round(value), 1_000), TERMINAL_RUN_MAX_MS);
+}
+
+/** Read window; mirrors the route's default and cap so the chip is predictable. */
+function clampReadLines(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 25;
+  return Math.min(Math.max(Math.round(value), 1), 100);
+}
+
+/** Collapses the four PTY states into what the run/send verbs can report. */
+function terminalOutcomeStatus(status: TerminalStatus): TerminalVerbResult['status'] {
+  if (status === 'exited') return 'done';
+  if (status === 'awaiting_input') return 'awaiting_input';
+  return 'running';
+}
+
+/** One ANSI-stripped read, shaped exactly like a terminal verb result. */
+async function readTerminalResult(sessionId: string, lines: number): Promise<TerminalVerbResult> {
+  const output = await fetchTerminalOutput(sessionId, lines);
+  return {
+    status: terminalOutcomeStatus(output.status),
+    sessionId,
+    ...(output.exitCode === null ? {} : { exitCode: output.exitCode }),
+    ...(output.digest ? { digest: output.digest } : {}),
+    tail: output.text,
+  };
+}
+
 function WorkspaceApp() {
   const { push } = useToast();
   const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
@@ -166,10 +223,6 @@ function WorkspaceApp() {
   const activity = scanActivity ?? terminalActivity;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [terminalCommand, setTerminalCommand] = useState<{ seq: number; command: string } | null>(
-    null
-  );
-  const terminalCommandSeq = useRef(0);
   const actionHandlersRef = useRef<Record<string, ActionHandler>>({});
   const actionBus = useMemo(
     () => createActionBus((key) => actionHandlersRef.current[key]),
@@ -1768,12 +1821,42 @@ function WorkspaceApp() {
     'terminal.open': () => {
       setUiState({ terminalOpen: true });
     },
-    'terminal.run': (args) => {
+    'terminal.run': async (args) => {
       const command = String(args.command);
-      setUiState({ terminalOpen: true, terminalTab: 'cards' });
-      terminalCommandSeq.current += 1;
-      setTerminalCommand({ seq: terminalCommandSeq.current, command });
-      return { command };
+      const target =
+        typeof args.sessionId === 'string' && args.sessionId.trim()
+          ? args.sessionId.trim()
+          : '';
+      if (target) {
+        // Targeted runs write the same bytes the user would type; no focus change.
+        await writeTerminalInput(target, `${command}\r`);
+        await sleep(TERMINAL_TARGET_WAIT_MS);
+        return readTerminalResult(target, 25);
+      }
+      const timeoutMs = clampRunTimeout(args.timeoutMs);
+      const created = await createTerminalSession({ owner: 'agent', command });
+      const deadline = Date.now() + timeoutMs;
+      let result = await readTerminalResult(created.id, 25);
+      while (result.status !== 'done' && Date.now() < deadline) {
+        await sleep(Math.min(TERMINAL_POLL_MS, Math.max(0, deadline - Date.now())));
+        result = await readTerminalResult(created.id, 25);
+      }
+      // Exit is authoritative; a timeout is classified from the tail so the
+      // operator can inspect it with terminal.read or take over in the panel.
+      if (result.status === 'done') return result;
+      return { ...result, status: terminalTimeoutStatus(result.tail) };
+    },
+    'terminal.send': async (args) => {
+      const sessionId = String(args.sessionId);
+      const input = String(args.input);
+      // The bus Allow click is the consent; bytes go through untouched.
+      await writeTerminalInput(sessionId, input);
+      await sleep(TERMINAL_TARGET_WAIT_MS);
+      return readTerminalResult(sessionId, 25);
+    },
+    'terminal.read': async (args) => {
+      const sessionId = String(args.sessionId);
+      return readTerminalResult(sessionId, clampReadLines(args.lines));
     },
   };
 
@@ -1822,6 +1905,12 @@ function WorkspaceApp() {
     () => ({ bus: actionBus, contextHeader }),
     [actionBus, contextHeader]
   );
+  /** Chip-only navigation: select the session, never focus the xterm. */
+  const showTerminalSession = useCallback((sessionId: string) => {
+    const id = sessionId.trim();
+    if (!id) return;
+    setUiState(terminalShowState(id));
+  }, []);
 
   return (
     <AssistantActionsProvider value={assistantActions}>
@@ -1962,6 +2051,7 @@ function WorkspaceApp() {
             aiRevision={aiRevision}
             onOpenSettings={openAiSettings}
             onFindingsChange={setBlueprintFindings}
+            onShowTerminal={showTerminalSession}
           />
         ) : null
       }
@@ -2031,7 +2121,6 @@ function WorkspaceApp() {
           onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
           onWorkspaceChanged={refreshAfterTerminal}
           onActivity={handleTerminalActivity}
-          pendingCommand={terminalCommand}
         />
       }
         sidebarOpen={sidebarOpen}

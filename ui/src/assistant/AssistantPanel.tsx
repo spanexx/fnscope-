@@ -15,6 +15,7 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
+  Terminal,
   Volume2,
   VolumeX,
   Wrench,
@@ -34,10 +35,12 @@ import { captureViewport, shouldAttachViewport } from '../vision';
 import {
   applyChipOutcome,
   cancelChip,
+  cancelSendOnTakeover,
   contextNote,
   hydrateActionChips,
   markChipRunning,
   spokenSummary,
+  terminalChipData,
   type ActionChip,
 } from './actions';
 import {
@@ -79,6 +82,8 @@ export interface AssistantPanelProps {
   onOpenSettings?: () => void;
   /** Hands the latest workspace findings to App so the canvas can badge cards. */
   onFindingsChange?: (findings: BlueprintFinding[]) => void;
+  /** Opens the terminal panel on one session; explicit user click only. */
+  onShowTerminal?: (sessionId: string) => void;
 }
 
 interface Turn {
@@ -116,6 +121,7 @@ export default function AssistantPanel({
   aiRevision = 0,
   onOpenSettings,
   onFindingsChange,
+  onShowTerminal,
 }: AssistantPanelProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -282,11 +288,10 @@ export default function AssistantPanel({
             if (!turn.actions?.length) return turn;
             let changed = false;
             const actions = turn.actions.map((chip) => {
-              if (chip.status !== 'confirmation-required') return chip;
-              if (chip.envelope.verb !== 'terminal' || chip.envelope.action !== 'send') return chip;
-              if (chip.envelope.args.sessionId !== sessionId) return chip;
+              const cancelled = cancelSendOnTakeover(chip, sessionId);
+              if (!cancelled) return chip;
               changed = true;
-              return { ...cancelChip(chip), message: 'You took over this prompt' };
+              return cancelled;
             });
             return changed ? { ...turn, actions } : turn;
           })
@@ -478,6 +483,11 @@ export default function AssistantPanel({
     return (
       <ul className="mt-2 space-y-1.5" aria-label="Workspace actions">
         {actions.map((chip, index) => {
+          const terminalResult =
+            chip.status === 'done' && chip.envelope.verb === 'terminal'
+              ? terminalChipData(chip.data)
+              : null;
+          const terminalSession = terminalResult?.sessionId ?? null;
           const icon =
             chip.status === 'done' ? (
               <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
@@ -533,6 +543,37 @@ export default function AssistantPanel({
                 <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
                   {chip.error}
                 </p>
+              ) : null}
+              {terminalResult ? (
+                <div
+                  data-terminal-result={terminalResult.status ?? 'done'}
+                  className="mt-1.5 rounded border border-line bg-bg/60 px-2 py-1.5"
+                >
+                  {terminalResult.status === 'awaiting_input' || terminalResult.status === 'running' ? (
+                    <p
+                      className={`mb-1 font-mono text-[9.5px] uppercase tracking-[0.1em] ${
+                        terminalResult.status === 'awaiting_input' ? 'text-warn' : 'text-accent'
+                      }`}
+                    >
+                      {terminalResult.status === 'awaiting_input' ? 'Awaiting input' : 'Still running'}
+                    </p>
+                  ) : null}
+                  {terminalResult.text ? (
+                    <pre className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted">
+                      {terminalResult.text}
+                    </pre>
+                  ) : null}
+                  {terminalSession && onShowTerminal ? (
+                    <button
+                      type="button"
+                      onClick={() => onShowTerminal(terminalSession)}
+                      className="mt-1.5 inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <Terminal className="h-2.5 w-2.5" aria-hidden="true" />
+                      Show Terminal
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </li>
           );

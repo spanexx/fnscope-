@@ -109,10 +109,14 @@ const { chooseVoiceProvider, encodeWav } = await bundle('src/voice/index.ts', 'v
 const {
   applyChipOutcome,
   cancelChip,
+  cancelSendOnTakeover,
   contextNote,
   hydrateActionChips,
   markChipRunning,
   spokenSummary,
+  terminalChipData,
+  terminalShowState,
+  terminalTimeoutStatus,
 } = await bundle('src/assistant/actions.ts', 'assistant-actions');
 const {
   PROJECT_PRESETS,
@@ -2183,6 +2187,155 @@ test('chip outcomes mirror the dispatcher, including consent and failure', async
   assert.equal(failed.status, 'failed');
   assert.equal(failed.error, 'No handler');
   assert.equal(cancelChip(chips[1]).status, 'cancelled');
+});
+
+test('terminal run, send and read validate their arguments', () => {
+  const accepted = [
+    { verb: 'terminal', action: 'run', args: { command: 'printf hello' } },
+    {
+      verb: 'terminal',
+      action: 'run',
+      args: { command: 'printf hello', sessionId: 'term-7', timeoutMs: 5000 },
+    },
+    { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: 'y' } },
+    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
+    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7', lines: 100 } },
+  ];
+  for (const envelope of accepted) {
+    assert.equal(validateEnvelope(envelope).ok, true, JSON.stringify(envelope));
+  }
+
+  const rejected = [
+    [
+      { verb: 'terminal', action: 'run', args: { command: 'ls', timeoutMs: 'soon' } },
+      'timeoutMs must be a finite number',
+    ],
+    [
+      { verb: 'terminal', action: 'send', args: { sessionId: 'term-7' } },
+      'input is required for terminal.send',
+    ],
+    [
+      { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: '' } },
+      'input must not be empty',
+    ],
+    [
+      { verb: 'terminal', action: 'read', args: {} },
+      'sessionId is required for terminal.read',
+    ],
+    [
+      { verb: 'terminal', action: 'read', args: { sessionId: 'term-7', lines: 'many' } },
+      'lines must be a finite number',
+    ],
+  ];
+  for (const [envelope, fragment] of rejected) {
+    const result = validateEnvelope(envelope);
+    assert.equal(result.ok, false, JSON.stringify(envelope));
+    assert.match(result.error, new RegExp(fragment));
+  }
+});
+
+test('terminal send and targeted run are destructive; read is read-only', async () => {
+  const send = validateEnvelope({
+    verb: 'terminal',
+    action: 'send',
+    args: { sessionId: 'term-7', input: 'y' },
+  });
+  const targetRun = validateEnvelope({
+    verb: 'terminal',
+    action: 'run',
+    args: { command: 'printf hi', sessionId: 'term-7' },
+  });
+  const read = validateEnvelope({
+    verb: 'terminal',
+    action: 'read',
+    args: { sessionId: 'term-7' },
+  });
+  assert.equal(isDestructiveEnvelope(send.envelope), true);
+  assert.equal(isDestructiveEnvelope(targetRun.envelope), true);
+  assert.equal(isDestructiveEnvelope(read.envelope), false);
+  assert.match(previewAction(send.envelope), /term-7/);
+  assert.match(previewAction(send.envelope), /"y"/);
+  assert.match(previewAction(send.envelope), /No newline is added/);
+  assert.match(previewAction(targetRun.envelope), /"printf hi\\r"/);
+  assert.equal(summarizeAction(targetRun.envelope), 'Sent to term-7: printf hi');
+
+  const writes = [];
+  const bus = createActionBus({
+    'terminal.send': (args) => writes.push(args.input),
+  });
+  const gated = await bus.dispatch(send.envelope);
+  assert.equal(gated.status, 'confirmation-required');
+  assert.deepEqual(writes, []);
+  const allowed = await bus.dispatch(send.envelope, { allow: true });
+  assert.equal(allowed.status, 'done');
+  assert.deepEqual(writes, ['y']);
+});
+
+test('terminal chip data is retained and rendered from digest before tail', () => {
+  const chip = hydrateActionChips([
+    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
+  ])[0];
+  const payload = {
+    status: 'done',
+    sessionId: 'term-7',
+    exitCode: 0,
+    digest: 'printf hi | exit 0 | 12 ms\nhi',
+    tail: 'hi',
+  };
+  const done = applyChipOutcome(chip, { status: 'done', message: 'Read term-7', data: payload });
+  assert.equal(done.status, 'done');
+  assert.deepEqual(done.data, payload);
+
+  const rendered = terminalChipData(done.data);
+  assert.equal(rendered.status, 'done');
+  assert.equal(rendered.sessionId, 'term-7');
+  assert.equal(rendered.text, payload.digest);
+
+  const running = terminalChipData({
+    status: 'awaiting_input',
+    sessionId: 'term-8',
+    tail: 'password:',
+  });
+  assert.equal(running.status, 'awaiting_input');
+  assert.equal(running.text, 'password:');
+  assert.equal(terminalChipData('raw'), null);
+  assert.equal(terminalChipData({ status: 'idle' }), null);
+});
+
+test('a takeover cancels only the matching pending send chip', () => {
+  const chips = hydrateActionChips([
+    { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: 'y' } },
+    { verb: 'terminal', action: 'send', args: { sessionId: 'term-8', input: 'n' } },
+    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
+  ]);
+  const waiting = applyChipOutcome(markChipRunning(chips[0]), {
+    status: 'confirmation-required',
+    message: 'Confirm',
+    preview: 'Write "y" to term-7',
+  });
+  const cancelled = cancelSendOnTakeover(waiting, 'term-7');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.message, 'You took over this prompt');
+
+  assert.equal(cancelSendOnTakeover(waiting, 'term-8'), null);
+  assert.equal(cancelSendOnTakeover(chips[1], 'term-8'), null);
+  assert.equal(cancelSendOnTakeover(chips[2], 'term-7'), null);
+});
+
+test('Show Terminal selects the PTY session without touching focus state', () => {
+  assert.deepEqual(terminalShowState(' term-7 '), {
+    terminalOpen: true,
+    terminalTab: 'pty',
+    terminalSessionId: 'term-7',
+  });
+});
+
+test('a timed-out run is labeled awaiting_input only when the tail asks', () => {
+  assert.equal(terminalTimeoutStatus('Continue? [y/n]'), 'awaiting_input');
+  assert.equal(terminalTimeoutStatus('Password: '), 'awaiting_input');
+  assert.equal(terminalTimeoutStatus('line 1\nline 2\n> '), 'awaiting_input');
+  assert.equal(terminalTimeoutStatus('building the widget...'), 'running');
+  assert.equal(terminalTimeoutStatus(''), 'running');
 });
 
 test('the context note is compact JSON and spoken summaries stay short', () => {
