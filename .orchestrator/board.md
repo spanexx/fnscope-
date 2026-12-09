@@ -259,3 +259,37 @@ Add Draft, module containers, resize/minimize + reload, hover, edge drag/duplica
 edge edit/delete, 409 draft referrers and a live external rename.
 
 Next: PR #5 stacked on #4; then Feature 5.
+
+## Feature 5 — blueprint-gap-checker (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-blueprint-gap-checker`, branch
+`feat/blueprint-gap-checker`, base `feat/draft-functions` (PR #5). Contract §20 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B5 | snapshot types, store snapshot, core rules, route, CLI + MCP | DeepSeek Flash | running |
+| U5 | findings helpers, API, assistant panel, Apply Fix, card badges, tests | DeepSeek Flash | running |
+| O | contract, docs, sim, gate, browser, PR | orchestrator | this run |
+
+Decision: v1 is a deterministic rule engine over the same compact snapshot an AI would
+receive; no model call, no API key, identical across HTTP/CLI/MCP. Findings are advisory;
+apply goes through the existing PUT routes.
+
+## Feature 5 — blueprint-gap-checker (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-blueprint-gap-checker`, branch
+`feat/blueprint-gap-checker`, base `feat/draft-functions` (PR #5). Contract §20 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B5 | snapshot types, store snapshot, nine core rules, route, CLI + MCP | DeepSeek Flash | `01519a8`; 27 new Rust tests |
+| U5 | findings helpers, API, assistant panel, Apply Fix, badges | DeepSeek Flash | `1ded585`; 6 new UI tests |
+| O | contract, docs, sim, cycle refactor, null-function assistant, gates, browser, PR | orchestrator | this run |
+
+Gate: `cargo fmt --check`, 460 Rust tests, 52 UI tests, `UI_CHECK_OK (102)`, `CULTURE_OK`,
+`BLUEPRINT_CHECK_SIM_OK`. Browser evidence covers Inspect Blueprint on a zero-function
+project, both Apply Fix patches, the re-check summary and the card badges.
+
+Next: PR stacked on #5; then Feature 6.

@@ -1,68 +1,59 @@
 # IMPL — blueprint-gap-checker (Feature 5)
 
-Status: In progress
+Status: Complete (2026-12-09)
 Date: 2026-12-09
 Pack: blueprint-gap-checker
 GRILL: `GRILL-blueprint-gap-checker.txt`
 PRD-TRD: `PRD-TRD-blueprint-gap-checker.md`
+VERIFY: `VERIFY-blueprint-gap-checker.md`
 
 ## Delivery lanes
 
-| Lane | Owner | Owned files | Depends on |
-|---|---|---|---|
-| B5 | backend worker (DeepSeek Flash) | `crates/fnscope-model/**`, `crates/fnscope-core/**`, `crates/fnscope-store/**`, `crates/fnscope-server/**`, `crates/fnscope-cli/**` | contract §20 |
-| U5 | UI worker (DeepSeek Flash) | `ui/src/lib/blueprintCheck.ts`, `ui/src/api.ts`, `ui/src/assistant/AssistantPanel.tsx`, `ui/src/App.tsx`, `ui/src/views/props.ts`, `ui/src/views/NodeView.tsx`, `ui/src/views/schema/SchemaLayer.tsx`, `ui/src/views/drafts/DraftCard.tsx`, `ui/scripts/test-lib.mjs` | contract §20 |
-| O | orchestrator | contract, pack docs, README/STATUS, drift, sim, gate, PR | — |
-
-The two lanes are disjoint (crates vs `ui/src`) and run in parallel.
+| Lane | Owner | Result |
+|---|---|---|
+| B5 | backend worker (DeepSeek Flash) | `01519a8`; snapshot types, store snapshot, nine rules, route, CLI + MCP; 27 new Rust tests |
+| U5 | UI worker (DeepSeek Flash) | `1ded585`; helpers, API, assistant panel, Apply Fix, badges; 6 new UI tests |
+| O | orchestrator | contract, docs, sim, import-cycle refactor, null-function assistant, human CLI line, gates, browser, PR |
 
 ## Phases
 
-### Phase 1 — Snapshot + types
-- [ ] `BlueprintSnapshot`, `BlueprintFinding`, `BlueprintPatch`, `BlueprintCheck`,
-  `BlueprintCheckCounts` in `fnscope-model` with camelCase serde.
-- [ ] `Store::blueprint_snapshot(root)` returns blueprint + schemas + drafts.
-- [ ] Model/store tests: snapshot order and empty snapshot.
+### Phase 1 — Snapshot + types — Complete
+`BlueprintSnapshot`, `BlueprintFinding`, `BlueprintPatch`, `BlueprintCheck` and
+`BlueprintCheckCounts` in `fnscope-model`; `Store::blueprint_snapshot`; tests.
 
-### Phase 2 — Rules
-- [ ] `fnscope_core::check_blueprint(&BlueprintSnapshot) -> BlueprintCheck`.
-- [ ] Nine rules from contract §20; deterministic ids and ordering.
-- [ ] Tests: each rule fires and stays quiet, patches have complete PUT bodies,
-  determinism, empty snapshot.
+### Phase 2 — Rules — Complete
+`fnscope_core::check_blueprint` with the nine rules, deterministic ids and ordering; patch
+bodies are complete PUT payloads; nine rule tests plus determinism/empty tests.
 
-### Phase 3 — HTTP
-- [ ] `POST /api/scopes/{id}/blueprint/check` via `spawn_blocking`.
-- [ ] 404 unknown scope, 503 unavailable store, no writes.
-- [ ] Route tests.
+### Phase 3 — HTTP — Complete
+`POST /api/scopes/{id}/blueprint/check` via `spawn_blocking`, 200/404/503, no writes.
 
-### Phase 4 — CLI + MCP
-- [ ] `fnscope check --path [--json]` with forwarding and local fallback.
-- [ ] `check_blueprint` MCP tool.
-- [ ] CLI/MCP tests.
+### Phase 4 — CLI + MCP — Complete
+`fnscope check --path [--json]` with forwarding and local fallback; human lines are
+`severity rule kind:id message` (contract §20 wording matched in the orchestrator pass).
+MCP `check_blueprint`.
 
-### Phase 5 — UI
-- [ ] `ui/src/lib/blueprintCheck.ts`: types, `severityRank`, `findingTargetKey`,
-  `mergeSeverities`.
-- [ ] `fetchBlueprintCheck(scope)` in `api.ts`.
-- [ ] Assistant panel: **Inspect Blueprint** button, findings list with severity chips,
-  target ids and **Apply Fix** through `updateSchema`/`updateDraft`, then rerun.
-- [ ] Card badges: a small severity marker on schema/draft cards whose id (or field id)
-  appears in the findings.
-- [ ] Helper tests.
+### Phase 5 — UI — Complete
+`lib/blueprintCheck.ts` (normalize, rank/sort, owner lookup, merge, empty), API check call,
+Assistant **Inspect Blueprint**, severity chips, Apply Fix, card badges. The import cycle was
+removed by moving patch application to `api.ts`; the assistant dock now accepts a null
+function so the audit works on data-only projects (D-25).
 
-### Phase 6 — Evidence
-- [ ] `simulate.sh`: seed, CLI findings + patches, apply + re-check, HTTP, MCP, empty
-  snapshot, UI markers.
-- [ ] Browser check: Inspect, Apply Fix, badge, no console errors.
-- [ ] Drift review, README/STATUS, ledger, full gate, PR.
+### Phase 6 — Evidence — Complete
+Canonical sim; browser checklist; README/STATUS; ledger; full gate.
 
-## Dependencies
+## Gate evidence
 
-`1 -> 2 -> 3 -> 4` (backend) in one lane; `5` in parallel. The sim and browser check run
-after both integrate.
+- `cargo fmt --all -- --check` clean
+- `cargo test --workspace`: 460 passed
+- `npm --prefix ui test`: 52 passed
+- `node ui/scripts/check-ui.mjs`: `UI_CHECK_OK (102 source files)`
+- `bash scripts/check-culture.sh`: `CULTURE_OK`
+- `bash docs/features/blueprint-gap-checker/simulate.sh`: `BLUEPRINT_CHECK_SIM_OK`
 
-## Risks
+## Deviations
 
-- The patch body must be a complete PUT payload; a partial body would erase fields.
-- Findings must not mutate anything; only the UI Apply Fix writes.
-- Badge mapping needs the field→schema owner lookup for field-level findings.
+- The v1 checker is deterministic rather than a model call; the snapshot is AI-ready and the
+  contract is unchanged (GRILL, D-25 note).
+- The assistant dock changed from function-only to scope-level so a data-only blueprint can be
+  audited (D-25).
