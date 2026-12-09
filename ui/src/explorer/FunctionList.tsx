@@ -142,8 +142,12 @@ export default function FunctionList({
         <EmptyState
           compact
           icon={<LogIn className="h-4 w-4" aria-hidden="true" />}
-          title="No entry points"
-          description="Every function in this scope has a resolved caller."
+          title={graph.functions.length === 0 ? 'No functions yet' : 'No entry points'}
+          description={
+            graph.functions.length === 0
+              ? 'Design the data model with Add Schema, or scan a folder that already has code.'
+              : 'Every function in this scope has a resolved caller.'
+          }
         />
       ) : null}
 

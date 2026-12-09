@@ -176,6 +176,17 @@ project. A delete is refused while another schema points at the target. The crea
 the same JSON the HTTP route takes. When a fnscope server is running (including the desktop app),
 the command forwards to it; otherwise it uses the local store. `--json` prints the HTTP shape.
 
+### Schema blocks on the canvas
+
+The **Node** view renders the active scope's schemas as `SCHEMA` cards above the function
+reachability graph, even when the project has no functions. Cards can be dragged freely; each
+position is saved per scope in the UI state. Dragging the outbound port draws a relation wire,
+and the target card shows a live verdict: red for a duplicate kind, amber for a self-relation,
+inverse relation or target without an `id`, and accent for a valid link. A selected wire exposes
+a target handle for re-routing; dropping it on empty space or pressing Delete removes the
+relation. Clicking a card opens the inspector for fields, constraints, relations and protected
+delete. External CLI/MCP writes appear on the next 3-second poll without resetting zoom or pan.
+
 ### `mcp`
 
 ```text

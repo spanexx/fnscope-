@@ -181,6 +181,38 @@ export interface ProjectBlueprint {
   notes?: string;
 }
 
+/** One field of a language-neutral schema; `fieldType` is never a closed enum. */
+export interface SchemaField {
+  /** Stable field id; empty in a draft until the server assigns one. */
+  id: string;
+  name: string;
+  /** Freeform type such as `string`, `datetime` or a custom domain type. */
+  fieldType: string;
+  required: boolean;
+  /** Freeform rules such as `unique`, `min`, `default` or custom tags. */
+  constraints: Record<string, unknown>;
+}
+
+/** One named link from a schema to another schema in the same project. */
+export interface SchemaRelation {
+  /** Stable relation id; empty in a draft until the server assigns one. */
+  id: string;
+  /** Freeform kind such as `hasOne`, `hasMany` or `belongsTo`. */
+  kind: string;
+  targetSchemaId: string;
+  label?: string;
+}
+
+/** One schema returned by GET /api/scopes/{id}/schemas. */
+export interface SchemaRecord {
+  /** Stable schema id; empty in a draft until the server assigns one. */
+  id: string;
+  name: string;
+  description?: string;
+  fields: SchemaField[];
+  relations: SchemaRelation[];
+}
+
 /** Body for POST /api/workspace/create; the server never scans or scaffolds the folder. */
 export interface CreateProjectPayload extends ProjectBlueprint {
   path: string;

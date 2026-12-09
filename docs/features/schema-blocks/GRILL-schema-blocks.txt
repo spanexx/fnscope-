@@ -1,0 +1,190 @@
+# GRILL — schema-blocks (Feature 3: Visual Schema Blocks & Wiring)
+
+Status: Locked
+Date: 2026-12-08
+Owner: orchestrator + schema-blocks pack
+
+## User request (verbatim)
+
+> Feature 3: Visual Schema Blocks & Wiring (Run via Feature Pipeline)
+>
+> ... bring those schemas onto the Node View canvas so developers can visually
+> design, edit, and wire their data models—and see live updates when an external
+> agent modifies schemas via MCP or CLI.
+>
+> Do not build Draft Function/Controller blocks (Feature 4), AI gap-checking
+> (Feature 5), or code generation (Feature 6) yet.
+
+## Locked answers
+
+Q: Where do schemas load and how often?
+A: App owns a schema list for the selected scope. It calls
+`GET /api/scopes/{id}/schemas` on scope selection and then polls every 3 seconds,
+the same cadence as the scope list. A poll updates the list only when the payload
+changed, keeps the last good list on a transient error, and is paused while the
+schema editor has unsaved changes so an external write cannot silently replace the
+draft. Closing the editor refreshes immediately.
+WHY: The brief requires live pickup from CLI/MCP without resetting zoom, pan or
+selection, and a poll must not clobber an open editor.
+SOURCE: user brief §5; orchestrator decision.
+
+Q: What happens when a project has schemas but zero functions?
+A: The project is no longer rendered as an empty dead end. The scope status becomes
+ready when either functions or schemas exist, the canvas renders the Node view, and
+the schema-only canvas fills the available area with Schema Blocks. On first load of
+a schema-only scope the view switches to Node if the persisted view was not Node.
+WHY: The brief calls empty-project friendliness the first principle and requires
+Schema Blocks in the Node View even with 0 functions.
+SOURCE: user brief §1, §2.
+
+Q: How are Schema Blocks laid out next to function blocks?
+A: Schema Blocks live in a clearly separated data-model region at the top of the
+Node canvas, wrapped in rows of fixed-size cards. The function reachability graph
+sits beneath that region when a function is selected. Schema-to-schema wires live
+inside the data-model region; function call edges stay inside the function region.
+With no selected function only the data-model region is drawn, full height.
+WHY: One deterministic layout serves both pure-schema and mixed scopes without
+pretending a schema is a call-graph node.
+SOURCE: user brief §2; orchestrator decision.
+
+Q: What does a Schema Block show?
+A: A fixed-width card with a distinct `SCHEMA` badge, schema name, field count, up
+to three key fields as `name: type`, a `+N more` marker, and the relation count.
+The card styling is visibly different from `FN`/`CLASS` cards (different border,
+badge and icon). Clicking the card selects it and opens the Schema Inspector.
+WHY: The brief requires clear differentiation and a compact preview.
+SOURCE: user brief §2.
+
+Q: How are relations drawn and edited?
+A: Each relation is a directional SVG wire from the owning schema to
+`targetSchemaId`, labelled with `kind` and, when present, the relation label.
+Dragging from a card's outbound port draws a ghost wire; dropping on another card
+opens a relation popover with a `kind` input (datalist `hasOne`, `hasMany`,
+`belongsTo`, `manyToMany` plus freeform text), an optional label, Save and Cancel.
+Saving appends the relation to the source schema and `PUT`s that schema with all
+existing ids. Clicking a wire opens the same popover in edit mode with Save and
+Remove. Self-relations are allowed from the inspector and by dropping a wire on the
+same card; that hover is labelled `Self-relation`.
+WHY: The brief asks for drag wiring, a quick kind/label form and editable wires; the
+later addendum explicitly allows a self target with a warning state.
+SOURCE: user brief §4; user addendum §3.
+
+Q: What is the Schema Inspector?
+A: The existing right/bottom drawer slot, expanded, with the schema name and
+description, an ordered field table and a relation list. Fields support add, rename,
+change `fieldType` (datalist of common types plus freeform), `required`, reorder
+(up/down buttons) and remove. Constraints are edited as key/value rows with presets
+`unique` (true), `min`/`max` (number), `default` (string or number) and any custom
+key. Relations in the inspector support add, edit and remove. Save calls `POST` for
+a new schema or `PUT /api/scopes/{id}/schemas/{schemaId}` for an existing one.
+WHY: The brief requires create/edit/delete, field reorder and freeform values; the
+drawer already provides focus management and a mobile modal mode.
+SOURCE: user brief §3; orchestrator decision.
+
+Q: How are stable ids preserved?
+A: The draft stores every existing `schemaId`, `fieldId` and `relationId`. Save sends
+them back verbatim, including after reordering. A new schema omits its id so the
+server generates it; a new field or relation omits its id the same way. A field or
+relation removed in the draft is simply absent from the payload.
+WHY: The brief's second principle is stable ids; regenerating them on edit would
+break the canvas, the store and any external agent watching the same records.
+SOURCE: user brief §1, §2, §3.
+
+Q: How does delete work when the schema is referenced?
+A: Delete asks for an inline confirmation inside the inspector, then calls
+`DELETE /api/scopes/{id}/schemas/{schemaId}`. A `409` is parsed from the response
+body and rendered as an inline list `Schema name (relation ids)`, with a "not
+deleted" message. The inspector stays open, the draft and scroll position are kept,
+and the canvas is untouched. Only a successful delete closes the inspector and
+refreshes the list.
+WHY: The brief requires a clear, actionable 409 that does not lose state.
+SOURCE: user brief §3.
+
+Q: Where is + Add Schema?
+A: Two entries: a labelled `+ Add Schema` button in the Node view toolbar and the
+same action in the Explorer header. Both open the inspector with a blank draft.
+The action is hidden in scope compatibility mode, where the server has no schema
+route.
+WHY: The brief names both the Node View and Explorer as acceptable entry points.
+SOURCE: user brief §3.
+
+Q: What happens to zoom, pan and selection when schemas change?
+A: The Node canvas keeps its transform and selected schema across list updates. The
+canvas is not keyed on the schema list, so polling does not remount it. Auto-fit
+runs only when the fit target actually changes or the user presses Fit; a manual
+zoom/pan is never reset by a poll. Removing the selected schema clears that
+selection and closes its inspector.
+WHY: The brief explicitly forbids resetting the user's zoom/pan or selection.
+SOURCE: user brief §5.
+
+Q: What API client shape does the UI add?
+A: `SchemaRecord`, `SchemaField`, `SchemaRelation` types and
+`fetchSchemas`, `createSchema`, `updateSchema`, `deleteSchema`. A failed schema
+request carries the HTTP status and parsed JSON body so the UI can read
+`referrers`. The UI never calls the store directly and never invents a second wire
+format.
+WHY: Feature 2 already owns validation and storage; the UI is a thin adapter.
+SOURCE: user brief §2, §3, §4; Feature 2 contract.
+
+Q: What is explicitly out of scope?
+A: Draft Function/Controller blocks, AI gap-checking, code generation, schema
+import/export, canvas layout persistence, multi-schema grouping and any change to
+the Rust schema model or routes.
+WHY: The brief defers Features 4-6 and this pack is additive UI over Feature 2.
+SOURCE: user brief preamble; orchestrator decision.
+
+Q: What proves the feature?
+A: Helper tests for schema draft normalization, payload building that preserves ids,
+constraint parsing, 409 referrer formatting and deterministic schema layout. Browser
+evidence for creating a schema in an empty project, editing fields/constraints,
+wiring `User` to `Wallet`, the 409 warning, and a CLI/MCP write appearing on the open
+canvas. Gates: `cargo fmt --all -- --check`, `cargo test --workspace`,
+`npm --prefix ui test`, `node ui/scripts/check-ui.mjs`,
+`bash scripts/check-culture.sh`.
+WHY: The brief lists these verification cases and the repo gates are mandatory.
+SOURCE: user brief §6; AGENTS.md.
+
+Q: Are Schema Blocks auto-laid-out or freely positioned?
+A: Freeform. Dragging a block changes only that block's `(x, y)`; other blocks never
+move. Positions are stored per scope in the existing UI state snapshot
+(`ui-state.json` / localStorage), not in `SchemaRecord`. Auto-placement is used only
+for a block with no saved coordinates, including one created by an external agent;
+a saved position always wins. Selection is a set of ids so a future Shift+Click
+multi-drag can move the set without changing the storage shape.
+WHY: The addendum defines the canvas as a spatial design surface, not an auto-layout
+diagram, and requires positions to survive reloads.
+SOURCE: user addendum §1.
+
+Q: How do wires attach, detach and re-route?
+A: Every Schema Block exposes an outbound port on its right edge and an inbound port
+on its left edge. Dragging the outbound port draws a live preview; dropping on a card
+opens the relation form. Clicking a wire selects it and shows endpoint handles; the
+target handle can be dragged onto another card to change `targetSchemaId`, or onto
+empty canvas to remove the relation. `Delete`/`Backspace` removes the selected wire.
+WHY: The addendum asks for detachable, re-routable wires and a clean removal path.
+SOURCE: user addendum §2; orchestrator decision (source endpoint stays an anchor).
+
+Q: What does the canvas validate before a drop?
+A: While a wire is dragged, the card under the pointer is evaluated live:
+- **Invalid (red, no snap):** the source already has a relation to that target with
+  the same kind (a duplicate edge adds no information);
+- **Warning (amber, allowed):** a self-relation, an inverse relation already pointing
+  back (`belongsTo`/`hasOne`), or a target with no fields / no obvious `id` field;
+- **Valid (accent, snap):** none of the above.
+A small reason badge follows the cursor. For a brand-new wire the kind is chosen in
+the form, so the duplicate check runs there and disables Save; for a re-route the
+kind is already known and the duplicate check runs during the drag.
+WHY: The addendum requires drop-target intelligence with valid/warning/blocked
+states and specific checks.
+SOURCE: user addendum §3; orchestrator decision on duplicate edges.
+
+Q: What happens when the server rejects a wire mutation?
+A: The canvas applies the new relation immediately (optimistic), sends `PUT` with
+every existing schema/field/relation id, and on `400`/`409` restores the previous
+relation list from the captured snapshot and shows the server's exact message. A
+successful response replaces the optimistic record with the server record.
+WHY: The addendum requires atomic commit and rollback with the exact error.
+SOURCE: user addendum §4.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.

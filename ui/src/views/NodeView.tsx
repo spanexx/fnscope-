@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BookOpen, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
+import Button from '../components/Button';
 import {
   buildNodeView,
   clampZoom,
@@ -16,8 +17,10 @@ import {
   type CanvasTransform,
   type NodeDirection,
 } from '../lib/nodeView';
-import type { FnRecord } from '../lib/types';
+import { layoutSchemaBlocks } from '../lib/schema';
+import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
 import RunStatus from './RunStatus';
+import SchemaLayer from './schema/SchemaLayer';
 import type { CanvasViewProps } from './props';
 
 const CARD_W = 212;
@@ -115,7 +118,7 @@ function NodeCard({
   );
 }
 
-/** Node canvas: anchored reachability as compact blocks and directed edges. */
+/** Node canvas: schema blocks plus anchored reachability as compact blocks and edges. */
 export default function NodeView({
   graph,
   fn,
@@ -124,6 +127,19 @@ export default function NodeView({
   onOpenStory,
   nodeDirection,
   onNodeDirectionChange,
+  schemas,
+  schemaEnabled,
+  schemaPositions,
+  schemaSelectedIds,
+  onSelectSchema,
+  onFocusSchema,
+  onMoveSchemas,
+  onAddSchema,
+  onAddRelation,
+  onUpdateRelation,
+  onRerouteRelation,
+  onRemoveRelation,
+  onWarning,
 }: CanvasViewProps) {
   const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
@@ -142,11 +158,20 @@ export default function NodeView({
     centerY: number;
   } | null>(null);
   const markerId = useId().replace(/:/g, '');
-  const view = useMemo(
-    () => buildNodeView(graph, fn?.id ?? '', direction),
-    [graph, fn?.id, direction]
+  const schemaLayout = useMemo(
+    () => layoutSchemaBlocks(schemas, schemaPositions),
+    [schemas, schemaPositions]
   );
-  if (!fn) return null;
+  const hasSchemas = schemas.length > 0;
+  const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
+  const view = useMemo(
+    () =>
+      fn
+        ? buildNodeView(graph, fn.id, direction)
+        : { rootId: '', direction, nodes: [], edges: [], layers: [], truncated: false },
+    [graph, fn, direction]
+  );
+  if (!fn && !hasSchemas) return null;
 
   const maxDepth = view.layers.length ? view.layers[view.layers.length - 1].depth : 0;
   const maxRows = Math.max(1, ...view.layers.map((layer) => layer.nodes.length));
@@ -157,12 +182,16 @@ export default function NodeView({
     layer.nodes.forEach((node, index) => {
       positions.set(node.id, {
         x: PAD + column * (CARD_W + COL_GAP),
-        y: PAD + offset + index * (CARD_H + ROW_GAP),
+        y: schemaRegionHeight + PAD + offset + index * (CARD_H + ROW_GAP),
       });
     });
   }
-  const width = PAD * 2 + (maxDepth + 1) * CARD_W + maxDepth * COL_GAP;
-  const height = PAD * 2 + maxRows * CARD_H + (maxRows - 1) * ROW_GAP;
+  const functionWidth =
+    view.nodes.length > 0 ? PAD * 2 + (maxDepth + 1) * CARD_W + maxDepth * COL_GAP : 0;
+  const functionHeight =
+    view.nodes.length > 0 ? PAD * 2 + maxRows * CARD_H + (maxRows - 1) * ROW_GAP : 0;
+  const width = Math.max(schemaLayout.width, functionWidth);
+  const height = schemaRegionHeight + functionHeight;
 
   const screenRects = new Map<string, Rect>();
   for (const [id, position] of positions) {
@@ -175,18 +204,23 @@ export default function NodeView({
   }
 
   const activeStepId =
-    run && run.fnId === fn.id && run.phase === 'revealing'
+    fn && run && run.fnId === fn.id && run.phase === 'revealing'
       ? run.stepIds[run.stepIndex] ?? null
       : null;
-  const activeStep = activeStepId
-    ? (fn.steps || []).find((step) => step.id === activeStepId) ?? null
-    : null;
-  const activeEdgeKey = activeStep ? `${fn.id}:${activeStep.id}` : null;
+  const activeStep =
+    fn && activeStepId
+      ? (fn.steps || []).find((step) => step.id === activeStepId) ?? null
+      : null;
+  const activeEdgeKey = fn && activeStep ? `${fn.id}:${activeStep.id}` : null;
 
   const fit = useCallback(() => {
     userAdjusted.current = false;
     setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
   }, [viewportSize.height, viewportSize.width, width, height]);
+
+  const markAdjusted = useCallback(() => {
+    userAdjusted.current = true;
+  }, []);
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -223,7 +257,7 @@ export default function NodeView({
   // the user takes over with a wheel/drag. A manual view is never reset underneath them.
   useEffect(() => {
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
-    const key = `${view.rootId}:${direction}`;
+    const key = `${view.rootId}:${direction}:${hasSchemas ? 'schema' : 'plain'}`;
     if (lastFitKey.current !== key) {
       lastFitKey.current = key;
       userAdjusted.current = false;
@@ -231,7 +265,7 @@ export default function NodeView({
     if (!userAdjusted.current) {
       setTransform(fitCanvas(viewportSize.width, viewportSize.height, width, height));
     }
-  }, [view.rootId, direction, viewportSize.width, viewportSize.height, width, height]);
+  }, [view.rootId, direction, hasSchemas, viewportSize.width, viewportSize.height, width, height]);
 
   useEffect(() => {
     const element = viewportRef.current;
@@ -272,6 +306,7 @@ export default function NodeView({
     const target = event.target as HTMLElement;
     if (
       target.closest('[data-node-card]') ||
+      target.closest('[data-schema-card]') ||
       target.closest('[data-node-popover]') ||
       target.closest('[data-zoom-controls]')
     ) {
@@ -375,48 +410,74 @@ export default function NodeView({
             <span className="text-[12px] font-semibold uppercase tracking-[0.14em] text-muted">
               Node view
             </span>
-            <Badge tone="neutral">{direction === 'forward' ? 'Downstream' : 'Callers'}</Badge>
-            <RunStatus run={run} fn={fn} />
+            <Badge tone="neutral">
+              {fn ? (direction === 'forward' ? 'Downstream' : 'Callers') : 'Data model'}
+            </Badge>
+            {fn ? <RunStatus run={run} fn={fn} /> : null}
           </div>
-          <div className="mt-1 font-mono text-[18px] text-ink">{fn.name}()</div>
+          <div className="mt-1 font-mono text-[18px] text-ink">
+            {fn ? `${fn.name}()` : 'Data model'}
+          </div>
           <p className="mt-1 font-mono text-[11.5px] text-faint">
-            Anchored on {fn.id} · {view.nodes.length} blocks · {view.edges.length} edges · depth{' '}
-            {NODE_DEPTH} · max {NODE_LIMIT}
+            {fn ? (
+              <>
+                Anchored on {fn.id} · {view.nodes.length} blocks · {view.edges.length} edges ·
+                depth {NODE_DEPTH} · max {NODE_LIMIT}
+                {hasSchemas ? ` · ${schemas.length} schemas` : ''}
+              </>
+            ) : (
+              <>
+                {schemas.length} schemas · {schemaLayout.wires.length} relation
+                {schemaLayout.wires.length === 1 ? '' : 's'} · {graph.functions.length} functions
+              </>
+            )}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[10.5px] uppercase tracking-[0.12em] text-faint">Direction</span>
-          <div
-            role="group"
-            aria-label="Reachability direction"
-            className="inline-flex rounded-none border border-line-strong bg-bg p-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={direction === 'forward'}
-              onClick={() => onNodeDirectionChange('forward')}
-              className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
-                direction === 'forward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
-              }`}
-            >
-              Downstream
-            </button>
-            <button
-              type="button"
-              aria-pressed={direction === 'backward'}
-              onClick={() => onNodeDirectionChange('backward')}
-              className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
-                direction === 'backward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
-              }`}
-            >
-              Callers
-            </button>
-          </div>
+          {schemaEnabled ? (
+            <Button size="sm" variant="secondary" onClick={onAddSchema}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add Schema
+            </Button>
+          ) : null}
+          {fn ? (
+            <>
+              <span className="text-[10.5px] uppercase tracking-[0.12em] text-faint">
+                Direction
+              </span>
+              <div
+                role="group"
+                aria-label="Reachability direction"
+                className="inline-flex rounded-none border border-line-strong bg-bg p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={direction === 'forward'}
+                  onClick={() => onNodeDirectionChange('forward')}
+                  className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
+                    direction === 'forward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Downstream
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={direction === 'backward'}
+                  onClick={() => onNodeDirectionChange('backward')}
+                  className={`rounded-none px-2.5 py-1 text-[11.5px] transition-colors ${
+                    direction === 'backward' ? 'bg-active text-ink' : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Callers
+                </button>
+              </div>
+            </>
+          ) : null}
         </div>
       </div>
 
-      {view.truncated ? (
+      {fn && view.truncated ? (
         <p className="mt-2 shrink-0 border border-warn/35 bg-warn/10 px-2 py-1 text-[11.5px] text-warn">
           Showing the first {NODE_LIMIT} reachable functions or {NODE_DEPTH} hops. Narrow the
           selection to see the rest.
@@ -446,6 +507,34 @@ export default function NodeView({
             transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
           }}
         >
+          {hasSchemas ? (
+            <>
+              <div
+                className="absolute left-0 top-0 font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint"
+                style={{ left: 24 }}
+              >
+                Data model · {schemas.length} schema{schemas.length === 1 ? '' : 's'}
+              </div>
+              <SchemaLayer
+                schemas={schemas}
+                layout={schemaLayout}
+                selectedIds={schemaSelectedIds}
+                zoom={transform.zoom}
+                onFocusSchema={onFocusSchema}
+                onSelectSchema={onSelectSchema}
+                onMoveSchemas={onMoveSchemas}
+                onManualAdjust={markAdjusted}
+                onAddRelation={onAddRelation}
+                onUpdateRelation={onUpdateRelation}
+                onRerouteRelation={onRerouteRelation}
+                onRemoveRelation={onRemoveRelation}
+                onWarning={onWarning}
+              />
+            </>
+          ) : null}
+
+          {fn ? (
+            <>
           <svg
             className="pointer-events-none absolute inset-0"
             width={width}
@@ -530,6 +619,8 @@ export default function NodeView({
               </div>
             );
           })}
+            </>
+          ) : null}
         </div>
 
         {hover ? (
@@ -638,7 +729,7 @@ export default function NodeView({
           </button>
         </div>
 
-        {view.nodes.length <= 1 ? (
+        {fn && view.nodes.length <= 1 ? (
           <p className="pointer-events-none absolute bottom-3 left-3 max-w-[420px] bg-bg/90 px-2 py-1 text-[12px] text-muted">
             {direction === 'forward'
               ? 'No resolved downstream calls in this scan. Double-click this leaf to open its Story.'
