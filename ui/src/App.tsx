@@ -3,6 +3,13 @@ import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
 import type { AssistantMention } from './assistant';
+import {
+  ActionBusProvider,
+  buildContextHeader,
+  createActionBus,
+  type ActionBus,
+  type ActionHandler,
+} from './actions';
 import AppShell from './components/AppShell';
 import Button from './components/Button';
 import ConfirmDialog from './components/ConfirmDialog';
@@ -28,29 +35,43 @@ import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
 import {
+  applyBlueprintPatch,
+  createDraft,
+  createSchema,
+  deleteDraft as deleteDraftRequest,
+  deleteSchema as deleteSchemaRequest,
+  fetchBlueprintCheck,
   fetchDrafts,
   fetchScopeGraph,
   fetchScopeList,
   fetchSchemaLinks,
   fetchSchemas,
   generateCode,
+  invokeFunction,
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
   updateDraft,
   updateSchema,
 } from './api';
-import { buildDraftPayload, draftsEqual, layoutDraftBlocks, newDraftEdge } from './lib/drafts';
+import {
+  buildDraftPayload,
+  draftsEqual,
+  layoutDraftBlocks,
+  newDraftEdge,
+  normalizeDraftRecord,
+} from './lib/drafts';
 import { generatedFnIds as planFnIds, type GeneratePlan } from './lib/codegen';
 import {
   mergeSeverities,
   type BlueprintFinding,
+  type BlueprintPatch,
   type BlueprintSeverity,
 } from './lib/blueprintCheck';
 import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
-import { buildSchemaPayload, layoutSchemaBlocks, schemaListsEqual } from './lib/schema';
+import { buildSchemaPayload, layoutSchemaBlocks, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
 import type { FunctionSchemaLink } from './lib/schemaLinks';
 import type { CanvasSelection } from './lib/selection';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
@@ -145,6 +166,15 @@ function WorkspaceApp() {
   const activity = scanActivity ?? terminalActivity;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
+  const [terminalCommand, setTerminalCommand] = useState<{ seq: number; command: string } | null>(
+    null
+  );
+  const terminalCommandSeq = useRef(0);
+  const actionHandlersRef = useRef<Record<string, ActionHandler>>({});
+  const actionBus = useMemo(
+    () => createActionBus((key) => actionHandlersRef.current[key]),
+    []
+  );
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
   const { visual: runVisual, begin: beginRun, settle: settleRun, reset: resetRun } =
@@ -1564,8 +1594,233 @@ function WorkspaceApp() {
     [boot, scopeId, push]
   );
 
+  // The bus resolves handlers through a ref, so its identity never changes while
+  // callbacks close over the newest selection, scope and loaded lists.
+  actionHandlersRef.current = {
+    'ui.switchView': (args) => {
+      setView(args.view as ViewId);
+    },
+    'ui.selectBlock': (args) => {
+      const kind = String(args.kind);
+      const id = String(args.id);
+      const additive = args.additive === true;
+      if (kind === 'function') {
+        selectFunction(id);
+        return;
+      }
+      if (kind === 'schema') {
+        selectSchema(id, additive);
+        if (view !== 'map' && view !== 'node') setView('map');
+        return;
+      }
+      selectDraft(id, additive);
+      if (view !== 'map' && view !== 'node') setView('map');
+    },
+    'ui.openDrawer': (args) => {
+      const drawer = String(args.drawer);
+      const id = typeof args.id === 'string' ? args.id : '';
+      const create = args.mode === 'create' || !id;
+      if (drawer === 'schema') {
+        if (create) addSchema();
+        else openSchemaEditor(id);
+        return;
+      }
+      if (drawer === 'draft') {
+        if (create) addDraft();
+        else openDraftEditor(id);
+        return;
+      }
+      if (drawer === 'invoke') {
+        openInvoke();
+        return;
+      }
+      openAssistant();
+    },
+    'ui.closeDrawer': () => {
+      closeDrawer();
+    },
+    'ui.focusBlock': (args) => {
+      const kind = String(args.kind);
+      const id = String(args.id);
+      if (kind === 'function') {
+        selectFunction(id);
+        setView('story');
+        return;
+      }
+      if (kind === 'schema') selectSchema(id, false);
+      else selectDraft(id, false);
+      setView('map');
+    },
+    'ui.toggleTerminal': (args) => {
+      setUiState({
+        terminalOpen:
+          typeof args.open === 'boolean' ? args.open : !ui.terminalOpen,
+      });
+    },
+    'blueprint.upsertSchema': async (args) => {
+      if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
+      const schema = normalizeSchemaRecord(args.schema);
+      if (!schema) throw new Error('A schema needs a non-empty name.');
+      const existing = schema.id ? schemas.find((entry) => entry.id === schema.id) : undefined;
+      const saved = existing
+        ? await updateSchema(scope, existing.id, buildSchemaPayload({ ...schema, id: existing.id }))
+        : await createSchema(scope, buildSchemaPayload({ ...schema, id: '' }));
+      handleSchemaSaved(saved);
+      return saved;
+    },
+    'blueprint.deleteSchema': async (args) => {
+      if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
+      const schemaId = String(args.schemaId);
+      await deleteSchemaRequest(scope, schemaId);
+      handleSchemaDeleted(schemaId);
+    },
+    'blueprint.upsertDraft': async (args) => {
+      if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
+      const draft = normalizeDraftRecord(args.draft);
+      if (!draft) throw new Error('A draft needs a non-empty name.');
+      const existing = draft.id ? drafts.find((entry) => entry.id === draft.id) : undefined;
+      const saved = existing
+        ? await updateDraft(scope, existing.id, buildDraftPayload({ ...draft, id: existing.id }))
+        : await createDraft(scope, buildDraftPayload({ ...draft, id: '' }));
+      handleDraftSaved(saved);
+      return saved;
+    },
+    'blueprint.deleteDraft': async (args) => {
+      if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
+      const draftId = String(args.draftId);
+      await deleteDraftRequest(scope, draftId);
+      handleDraftDeleted(draftId);
+    },
+    'blueprint.wireEdge': (args) => {
+      addDraftEdge(
+        String(args.draftId),
+        String(args.targetSchemaId),
+        String(args.kind),
+        typeof args.label === 'string' ? args.label : undefined
+      );
+    },
+    'workspace.checkBlueprint': async () => {
+      if (!scope) throw new Error('Load a project first.');
+      const result = await fetchBlueprintCheck(scope);
+      setBlueprintFindings(result.findings);
+      return result;
+    },
+    'workspace.applyFix': async (args) => {
+      if (!scope) throw new Error('Load a project first.');
+      const patch = args.patch as BlueprintPatch;
+      if (
+        !patch ||
+        (patch.resource !== 'schema' && patch.resource !== 'draft') ||
+        typeof patch.id !== 'string' ||
+        typeof patch.body !== 'object' ||
+        patch.body === null
+      ) {
+        throw new Error('A fix needs a schema/draft patch with an id and body.');
+      }
+      await applyBlueprintPatch(scope, patch);
+      const result = await fetchBlueprintCheck(scope);
+      setBlueprintFindings(result.findings);
+      return result;
+    },
+    'workspace.generateCode': async (args) => {
+      if (!scope || scope.compatibility) throw new Error('Code generation is unavailable here.');
+      const dryRun = args.dryRun !== false;
+      const result = await generateCode(scope, {
+        dryRun,
+        overwrite: args.overwrite === true,
+      });
+      if (!dryRun) {
+        setGeneratedFnIds([...planFnIds(result)]);
+        setGeneratePlan(null);
+        setDraftRefreshKey((key) => key + 1);
+        setSchemaRefreshKey((key) => key + 1);
+        void refreshGraph(scope);
+        const written = result.created + result.updated;
+        push(`Generated ${written} file${written === 1 ? '' : 's'}.`, 'info');
+      }
+      return result;
+    },
+    'workspace.scanProject': async (args) => {
+      const path = typeof args.path === 'string' ? args.path.trim() : '';
+      if (path) await openWorkspace(path);
+      else await refreshWorkspace();
+      requestReload();
+      return { path: path || null };
+    },
+    'workspace.invokeFn': async (args) => {
+      if (!scope) throw new Error('Load a project first.');
+      const fnId = String(args.fnId);
+      const callArgs = args.args === undefined ? {} : args.args;
+      const receiver =
+        typeof args.className === 'string'
+          ? {
+              className: args.className,
+              ...(args.receiverArgs !== undefined ? { receiverArgs: args.receiverArgs } : {}),
+            }
+          : undefined;
+      return invokeFunction(scope, fnId, callArgs, receiver);
+    },
+    'terminal.open': () => {
+      setUiState({ terminalOpen: true });
+    },
+    'terminal.run': (args) => {
+      const command = String(args.command);
+      setUiState({ terminalOpen: true });
+      terminalCommandSeq.current += 1;
+      setTerminalCommand({ seq: terminalCommandSeq.current, command });
+      return { command };
+    },
+  };
+
+  const visibleBlockIds = useMemo(
+    () => [
+      ...(graph?.functions.map((fn) => fn.id) ?? []),
+      ...schemas.map((schema) => schema.id),
+      ...drafts.map((draft) => draft.id),
+    ],
+    [graph, schemas, drafts]
+  );
+  const contextHeader = useMemo(
+    () =>
+      buildContextHeader({
+        activeScope: scopeId,
+        activeView: view,
+        selected: selection
+          ? {
+              kind: selection.kind === 'fn' ? 'function' : selection.kind,
+              id: selection.id,
+            }
+          : null,
+        openDrawer: schemaEditor
+          ? { kind: 'schema', ...(schemaEditor.schemaId ? { id: schemaEditor.schemaId } : {}) }
+          : draftEditor
+            ? { kind: 'draft', ...(draftEditor.fnId ? { id: draftEditor.fnId } : {}) }
+            : assistantOpen
+              ? { kind: 'assistant' }
+              : drawerOpen
+                ? { kind: 'invoke' }
+                : null,
+        visibleBlockIds,
+      }),
+    [
+      scopeId,
+      view,
+      selection,
+      schemaEditor,
+      draftEditor,
+      assistantOpen,
+      drawerOpen,
+      visibleBlockIds,
+    ]
+  );
+  const actionBusValue = useMemo(
+    () => ({ bus: actionBus, contextHeader }),
+    [actionBus, contextHeader]
+  );
+
   return (
     <AssistantActionsProvider value={assistantActions}>
+      <ActionBusProvider value={actionBusValue}>
       <>
       <AppShell
         topBar={
@@ -1771,6 +2026,7 @@ function WorkspaceApp() {
           onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
           onWorkspaceChanged={refreshAfterTerminal}
           onActivity={handleTerminalActivity}
+          pendingCommand={terminalCommand}
         />
       }
         sidebarOpen={sidebarOpen}
@@ -1814,6 +2070,7 @@ function WorkspaceApp() {
         onCancel={cancelRemoveScope}
       />
       </>
+      </ActionBusProvider>
     </AssistantActionsProvider>
   );
 }

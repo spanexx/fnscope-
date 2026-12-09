@@ -75,6 +75,20 @@ const { formatTerminalOutput, stripAnsi } = await bundle(
   'terminal-registry'
 );
 const {
+  ACTION_CATALOG,
+  isDestructiveEnvelope,
+  previewAction,
+  summarizeAction,
+  validateEnvelope,
+} = await bundle('src/actions/types.ts', 'action-types');
+const {
+  MAX_HEADER_CHARS,
+  MAX_VISIBLE_BLOCK_IDS,
+  buildContextHeader,
+  serializeContextHeader,
+} = await bundle('src/actions/contextHeader.ts', 'action-context');
+const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
+const {
   PROJECT_PRESETS,
   applyPreset,
   buildCreatePayload,
@@ -1784,6 +1798,171 @@ test('fetchSchemaLinks stays empty for compatibility scopes and missing routes',
     assert.deepEqual(await fetchSchemaLinks(linkScope()), []);
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test('action catalog accepts one envelope per verb', () => {
+  const samples = [
+    { verb: 'ui', action: 'switchView', args: { view: 'map' } },
+    { verb: 'blueprint', action: 'upsertSchema', args: { schema: { name: 'User' } } },
+    { verb: 'workspace', action: 'generateCode', args: {} },
+    { verb: 'terminal', action: 'run', args: { command: 'cargo test' } },
+  ];
+  for (const sample of samples) {
+    const result = validateEnvelope(sample);
+    assert.equal(result.ok, true, JSON.stringify(sample));
+  }
+  assert.deepEqual(
+    Object.keys(ACTION_CATALOG).sort(),
+    ['blueprint', 'terminal', 'ui', 'workspace']
+  );
+});
+
+test('action validation rejects unknown verbs, actions, missing args and bad enums', () => {
+  const cases = [
+    [{ verb: 'shell', action: 'run', args: {} }, 'unknown action verb'],
+    [{ verb: 'ui', action: 'explode', args: {} }, 'unknown action'],
+    [{ verb: 'ui', action: 'switchView', args: {} }, 'view is required'],
+    [{ verb: 'ui', action: 'switchView', args: { view: 'sideways' } }, 'view must be one of'],
+    [{ verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 42 } }, 'schemaId must be a string'],
+    [{ verb: 'terminal', action: 'run', args: { command: '' } }, 'command must not be empty'],
+    [{ verb: 'terminal', action: 'run', args: { command: 'x'.repeat(2001) } }, 'longer than 2000'],
+    ['not-an-object', 'action must be an object'],
+  ];
+  for (const [input, fragment] of cases) {
+    const result = validateEnvelope(input);
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+});
+
+test('destructive actions are explicit and confirmation names the consequence', async () => {
+  const terminal = validateEnvelope({
+    verb: 'terminal',
+    action: 'run',
+    args: { command: 'rm -rf build' },
+  });
+  const write = validateEnvelope({
+    verb: 'workspace',
+    action: 'generateCode',
+    args: { dryRun: false, overwrite: true },
+  });
+  const plan = validateEnvelope({
+    verb: 'workspace',
+    action: 'generateCode',
+    args: { dryRun: true },
+  });
+  assert.equal(isDestructiveEnvelope(terminal.envelope), true);
+  assert.equal(isDestructiveEnvelope(write.envelope), true);
+  assert.equal(isDestructiveEnvelope(plan.envelope), false);
+  assert.match(previewAction(terminal.envelope), /rm -rf build/);
+  assert.match(previewAction(write.envelope), /overwrite/);
+  assert.equal(summarizeAction(plan.envelope), 'Planned code generation (dry run)');
+});
+
+test('the bus gates destructive work and never throws from a handler', async () => {
+  const calls = [];
+  const bus = createActionBus({
+    'ui.switchView': (args) => {
+      calls.push(args.view);
+      return true;
+    },
+    'terminal.run': (args) => {
+      calls.push(args.command);
+    },
+    'blueprint.deleteSchema': () => {
+      throw new Error('still referenced');
+    },
+  });
+
+  const refused = await bus.dispatch({
+    verb: 'terminal',
+    action: 'run',
+    args: { command: 'echo hi' },
+  });
+  assert.equal(refused.status, 'confirmation-required');
+  assert.deepEqual(calls, []);
+
+  const allowed = await bus.dispatch(
+    { verb: 'terminal', action: 'run', args: { command: 'echo hi' } },
+    { allow: true }
+  );
+  assert.equal(allowed.status, 'done');
+  assert.deepEqual(calls, ['echo hi']);
+
+  const failed = await bus.dispatch({
+    verb: 'blueprint',
+    action: 'deleteSchema',
+    args: { schemaId: 'sch_user' },
+  }, { allow: true });
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /still referenced/);
+
+  const invalid = await bus.dispatch({ verb: 'ui', action: 'nope', args: {} });
+  assert.equal(invalid.status, 'failed');
+});
+
+test('dispatchAll stops at the first gate and keeps order', async () => {
+  const ran = [];
+  const bus = createActionBus({
+    'ui.switchView': (args) => ran.push(`view:${args.view}`),
+    'blueprint.deleteSchema': () => ran.push('delete'),
+    'ui.closeDrawer': () => ran.push('close'),
+  });
+  const outcomes = await bus.dispatchAll([
+    { verb: 'ui', action: 'switchView', args: { view: 'node' } },
+    { verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 'sch_x' } },
+    { verb: 'ui', action: 'closeDrawer', args: {} },
+  ]);
+  assert.deepEqual(ran, ['view:node']);
+  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['done', 'confirmation-required']);
+});
+
+test('the active context header dedupes, caps and stays valid JSON', () => {
+  const ids = Array.from({ length: 40 }, (_, index) => `fn_${index}`);
+  ids.splice(3, 0, 'fn_0', '   ');
+  const header = buildContextHeader({
+    activeScope: ' project-1 ',
+    activeView: 'map',
+    selected: { kind: 'schema', id: 'sch_user' },
+    openDrawer: { kind: 'schema', id: 'sch_user' },
+    visibleBlockIds: ids,
+  });
+  assert.equal(header.visibleBlockIds.length, MAX_VISIBLE_BLOCK_IDS);
+  assert.equal(new Set(header.visibleBlockIds).size, MAX_VISIBLE_BLOCK_IDS);
+  assert.equal(header.visibleBlockIds[0], 'fn_0');
+  assert.equal(header.activeScope, 'project-1');
+
+  const serialized = serializeContextHeader(header);
+  assert.ok(serialized.length <= MAX_HEADER_CHARS);
+  const parsed = JSON.parse(serialized);
+  assert.equal(parsed.activeView, 'map');
+  assert.equal(parsed.selected.kind, 'schema');
+  assert.equal(parsed.openDrawer.id, 'sch_user');
+});
+
+test('a long header drops ids from the tail instead of corrupting the line', () => {
+  const header = buildContextHeader({
+    activeScope: 'p'.repeat(160),
+    activeView: 'raw',
+    selected: null,
+    openDrawer: null,
+    visibleBlockIds: Array.from({ length: MAX_VISIBLE_BLOCK_IDS }, (_, index) => `b_${index}_${'x'.repeat(100)}`),
+  });
+  const serialized = serializeContextHeader(header);
+  assert.ok(serialized.length <= MAX_HEADER_CHARS);
+  const parsed = JSON.parse(serialized);
+  assert.equal(parsed.visibleBlockIds[0], header.visibleBlockIds[0]);
+  assert.ok(parsed.visibleBlockIds.length < MAX_VISIBLE_BLOCK_IDS);
+});
+
+test('every catalog action has a human summary and a validation rule set', () => {
+  for (const [verb, actions] of Object.entries(ACTION_CATALOG)) {
+    for (const [action, spec] of Object.entries(actions)) {
+      const envelope = { verb, action, args: {} };
+      assert.match(summarizeAction(envelope), /\S/, `${verb}.${action}`);
+      assert.equal(typeof spec.args, 'object');
+    }
   }
 });
 
