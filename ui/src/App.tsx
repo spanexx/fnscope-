@@ -184,6 +184,7 @@ function WorkspaceApp() {
   draftsLoadedRef.current = draftsLoaded;
   const draftScopeRef = useRef<string | null>(null);
   const [generatePlan, setGeneratePlan] = useState<GeneratePlan | null>(null);
+  const [generateOverwrite, setGenerateOverwrite] = useState(false);
   const [generatedFnIds, setGeneratedFnIds] = useState<string[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
@@ -1346,6 +1347,7 @@ function WorkspaceApp() {
     if (!scope || scope.compatibility) return;
     try {
       const plan = await generateCode(scope, { dryRun: true });
+      setGenerateOverwrite(false);
       setGeneratePlan(plan);
     } catch (error) {
       push(errorMessage(error), 'error');
@@ -1355,7 +1357,7 @@ function WorkspaceApp() {
   /** Confirm applies the same plan, then refreshes drafts, schemas and the graph. */
   const confirmGenerate = useCallback(async () => {
     if (!scope) return;
-    const applied = await generateCode(scope, { dryRun: false });
+    const applied = await generateCode(scope, { dryRun: false, overwrite: generateOverwrite });
     setGeneratedFnIds([...planFnIds(applied)]);
     setGeneratePlan(null);
     setDraftRefreshKey((key) => key + 1);
@@ -1363,7 +1365,19 @@ function WorkspaceApp() {
     void refreshGraph(scope);
     const written = applied.created + applied.updated;
     push(`Generated ${written} file${written === 1 ? '' : 's'}.`, 'info');
-  }, [scope, push, refreshGraph]);
+  }, [scope, push, refreshGraph, generateOverwrite]);
+
+  /** Re-plan when the overwrite consent changes so the dialog shows the real actions. */
+  const changeGenerateOverwrite = useCallback(
+    (next: boolean) => {
+      setGenerateOverwrite(next);
+      if (!scope) return;
+      generateCode(scope, { dryRun: true, overwrite: next })
+        .then((plan) => setGeneratePlan(plan))
+        .catch((error) => push(errorMessage(error), 'error'));
+    },
+    [scope, push]
+  );
 
   const requestRun = useCallback(() => {
     if (!selectedFn) {
@@ -1695,6 +1709,8 @@ function WorkspaceApp() {
         plan={generatePlan}
         onConfirm={confirmGenerate}
         onCancel={() => setGeneratePlan(null)}
+        overwrite={generateOverwrite}
+        onOverwriteChange={changeGenerateOverwrite}
       />
       <ConfirmDialog
         open={Boolean(removeTarget)}

@@ -17,6 +17,9 @@ interface GenerateDialogProps {
   /** Applies the plan, then refreshes drafts, schemas and the graph. */
   onConfirm: () => Promise<void>;
   onCancel: () => void;
+  /** Explicit consent to replace unmarked files; off by default. */
+  overwrite: boolean;
+  onOverwriteChange: (next: boolean) => void;
 }
 
 /** One action chip; blocked is the only state that must read as a warning. */
@@ -33,7 +36,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** Dry-run plan preview: stack, summary counts, per-file diff and a guarded Confirm. */
-export default function GenerateDialog({ plan, onConfirm, onCancel }: GenerateDialogProps) {
+export default function GenerateDialog({ plan, onConfirm, onCancel, overwrite, onOverwriteChange }: GenerateDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,10 +118,21 @@ export default function GenerateDialog({ plan, onConfirm, onCancel }: GenerateDi
               <span>
                 {plan.blocked} blocked file{plan.blocked === 1 ? '' : 's'} already{' '}
                 {plan.blocked === 1 ? 'exists' : 'exist'} without the fnscope marker and will not
-                be written. Re-run with <span className="font-mono">overwrite: true</span> (CLI{' '}
-                <span className="font-mono">--overwrite</span>) to replace them.
+                be written. Enable overwrite or use the CLI{' '}
+                <span className="font-mono">--overwrite</span> to replace them.
               </span>
             </div>
+          ) : null}
+
+          {isBlocked(plan) ? (
+            <label className="mt-2 flex items-center gap-2 text-[12px] text-muted">
+              <input
+                type="checkbox"
+                checked={overwrite}
+                onChange={(event) => onOverwriteChange(event.target.checked)}
+              />
+              Replace the blocked files (overwrite)
+            </label>
           ) : null}
 
           <div className="mt-3 space-y-2">
