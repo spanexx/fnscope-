@@ -33,7 +33,13 @@ import RenderDocument from './RenderDocument';
 import { formatTerminalOutput, stripAnsi } from './registry';
 import PtyTerminal from './PtyTerminal';
 import TerminalTabs from './TerminalTabs';
-import { CARDS_TAB_KEY, panelDomId, planFirstTerminalOpen, tabDomId } from './tabs';
+import {
+  CARDS_TAB_KEY,
+  mergeTerminalSessions,
+  panelDomId,
+  planFirstTerminalOpen,
+  tabDomId,
+} from './tabs';
 
 /** Shape returned by the Rust `terminal_run` command. */
 interface TerminalResult {
@@ -117,8 +123,6 @@ export interface TerminalProps {
   onWorkspaceChanged: () => void | Promise<void>;
   /** Reports the running command so the status bar can show it. */
   onActivity?: (activity: { command: string; startedAt: number } | null) => void;
-  /** A command queued by the action bus; the seq prevents replay on re-render. */
-  pendingCommand?: { seq: number; command: string } | null;
 }
 
 /** Maps a notice tone to the small left border used by the entry list. */
@@ -199,7 +203,6 @@ export default function Terminal({
   onHeightChange,
   onWorkspaceChanged,
   onActivity,
-  pendingCommand,
 }: TerminalProps) {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [sessionCwd, setSessionCwd] = useState<string | null>(cwd);
@@ -212,6 +215,10 @@ export default function Terminal({
   const [ptySessions, setPtySessions] = useState<TerminalSessionView[]>([]);
   const [ptyNotice, setPtyNotice] = useState<string | null>(null);
   const [ptyLoading, setPtyLoading] = useState(false);
+  /** Sequence of the last direct tab click; null after a programmatic select. */
+  const [focusRequest, setFocusRequest] = useState<{ sessionId: string; seq: number } | null>(
+    null
+  );
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
@@ -226,8 +233,13 @@ export default function Terminal({
   const resizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const suppressAutoScroll = useRef(false);
   const nextId = useRef(1);
-  /** Last bus-issued sequence already executed, so a re-render never replays a command. */
-  const pendingSeq = useRef(0);
+  /** Increments on every direct tab selection so the xterm can consume it once. */
+  const focusSeq = useRef(0);
+  /** One bounded re-list per missing session id before any fallback. */
+  const missingLookup = useRef<{
+    id: string;
+    status: 'pending' | 'checked' | 'failed';
+  } | null>(null);
   /** The one streamed command this panel is polling. */
   const activeRun = useRef<ActiveRun | null>(null);
   /** True once this opening of the panel has listed/created PTY sessions. */
@@ -287,6 +299,11 @@ export default function Terminal({
         const plan = planFirstTerminalOpen(sessions, getUiState().terminalSessionId);
         if (plan.kind === 'keep') return;
         if (plan.kind === 'select') {
+          // A known tab exists, but a requested id that is not in this snapshot
+          // may be newer than the list (Show Terminal after an agent run). Keep
+          // it; the missing-session effect re-lists once before any fallback.
+          const saved = getUiState().terminalSessionId?.trim() ?? '';
+          if (saved) return;
           setUiState({ terminalSessionId: plan.sessionId });
           return;
         }
@@ -306,11 +323,48 @@ export default function Terminal({
     };
   }, [open, createShell]);
 
-  // A persisted id may point at a dead server session; never show a blank PTY.
+  // A requested session can be newer than this list (an assistant run creates
+  // one while the panel is open). Re-list once and merge instead of replacing the
+  // requested id with the first tab; only fall back when the server says it is gone.
   useEffect(() => {
-    if (!open || terminalTab !== 'pty' || ptySessions.length === 0) return;
-    if (terminalSessionId && ptySessions.some((session) => session.id === terminalSessionId)) return;
-    setUiState({ terminalSessionId: ptySessions[0].id });
+    if (!open || terminalTab !== 'pty') return;
+    const wanted = terminalSessionId?.trim() ?? '';
+    if (!wanted) {
+      missingLookup.current = null;
+      if (ptySessions.length > 0) setUiState({ terminalSessionId: ptySessions[0].id });
+      return;
+    }
+    if (ptySessions.some((session) => session.id === wanted)) {
+      missingLookup.current = null;
+      return;
+    }
+    const lookup = missingLookup.current;
+    if (lookup?.id === wanted) {
+      // Pending: one fetch is already in flight. Failed: keep the id for a retry
+      // on the next open; the server never said this session is gone.
+      if (lookup.status !== 'checked') return;
+      const next = ptySessions[0]?.id ?? null;
+      missingLookup.current = null;
+      setUiState(
+        next
+          ? { terminalSessionId: next }
+          : { terminalSessionId: null, terminalTab: 'cards' }
+      );
+      return;
+    }
+    missingLookup.current = { id: wanted, status: 'pending' };
+    void listTerminalSessions()
+      .then((sessions) => {
+        setPtySessions((current) => mergeTerminalSessions(current, sessions));
+        if (missingLookup.current?.id === wanted) {
+          missingLookup.current = { id: wanted, status: 'checked' };
+        }
+      })
+      .catch(() => {
+        if (missingLookup.current?.id === wanted) {
+          missingLookup.current = { id: wanted, status: 'failed' };
+        }
+      });
   }, [open, terminalTab, terminalSessionId, ptySessions]);
 
   const handleSessionStatus = useCallback(
@@ -347,9 +401,12 @@ export default function Terminal({
     if (sessionId === getUiState().terminalSessionId) setPtyNotice(notice);
   }, []);
 
-  const selectSession = useCallback((sessionId: string) => {
+  const selectSession = useCallback((sessionId: string, focusOnActivate: boolean) => {
     setPtyNotice(null);
     setUiState({ terminalTab: 'pty', terminalSessionId: sessionId });
+    if (!focusOnActivate) return;
+    focusSeq.current += 1;
+    setFocusRequest({ sessionId, seq: focusSeq.current });
   }, []);
 
   const selectCards = useCallback(() => {
@@ -742,15 +799,6 @@ export default function Terminal({
       value,
     ]
   );
-
-  // A bus command enters through the same path as Enter, so history, cwd,
-  // formatting and the desktop-only notice behave identically.
-  useEffect(() => {
-    if (!open || !pendingCommand) return;
-    if (pendingCommand.seq === pendingSeq.current) return;
-    pendingSeq.current = pendingCommand.seq;
-    void run(pendingCommand.command);
-  }, [open, pendingCommand, run]);
 
   const acceptSuggestion = (suggestion: Suggestion) => {
     setValue('');
@@ -1224,6 +1272,9 @@ export default function Terminal({
                 <PtyTerminal
                   session={session}
                   active={open && terminalTab === 'pty' && selected}
+                  focusRequest={
+                    focusRequest?.sessionId === session.id ? focusRequest.seq : null
+                  }
                   theme={uiState.theme}
                   onStatus={handleSessionStatus}
                   onGone={handleSessionGone}

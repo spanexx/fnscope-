@@ -9,12 +9,15 @@ import {
   writeTerminalInput,
 } from '../api';
 import type { TerminalOutput, TerminalSessionView, TerminalStatus, ThemeName } from '../lib/types';
+import { shouldFocusActivation } from './tabs';
 import { createTakeoverGate, reportTakeover } from './takeover';
 
 export interface PtyTerminalProps {
   session: TerminalSessionView;
   /** True only when this tab is visible; hidden tabs are never measured. */
   active: boolean;
+  /** Sequence of a direct tab selection; a programmatic selection passes null. */
+  focusRequest?: number | null;
   theme: ThemeName;
   onStatus?: (sessionId: string, status: TerminalStatus, exitCode: number | null) => void;
   /** Removes the tab when the server no longer knows the session. */
@@ -53,6 +56,7 @@ function seedTerminalText(text: string): string {
 export default function PtyTerminal({
   session,
   active,
+  focusRequest = null,
   theme,
   onStatus,
   onGone,
@@ -64,6 +68,7 @@ export default function PtyTerminal({
   const activeRef = useRef(active);
   const callbacksRef = useRef({ onStatus, onGone, onNotice });
   const lastSizeRef = useRef<{ rows: number; cols: number } | null>(null);
+  const consumedFocusRef = useRef<number | null>(null);
   const goneRef = useRef(false);
   const retryRef = useRef<(() => void) | null>(null);
   const [connectionLost, setConnectionLost] = useState<string | null>(null);
@@ -342,10 +347,14 @@ export default function PtyTerminal({
     if (!active) return;
     const frame = window.requestAnimationFrame(() => {
       fitVisible();
-      termRef.current?.focus();
+      // Only a direct tab selection carries a request; Show Terminal does not.
+      if (shouldFocusActivation(activeRef.current, focusRequest, consumedFocusRef.current)) {
+        consumedFocusRef.current = focusRequest ?? null;
+        termRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [active, fitVisible]);
+  }, [active, focusRequest, fitVisible]);
 
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = XTERM_THEMES[theme];

@@ -94,8 +94,9 @@ function recordOf(value: unknown): Record<string, unknown> | null {
 export interface TerminalChipData {
   status: 'done' | 'awaiting_input' | 'running' | null;
   sessionId: string | null;
-  /** Digest first, then the stripped tail; raw PTY escapes never reach the chat. */
-  text: string | null;
+  /** §27 result fields: the digest renders first, then the stripped tail. */
+  digest: string | null;
+  tail: string | null;
 }
 
 /** Reads only the fields a terminal chip is allowed to render. */
@@ -112,30 +113,21 @@ export function terminalChipData(data: unknown): TerminalChipData | null {
     record.status === 'running'
       ? record.status
       : null;
-  let text: string | null = null;
-  for (const key of ['digest', 'tail', 'text'] as const) {
-    const value = record[key];
-    if (typeof value === 'string' && value.trim()) {
-      text = value.trimEnd();
-      break;
-    }
-  }
-  if (!sessionId && !text) return null;
-  return { status, sessionId, text };
+  const digest =
+    typeof record.digest === 'string' && record.digest.trim()
+      ? record.digest.trimEnd()
+      : null;
+  const tail =
+    typeof record.tail === 'string' && record.tail.trim()
+      ? record.tail.trimEnd()
+      : null;
+  if (!sessionId && !digest && !tail) return null;
+  return { status, sessionId, digest, tail };
 }
 
 /**
- * Bounded prompt heuristic for a run that reached its timeout without exiting.
- * Exit is always authoritative; this only labels a still-live session for `send`.
+ * State patch behind Show Terminal; it selects a session but never focuses it.
  */
-const TERMINAL_PROMPT_RE = /(password|continue|\[y\/n\]|\(y\/n\)|press any key|>\s*$)/i;
-
-/** Classifies a timed-out run's tail; never used to kill or close the session. */
-export function terminalTimeoutStatus(tail: string): 'awaiting_input' | 'running' {
-  return TERMINAL_PROMPT_RE.test(tail) ? 'awaiting_input' : 'running';
-}
-
-/** State patch behind Show Terminal; it selects a session but never focuses it. */
 export function terminalShowState(sessionId: string): {
   terminalOpen: true;
   terminalTab: 'pty';

@@ -283,8 +283,9 @@ export default function AssistantPanel({
   useEffect(
     () =>
       subscribeTakeover((sessionId) => {
-        setTurns((previous) =>
-          previous.map((turn) => {
+        setTurns((previous) => {
+          let anyChanged = false;
+          const turns = previous.map((turn) => {
             if (!turn.actions?.length) return turn;
             let changed = false;
             const actions = turn.actions.map((chip) => {
@@ -293,9 +294,12 @@ export default function AssistantPanel({
               changed = true;
               return cancelled;
             });
-            return changed ? { ...turn, actions } : turn;
-          })
-        );
+            if (!changed) return turn;
+            anyChanged = true;
+            return { ...turn, actions };
+          });
+          return anyChanged ? turns : previous;
+        });
       }),
     []
   );
@@ -558,9 +562,22 @@ export default function AssistantPanel({
                       {terminalResult.status === 'awaiting_input' ? 'Awaiting input' : 'Still running'}
                     </p>
                   ) : null}
-                  {terminalResult.text ? (
-                    <pre className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted">
-                      {terminalResult.text}
+                  {terminalResult.digest ? (
+                    <pre
+                      data-terminal-part="digest"
+                      className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted"
+                    >
+                      {terminalResult.digest}
+                    </pre>
+                  ) : null}
+                  {terminalResult.tail ? (
+                    <pre
+                      data-terminal-part="tail"
+                      className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted ${
+                        terminalResult.digest ? 'mt-1 border-t border-line/60 pt-1' : ''
+                      }`}
+                    >
+                      {terminalResult.tail}
                     </pre>
                   ) : null}
                   {terminalSession && onShowTerminal ? (

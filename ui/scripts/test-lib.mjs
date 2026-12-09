@@ -78,7 +78,14 @@ const { createTakeoverGate, reportTakeover, subscribeTakeover } = await bundle(
   'src/terminal/takeover.ts',
   'terminal-takeover'
 );
-const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId } = await bundle(
+const {
+  clampReadLines,
+  readTerminalTail,
+  runTerminalCommand,
+  sendTerminalBytes,
+  terminalTimeoutStatus,
+} = await bundle('src/terminal/agent.ts', 'terminal-agent');
+const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId, shouldFocusActivation, mergeTerminalSessions } = await bundle(
   'src/terminal/tabs.ts',
   'terminal-tabs'
 );
@@ -116,7 +123,6 @@ const {
   spokenSummary,
   terminalChipData,
   terminalShowState,
-  terminalTimeoutStatus,
 } = await bundle('src/assistant/actions.ts', 'assistant-actions');
 const {
   PROJECT_PRESETS,
@@ -631,10 +637,10 @@ test('takeover pub/sub reports the session once per event and unsubscribes', () 
   assert.deepEqual(survived, ['term-4']);
 });
 
-test('takeover gate only claims the first real key in an agent session', () => {
+test('takeover gate claims every real key in an agent session, never a user one', () => {
   const agent = createTakeoverGate('agent');
   assert.equal(agent.claim(), true);
-  assert.equal(agent.claim(), false);
+  assert.equal(agent.claim(), true);
 
   const user = createTakeoverGate('user');
   assert.equal(user.claim(), false);
@@ -2271,7 +2277,7 @@ test('terminal send and targeted run are destructive; read is read-only', async 
   assert.deepEqual(writes, ['y']);
 });
 
-test('terminal chip data is retained and rendered from digest before tail', () => {
+test('terminal chip data keeps digest and tail separately, digest first', () => {
   const chip = hydrateActionChips([
     { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
   ])[0];
@@ -2289,7 +2295,8 @@ test('terminal chip data is retained and rendered from digest before tail', () =
   const rendered = terminalChipData(done.data);
   assert.equal(rendered.status, 'done');
   assert.equal(rendered.sessionId, 'term-7');
-  assert.equal(rendered.text, payload.digest);
+  assert.equal(rendered.digest, payload.digest);
+  assert.equal(rendered.tail, payload.tail);
 
   const running = terminalChipData({
     status: 'awaiting_input',
@@ -2297,37 +2304,55 @@ test('terminal chip data is retained and rendered from digest before tail', () =
     tail: 'password:',
   });
   assert.equal(running.status, 'awaiting_input');
-  assert.equal(running.text, 'password:');
+  assert.equal(running.digest, null);
+  assert.equal(running.tail, 'password:');
   assert.equal(terminalChipData('raw'), null);
   assert.equal(terminalChipData({ status: 'idle' }), null);
 });
 
-test('a takeover cancels only the matching pending send chip', () => {
-  const chips = hydrateActionChips([
+test('a takeover cancels each successive pending send prompt', () => {
+  const prompts = hydrateActionChips([
     { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: 'y' } },
     { verb: 'terminal', action: 'send', args: { sessionId: 'term-8', input: 'n' } },
     { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
   ]);
-  const waiting = applyChipOutcome(markChipRunning(chips[0]), {
+
+  const first = applyChipOutcome(markChipRunning(prompts[0]), {
     status: 'confirmation-required',
     message: 'Confirm',
     preview: 'Write "y" to term-7',
   });
-  const cancelled = cancelSendOnTakeover(waiting, 'term-7');
-  assert.equal(cancelled.status, 'cancelled');
-  assert.equal(cancelled.message, 'You took over this prompt');
+  const firstCancel = cancelSendOnTakeover(first, 'term-7');
+  assert.equal(firstCancel.status, 'cancelled');
+  assert.equal(firstCancel.message, 'You took over this prompt');
 
-  assert.equal(cancelSendOnTakeover(waiting, 'term-8'), null);
-  assert.equal(cancelSendOnTakeover(chips[1], 'term-8'), null);
-  assert.equal(cancelSendOnTakeover(chips[2], 'term-7'), null);
+  // A second send prompt in the same mount must still be cancellable.
+  const second = applyChipOutcome(markChipRunning(prompts[1]), {
+    status: 'confirmation-required',
+    message: 'Confirm',
+    preview: 'Write "n" to term-8',
+  });
+  const secondCancel = cancelSendOnTakeover(second, 'term-8');
+  assert.equal(secondCancel.status, 'cancelled');
+  assert.equal(secondCancel.message, 'You took over this prompt');
+
+  assert.equal(cancelSendOnTakeover(first, 'term-8'), null);
+  assert.equal(cancelSendOnTakeover(prompts[2], 'term-7'), null);
 });
 
-test('Show Terminal selects the PTY session without touching focus state', () => {
+test('Show Terminal selects the PTY session without focusing the xterm', () => {
   assert.deepEqual(terminalShowState(' term-7 '), {
     terminalOpen: true,
     terminalTab: 'pty',
     terminalSessionId: 'term-7',
   });
+  // A programmatic selection has no focus request, even when the tab is active.
+  assert.equal(shouldFocusActivation(true, null, null), false);
+  assert.equal(shouldFocusActivation(true, undefined, null), false);
+  // A direct tab click requests focus once; the consumed request never repeats.
+  assert.equal(shouldFocusActivation(true, 3, null), true);
+  assert.equal(shouldFocusActivation(true, 3, 3), false);
+  assert.equal(shouldFocusActivation(false, 3, null), false);
 });
 
 test('a timed-out run is labeled awaiting_input only when the tail asks', () => {
@@ -2336,6 +2361,194 @@ test('a timed-out run is labeled awaiting_input only when the tail asks', () => 
   assert.equal(terminalTimeoutStatus('line 1\nline 2\n> '), 'awaiting_input');
   assert.equal(terminalTimeoutStatus('building the widget...'), 'running');
   assert.equal(terminalTimeoutStatus(''), 'running');
+});
+
+test('agent run without a session creates one, polls to exit and returns the digest', async () => {
+  const created = [];
+  const reads = [];
+  const delays = [];
+  const outputs = [
+    { status: 'running', exitCode: null, digest: null, text: 'hi\n' },
+    {
+      status: 'exited',
+      exitCode: 0,
+      digest: 'printf hi · exit 0 · 12 ms\nhi',
+      text: 'hi',
+    },
+  ];
+  const api = {
+    createSession: async (input) => {
+      created.push(input);
+      return { id: 'term-agent' };
+    },
+    readOutput: async (sessionId, lines) => {
+      reads.push({ sessionId, lines });
+      const next = outputs[Math.min(reads.length - 1, outputs.length - 1)];
+      return {
+        sessionId,
+        status: next.status,
+        exitCode: next.exitCode,
+        command: 'printf hi',
+        digest: next.digest,
+        durationMs: next.exitCode === null ? null : 12,
+        text: next.text,
+      };
+    },
+    writeInput: async () => assert.fail('a new run must not write input'),
+  };
+
+  const result = await runTerminalCommand(
+    api,
+    { command: 'printf hi' },
+    { now: () => 0, sleep: async (ms) => delays.push(ms) }
+  );
+  assert.deepEqual(created, [{ owner: 'agent', command: 'printf hi' }]);
+  assert.deepEqual(
+    reads,
+    [
+      { sessionId: 'term-agent', lines: 25 },
+      { sessionId: 'term-agent', lines: 25 },
+    ]
+  );
+  assert.deepEqual(delays, [150]);
+  assert.equal(result.status, 'done');
+  assert.equal(result.sessionId, 'term-agent');
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.digest, 'printf hi · exit 0 · 12 ms\nhi');
+  assert.equal(result.tail, 'hi');
+});
+
+test('agent run timeout classifies the tail and never exceeds the deadline', async () => {
+  for (const [tail, expected] of [
+    ['Password: ', 'awaiting_input'],
+    ['still building…', 'running'],
+  ]) {
+    let now = 0;
+    const delays = [];
+    const api = {
+      createSession: async () => ({ id: 'term-agent' }),
+      readOutput: async (sessionId) => ({
+        sessionId,
+        status: 'running',
+        exitCode: null,
+        command: 'sleep 30',
+        digest: null,
+        durationMs: null,
+        text: tail,
+      }),
+      writeInput: async () => undefined,
+    };
+    const result = await runTerminalCommand(
+      api,
+      { command: 'sleep 30', timeoutMs: 4 },
+      {
+        now: () => now,
+        sleep: async (ms) => {
+          delays.push(ms);
+          now += ms;
+        },
+      }
+    );
+    // timeoutMs 4 clamps up to the 1 s floor; polling never overshoots it.
+    assert.equal(now, 1000);
+    assert.ok(delays.every((ms) => ms <= 150));
+    assert.equal(result.status, expected);
+    assert.equal(result.tail, tail);
+  }
+});
+
+test('agent read clamps lines and sends the clamped window to the API', async () => {
+  assert.equal(clampReadLines(undefined), 25);
+  assert.equal(clampReadLines(0), 1);
+  assert.equal(clampReadLines(3.7), 4);
+  assert.equal(clampReadLines(999), 100);
+  assert.equal(clampReadLines('10'), 25);
+  assert.equal(clampReadLines(Number.NaN), 25);
+
+  const reads = [];
+  const api = {
+    createSession: async () => assert.fail('read must not create a session'),
+    readOutput: async (sessionId, lines) => {
+      reads.push(lines);
+      return {
+        sessionId,
+        status: 'running',
+        exitCode: null,
+        command: null,
+        digest: null,
+        durationMs: null,
+        text: 'tail',
+      };
+    },
+    writeInput: async () => assert.fail('read must not write input'),
+  };
+  assert.equal((await readTerminalTail(api, 'term-7')).tail, 'tail');
+  assert.equal((await readTerminalTail(api, 'term-7', 0)).tail, 'tail');
+  assert.equal((await readTerminalTail(api, 'term-7', 500)).tail, 'tail');
+  assert.deepEqual(reads, [25, 1, 100]);
+});
+
+test('agent targeted run writes command plus CR and agent send writes exact bytes', async () => {
+  const writes = [];
+  const reads = [];
+  const api = {
+    createSession: async () => assert.fail('a targeted run must not create a session'),
+    readOutput: async (sessionId, lines) => {
+      reads.push({ sessionId, lines });
+      return {
+        sessionId,
+        status: 'awaiting_input',
+        exitCode: null,
+        command: null,
+        digest: null,
+        durationMs: null,
+        text: 'Continue? [y/n]',
+      };
+    },
+    writeInput: async (sessionId, input) => writes.push({ sessionId, input }),
+  };
+
+  const run = await runTerminalCommand(
+    api,
+    { command: 'printf hi', sessionId: ' term-7 ' },
+    { sleep: async () => undefined }
+  );
+  assert.deepEqual(writes[0], { sessionId: 'term-7', input: 'printf hi\r' });
+  assert.equal(run.status, 'awaiting_input');
+  assert.equal(run.sessionId, 'term-7');
+
+  const send = await sendTerminalBytes(
+    api,
+    { sessionId: 'term-7', input: 'y' },
+    { sleep: async () => undefined }
+  );
+  assert.deepEqual(writes[1], { sessionId: 'term-7', input: 'y' });
+  assert.equal(send.tail, 'Continue? [y/n]');
+  assert.deepEqual(reads, [
+    { sessionId: 'term-7', lines: 25 },
+    { sessionId: 'term-7', lines: 25 },
+  ]);
+});
+
+test('a session created while open is merged into the tab list', () => {
+  const base = {
+    title: 'shell',
+    owner: 'user',
+    status: 'running',
+    exitCode: null,
+    command: null,
+  };
+  const current = [{ ...base, id: 'term-1' }];
+  const incoming = [
+    { ...base, id: 'term-1', status: 'awaiting_input' },
+    { ...base, id: 'term-agent', owner: 'agent', title: 'agent run' },
+  ];
+  const merged = mergeTerminalSessions(current, incoming);
+  assert.deepEqual(merged.map((session) => session.id), ['term-1', 'term-agent']);
+  // Server rows win for a known id, and duplicates never add a second tab.
+  assert.equal(merged[0].status, 'awaiting_input');
+  assert.equal(merged[1].owner, 'agent');
+  assert.deepEqual(mergeTerminalSessions(merged, [incoming[0]]).length, 2);
 });
 
 test('the context note is compact JSON and spoken summaries stay short', () => {
