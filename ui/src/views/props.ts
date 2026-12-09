@@ -1,7 +1,15 @@
 import type { Crumb } from '../components/BreadcrumbBar';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
-import type { FnGraph, FnRecord, SchemaRecord, SchemaRelation, ViewId } from '../lib/types';
+import type {
+  DraftFnRecord,
+  FnGraph,
+  FnRecord,
+  FnSchemaEdge,
+  SchemaRecord,
+  SchemaRelation,
+  ViewId,
+} from '../lib/types';
 
 /**
  * Canvas contract shared by all five views. Selection, call path and drawer
@@ -62,6 +70,37 @@ export interface CanvasViewProps {
   onRerouteRelation: (sourceId: string, relation: SchemaRelation, targetId: string) => void;
   /** Remove a relation from the source schema. */
   onRemoveRelation: (sourceId: string, relationId: string) => void;
+  /** Draft functions on the same Node canvas. */
+  drafts: DraftFnRecord[];
+  /** Saved freeform positions for drafts, keyed by draft id. */
+  draftPositions: Record<string, { x: number; y: number }>;
+  /** Saved footprints for drafts, keyed by draft id. */
+  draftSizes: Record<string, { width: number; height: number }>;
+  /** Selected draft ids; separate from schema selection. */
+  draftSelectedIds: string[];
+  /** Select a draft without opening the inspector. */
+  onSelectDraft: (draftId: string, additive: boolean) => void;
+  /** Open the draft inspector for one id. */
+  onOpenDraft: (draftId: string) => void;
+  /** Focus a draft for dragging without opening the inspector. */
+  onFocusDraft: (draftId: string) => void;
+  /** Persist final positions for the moved draft blocks. */
+  onMoveDrafts: (positions: Record<string, { x: number; y: number }>) => void;
+  /** Persist the final footprint of one resized draft block. */
+  onResizeDrafts: (draftId: string, size: { width: number; height: number }) => void;
+  /** Open the inspector with a blank draft. */
+  onAddDraft: () => void;
+  /** Persist a new draft-to-schema edge. */
+  onAddDraftEdge: (
+    draftId: string,
+    targetSchemaId: string,
+    kind: string,
+    label?: string
+  ) => void;
+  /** Persist a changed draft edge by id. */
+  onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;
+  /** Remove a draft edge by id. */
+  onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
   /** Surface a blocked-drop reason. */
   onWarning: (message: string) => void;
 }
