@@ -129,6 +129,17 @@
 > Evidence: `docs/features/codegen-loop/`. Gates: 474 Rust tests, 57 UI tests,
 > `UI_CHECK_OK (104 source files)`, `CULTURE_OK`, `CODEGEN_SIM_OK`.
 
+> **Scanned schemas and function links (2026-12-09, unreleased).** The scanner now extracts
+> data models from existing code — Prisma `model`, SQL `CREATE TABLE`/FK, exported
+> TypeScript interfaces/types/classes, Python Pydantic/SQLAlchemy/dataclass, exported Go
+> structs and Rust `pub struct`s — and merges them beside authored schemas with
+> `origin` (`authored`/`scanned`/`synced`) and `sourceFile`. Authored schemas, ids and
+> constraint pills are never overwritten by a rescan. Functions get `reads`/`writes`/
+> `creates`/`deletes` touchpoints, exposed as `GET /schema-links`, `fnscope schema links`,
+> MCP `list_schema_links`, and READ/WRITE chips in One Hop, Split and Node. `FnGraph` stays
+> at `schemaVersion: "1.0.0"`. Evidence: `docs/features/schema-scanning/`. Gates: 490 Rust
+> tests, 71 UI tests, `UI_CHECK_OK (111 source files)`, `CULTURE_OK`, `SCHEMA_SCANNING_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

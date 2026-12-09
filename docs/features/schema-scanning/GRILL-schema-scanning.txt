@@ -1,0 +1,97 @@
+# GRILL — schema-scanning (code-level schema extraction)
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + schema-scanning pack
+
+## User request (verbatim, from the operator spec)
+
+> Feature Pipeline: Code-Level Schema Scanning & Function-to-Schema Linking
+>
+> Currently, fnscope's scanner only extracts functions (FnRecord) and ignores data models
+> in existing codebases. Add language-agnostic schema extraction to the scanner with
+> non-destructive merging so existing codebases populate the Data Model canvas
+> automatically without ever overwriting manually authored schemas.
+>
+> 1. Core Principles: Non-Destructive Merging; Stable IDs & Layout Preservation; Noise
+>    Filtering; Additive Only.
+> 2. Parser & Scanner Extraction (fnscope-parser / fnscope-scan).
+> 3. Store Merge & 3-Surface Parity.
+> 4. Verification.
+
+## Locked answers
+
+Q: Does the scanner change `FnGraph`?
+A: No. `FnGraph` stays at `schemaVersion: "1.0.0"` and keeps `functions` only. Scan
+artifacts (schemas, links) travel in additive `ScanReport` fields and are persisted by the
+scan callers.
+WHY: Additive-only is a locked invariant; the graph is a function graph.
+SOURCE: user brief §1; contract §22.
+
+Q: What does "non-destructive" mean exactly?
+A: A schema whose `origin` is `authored` is never modified by a scan: its id, fields,
+constraints, relations and description stay byte-identical. Scanned/synced schemas may be
+updated, but matching fields keep their field id and constraint map, and matching relations
+keep their relation id. Positions live in UI state and are never written by the store.
+WHY: The brief names authored protection and id/layout preservation as core principles.
+SOURCE: user brief §1.
+
+Q: How are scanned schemas matched to existing ones?
+A: By `(source_file, name)`, then by `name`. Authored matches are protected; scanned
+matches are updated; no match creates a new schema with `origin: scanned`.
+WHY: A renamed file should still match by name; a same-named type in another file should
+not silently merge when both have source files.
+SOURCE: orchestrator decision; contract §22.
+
+Q: What is `synced` for?
+A: A scan candidate whose file starts with `fnscope:generated` is `synced` rather than
+`scanned`. It can still be updated by later scans, and Feature 6's generated files link
+back cleanly.
+WHY: The brief asks for the three origins and links to generated code.
+SOURCE: user brief §1; deep-dive Feature 6.
+
+Q: Which formats are extracted in v1?
+A: Prisma `model`, SQL `CREATE TABLE` + FK, exported TypeScript interfaces/type aliases/
+classes, Python Pydantic/SQLAlchemy/dataclass classes, exported Go structs, and Rust
+`pub struct`s with public fields.
+WHY: The brief lists exactly these; each has a tree-sitter grammar already in the crate
+except Prisma/SQL, which are small text grammars.
+SOURCE: user brief §2.
+
+Q: How is noise filtered?
+A: Only exported/public types with at least two fields, or files named `schema.prisma` /
+`*.sql`, become candidates. Test/spec files, node_modules, dist, target and dot dirs stay in
+the existing scan excludes.
+WHY: The brief warns against flooding the canvas with helper types.
+SOURCE: user brief §1/§2.
+
+Q: How do function→schema links work?
+A: Name-based touchpoints: the schema name (word-boundary, case-insensitive, singular or
+plural) in a function's parameters, return type, module/file or body. Kind is chosen by the
+strongest nearby verb: deletes > creates > writes > reads. Links are derived data and are
+replaced on each scan.
+WHY: The brief asks for lightweight reads/writes/creates/deletes so One Hop and Split can
+connect controllers to data.
+SOURCE: user brief §2.
+
+Q: How is this exposed?
+A: `GET /api/scopes/{id}/schema-links` (additive), `fnscope schema links`, MCP
+`list_schema_links`, and `origin`/`sourceFile` on each schema record. CLI/MCP forward to a
+running server first.
+WHY: 3-surface parity is locked.
+SOURCE: user brief §3.
+
+Q: Does the UI change?
+A: The existing `schemaLinks?: []` prop becomes populated; One Hop, Split and Node render
+READS/WRITES chips for scanned functions and schemas. No new authoring action.
+WHY: The brief wants existing codebases to show touched schemas.
+SOURCE: user brief §2/§3.
+
+Q: Out of scope?
+A: Destructive deletes of authored schemas, full ORM semantics, Prisma relations beyond
+`@relation` names, migrations, and code generation changes.
+WHY: Keep the first pass safe and additive.
+SOURCE: user brief §1; contract §22.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.

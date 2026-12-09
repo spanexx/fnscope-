@@ -123,7 +123,14 @@ fnscope scan [OPTIONS] <TARGET_DIR>
 | `--include <INCLUDE>` | Glob pattern of files to include; repeatable |
 | `--exclude <EXCLUDE>` | Glob pattern of files to exclude; repeatable |
 
-Defaults: includes `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`, `**/*.rs`, `**/*.py`, `**/*.go`, `**/*.java`, `**/*.c`, `**/*.cpp`, `**/*.cc`, `**/*.cs`, `**/*.kt`, `**/*.php`, `**/*.rb`, `**/*.swift`; excludes `node_modules`, `dist`, `**/target/**`, `**/.fnscope/**`, `**/__pycache__/**`, test/spec patterns and dot-directories.
+Defaults: includes `**/*.ts`, `**/*.tsx`, `**/*.js`, `**/*.jsx`, `**/*.rs`, `**/*.py`, `**/*.go`, `**/*.java`, `**/*.c`, `**/*.cpp`, `**/*.cc`, `**/*.cs`, `**/*.kt`, `**/*.php`, `**/*.rb`, `**/*.swift`, plus `**/*.prisma` and `**/*.sql`; excludes `node_modules`, `dist`, `**/target/**`, `**/.fnscope/**`, `**/__pycache__/**`, test/spec patterns and dot-directories.
+
+A scan also extracts data models into neutral schemas: Prisma `model`s, SQL `CREATE TABLE`
+(including foreign keys), exported TypeScript interfaces/type aliases/classes, Python
+Pydantic/SQLAlchemy/dataclass classes, exported Go structs and Rust `pub struct`s. Schemas
+carry `origin` (`authored`, `scanned`, `synced`) and `sourceFile`; authored schemas are never
+modified by a rescan. Functions that reference a model get a `reads`/`writes`/`creates`/
+`deletes` touchpoint, exposed through `schema links` and the One Hop/Split views.
 
 ### `projects`
 
@@ -166,6 +173,7 @@ fnscope schema create --path <DIR> --schema <JSON|@FILE|-> [--db FILE] [--json]
 fnscope schema get    --path <DIR> <SCHEMA_ID> [--db FILE] [--json]
 fnscope schema update --path <DIR> --schema <JSON|@FILE|-> [--db FILE] [--json]
 fnscope schema delete --path <DIR> <SCHEMA_ID> [--db FILE] [--json]
+fnscope schema links  --path <DIR> [--db FILE] [--json]
 ```
 
 Reads and edits the project's language-neutral data schemas. A schema has a stable `id`, an
@@ -175,6 +183,9 @@ generated once; an update keeps the ids it is sent. A relation target must exist
 project. A delete is refused while another schema points at the target. The create/update body is
 the same JSON the HTTP route takes. When a fnscope server is running (including the desktop app),
 the command forwards to it; otherwise it uses the local store. `--json` prints the HTTP shape.
+Each schema also carries `origin` (`authored`/`scanned`/`synced`) and `sourceFile` when it was
+extracted from code. `fnscope schema links` prints the scanned function→schema touchpoints
+(`fnId`, `schemaId`, `kind`).
 
 ### Schema blocks on the canvas
 
@@ -259,7 +270,7 @@ inspect projects. If a fnscope server is already running, it joins that port; ot
 the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
 `list_projects`, `probe_environment`, `list_schemas`, `create_schema`, `update_schema`,
 `delete_schema`, `list_drafts`, `create_draft`, `update_draft`, `delete_draft`,
-`check_blueprint`, `generate_code`. Status lines go to stderr; stdout is protocol-only.
+`check_blueprint`, `generate_code`, `list_schema_links`. Status lines go to stderr; stdout is protocol-only.
 
 ### `forget`
 

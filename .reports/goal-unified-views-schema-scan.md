@@ -93,3 +93,37 @@ machine is under 2.5 GB free.
 
 Evidence: `docs/features/workspace-ui/VERIFY-workspace-ui.md` addendum; screenshots in
 `.reports/unified-selection/`.
+
+## Item 2 — Code-level schema scanning
+
+Design decisions (recorded in the GRILL and contract §22):
+- Scan artifacts ride on additive `ScanReport` fields; `FnGraph` stays at `1.0.0`.
+- A standalone `extract_schemas` entry per format instead of a 16th `LanguageAdapter`
+  method; `.prisma`/`.sql` are schema-only sources and never produce functions.
+- Authored schemas are protected in the store merge; scanned/synced schemas keep schema
+  id, field ids/constraints and relation ids by name.
+- Origin `synced` is detected from the `fnscope:generated` file marker.
+- Touchpoints are name-based with word boundaries and a deletes > creates > writes > reads
+  precedence; links are derived data and replaced on each scan.
+- The UI consumes the existing `schemaLinks` prop and renders kind chips in Node, Split and
+  One Hop; no new authoring action.
+
+
+### Item 2 result
+
+Attempt 1: one backend worker (parser + core + store + surfaces) and one UI worker (link
+chips) on disjoint files. The backend needed two test iterations to remap links to preserved
+schema ids; it finished at `229ad8b` with all scoped crates green. The UI finished at
+`a9788c0` with 71 tests.
+
+Merged decisions (GRILL + contract §22): scan artifacts on `ScanReport`, `authored` protection
+in the store transaction, `synced` from the generated marker, name-based touchpoints with
+verb precedence, and the existing `schemaLinks` prop for UI chips.
+
+Failures: a partial `node_modules` copy forced the UI worker to `npm install`; repaired by
+copying the complete tree to the item worktree. Full workspace tests and builds use
+`CARGO_BUILD_JOBS=1` on this 3.7 GB box.
+
+Evidence: `docs/features/schema-scanning/VERIFY-schema-scanning.md`; screenshots in
+`.reports/schema-scanning/`. Gate: 490 Rust tests, 71 UI tests, `UI_CHECK_OK (111)`,
+`CULTURE_OK`, `SCHEMA_SCANNING_SIM_OK`.

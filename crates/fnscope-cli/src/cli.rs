@@ -271,7 +271,7 @@ pub enum Commands {
 
     /// Read and edit the project's language-neutral data schemas.
     Schema {
-        /// One schema operation (`list`, `create`, `get`, `update`, `delete`).
+        /// One schema operation (`list`, `create`, `get`, `update`, `delete`, `links`).
         #[command(subcommand)]
         command: SchemaCommands,
     },
@@ -359,6 +359,21 @@ pub enum SchemaCommands {
 
         /// Stable schema id.
         schema_id: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List function-to-schema touchpoints inferred by the last scan.
+    Links {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
 
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -948,6 +963,19 @@ mod tests {
                 assert!(!json);
             }
             other => panic!("expected schema get, got {other:?}"),
+        }
+
+        let links = Cli::try_parse_from(["fnscope", "schema", "links", "--path", "app", "--json"])
+            .expect("schema links parses");
+        match links.command.expect("schema is a subcommand") {
+            Commands::Schema {
+                command: SchemaCommands::Links { path, db, json },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert!(db.is_none());
+                assert!(json);
+            }
+            other => panic!("expected schema links, got {other:?}"),
         }
     }
 

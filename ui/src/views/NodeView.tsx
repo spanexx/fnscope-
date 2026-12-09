@@ -19,6 +19,12 @@ import {
 } from '../lib/nodeView';
 import { layoutSchemaBlocks } from '../lib/schema';
 import { layoutDraftBlocks } from '../lib/drafts';
+import {
+  kindLabel,
+  linksForFn,
+  linksForSchema,
+  summarizeKinds,
+} from '../lib/schemaLinks';
 import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
 import RunStatus from './RunStatus';
 import SchemaLayer from './schema/SchemaLayer';
@@ -38,6 +44,7 @@ interface NodeCardProps {
   active: boolean;
   activeStepId: string | null;
   leaf: boolean;
+  touched: Array<{ schemaId: string; name: string; kind: string }>;
   onSelect: (fnId: string) => void;
   onStory: (fnId: string) => void;
   onHover: (fn: FnRecord) => void;
@@ -51,6 +58,7 @@ function NodeCard({
   active,
   activeStepId,
   leaf,
+  touched,
   onSelect,
   onStory,
   onHover,
@@ -103,6 +111,27 @@ function NodeCard({
             </>
           ) : null}
         </span>
+        {touched.length ? (
+          <span
+            data-fn-link={fn.id}
+            className="flex min-w-0 items-center gap-1 overflow-hidden font-mono text-[8px]"
+          >
+            {touched.slice(0, 2).map((entry) => (
+              <span
+                key={entry.schemaId}
+                className="flex min-w-0 items-center gap-0.5 border border-line px-1 py-0.5"
+              >
+                <span className="truncate text-ink/80">{entry.name}</span>
+                <span className="shrink-0 uppercase tracking-[0.08em] text-accent">
+                  {kindLabel(entry.kind)}
+                </span>
+              </span>
+            ))}
+            {touched.length > 2 ? (
+              <span className="shrink-0 text-faint">+{touched.length - 2}</span>
+            ) : null}
+          </span>
+        ) : null}
       </button>
       <button
         type="button"
@@ -131,6 +160,7 @@ export default function NodeView({
   onNodeDirectionChange,
   schemas,
   schemaEnabled,
+  schemaLinks = [],
   schemaSeverities = {},
   schemaPositions,
   schemaSizes,
@@ -190,6 +220,19 @@ export default function NodeView({
   );
   const hasSchemas = schemas.length > 0;
   const hasDrafts = drafts.length > 0;
+  const schemaNames = useMemo(
+    () => new Map(schemas.map((schema) => [schema.id, schema.name])),
+    [schemas]
+  );
+  const touchedFor = useCallback(
+    (fnId: string) =>
+      linksForFn(schemaLinks, fnId).map((link) => ({
+        schemaId: link.schemaId,
+        name: schemaNames.get(link.schemaId) ?? link.schemaId,
+        kind: link.kind,
+      })),
+    [schemaLinks, schemaNames]
+  );
   const draftOrigin = { x: hasSchemas ? schemaLayout.width + 64 : 0, y: 0 };
   const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
   const view = useMemo(
@@ -590,6 +633,28 @@ export default function NodeView({
             </>
           ) : null}
 
+          {schemaLinks.length
+            ? schemas.map((schema) => {
+                const position = schemaLayout.positions.get(schema.id);
+                const kinds = summarizeKinds(linksForSchema(schemaLinks, schema.id));
+                if (!position || !kinds) return null;
+                return (
+                  <div
+                    key={`schema-link-${schema.id}`}
+                    data-schema-link={schema.id}
+                    className="pointer-events-none absolute z-10 border border-accent/40 bg-panel/95 px-1 py-0.5 font-mono text-[8px] uppercase tracking-[0.08em] text-accent"
+                    style={{
+                      left: position.x + 5,
+                      top: position.y + position.height - 15,
+                      maxWidth: Math.max(60, position.width - 10),
+                    }}
+                  >
+                    <span className="block truncate">{kinds}</span>
+                  </div>
+                );
+              })
+            : null}
+
           {hasDrafts ? (
             <DraftLayer
               drafts={drafts}
@@ -692,6 +757,7 @@ export default function NodeView({
                   )}
                   activeStepId={run && run.fnId === node.id ? activeStepId : null}
                   leaf={isLeafFunction(node)}
+                  touched={touchedFor(node.id)}
                   onSelect={onSelect}
                   onStory={onOpenStory}
                   onHover={handleHover}

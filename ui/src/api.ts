@@ -25,6 +25,7 @@ import type {
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
+import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
 
@@ -329,6 +330,32 @@ export async function fetchSchemas(
     return list
       .map((entry) => normalizeSchemaRecord(entry))
       .filter((schema): schema is SchemaRecord => Boolean(schema));
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+function schemaLinksUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/schema-links`;
+}
+
+/**
+ * Load the touchpoints from the last scan. A legacy server without the route
+ * reads as no links; every other failure is real and must not be hidden.
+ */
+export async function fetchSchemaLinks(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<FunctionSchemaLink[]> {
+  const url = schemaLinksUrl(scope);
+  if (!url) return [];
+  try {
+    const raw = await requestJson(url, { signal });
+    const list = isRecord(raw) && Array.isArray(raw.links) ? raw.links : [];
+    return normalizeSchemaLinks(list);
   } catch (error) {
     if (isAbort(error)) throw error;
     if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];

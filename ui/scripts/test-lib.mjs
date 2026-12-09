@@ -99,6 +99,14 @@ const {
   schemaListsEqual,
   withConstraint,
 } = await bundle('src/lib/schema.ts', 'schema');
+const {
+  kindLabel: schemaLinkKindLabel,
+  kindRank: schemaLinkKindRank,
+  linksForFn,
+  linksForSchema,
+  normalizeSchemaLinks,
+  summarizeKinds,
+} = await bundle('src/lib/schemaLinks.ts', 'schema-links');
 const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
 const {
   buildDraftPayload,
@@ -115,7 +123,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle(
+const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, normalizeScopeList } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -1641,6 +1649,142 @@ test('draft schema targets dedupe repeated edges and skip unknown ids', () => {
     draftSchemaTargets(withUnknown, SELECTION_SCHEMAS).map((schema) => schema.id),
     ['sch_order', 'sch_account']
   );
+});
+
+test('schema links normalize trim malformed rows and unknown verbs', () => {
+  const links = normalizeSchemaLinks([
+    { fnId: ' fn_a ', schemaId: ' sch_user ', kind: ' READ ' },
+    { fnId: '', schemaId: 'sch_user', kind: 'reads' },
+    { fnId: 'fn_b', schemaId: '   ', kind: 'writes' },
+    { fnId: 'fn_c', schemaId: 'sch_user', kind: '  ' },
+    null,
+    'nope',
+    42,
+    ['x'],
+  ]);
+  assert.deepEqual(links, [{ fnId: 'fn_a', schemaId: 'sch_user', kind: 'read' }]);
+});
+
+test('schema links dedupe every pair to its strongest verb', () => {
+  const links = normalizeSchemaLinks([
+    { fnId: 'fn_a', schemaId: 'sch_user', kind: 'reads' },
+    { fnId: 'fn_a', schemaId: 'sch_user', kind: 'writes' },
+    { fnId: 'fn_a', schemaId: 'sch_user', kind: 'deletes' },
+    { fnId: 'fn_a', schemaId: 'sch_order', kind: 'reads' },
+    { fnId: 'fn_b', schemaId: 'sch_user', kind: 'creates' },
+  ]);
+  assert.deepEqual(
+    links.map((link) => `${link.fnId}:${link.schemaId}:${link.kind}`),
+    ['fn_a:sch_user:deletes', 'fn_a:sch_order:reads', 'fn_b:sch_user:creates']
+  );
+});
+
+test('linksForSchema and linksForFn keep only real matches', () => {
+  const links = normalizeSchemaLinks([
+    { fnId: 'fn_a', schemaId: 'sch_user', kind: 'reads' },
+    { fnId: 'fn_a', schemaId: 'sch_order', kind: 'writes' },
+    { fnId: 'fn_b', schemaId: 'sch_user', kind: 'creates' },
+  ]);
+  assert.deepEqual(
+    linksForSchema(links, 'sch_user').map((link) => link.fnId),
+    ['fn_a', 'fn_b']
+  );
+  assert.deepEqual(
+    linksForFn(links, 'fn_a').map((link) => link.schemaId),
+    ['sch_user', 'sch_order']
+  );
+  assert.deepEqual(linksForSchema(links, '   '), []);
+  assert.deepEqual(linksForFn(undefined, 'fn_a'), []);
+});
+
+test('summarizeKinds orders deletes before creates before writes before reads', () => {
+  const links = normalizeSchemaLinks([
+    { fnId: 'fn_a', schemaId: 'sch_user', kind: 'reads' },
+    { fnId: 'fn_b', schemaId: 'sch_user', kind: 'writes' },
+    { fnId: 'fn_c', schemaId: 'sch_user', kind: 'creates' },
+    { fnId: 'fn_d', schemaId: 'sch_user', kind: 'deletes' },
+    { fnId: 'fn_e', schemaId: 'sch_user', kind: 'writes' },
+  ]);
+  assert.equal(summarizeKinds(links), 'DELETES \u00b7 CREATES \u00b7 WRITES \u00b7 READS');
+  assert.equal(
+    summarizeKinds(normalizeSchemaLinks([{ fnId: 'fn_a', schemaId: 's', kind: 'reads' }])),
+    'READS'
+  );
+  assert.equal(schemaLinkKindLabel('writes'), 'WRITES');
+  assert.equal(schemaLinkKindLabel('freeform'), 'FREEFORM');
+  assert.ok(schemaLinkKindRank('deletes') < schemaLinkKindRank('creates'));
+  assert.ok(schemaLinkKindRank('reads') < schemaLinkKindRank('freeform'));
+});
+
+test('empty and invalid link payloads read as no links', () => {
+  assert.deepEqual(normalizeSchemaLinks(undefined), []);
+  assert.deepEqual(normalizeSchemaLinks(null), []);
+  assert.deepEqual(normalizeSchemaLinks({ links: [] }), []);
+  assert.equal(summarizeKinds([]), '');
+  assert.equal(summarizeKinds(undefined), '');
+});
+
+const linkScope = (overrides = {}) => ({
+  id: 'project-1',
+  label: 'Demo',
+  note: '',
+  rootDir: '.',
+  functionCount: 0,
+  fileCount: 0,
+  languages: [],
+  available: true,
+  invokeMode: null,
+  defaultFunctionId: null,
+  compatibility: false,
+  ...overrides,
+});
+
+test('fetchSchemaLinks reads the scoped route and normalizes the payload', async () => {
+  const original = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          links: [
+            { fnId: ' fn_a ', schemaId: ' sch_user ', kind: 'writes' },
+            { fnId: 'fn_a', schemaId: 'sch_user', kind: 'reads' },
+          ],
+        }),
+    };
+  };
+  try {
+    const links = await fetchSchemaLinks(linkScope());
+    assert.deepEqual(links, [{ fnId: 'fn_a', schemaId: 'sch_user', kind: 'writes' }]);
+    assert.deepEqual(requested, ['/api/scopes/project-1/schema-links']);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('fetchSchemaLinks stays empty for compatibility scopes and missing routes', async () => {
+  const original = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => {
+    called = true;
+    throw new Error('compatibility scopes must not fetch links');
+  };
+  try {
+    assert.deepEqual(await fetchSchemaLinks(linkScope({ compatibility: true })), []);
+    assert.equal(called, false);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  globalThis.fetch = async () => ({ ok: false, status: 404, text: async () => '{}' });
+  try {
+    assert.deepEqual(await fetchSchemaLinks(linkScope()), []);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 rmSync(outDir, { recursive: true, force: true });

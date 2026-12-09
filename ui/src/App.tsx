@@ -31,6 +31,7 @@ import {
   fetchDrafts,
   fetchScopeGraph,
   fetchScopeList,
+  fetchSchemaLinks,
   fetchSchemas,
   generateCode,
   openWorkspace,
@@ -50,6 +51,7 @@ import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, layoutSchemaBlocks, schemaListsEqual } from './lib/schema';
+import type { FunctionSchemaLink } from './lib/schemaLinks';
 import type { CanvasSelection } from './lib/selection';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
@@ -156,6 +158,7 @@ function WorkspaceApp() {
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
   const [schemas, setSchemas] = useState<SchemaRecord[]>([]);
+  const [schemaLinks, setSchemaLinks] = useState<FunctionSchemaLink[]>([]);
   const [schemasLoaded, setSchemasLoaded] = useState(false);
   const [schemaSelectedId, setSchemaSelectedId] = useState<string | null>(null);
   const [schemaSelectedIds, setSchemaSelectedIds] = useState<string[]>([]);
@@ -585,6 +588,7 @@ function WorkspaceApp() {
   useEffect(() => {
     if (!scope) {
       setSchemas([]);
+      setSchemaLinks([]);
       setSchemasLoaded(false);
       setSchemaSelectedId(null);
       setSchemaSelectedIds([]);
@@ -595,6 +599,7 @@ function WorkspaceApp() {
     if (schemaScopeRef.current !== scope.id) {
       schemaScopeRef.current = scope.id;
       setSchemas([]);
+      setSchemaLinks([]);
       setSchemasLoaded(false);
       setSchemaSelectedId(null);
       setSchemaSelectedIds([]);
@@ -608,32 +613,50 @@ function WorkspaceApp() {
       if (inFlight || document.visibilityState === 'hidden' || schemaEditorRef.current) return;
       const controller = new AbortController();
       inFlight = controller;
-      fetchSchemas(scope, controller.signal)
-        .then((list) => {
+      // Links poll with the schemas: an editor pauses both, a scope change clears both.
+      Promise.allSettled([
+        fetchSchemas(scope, controller.signal),
+        fetchSchemaLinks(scope, controller.signal),
+      ])
+        .then(([schemaResult, linkResult]) => {
           if (cancelled) return;
-          setSchemas((current) => (schemaListsEqual(current, list) ? current : list));
-          setSchemasLoaded(true);
-          setSchemaSelectedId((current) =>
-            current && list.some((schema) => schema.id === current) ? current : null
-          );
-          setSchemaSelectedIds((current) =>
-            current.filter((id) => list.some((schema) => schema.id === id))
-          );
-          setSchemaEditor((current) =>
-            current?.mode === 'edit' &&
-            current.schemaId &&
-            !list.some((schema) => schema.id === current.schemaId)
-              ? null
-              : current
-          );
-        })
-        .catch(() => {
-          if (cancelled) return;
-          // Keep the last good list; only the first failure ends the loading state.
-          if (!schemasLoadedRef.current) {
+          if (schemaResult.status === 'fulfilled') {
+            const list = schemaResult.value;
+            setSchemas((current) => (schemaListsEqual(current, list) ? current : list));
+            setSchemasLoaded(true);
+            setSchemaSelectedId((current) =>
+              current && list.some((schema) => schema.id === current) ? current : null
+            );
+            setSchemaSelectedIds((current) =>
+              current.filter((id) => list.some((schema) => schema.id === id))
+            );
+            setSchemaEditor((current) =>
+              current?.mode === 'edit' &&
+              current.schemaId &&
+              !list.some((schema) => schema.id === current.schemaId)
+                ? null
+                : current
+            );
+          } else if (!schemasLoadedRef.current) {
+            // Keep the last good list; only the first failure ends the loading state.
             setSchemas([]);
             setSchemasLoaded(true);
           }
+          if (linkResult.status === 'fulfilled') {
+            const links = linkResult.value;
+            setSchemaLinks((current) =>
+              current.length === links.length &&
+              current.every(
+                (link, index) =>
+                  link.fnId === links[index].fnId &&
+                  link.schemaId === links[index].schemaId &&
+                  link.kind === links[index].kind
+              )
+                ? current
+                : links
+            );
+          }
+          // A failed links fetch keeps the last good list, same as the schema list.
         })
         .finally(() => {
           if (inFlight === controller) inFlight = null;
@@ -1645,7 +1668,7 @@ function WorkspaceApp() {
             onUpdateDraftEdge={updateDraftEdge}
             onRemoveDraftEdge={removeDraftEdge}
             onClearSelection={clearSelection}
-            schemaLinks={[]}
+            schemaLinks={schemaLinks}
             onWarning={warnSchema}
           />
         ) : (

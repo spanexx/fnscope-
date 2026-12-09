@@ -189,6 +189,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/schemas/{schema_id}",
             put(update_scoped_schema).delete(delete_scoped_schema),
         )
+        .route("/api/scopes/{id}/schema-links", get(scoped_schema_links))
         .route(
             "/api/scopes/{id}/drafts",
             get(scoped_drafts).post(create_scoped_draft),
@@ -453,7 +454,7 @@ async fn open_workspace(
             target_dir: scan_target.clone(),
             ..Default::default()
         };
-        let (graph, _) =
+        let (graph, report) =
             fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
         let display_root = scan_target
             .file_name()
@@ -462,6 +463,7 @@ async fn open_workspace(
             .unwrap_or(".")
             .to_owned();
         store.upsert_graph(&scan_target, &display_root, "", "", &graph)?;
+        store.upsert_scanned_schemas(&scan_target, &report.schemas, &report.schema_links)?;
         Ok(())
     })
     .await;
@@ -782,7 +784,7 @@ async fn scoped_generate(
             target_dir: root_path.clone(),
             ..Default::default()
         };
-        let (graph, _) =
+        let (graph, report) =
             fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
         let display_root = root_path
             .file_name()
@@ -791,6 +793,7 @@ async fn scoped_generate(
             .unwrap_or(".")
             .to_owned();
         store.upsert_graph(&root_path, &display_root, "", "", &graph)?;
+        store.upsert_scanned_schemas(&root_path, &report.schemas, &report.schema_links)?;
         Ok(GenerateOutcome {
             plan,
             conflict: false,
@@ -888,6 +891,29 @@ fn refresh_after_schema_write(state: &AppState) -> Option<Response> {
         .refresh_from_store()
         .err()
         .map(|message| error_response(StatusCode::INTERNAL_SERVER_ERROR, message))
+}
+
+/// Lists the touchpoints inferred by the last scan for one scope.
+async fn scoped_schema_links(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let listed = tokio::task::spawn_blocking(move || store.schema_links(Path::new(&root))).await;
+    match listed {
+        Ok(Ok(links)) => Json(json!({ "links": links })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list schema links: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("schema link task failed: {error}"),
+        ),
+    }
 }
 
 /// Lists every schema in one store-backed scope.
@@ -4258,6 +4284,67 @@ mod tests {
         assert_eq!(referrers[0]["fnId"], fn_id.as_str());
         assert_eq!(referrers[0]["name"], "POST /checkout");
         assert_eq!(referrers[0]["edgeIds"][0], edge_id.as_str());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn schema_links_route_returns_merged_touchpoints() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-schema-links-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let target = dir.join("demo");
+        let store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("store");
+        let schema = fnscope_model::SchemaRecord {
+            id: "sch_user".to_owned(),
+            name: "User".to_owned(),
+            description: None,
+            fields: vec![
+                fnscope_model::SchemaField {
+                    id: "fld_id".to_owned(),
+                    name: "id".to_owned(),
+                    field_type: "uuid".to_owned(),
+                    required: true,
+                    constraints: Default::default(),
+                },
+                fnscope_model::SchemaField {
+                    id: "fld_email".to_owned(),
+                    name: "email".to_owned(),
+                    field_type: "string".to_owned(),
+                    required: true,
+                    constraints: Default::default(),
+                },
+            ],
+            relations: Vec::new(),
+            origin: "scanned".to_owned(),
+            source_file: Some("models.ts".to_owned()),
+        };
+        store
+            .upsert_scanned_schemas(
+                &target,
+                &[schema],
+                &[fnscope_model::FunctionSchemaLink {
+                    fn_id: "src-api-findUser".to_owned(),
+                    schema_id: "sch_user".to_owned(),
+                    kind: "reads".to_owned(),
+                }],
+            )
+            .expect("merge");
+
+        let response = call(
+            app,
+            schema_request("GET", &format!("/api/scopes/{scope_id}/schema-links"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["links"][0]["fnId"], "src-api-findUser");
+        assert_eq!(body["links"][0]["schemaId"], "sch_user");
+        assert_eq!(body["links"][0]["kind"], "reads");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

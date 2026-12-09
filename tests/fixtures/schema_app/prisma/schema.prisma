@@ -1,0 +1,22 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id      String   @id @default(uuid())
+  email   String   @unique
+  name    String?
+  wallets Wallet[]
+}
+
+model Wallet {
+  id        String  @id @default(uuid())
+  balance   Int
+  owner     Account @relation("Owner", fields: [ownerId], references: [id])
+  ownerId   String
+}
