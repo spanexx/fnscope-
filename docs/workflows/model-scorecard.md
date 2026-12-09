@@ -3,8 +3,9 @@
 Evidence-based routing for the orchestrator. The scorecard answers: **which model, for which
 task, at which variant, and why**.
 
-Status: **no observed subagent runs yet.** Every "prior" below is a hypothesis, not a grade.
-The first calibration wave replaces priors with evidence.
+Status: **one observed run (2026-12-09).** The routing table reflects the operator's
+DeepSeek-Flash/SubQ restriction and the models actually present in the catalog; the
+`*-free` DeepSeek IDs named below are not available in this environment.
 
 ## Rubric
 
@@ -41,14 +42,20 @@ Initial defaults only. Update this table after calibration; do not append a seco
 
 | Task type | Primary | Backup | Avoid until proven | Evidence |
 |---|---|---|---|---|
-| Rust implementation | `opencode/deepseek-v4.1-flash-free#high` | `…#max` | `hy4-flash-free` | none |
-| TypeScript / UI implementation | `opencode/deepseek-v4.1-flash-free#high` | `mimo-v2.6-flash-free` | `hy4-flash-free` | none |
-| Research / deep scouting | `opencode/deepseek-v4.1-flash-free#max` | `hy4-flash-free#high` | — | user-routed 2026-11-26 |
-| Code review | `opencode/deepseek-v4.1-flash-free#max` | `mimo-v2.6-flash-free` | `hy4-flash-free` | none |
-| Process critique | `opencode/mimo-v2.6-flash-free` | `hy4-flash-free#high` | — | none |
-| Docs / mechanical | `opencode/deepseek-v4.1-flash-free#low` | `mimo-v2.6-flash-free` | — | none |
-| Architecture / contract | orchestrator + `…#max` reviewer | — | free-only worker | none |
-| Integration / conflict | orchestrator | `…#max` | — | none |
+| Rust implementation | `opencode-go/deepseek-v4.1-flash#high` | `opencode-go/subq-savant-1.4-free#max` | paid Pro/Luna/Gemini (operator restriction) | run 2026-12-09 (draft backend, pending) |
+| TypeScript / UI implementation | `opencode-go/deepseek-v4.1-flash#high` | `opencode-go/subq-savant-1.4-free#max` | paid Pro/Luna/Gemini (operator restriction) | run 2026-12-09 (draft helpers, 4/5) |
+| Source review | `opencode-go/subq-savant-1.4-free#high` | `opencode-go/deepseek-v4.1-flash#max` | - | none |
+| Critic / process audit | `opencode-go/deepseek-v4.1-flash#max` | `opencode-go/subq-savant-1.4-free#high` | - | none |
+
+## Run log
+
+### 2026-12-09 - draft-functions prep
+
+| Role | Model | Grade | Note |
+|---|---|---|---|
+| Scout (backend map) | `opencode-go/gpt-6-luna#high` | 4/5 | Exact file:line map with signatures; done before the operator excluded Luna, so not a routing datapoint. |
+| Scout (UI map) | `opencode-go/gpt-6-luna#high` | 4/5 | Useful selector and ownership map; same caveat. |
+| UI helper implementation | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | 8 new tests, 46 total, stayed in owned files, committed. Weakness: response-wrapper assumption; the contract now states it. |
 
 Unlisted free models may be used as **calibration candidates**. Do not route production work to
 them until they appear in this table with evidence.

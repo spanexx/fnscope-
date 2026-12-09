@@ -15,13 +15,14 @@ use std::{
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    CallerRef, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, Parameter, ProjectBlueprint,
-    Purity, ReturnField, ReturnShape, SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
+    CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec,
+    FnGraph, FnRecord, FnSchemaEdge, Parameter, ProjectBlueprint, Purity, ReturnField, ReturnShape,
+    SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 5;
+pub const STORE_SCHEMA_VERSION: i64 = 6;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -64,15 +65,38 @@ pub enum CreateSchemaOutcome {
     Duplicate,
 }
 
-/// Result of a delete that may be blocked by another schema's relation.
+/// Result of a create that can collide on a caller-supplied draft id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CreateDraftOutcome {
+    /// The draft was written and ids were returned.
+    Created(DraftFnRecord),
+    /// The project already has a draft with this id; nothing changed.
+    Duplicate,
+}
+
+/// Result of a draft delete, which never blocks on edges.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DeleteDraftOutcome {
+    /// The draft and all child rows were removed.
+    Deleted(DraftFnRecord),
+    /// The project has no such draft.
+    NotFound,
+}
+
+/// Result of a delete that may be blocked by another schema's relation or a draft edge.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeleteSchemaOutcome {
     /// The schema and its child rows were removed.
     Deleted(SchemaRecord),
     /// The project has no such schema.
     NotFound,
-    /// Other schemas still target this one; nothing changed.
-    Referenced(Vec<SchemaReferrer>),
+    /// Other schemas or drafts still target this one; nothing changed.
+    Referenced {
+        /// Schemas holding a relation that targets the deleted schema.
+        schemas: Vec<SchemaReferrer>,
+        /// Draft functions holding an edge that targets the deleted schema.
+        drafts: Vec<DraftSchemaReferrer>,
+    },
 }
 
 /// One schema that points at the schema a delete tried to remove.
@@ -84,6 +108,17 @@ pub struct SchemaReferrer {
     pub name: String,
     /// Relation ids inside that schema that target the deleted schema.
     pub relation_ids: Vec<String>,
+}
+
+/// One draft function that points at the schema a delete tried to remove.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftSchemaReferrer {
+    /// Id of the draft holding the edge.
+    pub fn_id: String,
+    /// Display name of that draft.
+    pub name: String,
+    /// Edge ids inside that draft that target the deleted schema.
+    pub edge_ids: Vec<String>,
 }
 
 impl Store {
@@ -256,6 +291,49 @@ impl Store {
                 target_schema_id TEXT NOT NULL,
                 label TEXT,
                 PRIMARY KEY (project_id, schema_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS draft_functions (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                module TEXT,
+                description TEXT,
+                returns TEXT NOT NULL,
+                errors_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS draft_fn_inputs (
+                project_id INTEGER NOT NULL,
+                fn_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                field_type TEXT NOT NULL,
+                required INTEGER NOT NULL,
+                default_value TEXT,
+                PRIMARY KEY (project_id, fn_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS draft_fn_steps (
+                project_id INTEGER NOT NULL,
+                fn_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                PRIMARY KEY (project_id, fn_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS fn_schema_edges (
+                project_id INTEGER NOT NULL,
+                fn_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                target_schema_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                label TEXT,
+                PRIMARY KEY (project_id, fn_id, id)
             );
             CREATE TABLE IF NOT EXISTS enrich_cache (
                 ast_hash TEXT PRIMARY KEY,
@@ -910,9 +988,34 @@ impl Store {
                     .push(relation_id);
             }
         }
-        if !referrers.is_empty() {
-            return Ok(DeleteSchemaOutcome::Referenced(
-                referrers
+        let mut draft_referrers: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+        {
+            let mut statement = transaction.prepare(
+                "SELECT d.id, d.name, e.id
+                 FROM fn_schema_edges e
+                 JOIN draft_functions d ON d.project_id = e.project_id AND d.id = e.fn_id
+                 WHERE e.project_id = ?1 AND e.target_schema_id = ?2
+                 ORDER BY d.position, d.id, e.position",
+            )?;
+            let rows = statement.query_map(params![project_id, schema_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (referrer_id, referrer_name, edge_id) = row?;
+                draft_referrers
+                    .entry(referrer_id)
+                    .or_insert_with(|| (referrer_name, Vec::new()))
+                    .1
+                    .push(edge_id);
+            }
+        }
+        if !referrers.is_empty() || !draft_referrers.is_empty() {
+            return Ok(DeleteSchemaOutcome::Referenced {
+                schemas: referrers
                     .into_iter()
                     .map(|(schema_id, (name, relation_ids))| SchemaReferrer {
                         schema_id,
@@ -920,7 +1023,15 @@ impl Store {
                         relation_ids,
                     })
                     .collect(),
-            ));
+                drafts: draft_referrers
+                    .into_iter()
+                    .map(|(fn_id, (name, edge_ids))| DraftSchemaReferrer {
+                        fn_id,
+                        name,
+                        edge_ids,
+                    })
+                    .collect(),
+            });
         }
 
         transaction.execute(
@@ -943,6 +1054,299 @@ impl Store {
             fields,
             relations,
         }))
+    }
+
+    /// Inserts a draft with generated ids; a duplicate id is reported, not overwritten.
+    pub fn create_draft(&self, root: &Path, draft: &DraftFnRecord) -> Result<CreateDraftOutcome> {
+        let mut draft = draft.normalized();
+        draft.ensure_ids();
+        draft.validate().map_err(anyhow::Error::msg)?;
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let duplicate: bool = transaction.query_row(
+            "SELECT COUNT(*) FROM draft_functions WHERE project_id = ?1 AND id = ?2",
+            params![project_id, draft.id],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        if duplicate {
+            return Ok(CreateDraftOutcome::Duplicate);
+        }
+        let known = known_schema_ids(&transaction, project_id)?;
+        validate_draft_edge_targets(&draft, &known)?;
+        let position: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM draft_functions WHERE project_id = ?1",
+            [project_id],
+            |row| row.get(0),
+        )?;
+        let errors = serde_json::to_string(&draft.errors).context("encoding draft errors")?;
+        transaction.execute(
+            "INSERT INTO draft_functions
+             (project_id, id, position, kind, name, module, description, returns, errors_json,
+              updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                project_id,
+                draft.id,
+                position,
+                draft.kind,
+                draft.name,
+                draft.module,
+                draft.description,
+                draft.returns,
+                errors,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        insert_draft_children(&transaction, project_id, &draft)?;
+        transaction.commit()?;
+        Ok(CreateDraftOutcome::Created(draft))
+    }
+
+    /// Inserts or fully replaces one draft while keeping its creation position.
+    pub fn upsert_draft(&self, root: &Path, draft: &DraftFnRecord) -> Result<DraftFnRecord> {
+        let mut draft = draft.normalized();
+        draft.ensure_ids();
+        draft.validate().map_err(anyhow::Error::msg)?;
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let known = known_schema_ids(&transaction, project_id)?;
+        validate_draft_edge_targets(&draft, &known)?;
+        let existing_position: Option<i64> = transaction
+            .query_row(
+                "SELECT position FROM draft_functions WHERE project_id = ?1 AND id = ?2",
+                params![project_id, draft.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let position = match existing_position {
+            Some(position) => position,
+            None => transaction.query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM draft_functions WHERE project_id = ?1",
+                [project_id],
+                |row| row.get(0),
+            )?,
+        };
+        let errors = serde_json::to_string(&draft.errors).context("encoding draft errors")?;
+        transaction.execute(
+            "INSERT INTO draft_functions
+             (project_id, id, position, kind, name, module, description, returns, errors_json,
+              updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(project_id, id) DO UPDATE SET
+                kind = excluded.kind,
+                name = excluded.name,
+                module = excluded.module,
+                description = excluded.description,
+                returns = excluded.returns,
+                errors_json = excluded.errors_json,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                draft.id,
+                position,
+                draft.kind,
+                draft.name,
+                draft.module,
+                draft.description,
+                draft.returns,
+                errors,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM draft_fn_inputs WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, draft.id],
+        )?;
+        transaction.execute(
+            "DELETE FROM draft_fn_steps WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, draft.id],
+        )?;
+        transaction.execute(
+            "DELETE FROM fn_schema_edges WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, draft.id],
+        )?;
+        insert_draft_children(&transaction, project_id, &draft)?;
+        transaction.commit()?;
+        Ok(draft)
+    }
+
+    /// Lists every draft for a project in creation order with its children.
+    pub fn list_drafts(&self, root: &Path) -> Result<Vec<DraftFnRecord>> {
+        let key = canonical_root(root)?;
+        let connection = self.lock();
+        let Some(project_id) = project_id_for(&connection, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let mut drafts = Vec::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT id, kind, name, module, description, returns, errors_json
+                 FROM draft_functions WHERE project_id = ?1 ORDER BY position, id",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                let errors_json: String = row.get(6)?;
+                Ok(DraftFnRecord {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    name: row.get(2)?,
+                    module: row.get(3)?,
+                    description: row.get(4)?,
+                    inputs: Vec::new(),
+                    steps: Vec::new(),
+                    returns: row.get(5)?,
+                    errors: serde_json::from_str(&errors_json).unwrap_or_default(),
+                    edges: Vec::new(),
+                })
+            })?;
+            for row in rows {
+                drafts.push(row?);
+            }
+        }
+        let mut inputs_by: BTreeMap<String, Vec<DraftFnInput>> = BTreeMap::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT fn_id, id, name, field_type, required, default_value
+                 FROM draft_fn_inputs WHERE project_id = ?1 ORDER BY position",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    DraftFnInput {
+                        id: row.get(1)?,
+                        name: row.get(2)?,
+                        field_type: row.get(3)?,
+                        required: row.get::<_, i64>(4)? != 0,
+                        default: row.get(5)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (fn_id, input) = row?;
+                inputs_by.entry(fn_id).or_default().push(input);
+            }
+        }
+        let mut steps_by: BTreeMap<String, Vec<DraftFnStep>> = BTreeMap::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT fn_id, id, title, detail
+                 FROM draft_fn_steps WHERE project_id = ?1 ORDER BY position",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    DraftFnStep {
+                        id: row.get(1)?,
+                        title: row.get(2)?,
+                        detail: row.get(3)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (fn_id, step) = row?;
+                steps_by.entry(fn_id).or_default().push(step);
+            }
+        }
+        let mut edges_by: BTreeMap<String, Vec<FnSchemaEdge>> = BTreeMap::new();
+        {
+            let mut statement = connection.prepare(
+                "SELECT fn_id, id, target_schema_id, kind, label
+                 FROM fn_schema_edges WHERE project_id = ?1 ORDER BY position",
+            )?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    FnSchemaEdge {
+                        id: row.get(1)?,
+                        fn_id: row.get(0)?,
+                        target_schema_id: row.get(2)?,
+                        kind: row.get(3)?,
+                        label: row.get(4)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (fn_id, edge) = row?;
+                edges_by.entry(fn_id).or_default().push(edge);
+            }
+        }
+        for draft in &mut drafts {
+            draft.inputs = inputs_by.remove(&draft.id).unwrap_or_default();
+            draft.steps = steps_by.remove(&draft.id).unwrap_or_default();
+            draft.edges = edges_by.remove(&draft.id).unwrap_or_default();
+        }
+        Ok(drafts)
+    }
+
+    /// Reads one draft, or `None` when the project has no such id.
+    pub fn get_draft(&self, root: &Path, fn_id: &str) -> Result<Option<DraftFnRecord>> {
+        Ok(self
+            .list_drafts(root)?
+            .into_iter()
+            .find(|draft| draft.id == fn_id))
+    }
+
+    /// Removes one draft and all of its child rows.
+    pub fn delete_draft(&self, root: &Path, fn_id: &str) -> Result<DeleteDraftOutcome> {
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            return Ok(DeleteDraftOutcome::NotFound);
+        };
+        let existing: Option<DraftFnRecord> = transaction
+            .query_row(
+                "SELECT id, kind, name, module, description, returns, errors_json
+                 FROM draft_functions WHERE project_id = ?1 AND id = ?2",
+                params![project_id, fn_id],
+                |row| {
+                    let errors_json: String = row.get(6)?;
+                    Ok(DraftFnRecord {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        name: row.get(2)?,
+                        module: row.get(3)?,
+                        description: row.get(4)?,
+                        inputs: Vec::new(),
+                        steps: Vec::new(),
+                        returns: row.get(5)?,
+                        errors: serde_json::from_str(&errors_json).unwrap_or_default(),
+                        edges: Vec::new(),
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut draft) = existing else {
+            return Ok(DeleteDraftOutcome::NotFound);
+        };
+        draft.inputs = load_draft_inputs(&transaction, project_id, fn_id)?;
+        draft.steps = load_draft_steps(&transaction, project_id, fn_id)?;
+        draft.edges = load_draft_edges(&transaction, project_id, fn_id)?;
+        transaction.execute(
+            "DELETE FROM draft_fn_inputs WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, fn_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM draft_fn_steps WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, fn_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM fn_schema_edges WHERE project_id = ?1 AND fn_id = ?2",
+            params![project_id, fn_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM draft_functions WHERE project_id = ?1 AND id = ?2",
+            params![project_id, fn_id],
+        )?;
+        transaction.commit()?;
+        Ok(DeleteDraftOutcome::Deleted(draft))
     }
 
     /// Loads one graph by canonical root, or `None` when it was never scanned.
@@ -1280,6 +1684,10 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "fn_schema_edges",
+            "draft_fn_steps",
+            "draft_fn_inputs",
+            "draft_functions",
             "schema_relations",
             "schema_fields",
             "schemas",
@@ -1576,6 +1984,20 @@ fn validate_relation_targets(schema: &SchemaRecord, known: &BTreeSet<String>) ->
     Ok(())
 }
 
+/// Rejects a draft edge that names a schema the project does not store.
+fn validate_draft_edge_targets(draft: &DraftFnRecord, known: &BTreeSet<String>) -> Result<()> {
+    for edge in &draft.edges {
+        if !known.contains(&edge.target_schema_id) {
+            bail!(
+                "edge {:?} targets unknown schema {:?}",
+                edge.id,
+                edge.target_schema_id
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Writes ordered field and relation rows for an already-written schema row.
 fn insert_schema_children(
     connection: &Connection,
@@ -1670,6 +2092,138 @@ fn load_schema_relations(
         relations.push(row?);
     }
     Ok(relations)
+}
+
+/// Writes ordered input, step and edge rows for an already-written draft row.
+fn insert_draft_children(
+    connection: &Connection,
+    project_id: i64,
+    draft: &DraftFnRecord,
+) -> Result<()> {
+    for (position, input) in draft.inputs.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO draft_fn_inputs
+             (project_id, fn_id, id, position, name, field_type, required, default_value)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project_id,
+                draft.id,
+                input.id,
+                position as i64,
+                input.name,
+                input.field_type,
+                if input.required { 1 } else { 0 },
+                input.default,
+            ],
+        )?;
+    }
+    for (position, step) in draft.steps.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO draft_fn_steps (project_id, fn_id, id, position, title, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                project_id,
+                draft.id,
+                step.id,
+                position as i64,
+                step.title,
+                step.detail,
+            ],
+        )?;
+    }
+    for (position, edge) in draft.edges.iter().enumerate() {
+        connection.execute(
+            "INSERT INTO fn_schema_edges
+             (project_id, fn_id, id, position, target_schema_id, kind, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                project_id,
+                draft.id,
+                edge.id,
+                position as i64,
+                edge.target_schema_id,
+                edge.kind,
+                edge.label,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads one draft's ordered inputs.
+fn load_draft_inputs(
+    connection: &Connection,
+    project_id: i64,
+    fn_id: &str,
+) -> Result<Vec<DraftFnInput>> {
+    let mut statement = connection.prepare(
+        "SELECT id, name, field_type, required, default_value
+         FROM draft_fn_inputs WHERE project_id = ?1 AND fn_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, fn_id], |row| {
+        Ok(DraftFnInput {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            field_type: row.get(2)?,
+            required: row.get::<_, i64>(3)? != 0,
+            default: row.get(4)?,
+        })
+    })?;
+    let mut inputs = Vec::new();
+    for row in rows {
+        inputs.push(row?);
+    }
+    Ok(inputs)
+}
+
+/// Reads one draft's ordered steps.
+fn load_draft_steps(
+    connection: &Connection,
+    project_id: i64,
+    fn_id: &str,
+) -> Result<Vec<DraftFnStep>> {
+    let mut statement = connection.prepare(
+        "SELECT id, title, detail
+         FROM draft_fn_steps WHERE project_id = ?1 AND fn_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, fn_id], |row| {
+        Ok(DraftFnStep {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            detail: row.get(2)?,
+        })
+    })?;
+    let mut steps = Vec::new();
+    for row in rows {
+        steps.push(row?);
+    }
+    Ok(steps)
+}
+
+/// Reads one draft's ordered schema edges.
+fn load_draft_edges(
+    connection: &Connection,
+    project_id: i64,
+    fn_id: &str,
+) -> Result<Vec<FnSchemaEdge>> {
+    let mut statement = connection.prepare(
+        "SELECT id, target_schema_id, kind, label
+         FROM fn_schema_edges WHERE project_id = ?1 AND fn_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, fn_id], |row| {
+        Ok(FnSchemaEdge {
+            id: row.get(0)?,
+            fn_id: fn_id.to_owned(),
+            target_schema_id: row.get(1)?,
+            kind: row.get(2)?,
+            label: row.get(3)?,
+        })
+    })?;
+    let mut edges = Vec::new();
+    for row in rows {
+        edges.push(row?);
+    }
+    Ok(edges)
 }
 
 fn purity_text(purity: Purity) -> &'static str {
@@ -2167,7 +2721,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "5", "the schema version must bump to 5");
+        assert_eq!(version, "6", "the schema version must bump to 6");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -2405,10 +2959,11 @@ mod tests {
             .delete_schema(&target, &user.id)
             .expect("blocked delete")
         {
-            DeleteSchemaOutcome::Referenced(referrers) => {
-                assert_eq!(referrers.len(), 1);
-                assert_eq!(referrers[0].schema_id, "sch_wallet");
-                assert_eq!(referrers[0].relation_ids, vec!["rel_owner"]);
+            DeleteSchemaOutcome::Referenced { schemas, drafts } => {
+                assert_eq!(schemas.len(), 1);
+                assert_eq!(schemas[0].schema_id, "sch_wallet");
+                assert_eq!(schemas[0].relation_ids, vec!["rel_owner"]);
+                assert!(drafts.is_empty(), "no draft edges target this schema");
             }
             other => panic!("expected Referenced, got {other:?}"),
         }
@@ -2524,7 +3079,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "5", "the schema version must bump to 5");
+        assert_eq!(version, "6", "the schema version must bump to 6");
         drop(connection);
 
         let blueprint = store
@@ -2584,6 +3139,379 @@ mod tests {
             "a removed record must read as None"
         );
         remove_active_server(&path).expect("remove again is Ok");
+    }
+
+    /// Builds a draft whose single edge targets the supplied schema.
+    fn sample_draft(schema_id: &str) -> DraftFnRecord {
+        DraftFnRecord {
+            id: String::new(),
+            kind: "controller".to_owned(),
+            name: "POST /checkout".to_owned(),
+            module: Some("orders".to_owned()),
+            description: None,
+            inputs: vec![DraftFnInput {
+                id: String::new(),
+                name: "amount".to_owned(),
+                field_type: "money".to_owned(),
+                required: true,
+                default: None,
+            }],
+            steps: vec![DraftFnStep {
+                id: String::new(),
+                title: "Charge the card".to_owned(),
+                detail: "Calls the payment provider.".to_owned(),
+            }],
+            returns: "Order".to_owned(),
+            errors: vec!["card declined".to_owned()],
+            edges: vec![FnSchemaEdge {
+                id: String::new(),
+                fn_id: String::new(),
+                target_schema_id: schema_id.to_owned(),
+                kind: "mutates".to_owned(),
+                label: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn draft_crud_preserves_order_ids_and_replaces_children() {
+        let (_dir, store, target) = project_with_store("draft-crud");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let first = match store
+            .create_draft(&target, &sample_draft(&user.id))
+            .expect("create draft")
+        {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        assert!(first.id.starts_with("dfn_"));
+        assert!(first.inputs[0].id.starts_with("inp_"));
+        assert!(first.steps[0].id.starts_with("stp_"));
+        assert!(first.edges[0].id.starts_with("fse_"));
+        assert_eq!(
+            first.edges[0].fn_id, first.id,
+            "create must stamp the edge owner"
+        );
+
+        let mut second = sample_draft(&user.id);
+        second.name = "GET /orders".to_owned();
+        second.edges.clear();
+        let second = match store.create_draft(&target, &second).expect("second draft") {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("second create must not be a duplicate"),
+        };
+
+        let listed = store.list_drafts(&target).expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|draft| draft.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["POST /checkout", "GET /orders"]
+        );
+        assert_eq!(
+            store.get_draft(&target, &first.id).expect("get"),
+            Some(first.clone())
+        );
+
+        let duplicate = store
+            .create_draft(&target, &first)
+            .expect("duplicate create");
+        assert_eq!(duplicate, CreateDraftOutcome::Duplicate);
+
+        // Keep the draft id and first input id, drop the step, add an input.
+        let input_id = first.inputs[0].id.clone();
+        let mut updated = first.clone();
+        updated.name = "POST /checkout v2".to_owned();
+        updated.steps.clear();
+        updated.inputs.push(DraftFnInput {
+            id: String::new(),
+            name: "currency".to_owned(),
+            field_type: "string".to_owned(),
+            required: false,
+            default: Some("USD".to_owned()),
+        });
+        let updated = store.upsert_draft(&target, &updated).expect("update");
+        assert_eq!(updated.id, first.id);
+        assert_eq!(updated.inputs[0].id, input_id, "supplied ids are preserved");
+        assert!(updated.inputs[1].id.starts_with("inp_"));
+        assert!(updated.steps.is_empty(), "omitted children are removed");
+
+        let listed = store.list_drafts(&target).expect("list after update");
+        assert_eq!(
+            listed[0].name, "POST /checkout v2",
+            "an update keeps creation position"
+        );
+        assert_eq!(listed[1].id, second.id);
+        let second_id = second.id.clone();
+        assert_eq!(
+            store.delete_draft(&target, &second_id).expect("delete"),
+            DeleteDraftOutcome::Deleted(second)
+        );
+        assert_eq!(
+            store
+                .delete_draft(&target, &second_id)
+                .expect("delete again"),
+            DeleteDraftOutcome::NotFound
+        );
+    }
+
+    #[test]
+    fn draft_rejects_an_unknown_edge_target() {
+        let (_dir, store, target) = project_with_store("draft-target");
+        let error = store
+            .create_draft(&target, &sample_draft("sch_absent"))
+            .expect_err("unknown edge target must be rejected");
+        assert!(error.to_string().contains("unknown schema"));
+        assert!(store.list_drafts(&target).expect("list").is_empty());
+    }
+
+    #[test]
+    fn draft_edge_blocks_schema_delete_with_edge_ids() {
+        let (_dir, store, target) = project_with_store("draft-delete");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let draft = match store
+            .create_draft(&target, &sample_draft(&user.id))
+            .expect("create draft")
+        {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let edge_id = draft.edges[0].id.clone();
+
+        match store
+            .delete_schema(&target, &user.id)
+            .expect("blocked delete")
+        {
+            DeleteSchemaOutcome::Referenced { schemas, drafts } => {
+                assert!(schemas.is_empty(), "no schema relation targets it");
+                assert_eq!(drafts.len(), 1);
+                assert_eq!(drafts[0].fn_id, draft.id);
+                assert_eq!(drafts[0].name, draft.name);
+                assert_eq!(drafts[0].edge_ids, vec![edge_id]);
+            }
+            other => panic!("expected Referenced, got {other:?}"),
+        }
+        assert_eq!(
+            store.get_schema(&target, &user.id).expect("get"),
+            Some(user.clone()),
+            "a blocked delete must not remove the schema"
+        );
+
+        store
+            .delete_draft(&target, &draft.id)
+            .expect("delete draft");
+        assert!(matches!(
+            store
+                .delete_schema(&target, &user.id)
+                .expect("delete schema"),
+            DeleteSchemaOutcome::Deleted(_)
+        ));
+    }
+
+    #[test]
+    fn drafts_survive_a_graph_rescan() {
+        let (_dir, store, target) = project_with_store("draft-rescan");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let draft = match store
+            .create_draft(&target, &sample_draft(&user.id))
+            .expect("create draft")
+        {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        store
+            .upsert_graph(&target, "project", "", "", &sample_graph())
+            .expect("rescan");
+        assert_eq!(
+            store.list_drafts(&target).expect("list after rescan"),
+            vec![draft],
+            "a re-scan must not touch the draft tables"
+        );
+        assert_eq!(
+            store
+                .load_graph(&target)
+                .expect("graph")
+                .map(|graph| graph.functions.len()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn schema_five_store_gains_the_draft_tables_and_keeps_schemas() {
+        let dir = TestDir::new("migrate-drafts");
+        let path = dir.path().join("fnscope.db");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let root = canonical_root(&target).expect("canonical root");
+        {
+            let connection = Connection::open(&path).expect("open raw connection");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '5');
+                    CREATE TABLE projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        root TEXT NOT NULL UNIQUE,
+                        display_root TEXT NOT NULL,
+                        label TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        tool TEXT NOT NULL,
+                        schema_version TEXT NOT NULL,
+                        generated_at TEXT NOT NULL,
+                        function_count INTEGER NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE schemas (
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        description TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (project_id, id)
+                    );
+                    CREATE TABLE schema_fields (
+                        project_id INTEGER NOT NULL,
+                        schema_id TEXT NOT NULL,
+                        id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        field_type TEXT NOT NULL,
+                        required INTEGER NOT NULL,
+                        constraints_json TEXT NOT NULL DEFAULT '{}',
+                        PRIMARY KEY (project_id, schema_id, id)
+                    );
+                    CREATE TABLE schema_relations (
+                        project_id INTEGER NOT NULL,
+                        schema_id TEXT NOT NULL,
+                        id TEXT NOT NULL,
+                        position INTEGER NOT NULL,
+                        kind TEXT NOT NULL,
+                        target_schema_id TEXT NOT NULL,
+                        label TEXT,
+                        PRIMARY KEY (project_id, schema_id, id)
+                    );
+                    "#,
+                )
+                .expect("create schema-five tables");
+            connection
+                .execute(
+                    "INSERT INTO projects
+                     (root, display_root, label, note, tool, schema_version, generated_at,
+                      function_count, file_count, revision, updated_at)
+                     VALUES (?1, 'project', 'orders', '', 'fnscope', '1.0.0',
+                             '2026-12-09T00:00:00Z', 0, 0, 1, '2026-12-09T00:00:00Z')",
+                    [&root],
+                )
+                .expect("insert project");
+            connection
+                .execute(
+                    "INSERT INTO schemas (project_id, id, position, name, description, updated_at)
+                     VALUES (1, 'sch_user', 0, 'User', NULL, '2026-12-09T00:00:00Z')",
+                    [],
+                )
+                .expect("insert schema");
+        }
+
+        let store = Store::open(&path).expect("migrate the store");
+        let connection = store.lock();
+        for table in [
+            "draft_functions",
+            "draft_fn_inputs",
+            "draft_fn_steps",
+            "fn_schema_edges",
+        ] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count migrated table");
+            assert_eq!(count, 1, "migration must add the {table} table");
+        }
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "6", "the schema version must bump to 6");
+        drop(connection);
+
+        let schemas = store.list_schemas(&target).expect("schemas");
+        assert_eq!(schemas.len(), 1, "a schema-five schema must survive");
+        assert_eq!(schemas[0].id, "sch_user");
+        assert!(store.list_drafts(&target).expect("drafts").is_empty());
+    }
+
+    #[test]
+    fn forget_removes_every_draft_table_row() {
+        let (dir, store, target) = project_with_store("forget-drafts");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        store
+            .create_draft(&target, &sample_draft(&user.id))
+            .expect("create draft");
+        let key = canonical_root(&target).expect("canonical root");
+        let project_id: i64 = {
+            let connection = store.lock();
+            connection
+                .query_row("SELECT id FROM projects WHERE root = ?1", [&key], |row| {
+                    row.get(0)
+                })
+                .expect("project id")
+        };
+
+        assert!(store.forget(&target).expect("forget"));
+
+        let connection = Connection::open(store.path()).expect("reopen store");
+        for table in [
+            "draft_functions",
+            "draft_fn_inputs",
+            "draft_fn_steps",
+            "fn_schema_edges",
+        ] {
+            let count: i64 = connection
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE project_id = ?1"),
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .expect("count draft rows");
+            assert_eq!(count, 0, "{table} must not keep orphan rows");
+        }
+        drop(connection);
+        drop(dir);
     }
 
     #[test]

@@ -213,6 +213,52 @@ export interface SchemaRecord {
   relations: SchemaRelation[];
 }
 
+/** One typed input of a draft function; `fieldType` is never a closed enum. */
+export interface DraftFnInput {
+  /** Stable input id; empty in a draft until the server assigns one. */
+  id: string;
+  name: string;
+  /** Freeform type such as `string`, `datetime` or a custom domain type. */
+  fieldType: string;
+  required: boolean;
+  default?: string;
+}
+
+/** One ordered step in a draft function's narrative. */
+export interface DraftFnStep {
+  /** Stable step id; empty in a draft until the server assigns one. */
+  id: string;
+  title: string;
+  detail?: string;
+}
+
+/** One wire from a draft function to a Schema Block it reads or mutates. */
+export interface FnSchemaEdge {
+  /** Stable edge id; empty in a draft until the server assigns one. */
+  id: string;
+  /** Owning draft id; the server always stamps this to the draft's id. */
+  fnId: string;
+  targetSchemaId: string;
+  /** Freeform kind such as `reads`, `mutates` or a custom verb. */
+  kind: string;
+  label?: string;
+}
+
+/** One authored draft function returned by GET /api/scopes/{id}/drafts. */
+export interface DraftFnRecord {
+  /** Stable draft id (`fnId`); empty in a draft until the server assigns one. */
+  id: string;
+  kind: string;
+  name: string;
+  module?: string;
+  description?: string;
+  inputs: DraftFnInput[];
+  steps: DraftFnStep[];
+  returns?: string;
+  errors: string[];
+  edges: FnSchemaEdge[];
+}
+
 /** Body for POST /api/workspace/create; the server never scans or scaffolds the folder. */
 export interface CreateProjectPayload extends ProjectBlueprint {
   path: string;

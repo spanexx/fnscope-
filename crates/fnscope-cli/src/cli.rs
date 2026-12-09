@@ -224,6 +224,13 @@ pub enum Commands {
         host: String,
     },
 
+    /// Read and edit draft functions and their schema edges.
+    Draft {
+        /// One draft operation (`list`, `create`, `get`, `update`, `delete`).
+        #[command(subcommand)]
+        command: DraftCommands,
+    },
+
     /// Read and edit the project's language-neutral data schemas.
     Schema {
         /// One schema operation (`list`, `create`, `get`, `update`, `delete`).
@@ -314,6 +321,99 @@ pub enum SchemaCommands {
 
         /// Stable schema id.
         schema_id: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Draft subcommands; the create/update JSON is the same body the HTTP route takes.
+#[derive(Debug, Subcommand)]
+pub enum DraftCommands {
+    /// List every draft in a project, in creation order.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Create a draft from a JSON body.
+    Create {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Draft JSON, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-")]
+        draft: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Read one draft by id.
+    Get {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Stable draft id (`fn_` prefix).
+        fn_id: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Replace a draft's inputs, steps and edges from a JSON body.
+    Update {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Draft JSON with its `id`, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-")]
+        draft: String,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Delete one draft and its child rows.
+    Delete {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Stable draft id (`fn_` prefix).
+        fn_id: String,
 
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -784,5 +884,68 @@ mod tests {
             }
             other => panic!("expected schema get, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn draft_subcommands_parse_paths_ids_and_json_bodies() {
+        let create = Cli::try_parse_from([
+            "fnscope",
+            "draft",
+            "create",
+            "--path",
+            "app",
+            "--draft",
+            "@checkout.json",
+            "--db",
+            "team.db",
+            "--json",
+        ])
+        .expect("draft create parses");
+        match create.command.expect("draft is a subcommand") {
+            Commands::Draft {
+                command:
+                    DraftCommands::Create {
+                        path,
+                        draft,
+                        db,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(draft, "@checkout.json");
+                assert_eq!(db, Some(PathBuf::from("team.db")));
+                assert!(json);
+            }
+            other => panic!("expected draft create, got {other:?}"),
+        }
+
+        let get = Cli::try_parse_from(["fnscope", "draft", "get", "--path", "app", "dfn_checkout"])
+            .expect("draft get parses");
+        match get.command.expect("draft is a subcommand") {
+            Commands::Draft {
+                command:
+                    DraftCommands::Get {
+                        path,
+                        fn_id,
+                        db,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(fn_id, "dfn_checkout");
+                assert!(db.is_none());
+                assert!(!json);
+            }
+            other => panic!("expected draft get, got {other:?}"),
+        }
+
+        let list = Cli::try_parse_from(["fnscope", "draft", "list", "--path", "app"])
+            .expect("draft list parses");
+        assert!(matches!(
+            list.command.expect("draft is a subcommand"),
+            Commands::Draft {
+                command: DraftCommands::List { .. }
+            }
+        ));
     }
 }

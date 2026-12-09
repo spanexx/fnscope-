@@ -1,0 +1,85 @@
+# GRILL — draft-functions (Feature 4: Draft Function & Controller Authoring)
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + draft-functions pack
+
+## User request (verbatim)
+
+> Feature 4: Draft Function & Controller Authoring (Run via Feature Pipeline)
+>
+> We now have ProjectBlueprint (Feature 1), SchemaRecord + 3-surface CRUD (Feature 2),
+> and interactive Schema Blocks on the Node View canvas (Feature 3). Next, we need to
+> let developers and external agents author Draft Functions, Controllers, and Modules,
+> and wire them directly to the Schema Blocks they read or mutate.
+>
+> Do not build AI Blueprint Gap-Checking (Feature 5) or Code Generation (Feature 6) yet.
+
+## Locked answers
+
+Q: Where do drafts live and do they survive re-scans?
+A: Four additive SQLite tables at store schema 6 (`draft_functions`, `draft_fn_inputs`,
+`draft_fn_steps`, `fn_schema_edges`), keyed to `project_id` with cascade deletes and
+explicit cleanup in `forget`. `upsert_graph` never touches them, so drafts survive code
+re-scans. `FnGraph` and `schemaVersion: "1.0.0"` are unchanged.
+WHY: The brief locks additive-only storage and stable drafts across re-scans.
+SOURCE: user brief §1–§2.
+
+Q: What is the draft wire shape and how are edges saved?
+A: `DraftFnRecord { id, kind, name, module?, description?, inputs[], steps[], returns,
+errors[], edges[] }`. Edges are embedded `FnSchemaEdge { id, fnId, targetSchemaId, kind,
+label? }` and saved atomically with the draft `PUT`; there are no separate edge routes.
+WHY: One write = one version of the blueprint, the same pattern as schema relations, and
+it keeps the 3-surface contract small. The edge data still lives in `fn_schema_edges`.
+SOURCE: orchestrator decision; deep dive §1 "wiring endpoints" implemented as part of
+the record.
+
+Q: Which ids are stable and who generates them?
+A: `dfn_` (draft `fnId`), `inp_` (inputId), `stp_` (stepId), `fse_` (edgeId). Missing ids
+are generated once on create/update; ids supplied by a client are preserved. Child ids
+are unique within a record and input names are unique case-insensitively.
+WHY: External agents and code generation must reference exact ids later (Feature 5/6).
+SOURCE: user brief §1 "Stable IDs".
+
+Q: What does a Draft Block look like on the canvas?
+A: A distinct `DRAFT FN` badge plus the kind (`CONTROLLER`, `SERVICE`, `FUNCTION`,
+`HANDLER`), name, module and counts. It mirrors Feature 3 physics: freeform `(x, y)`
+persisted per scope, window-style resize/minimize, single-click select, double-click
+opens the Draft Inspector, scrollable collision-aware hover popover with inputs/steps.
+Drafts whose `module` matches are grouped inside a labelled container drawn behind them.
+WHY: The brief requires the same physics as Schema Blocks and visual Module containers.
+SOURCE: user brief §4.
+
+Q: How does wiring from a draft to a schema work?
+A: Drag from the draft's right port onto a Schema Block. The drop opens the edge dialog
+with kind presets `reads`, `mutates`, `creates`, `deletes` plus Custom label. A
+duplicate (same target + kind + label) is rejected with a warning; a missing target is
+invalid; self-targets do not exist. Deleting a schema that a draft still targets is a
+`409` listing the draft referrers, exactly like schema relations.
+WHY: The brief requires labels reads/mutates/creates/deletes or custom and protected
+deletes.
+SOURCE: user brief §2/§4.
+
+Q: What does the Draft Inspector edit?
+A: Name, kind, module, description, ordered inputs (`name`, `fieldType`, `required`,
+`default`), ordered steps (`title`, `detail`), `returns`, and error branches
+(one per line). Add/remove/reorder on every list. Save calls create or update, then
+refreshes; Delete uses an inline confirmation.
+WHY: The brief fixes the authored fields and ordered steps.
+SOURCE: user brief §2–§4.
+
+Q: How do external CLI/MCP writes reach the canvas?
+A: The App polls `GET /api/scopes/{id}/drafts` every 3 s, pauses while the draft editor
+has a draft open, keeps the last good list on errors, and never re-fits the canvas or
+clears selection.
+WHY: Same live-pickup requirement as schemas.
+SOURCE: user brief §4.
+
+Q: What is explicitly out of scope?
+A: AI gap-checking, code generation, installing packages, generating files, or turning a
+draft into a scanned `FN` row. Feature 4 stops at authored, persisted, wired drafts.
+WHY: The brief says do not build Features 5–6 yet.
+SOURCE: user brief header.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.

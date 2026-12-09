@@ -7,8 +7,10 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use fnscope_model::{ProjectBlueprint, SchemaRecord};
-use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome, Store};
+use fnscope_model::{DraftFnRecord, ProjectBlueprint, SchemaRecord};
+use fnscope_store::{
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome, Store,
+};
 use serde_json::{json, Value};
 
 use crate::active_server::{self, ActiveServer};
@@ -128,6 +130,10 @@ fn call_tool(
         "create_schema" => schema_create(store, remote, &arguments),
         "update_schema" => schema_update(store, remote, &arguments),
         "delete_schema" => schema_delete(store, remote, &arguments),
+        "list_drafts" => draft_list(store, remote, &arguments),
+        "create_draft" => draft_create(store, remote, &arguments),
+        "update_draft" => draft_update(store, remote, &arguments),
+        "delete_draft" => draft_delete(store, remote, &arguments),
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -503,13 +509,148 @@ fn schema_delete(store: &Store, remote: Option<&ActiveServer>, arguments: &Value
     match store.delete_schema(&root, &schema_id)? {
         DeleteSchemaOutcome::Deleted(schema) => Ok(json!({ "ok": true, "deleted": schema.id })),
         DeleteSchemaOutcome::NotFound => anyhow::bail!("schema not found: {schema_id}"),
-        DeleteSchemaOutcome::Referenced(referrers) => {
-            let names: Vec<String> = referrers
+        DeleteSchemaOutcome::Referenced { schemas, drafts } => {
+            let mut names: Vec<String> = schemas
                 .iter()
                 .map(|referrer| format!("{} ({})", referrer.name, referrer.relation_ids.join(", ")))
                 .collect();
+            names.extend(
+                drafts.iter().map(|referrer| {
+                    format!("{} ({})", referrer.name, referrer.edge_ids.join(", "))
+                }),
+            );
             anyhow::bail!("schema is referenced by {}", names.join(", "))
         }
+    }
+}
+
+/// Reads the `draft` object from tool arguments.
+fn draft_from_arguments(arguments: &Value) -> Result<DraftFnRecord> {
+    let value = arguments
+        .get("draft")
+        .ok_or_else(|| anyhow::anyhow!("draft is required"))?;
+    if !value.is_object() {
+        anyhow::bail!("draft must be an object");
+    }
+    let draft: DraftFnRecord =
+        serde_json::from_value(value.clone()).context("draft is not a valid DraftFnRecord")?;
+    Ok(draft.normalized())
+}
+
+/// Lists drafts through the active server or the local store.
+fn draft_list(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/drafts"),
+            None,
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft list failed (HTTP {status}): {}", tool_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    let drafts = store.list_drafts(&root)?;
+    Ok(json!({ "drafts": drafts }))
+}
+
+/// Creates a draft through the active server or the local store.
+fn draft_create(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let mut draft = draft_from_arguments(arguments)?;
+    draft.ensure_ids();
+    draft.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&draft)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/drafts"),
+            Some(&payload),
+        ) {
+            Ok((201, body)) | Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft create failed (HTTP {status}): {}", tool_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    match store.create_draft(&root, &draft)? {
+        CreateDraftOutcome::Created(draft) => Ok(json!({ "draft": draft })),
+        CreateDraftOutcome::Duplicate => {
+            anyhow::bail!("draft id {} already exists", draft.id)
+        }
+    }
+}
+
+/// Replaces a draft through the active server or the local store.
+fn draft_update(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let mut draft = draft_from_arguments(arguments)?;
+    if draft.id.is_empty() {
+        anyhow::bail!("draft update requires draft.id");
+    }
+    draft.ensure_ids();
+    draft.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&draft)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "PUT",
+            &format!("/api/scopes/{scope_id}/drafts/{}", draft.id),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft update failed (HTTP {status}): {}", tool_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    if store.get_draft(&root, &draft.id)?.is_none() {
+        anyhow::bail!("draft not found: {}", draft.id);
+    }
+    let updated = store.upsert_draft(&root, &draft)?;
+    Ok(json!({ "draft": updated }))
+}
+
+/// Deletes a draft through the active server or the local store.
+fn draft_delete(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let fn_id = required_string(arguments, "fnId")?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "DELETE",
+            &format!("/api/scopes/{scope_id}/drafts/{fn_id}"),
+            None,
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft delete failed (HTTP {status}): {}", tool_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    match store.delete_draft(&root, &fn_id)? {
+        DeleteDraftOutcome::Deleted(draft) => Ok(json!({ "ok": true, "deleted": draft.id })),
+        DeleteDraftOutcome::NotFound => anyhow::bail!("draft not found: {fn_id}"),
     }
 }
 
@@ -669,6 +810,60 @@ fn tools_list() -> Value {
                     "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
                     "required": ["schemaId"]
                 }
+            },
+            {
+                "name": "list_drafts",
+                "description": "List every draft function in one project, in creation order.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string", "description": "Scope id from list_projects." },
+                        "path": { "type": "string", "description": "Project folder." }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
+                }
+            },
+            {
+                "name": "create_draft",
+                "description": "Create a draft function with inputs, steps and schema edges.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "draft": { "type": "object" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["draft"]
+                }
+            },
+            {
+                "name": "update_draft",
+                "description": "Replace one draft's inputs, steps and edges; the body must carry its id.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "draft": { "type": "object" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["draft"]
+                }
+            },
+            {
+                "name": "delete_draft",
+                "description": "Delete one draft function and its child rows.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "fnId": { "type": "string" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
+                    "required": ["fnId"]
+                }
             }
         ]
     })
@@ -802,7 +997,11 @@ mod tests {
                 "list_schemas",
                 "create_schema",
                 "update_schema",
-                "delete_schema"
+                "delete_schema",
+                "list_drafts",
+                "create_draft",
+                "update_draft",
+                "delete_draft"
             ]
         );
     }
@@ -1151,6 +1350,107 @@ mod tests {
         );
 
         let invalid = call(8, "list_schemas", json!({}));
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("exactly one"));
+    }
+
+    #[test]
+    fn mcp_draft_tools_round_trip() {
+        let dir = TestDir::new("draft-tools");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        let target = dir.path().join("demo");
+        store
+            .create_project(&target, &blueprint())
+            .expect("seed project");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let scope_id = fnscope_server::scope_id_for_root(&root);
+        let path = target.display().to_string();
+        let call = |id: i64, name: &str, arguments: Value| -> Value {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+            .to_string();
+            let response = handle_line(&store, None, &line).expect("tool response");
+            serde_json::from_str(&response).expect("valid JSON-RPC")
+        };
+        let text = |value: &Value| -> Value {
+            serde_json::from_str(
+                value["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("tool text"),
+            )
+            .expect("tool text is JSON")
+        };
+
+        let created = call(
+            1,
+            "create_draft",
+            json!({
+                "path": path.clone(),
+                "draft": {
+                    "kind": "controller",
+                    "name": "POST /checkout",
+                    "inputs": [{"name": "amount", "fieldType": "money", "required": true}],
+                    "steps": [{"title": "Charge the card"}]
+                }
+            }),
+        );
+        assert_eq!(created["result"]["isError"], false);
+        let created = text(&created);
+        let fn_id = created["draft"]["id"]
+            .as_str()
+            .expect("draft id")
+            .to_owned();
+        let input_id = created["draft"]["inputs"][0]["id"]
+            .as_str()
+            .expect("input id")
+            .to_owned();
+
+        let listed = text(&call(2, "list_drafts", json!({ "scopeId": scope_id })));
+        assert_eq!(listed["drafts"].as_array().expect("array").len(), 1);
+        assert!(
+            listed.get("ok").is_none(),
+            "list body is the drafts wrapper"
+        );
+
+        let updated = text(&call(
+            3,
+            "update_draft",
+            json!({
+                "path": path.clone(),
+                "draft": {
+                    "id": fn_id.clone(),
+                    "kind": "controller",
+                    "name": "POST /checkout v2",
+                    "inputs": [
+                        {"id": input_id.clone(), "name": "amount", "fieldType": "money"},
+                        {"name": "currency", "fieldType": "string"}
+                    ],
+                    "steps": []
+                }
+            }),
+        ));
+        assert_eq!(updated["draft"]["id"], fn_id.as_str());
+        assert_eq!(updated["draft"]["inputs"][0]["id"], input_id.as_str());
+        assert_eq!(
+            updated["draft"]["inputs"].as_array().expect("inputs").len(),
+            2
+        );
+
+        assert_eq!(
+            call(4, "delete_draft", json!({ "path": path, "fnId": fn_id }))["result"]["isError"],
+            false
+        );
+        let empty = text(&call(5, "list_drafts", json!({ "scopeId": scope_id })));
+        assert_eq!(empty["drafts"].as_array().expect("array").len(), 0);
+
+        let invalid = call(6, "list_drafts", json!({}));
         assert_eq!(invalid["result"]["isError"], true);
         assert!(invalid["result"]["content"][0]["text"]
             .as_str()

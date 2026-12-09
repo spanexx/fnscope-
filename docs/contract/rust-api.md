@@ -945,3 +945,150 @@ MCP tools (additive): `list_schemas`, `create_schema`, `update_schema`,
 `delete_schema`. Each accepts exactly one of `scopeId` or `path`; create/update take
 `schema` (the same JSON object), delete takes `schemaId`. Results carry the HTTP body
 as a text content block; failures are `isError:true`.
+
+## 19. Draft functions and schema edges (2026-12-09, additive to 0.12.0)
+
+A project can outline behaviour before any code exists: draft functions/controllers with
+typed inputs, ordered steps, returns and error branches, wired to the Schema Blocks they
+read or mutate. Drafts are neutral (kinds/labels are freeform), carry stable ids, and
+never touch `FnGraph` or `schemaVersion: "1.0.0"`. Store schema 6 adds four tables.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnRecord {
+    #[serde(default)]
+    pub id: String, // fnId; serialized as "id"
+    pub kind: String,          // controller | service | function | handler | freeform
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<DraftFnInput>,
+    #[serde(default)]
+    pub steps: Vec<DraftFnStep>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub returns: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub edges: Vec<FnSchemaEdge>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnInput {
+    #[serde(default)]
+    pub id: String, // inputId; serialized as "id"
+    pub name: String,
+    #[serde(rename = "fieldType")]
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnStep {
+    #[serde(default)]
+    pub id: String, // stepId; serialized as "id"
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct FnSchemaEdge {
+    #[serde(default)]
+    pub id: String, // edgeId; serialized as "id"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fn_id: String,
+    #[serde(rename = "targetSchemaId")]
+    pub target_schema_id: String,
+    pub kind: String, // reads | mutates | creates | deletes | freeform
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl DraftFnRecord {
+    /// Trims names, ids, kinds, labels, step text and the optional module/description.
+    pub fn normalized(&self) -> Self;
+    /// Fills missing draft/input/step/edge ids once with URL-safe generated ids
+    /// (`dfn_`, `inp_`, `stp_`, `fse_`) and stamps every edge's `fnId`.
+    pub fn ensure_ids(&mut self);
+    /// Non-empty name/kind/input/step/edge kinds, URL-safe ids, unique child ids,
+    /// unique input names (case-insensitive) and edges owned by `id`.
+    pub fn validate(&self) -> Result<(), String>;
+}
+
+pub enum CreateDraftOutcome { Created(DraftFnRecord), Duplicate }
+pub enum DeleteDraftOutcome { Deleted(DraftFnRecord), NotFound }
+pub enum DeleteSchemaOutcome {
+    Deleted(SchemaRecord),
+    NotFound,
+    Referenced {
+        schemas: Vec<SchemaReferrer>,
+        drafts: Vec<DraftSchemaReferrer>,
+    },
+}
+pub struct DraftSchemaReferrer {
+    pub fn_id: String,
+    pub name: String,
+    pub edge_ids: Vec<String>,
+}
+
+impl Store {
+    pub fn create_draft(&self, root: &Path, draft: &DraftFnRecord)
+        -> anyhow::Result<CreateDraftOutcome>;
+    pub fn upsert_draft(&self, root: &Path, draft: &DraftFnRecord)
+        -> anyhow::Result<DraftFnRecord>;
+    pub fn list_drafts(&self, root: &Path) -> anyhow::Result<Vec<DraftFnRecord>>;
+    pub fn get_draft(&self, root: &Path, fn_id: &str)
+        -> anyhow::Result<Option<DraftFnRecord>>;
+    pub fn delete_draft(&self, root: &Path, fn_id: &str)
+        -> anyhow::Result<DeleteDraftOutcome>;
+}
+```
+
+Store schema 6 adds `draft_functions`, `draft_fn_inputs`, `draft_fn_steps` and
+`fn_schema_edges`, keyed by `project_id` with `ON DELETE CASCADE` and explicit removal in
+`forget`. `upsert_draft` replaces the draft and all child rows in one transaction,
+preserving ids supplied in the payload. Deleting a schema that a draft edge targets
+returns the schema and draft referrers in the existing `409` body:
+
+```json
+{"error":"schema is still referenced","referrers":[...],
+ "draftReferrers":[{"fnId":"dfn_x","name":"POST /checkout","edgeIds":["fse_y"]}]}
+```
+
+HTTP routes (additive, scoped):
+
+```text
+GET    /api/scopes/{id}/drafts
+POST   /api/scopes/{id}/drafts
+PUT    /api/scopes/{id}/drafts/{fnId}
+DELETE /api/scopes/{id}/drafts/{fnId}
+```
+
+The GET list returns `{"drafts": [...]}` in creation order. A missing draft is `404`;
+duplicate ids and a blocked schema delete are `409`; validation is `400`; an unavailable
+store is `503`. Writes run in `spawn_blocking` and refresh the scope registry.
+
+CLI (additive):
+
+```text
+fnscope draft list   --path <DIR> [--db <FILE>] [--json]
+fnscope draft create --path <DIR> --draft <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope draft get    --path <DIR> <FN_ID> [--db <FILE>] [--json]
+fnscope draft update --path <DIR> --draft <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope draft delete --path <DIR> <FN_ID> [--db <FILE>] [--json]
+```
+
+`draft update` requires `draft.id` in the JSON body. Reads and writes try the healthy
+active server first and fall back to the local store on the same rules as `schema`.
+
+MCP tools (additive): `list_drafts`, `create_draft`, `update_draft`, `delete_draft`.
+Each accepts exactly one of `scopeId` or `path`; create/update take `draft` (the same
+JSON object), delete takes `fnId`. Results carry the HTTP body as a text content block;
+failures are `isError:true`.

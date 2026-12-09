@@ -1,0 +1,354 @@
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { checkDraftEdge, type DraftLayout } from '../../lib/drafts';
+import { placePopover, type Rect } from '../../lib/nodeView';
+import type { SchemaLayout } from '../../lib/schema';
+import type { DraftFnRecord, FnSchemaEdge, SchemaRecord } from '../../lib/types';
+import DraftCard from './DraftCard';
+import DraftEdgeDialog, { type DraftEdgeDialogState } from './DraftEdgeDialog';
+import DraftHover from './DraftHover';
+import DraftWires from './DraftWires';
+import useDraftBlocks from './useDraftBlocks';
+
+interface DraftLayerProps {
+  drafts: DraftFnRecord[];
+  layout: DraftLayout;
+  selectedIds: string[];
+  zoom: number;
+  schemas: SchemaRecord[];
+  schemaLayout: SchemaLayout;
+  origin: { x: number; y: number };
+  onFocusDraft: (draftId: string) => void;
+  onSelectDraft: (draftId: string, additive: boolean) => void;
+  onOpenDraft: (draftId: string) => void;
+  onMoveDrafts: (positions: Record<string, { x: number; y: number }>) => void;
+  onResizeDraft: (draftId: string, size: { width: number; height: number }) => void;
+  onAddDraftEdge: (draftId: string, targetSchemaId: string, kind: string, label?: string) => void;
+  onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;
+  onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
+  onWarning: (message: string) => void;
+  onManualAdjust: () => void;
+}
+
+interface WireDrag {
+  draftId: string;
+  x: number;
+  y: number;
+  clientX: number;
+  clientY: number;
+  adjusted: boolean;
+}
+
+interface HoverState {
+  id: string;
+  rect: Rect;
+  blockers: Rect[];
+}
+
+const MOVE_THRESHOLD = 3;
+
+/** Module containers, dashed wires, cards, hover preview and the edge dialog. */
+export default function DraftLayer({
+  drafts,
+  layout,
+  selectedIds,
+  zoom,
+  schemas,
+  schemaLayout,
+  origin,
+  onFocusDraft,
+  onSelectDraft,
+  onOpenDraft,
+  onMoveDrafts,
+  onResizeDraft,
+  onAddDraftEdge,
+  onUpdateDraftEdge,
+  onRemoveDraftEdge,
+  onWarning,
+  onManualAdjust,
+}: DraftLayerProps) {
+  const markerId = useId().replace(/:/g, '');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [wireDrag, setWireDrag] = useState<WireDrag | null>(null);
+  const [dialog, setDialog] = useState<DraftEdgeDialogState | null>(null);
+  const [hover, setHover] = useState<HoverState | null>(null);
+  const hoverTimer = useRef<number | null>(null);
+
+  const selectedSet = new Set(selectedIds);
+  const { display, resizingId, startCardDrag, startResize } = useDraftBlocks({
+    layout,
+    selectedIds,
+    zoom,
+    onMoveDrafts,
+    onSelectDraft,
+    onFocusDraft,
+    onResizeDraft,
+    onManualAdjust,
+  });
+
+  const hoverDraft = hover ? drafts.find((draft) => draft.id === hover.id) ?? null : null;
+  const hoverPosition =
+    hover && typeof window !== 'undefined'
+      ? placePopover(hover.rect, hover.blockers, window.innerWidth, window.innerHeight)
+      : { left: 0, top: 0 };
+  const dialogCheck = dialog
+    ? checkDraftEdge(
+        drafts,
+        dialog.draftId,
+        dialog.targetSchemaId,
+        dialog.kind.trim() || 'reads',
+        dialog.label.trim(),
+        dialog.edgeId
+      )
+    : null;
+
+  const toLocal = (event: PointerEvent | React.PointerEvent) => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: (event.clientX - rect.left) / zoom, y: (event.clientY - rect.top) / zoom };
+  };
+
+  const cancelHoverClose = () => {
+    if (hoverTimer.current !== null) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
+  const scheduleHoverClose = () => {
+    cancelHoverClose();
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      setHover(null);
+    }, 160);
+  };
+
+  useEffect(() => () => cancelHoverClose(), []);
+
+  // Port drag: a dashed line follows the pointer and drops on a Schema Block.
+  useEffect(() => {
+    if (!wireDrag) return;
+    const move = (event: PointerEvent) => {
+      const point = toLocal(event);
+      const crossed =
+        !wireDrag.adjusted &&
+        Math.hypot(event.clientX - wireDrag.clientX, event.clientY - wireDrag.clientY) >
+          MOVE_THRESHOLD;
+      if (crossed) onManualAdjust();
+      setWireDrag((current) =>
+        current
+          ? {
+              ...current,
+              x: point.x,
+              y: point.y,
+              clientX: event.clientX,
+              clientY: event.clientY,
+              adjusted: current.adjusted || crossed,
+            }
+          : current
+      );
+    };
+    const drop = (event: PointerEvent) => {
+      const target = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest('[data-schema-id]') as HTMLElement | null;
+      const targetId = target?.dataset.schemaId ?? null;
+      const current = wireDrag;
+      setWireDrag(null);
+      if (!current.adjusted || !targetId) return;
+      setDialog({
+        draftId: current.draftId,
+        targetSchemaId: targetId,
+        x: event.clientX,
+        y: event.clientY,
+        kind: 'reads',
+        label: '',
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', drop, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', drop);
+    };
+  }, [wireDrag, zoom, onManualAdjust]);
+
+  useEffect(() => {
+    if (!dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDialog(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dialog]);
+
+  const startWire = (draftId: string, event: React.PointerEvent) => {
+    event.stopPropagation();
+    event.preventDefault();
+    setHover(null);
+    const point = toLocal(event);
+    setWireDrag({
+      draftId,
+      x: point.x,
+      y: point.y,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      adjusted: false,
+    });
+  };
+
+  const showHover = (draftId: string, element: HTMLElement) => {
+    if (resizingId) return;
+    cancelHoverClose();
+    const rect = element.getBoundingClientRect();
+    const blockers = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-draft-card], [data-schema-card]')
+    ).map((card) => {
+      const box = card.getBoundingClientRect();
+      return { left: box.left, top: box.top, width: box.width, height: box.height };
+    });
+    setHover({
+      id: draftId,
+      rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      blockers,
+    });
+  };
+
+  const openEdge = (draft: DraftFnRecord, edge: FnSchemaEdge, x: number, y: number) => {
+    setHover(null);
+    setDialog({
+      draftId: draft.id,
+      targetSchemaId: edge.targetSchemaId,
+      edgeId: edge.id,
+      x,
+      y,
+      kind: edge.kind,
+      label: edge.label || '',
+    });
+  };
+
+  const saveEdge = () => {
+    if (!dialog) return;
+    const kind = dialog.kind.trim() || 'reads';
+    const label = dialog.label.trim();
+    const check = checkDraftEdge(
+      drafts,
+      dialog.draftId,
+      dialog.targetSchemaId,
+      kind,
+      label,
+      dialog.edgeId
+    );
+    if (check.verdict !== 'valid') {
+      onWarning(check.reason || 'This draft edge cannot be saved');
+      return;
+    }
+    if (dialog.edgeId) {
+      onUpdateDraftEdge(dialog.draftId, {
+        id: dialog.edgeId,
+        fnId: dialog.draftId,
+        targetSchemaId: dialog.targetSchemaId,
+        kind,
+        ...(label ? { label } : {}),
+      });
+    } else {
+      onAddDraftEdge(dialog.draftId, dialog.targetSchemaId, kind, label || undefined);
+    }
+    setDialog(null);
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      data-draft-layer
+      className="absolute left-0 top-0"
+      style={{ left: origin.x, top: origin.y, width: layout.width, height: layout.height }}
+    >
+      {layout.modules.map((module) => (
+        <div
+          key={`module:${module.name}`}
+          className="pointer-events-none absolute border border-dashed border-accent/30 bg-accent/5"
+          style={{
+            left: module.rect.x,
+            top: module.rect.y,
+            width: module.rect.width,
+            height: module.rect.height,
+          }}
+        >
+          <span className="absolute left-2 top-1 font-mono text-[9px] uppercase tracking-[0.12em] text-accent/80">
+            {module.name}
+          </span>
+        </div>
+      ))}
+
+      <DraftWires
+        drafts={drafts}
+        display={display}
+        schemaLayout={schemaLayout}
+        origin={origin}
+        width={layout.width}
+        height={layout.height}
+        markerId={markerId}
+        drag={wireDrag ? { draftId: wireDrag.draftId, x: wireDrag.x, y: wireDrag.y } : null}
+        onOpenEdge={openEdge}
+      />
+
+      {drafts.map((draft) => {
+        const position = display.get(draft.id);
+        if (!position) return null;
+        return (
+          <DraftCard
+            key={draft.id}
+            draft={draft}
+            position={position}
+            selected={selectedSet.has(draft.id)}
+            resizing={resizingId === draft.id}
+            onHoverEnter={showHover}
+            onHoverLeave={scheduleHoverClose}
+            onOpen={onOpenDraft}
+            onSelect={onSelectDraft}
+            onPointerDown={(draftId, event) => {
+              setHover(null);
+              startCardDrag(draftId, event);
+            }}
+            onStartWire={startWire}
+            onStartResize={(draftId, event) => {
+              setHover(null);
+              startResize(draftId, event);
+            }}
+          />
+        );
+      })}
+
+      {hover && hoverDraft ? (
+        <DraftHover
+          draft={hoverDraft}
+          left={hoverPosition.left}
+          top={hoverPosition.top}
+          schemas={schemas}
+          onEnter={cancelHoverClose}
+          onLeave={scheduleHoverClose}
+        />
+      ) : null}
+
+      {dialog ? (
+        <DraftEdgeDialog
+          dialog={dialog}
+          targetName={
+            schemas.find((schema) => schema.id === dialog.targetSchemaId)?.name ||
+            dialog.targetSchemaId
+          }
+          check={dialogCheck}
+          editing={Boolean(dialog.edgeId)}
+          onChange={(patch) =>
+            setDialog((current) => (current ? { ...current, ...patch } : current))
+          }
+          onSave={saveEdge}
+          onCancel={() => setDialog(null)}
+          onDelete={() => {
+            if (dialog.edgeId) onRemoveDraftEdge(dialog.draftId, dialog.edgeId);
+            setDialog(null);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
