@@ -111,3 +111,11 @@ No merge, push of `main`, release, or tag in this run.
 - Next: review/commit HUD, rebase gate, then create `feat/session-archive` and dispatch the store +
   persistence worker.
 
+
+- 2026-12-10: layer 2 committed `e382f47` on `feat/session-archive`, rebased onto the HUD head,
+  PR #24. Store schema 8 + ask persistence + session GET/reset routes. Full Rust gate: 546 test
+  functions, exit 0; `CULTURE_OK`. The WSL `/tmp` tmpfs is 1.9 GB and can fill with the Rust
+  runner's target; the gate now sets `TMPDIR` on C:.
+- 2026-12-10: layer 3 dispatched to `opencode-go/deepseek-v4.1-flash#high`: AI settings, deterministic
+  culture index, hints, 50K cache-ordered builder, archive-driven history, optional terminal digest.
+  Worktree `feat-session-prompt-builder`, target `target-session-prompt`.

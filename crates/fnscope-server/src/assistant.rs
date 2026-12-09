@@ -38,7 +38,7 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 /// One chat turn sent by the browser.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     /// `user` or `assistant`.
@@ -65,6 +65,9 @@ pub struct AssistantRequest {
     /// Optional compressed viewport as a `data:image/...;base64,` URL.
     #[serde(default)]
     pub image: Option<String>,
+    /// ANSI-stripped terminal tail; used in this turn only and never archived.
+    #[serde(default)]
+    pub terminal_digest: Option<String>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -848,6 +851,10 @@ pub fn validate_image_data_url(image: &str) -> Result<&str, String> {
 
 /// Builds the OpenAI-compatible message list. Text-only turns keep the string
 /// content shape; an image turn uses the content-part array.
+///
+/// The caller owns the budget: an archived hot window is already bounded by the
+/// session ceiling, so it must not be clipped again to the legacy 12-turn cap.
+/// The stateless route trims its browser history before calling this.
 pub(crate) fn build_messages(
     system: &str,
     history: &[AssistantMessage],
@@ -856,14 +863,14 @@ pub(crate) fn build_messages(
 ) -> Vec<serde_json::Value> {
     let mut messages = Vec::new();
     messages.push(serde_json::json!({ "role": "system", "content": system }));
-    for message in history.iter().take(MAX_HISTORY) {
+    for message in history {
         let role = match message.role.as_str() {
             "assistant" => "assistant",
             _ => "user",
         };
         messages.push(serde_json::json!({
             "role": role,
-            "content": clip(&message.content, 4_000),
+            "content": message.content,
         }));
     }
     messages.push(match image {
@@ -1292,6 +1299,21 @@ mod tests {
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[2]["content"], "question");
         assert!(messages[2]["content"].is_string());
+    }
+
+    #[test]
+    fn budgeted_history_is_not_clipped_to_the_legacy_turn_or_char_limits() {
+        let history: Vec<AssistantMessage> = (0..MAX_HISTORY + 3)
+            .map(|index| AssistantMessage {
+                role: if index % 2 == 0 { "user" } else { "assistant" }.to_owned(),
+                content: format!("{index}:{}", "x".repeat(5_000)),
+            })
+            .collect();
+        let messages = build_messages("system", &history, "question", None);
+        assert_eq!(messages.len(), MAX_HISTORY + 5);
+        let second = messages[1]["content"].as_str().expect("content");
+        assert_eq!(second.chars().count(), 5_002);
+        assert!(second.starts_with("0:"));
     }
 
     #[test]

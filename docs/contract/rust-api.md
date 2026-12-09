@@ -1619,6 +1619,9 @@ the same shape. Invalid ceiling/mode → 400.
 `"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
 Existing `ok`, `answer`, `error`, `context`, `actions` and status codes are unchanged.
 
+`AssistantRequest` also accepts optional `terminalDigest` (the ANSI-stripped terminal tail). It is
+placed in the dynamic prompt tail for that turn and is never persisted as a message.
+
 ### 28.3 Prompt and recall
 
 The backend receives `(system, history, prompt, image)`. `system` is the static prompt plus the

@@ -41,6 +41,7 @@ use tokio_stream::StreamExt as _;
 
 pub mod ai_settings;
 pub mod assistant;
+pub mod assistant_memory;
 pub mod env_probe;
 mod runner;
 mod terminal;
@@ -215,10 +216,18 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/assistant/session",
             get(scoped_assistant_session),
         )
+        .route(
+            "/api/scopes/{id}/assistant/session/settings",
+            post(scoped_assistant_session_settings),
+        )
         .route("/api/assistant/session", get(assistant_session))
         .route(
             "/api/assistant/session/reset",
             post(assistant_session_reset),
+        )
+        .route(
+            "/api/assistant/session/settings",
+            post(assistant_session_settings),
         )
         .route("/api/voice/status", get(voice_status))
         .route("/api/voice/tts", post(voice_tts))
@@ -1856,7 +1865,7 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
-    let (backend, model, vision) = {
+    let (backend, model, vision, session_token_ceiling, session_compaction_mode) = {
         let ai = state
             .ai
             .read()
@@ -1865,6 +1874,8 @@ async fn answer_in_scope(
             ai.backend.clone(),
             ai.settings.model.clone(),
             crate::ai_settings::is_vision_model(&ai.settings.model),
+            ai.settings.token_ceiling,
+            ai.settings.compaction_mode.clone(),
         )
     };
     let Some(backend) = backend else {
@@ -1907,7 +1918,16 @@ async fn answer_in_scope(
             Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
         }
     };
-    let prompt = format!("{context}\nQuestion: {question}\n");
+    let mut active_ids = request.include.clone();
+    if !request.fn_id.trim().is_empty() {
+        active_ids.push(request.fn_id.clone());
+    }
+    let file_paths: Vec<String> = graph
+        .functions
+        .iter()
+        .filter(|function| active_ids.iter().any(|id| id == &function.id))
+        .map(|function| function.file_path.clone())
+        .collect();
 
     let store = state.registry.store();
     let archived = match store.as_ref() {
@@ -1920,8 +1940,16 @@ async fn answer_in_scope(
                 .map(|turn| (turn.role.clone(), turn.content.clone()))
                 .collect::<Vec<_>>();
             let question = question.clone();
+            let compaction_mode = session_compaction_mode.clone();
             match tokio::task::spawn_blocking(move || {
-                persist_ask_start(&store, &session_key, &history, &question)
+                persist_ask_start(
+                    &store,
+                    &session_key,
+                    session_token_ceiling,
+                    &compaction_mode,
+                    &history,
+                    &question,
+                )
             })
             .await
             {
@@ -1943,15 +1971,70 @@ async fn answer_in_scope(
         None => None,
     };
 
+    let (system, history, prompt) = match archived.as_ref() {
+        Some(archived) => {
+            let session = &archived.session;
+            let ceiling = session.token_ceiling.max(1) as usize;
+            // First pass finds the exact hot-window boundary without hints.
+            let probe = assistant_memory::build_layers(
+                session,
+                &archived.messages,
+                &session.culture_notes,
+                &[],
+                &context,
+                &[],
+                request.terminal_digest.as_deref(),
+                &question,
+                archived.user_seq,
+                ceiling,
+            );
+            let hints = assistant_memory::scan_memory_hints(
+                &archived.messages,
+                probe.stats.hot_window_start,
+                &question,
+                &active_ids,
+                &file_paths,
+                assistant_memory::MAX_HINTS,
+            );
+            let layers = assistant_memory::build_layers(
+                session,
+                &archived.messages,
+                &session.culture_notes,
+                &[],
+                &context,
+                &hints,
+                request.terminal_digest.as_deref(),
+                &question,
+                archived.user_seq,
+                ceiling,
+            );
+            (layers.system, layers.history, layers.prompt)
+        }
+        None => {
+            let mut prompt = context;
+            if let Some(digest) = request
+                .terminal_digest
+                .as_deref()
+                .map(str::trim)
+                .filter(|digest| !digest.is_empty())
+            {
+                prompt.push_str("\nTerminal tail:\n");
+                prompt.push_str(digest);
+                prompt.push('\n');
+            }
+            prompt.push_str(&format!("\nQuestion: {question}\n"));
+            (
+                assistant::system_prompt().to_owned(),
+                legacy_history(&request.history),
+                prompt,
+            )
+        }
+    };
+
+    let memory_backend = Arc::clone(&backend);
     let backend = Arc::clone(&backend);
-    let history = request.history.clone();
     let answered = tokio::task::spawn_blocking(move || {
-        backend.answer(
-            assistant::system_prompt(),
-            &history,
-            &prompt,
-            image.as_deref(),
-        )
+        backend.answer(&system, &history, &prompt, image.as_deref())
     })
     .await;
 
@@ -1982,32 +2065,90 @@ async fn answer_in_scope(
         ),
     };
 
-    if let (Some(store), Some(archived)) = (store, archived.as_ref()) {
-        let session_id = archived.session_id.clone();
-        let seq = archived.assistant_seq;
-        let status = status.to_owned();
-        let content = answer.clone();
-        let actions_json = if failure.is_none() {
-            Some(serde_json::to_string(&actions).unwrap_or_else(|_| "[]".to_owned()))
-        } else {
-            None
-        };
-        let updated = tokio::task::spawn_blocking(move || {
-            store.update_assistant_message(
-                &session_id,
-                seq,
-                &status,
-                content.as_deref(),
-                actions_json.as_deref(),
-            )
-        })
-        .await;
-        // A failed archive write on a successful answer must be visible, not silent.
-        if failure.is_none() && !matches!(updated, Ok(Ok(()))) {
-            return assistant_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the answer could not be written to the session archive".to_owned(),
-            );
+    let succeeded = failure.is_none();
+    if let Some(archived) = archived.as_ref() {
+        if let Some(store) = store.as_ref() {
+            let session_id = archived.session_id.clone();
+            let seq = archived.assistant_seq;
+            let status_owned = status.to_owned();
+            let content = answer.clone();
+            let actions_json = if succeeded {
+                Some(serde_json::to_string(&actions).unwrap_or_else(|_| "[]".to_owned()))
+            } else {
+                None
+            };
+            let store_for_update = Arc::clone(store);
+            let updated = tokio::task::spawn_blocking(move || {
+                store_for_update.update_assistant_message(
+                    &session_id,
+                    seq,
+                    &status_owned,
+                    content.as_deref(),
+                    actions_json.as_deref(),
+                )
+            })
+            .await;
+            // A failed archive write on a successful answer must be visible, not silent.
+            if succeeded && !matches!(updated, Ok(Ok(()))) {
+                return assistant_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the answer could not be written to the session archive".to_owned(),
+                );
+            }
+            if succeeded {
+                let store_for_culture = Arc::clone(store);
+                let session_for_culture = archived.session_id.clone();
+                let previous_culture = archived.session.culture_notes.clone();
+                let compaction_mode = archived.session.compaction_mode.clone();
+                let culture_result =
+                    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                        let messages = store_for_culture
+                            .list_assistant_messages(&session_for_culture, MAX_SESSION_MESSAGES)?;
+                        let culture =
+                            assistant_memory::update_culture(&previous_culture, &messages);
+                        store_for_culture.set_assistant_culture(&session_for_culture, &culture)?;
+                        Ok(culture)
+                    })
+                    .await;
+                match culture_result {
+                    Ok(Ok(culture)) => {
+                        // LLM compaction is optional and detached: it never delays an answer.
+                        if compaction_mode == "llm"
+                            && assistant_memory::estimate_tokens(&culture)
+                                > assistant_memory::CULTURE_TOKEN_CAP
+                        {
+                            let store_for_summary = Arc::clone(store);
+                            let backend_for_summary = Arc::clone(&memory_backend);
+                            let session_for_summary = archived.session_id.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let compacted = assistant_memory::compact_culture(
+                                    backend_for_summary.as_ref(),
+                                    "llm",
+                                    &culture,
+                                );
+                                let _ = store_for_summary
+                                    .set_assistant_culture(&session_for_summary, &compacted);
+                            });
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        return assistant_error_archived(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("could not update session memory: {error}"),
+                            Some(archived),
+                            status,
+                        )
+                    }
+                    Err(error) => {
+                        return assistant_error_archived(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("session memory task failed: {error}"),
+                            Some(archived),
+                            status,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -2046,6 +2187,24 @@ struct ArchivedAsk {
     user_seq: i64,
     /// Seq of the streaming assistant placeholder.
     assistant_seq: i64,
+    /// Session settings and culture loaded before the model call.
+    session: fnscope_store::AssistantSession,
+    /// Archive snapshot including the user turn and the streaming placeholder.
+    messages: Vec<fnscope_store::AssistantMessage>,
+}
+
+/// Trims browser history for the stateless path; the archive path uses `build_layers`.
+fn legacy_history(history: &[assistant::AssistantMessage]) -> Vec<assistant::AssistantMessage> {
+    history
+        .iter()
+        .rev()
+        .take(assistant::MAX_HISTORY)
+        .rev()
+        .map(|message| assistant::AssistantMessage {
+            role: message.role.clone(),
+            content: message.content.chars().take(4_000).collect(),
+        })
+        .collect()
 }
 
 /// Session key for one scope: the canonical project root, or the registry id.
@@ -2060,10 +2219,16 @@ fn session_scope_key(scope: &ScopeConfig) -> String {
 fn persist_ask_start(
     store: &fnscope_store::Store,
     scope_key: &str,
+    token_ceiling: i64,
+    compaction_mode: &str,
     history: &[(String, String)],
     question: &str,
 ) -> anyhow::Result<ArchivedAsk> {
-    let session = store.get_or_create_assistant_session(scope_key)?;
+    let session = store.get_or_create_assistant_session_with_defaults(
+        scope_key,
+        token_ceiling,
+        compaction_mode,
+    )?;
     // Seed the browser's in-memory turns exactly once, when the archive is empty.
     if store.list_assistant_messages(&session.id, 1)?.is_empty() {
         for (role, content) in history {
@@ -2088,10 +2253,14 @@ fn persist_ask_start(
         None,
         Some(&user.id),
     )?;
+    let session_id = session.id.clone();
+    let messages = store.list_assistant_messages(&session_id, MAX_SESSION_MESSAGES)?;
     Ok(ArchivedAsk {
-        session_id: session.id,
+        session_id,
         user_seq: user.seq,
         assistant_seq: assistant.seq,
+        session,
+        messages,
     })
 }
 
@@ -2162,10 +2331,24 @@ async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) ->
     let Some(store) = state.registry.store() else {
         return unknown_scope(&scope.id);
     };
+    let (token_ceiling, compaction_mode) = {
+        let ai = state
+            .ai
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            ai.settings.token_ceiling,
+            ai.settings.compaction_mode.clone(),
+        )
+    };
     let key = session_scope_key(scope);
     let loaded = tokio::task::spawn_blocking(
         move || -> anyhow::Result<assistant::AssistantSessionResponse> {
-            let session = store.get_or_create_assistant_session(&key)?;
+            let session = store.get_or_create_assistant_session_with_defaults(
+                &key,
+                token_ceiling,
+                &compaction_mode,
+            )?;
             let session = if reset {
                 store.reset_assistant_focus(&session.id)?
             } else {
@@ -2188,6 +2371,99 @@ async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) ->
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("assistant archive task failed: {error}"),
+        ),
+    }
+}
+
+/// Body of the per-session settings routes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantSessionSettingsRequest {
+    /// 16000, 50000 or 100000.
+    #[serde(default)]
+    token_ceiling: i64,
+    /// deterministic or llm.
+    #[serde(default)]
+    compaction_mode: String,
+}
+
+/// POST /api/assistant/session/settings — update one scope's session budget.
+async fn assistant_session_settings(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AssistantSessionQuery>,
+    Json(request): Json<AssistantSessionSettingsRequest>,
+) -> Response {
+    let requested = query.scope_id.trim();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "scopeId is required".to_owned());
+    }
+    let Some(scope) = find_session_scope(&state, requested) else {
+        return unknown_scope(requested);
+    };
+    session_settings_response(&state, &scope, request).await
+}
+
+/// POST /api/scopes/{id}/assistant/session/settings — scoped settings alias.
+async fn scoped_assistant_session_settings(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AssistantSessionSettingsRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    session_settings_response(&state, &scope, request).await
+}
+
+/// Validates and stores one session's ceiling/mode, returning the hydrated archive.
+async fn session_settings_response(
+    state: &AppState,
+    scope: &ScopeConfig,
+    request: AssistantSessionSettingsRequest,
+) -> Response {
+    if !ai_settings::TOKEN_CEILINGS.contains(&request.token_ceiling) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "token ceiling must be 16000, 50000 or 100000".to_owned(),
+        );
+    }
+    let compaction_mode = request.compaction_mode.trim().to_owned();
+    if !ai_settings::COMPACTION_MODES.contains(&compaction_mode.as_str()) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "compaction mode must be deterministic or llm".to_owned(),
+        );
+    }
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&scope.id);
+    };
+    let key = session_scope_key(scope);
+    let token_ceiling = request.token_ceiling;
+    let loaded = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<assistant::AssistantSessionResponse> {
+            let session = store.get_or_create_assistant_session(&key)?;
+            store.set_assistant_settings(&session.id, token_ceiling, &compaction_mode)?;
+            let session = store.get_or_create_assistant_session(&key)?;
+            let messages = store.list_assistant_messages(&session.id, MAX_SESSION_MESSAGES)?;
+            Ok(assistant::AssistantSessionResponse {
+                session: (&session).into(),
+                messages: messages.iter().map(Into::into).collect(),
+            })
+        },
+    )
+    .await;
+    match loaded {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot update the assistant session: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("assistant session task failed: {error}"),
         ),
     }
 }
@@ -3248,6 +3524,31 @@ mod tests {
                 .expect("prompt log")
                 .push(prompt.to_owned());
             Ok("The selected function reads its input and returns a value.".to_owned())
+        }
+    }
+
+    /// Records the history layers so a test can prove the archive replaced browser history.
+    struct HistoryMockAssistant {
+        histories: std::sync::Arc<std::sync::Mutex<Vec<Vec<assistant::AssistantMessage>>>>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl assistant::AssistantBackend for HistoryMockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            self.histories
+                .lock()
+                .expect("history log")
+                .push(history.to_vec());
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(format!("archive answer {call}"))
         }
     }
 
@@ -5665,7 +5966,9 @@ mod tests {
         )
         .await;
         assert_eq!(session["session"]["focusSeq"], 0);
-        assert_eq!(session["session"]["cultureNotes"], "");
+        assert!(session["session"]["cultureNotes"]
+            .as_str()
+            .is_some_and(|notes| notes.contains("turnMap")));
         assert_eq!(session["messages"][0]["ref"], "m1");
         assert_eq!(session["messages"][0]["role"], "user");
         assert_eq!(session["messages"][0]["content"], "What does it do?");
@@ -5850,6 +6153,279 @@ mod tests {
         assert_eq!(session["messages"][0]["status"], "complete");
         assert_eq!(session["messages"][1]["status"], "interrupted");
         assert_eq!(session["messages"][1]["content"], "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn second_ask_history_comes_from_the_archive_not_request_history() {
+        let histories = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (app, _root, dir) =
+            assistant_store_router(Some(std::sync::Arc::new(HistoryMockAssistant {
+                histories: std::sync::Arc::clone(&histories),
+                calls,
+            })));
+
+        let first = call(
+            app.clone(),
+            assistant_request(
+                "/api/assistant",
+                "target",
+                "First archived question",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+
+        let second = call(
+            app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/assistant")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "fnId": "target",
+                        "question": "Second archived question",
+                        "history": [
+                            { "role": "user", "content": "browser-only sentinel question" },
+                            { "role": "assistant", "content": "browser-only sentinel answer" }
+                        ],
+                    })
+                    .to_string(),
+                ))
+                .expect("valid assistant request"),
+        )
+        .await;
+        assert_eq!(second.status(), StatusCode::OK);
+
+        let recorded = histories.lock().expect("history log");
+        assert_eq!(recorded.len(), 2);
+        assert!(
+            recorded[0].is_empty(),
+            "first ask has no archived prior turns"
+        );
+        let history = &recorded[1];
+        assert!(history
+            .iter()
+            .any(|message| message.content == "First archived question"));
+        assert!(history
+            .iter()
+            .any(|message| message.content == "archive answer 0"));
+        assert!(
+            !history
+                .iter()
+                .any(|message| message.content.contains("browser-only")),
+            "request.history must not reach the model once the archive exists"
+        );
+        assert!(
+            !history
+                .iter()
+                .any(|message| message.content.contains("Second archived question")),
+            "the current question belongs to the tail, not the hot window"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn global_ai_settings_save_does_not_mutate_existing_sessions() {
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, _root, dir) =
+            assistant_store_router(Some(std::sync::Arc::new(MockAssistant { prompts })));
+
+        // Reading the session creates it with the current effective defaults.
+        let before = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(before["session"]["tokenCeiling"], 50_000);
+        assert_eq!(before["session"]["compactionMode"], "deterministic");
+
+        let saved = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "http://127.0.0.1:9/v1",
+                    "model": "mock",
+                    "tokenCeiling": 100000,
+                    "compactionMode": "llm",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let view = body_json(saved).await;
+        assert_eq!(view["tokenCeiling"], 100_000);
+        assert_eq!(view["compactionMode"], "llm");
+
+        let after = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(after["session"]["tokenCeiling"], 50_000);
+        assert_eq!(after["session"]["compactionMode"], "deterministic");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_new_session_inherits_the_effective_ai_settings() {
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, _root, dir) =
+            assistant_store_router(Some(std::sync::Arc::new(MockAssistant { prompts })));
+
+        let saved = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                "/api/ai/settings",
+                json!({
+                    "baseUrl": "http://127.0.0.1:9/v1",
+                    "model": "mock",
+                    "tokenCeiling": 100000,
+                    "compactionMode": "llm",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+
+        let session = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(session["session"]["tokenCeiling"], 100_000);
+        assert_eq!(session["session"]["compactionMode"], "llm");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn scoped_session_settings_update_only_that_scope_and_validate() {
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, root, dir) =
+            assistant_store_router(Some(std::sync::Arc::new(MockAssistant { prompts })));
+
+        // Seed a second project directly so the route has something it must not touch.
+        let other_store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("open store");
+        other_store
+            .get_or_create_assistant_session_with_defaults(
+                "/projects/other",
+                16_000,
+                "deterministic",
+            )
+            .expect("other session");
+        drop(other_store);
+
+        let updated = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/scopes/default/assistant/session/settings",
+                json!({ "tokenCeiling": 100000, "compactionMode": "llm" }),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let body = body_json(updated).await;
+        assert_eq!(body["session"]["tokenCeiling"], 100_000);
+        assert_eq!(body["session"]["compactionMode"], "llm");
+        assert!(body["messages"].is_array());
+
+        let current = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(current["session"]["tokenCeiling"], 100_000);
+
+        let other_store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("open store");
+        let other = other_store
+            .get_or_create_assistant_session_with_defaults("/projects/other", 50_000, "llm")
+            .expect("other session");
+        assert_eq!(other.token_ceiling, 16_000);
+        assert_eq!(other.compaction_mode, "deterministic");
+        drop(other_store);
+
+        let bad_ceiling = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/scopes/default/assistant/session/settings",
+                json!({ "tokenCeiling": 12000, "compactionMode": "llm" }),
+            ),
+        )
+        .await;
+        assert_eq!(bad_ceiling.status(), StatusCode::BAD_REQUEST);
+        let bad_mode = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/scopes/default/assistant/session/settings",
+                json!({ "tokenCeiling": 50000, "compactionMode": "magic" }),
+            ),
+        )
+        .await;
+        assert_eq!(bad_mode.status(), StatusCode::BAD_REQUEST);
+        let blank = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/assistant/session/settings",
+                json!({ "tokenCeiling": 50000, "compactionMode": "deterministic" }),
+            ),
+        )
+        .await;
+        assert_eq!(blank.status(), StatusCode::BAD_REQUEST);
+
+        let global = call(
+            app,
+            ai_request(
+                "POST",
+                &format!(
+                    "/api/assistant/session/settings?scopeId={}",
+                    encode_query(&root)
+                ),
+                json!({ "tokenCeiling": 16000, "compactionMode": "deterministic" }),
+            ),
+        )
+        .await;
+        assert_eq!(global.status(), StatusCode::OK);
+        let body = body_json(global).await;
+        assert_eq!(body["session"]["tokenCeiling"], 16_000);
+        assert_eq!(body["session"]["compactionMode"], "deterministic");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
