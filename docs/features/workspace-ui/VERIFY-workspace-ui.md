@@ -149,3 +149,22 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
 - Toast visual verification on the installed `0.12.0` build: the long scanned-path message wrapped
   inside the 320 px toast (message 248 px wide, `overflow-wrap: anywhere`, scrollWidth ==
   clientWidth). The test scan was removed and the original scope restored.
+
+## Addendum — unified selection and schema-aware views (D-27, 2026-12-09)
+
+- Helper tests: 64/64 (`npm --prefix ui test`), 7 new selection tests (`selectionKey`,
+  labels, `resolveSelection` for all four states, junk parsing, schema neighbourhood,
+  draft targets).
+- `node ui/scripts/check-ui.mjs`: `UI_CHECK_OK (109 source files)`.
+- Browser (scope `usv`, 2 functions, 2 schemas, 1 draft):
+  - Schema `Wallet` selected in Node, then Story → `STORY · SCHEMA` with fields,
+    constraints, relations and "MUTATED BY POST /checkout"; Split → fields + "Referenced by
+    POST /checkout MUTATES"; 1-Hop → inbound MUTATES / outbound split; Raw →
+    `schema-sch_wallet.json`.
+  - Raw `Full Project` → `project.json` with `blueprint`, `schemas` (2), `drafts` (1),
+    `functions` (2).
+  - InspectSwitcher → `createOrder()` → Story function mode unchanged.
+  - InspectSwitcher → Scope overview → `STORY · SCOPE` with blueprint, counts and entry
+    points.
+  - Selection persisted across Story → Split → 1-Hop → Raw; zero console errors.
+- Screenshots: `.reports/unified-selection/{story-scope,story-schema,raw-full-project}.png`.

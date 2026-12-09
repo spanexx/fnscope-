@@ -339,5 +339,5 @@ scout/review.
 
 | Item | Route | Worktree | Status |
 |---|---|---|---|
-| 1 | surgical (D-27) | `fnscope-worktrees/fnscope/unified-selection-views` | starting |
-| 2 | feature-pipeline | `fnscope-worktrees/fnscope/schema-scanning` | queued |
+| 1 | surgical (D-27) | `fnscope-worktrees/fnscope/unified-selection-views` | complete: 64 UI tests, 474 Rust, `UI_CHECK_OK (109)`, browser walk |
+| 2 | feature-pipeline | `fnscope-worktrees/fnscope/schema-scanning` | starting |

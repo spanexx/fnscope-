@@ -185,7 +185,7 @@ D-26 was found by the canonical simulation (empty project produced files). The p
 
 D-27 is the operator's reported blind spot. The views gain a unified selection (`fn | schema | draft | null`), an inline Function/Schema switcher, a `Selected | Full Project` Raw toggle, and scope-mode content built from the blueprint, schemas, drafts and graph. Function inspection is unchanged.
 
-**D-27 -> Resolved 2026-12-09.** Verified by: unified-selection helper tests, the full UI suite, `UI_CHECK_OK`, and a browser walk of all five views from a function, a schema and no selection.
+**D-27 -> Resolved 2026-12-09.** Verified by: 7 new selection helper tests (64 UI total), `UI_CHECK_OK (109 source files)`, and a browser walk of Story/Split/1-Hop/Raw from a schema, a function and scope mode with zero console errors.
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

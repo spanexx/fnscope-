@@ -1,7 +1,7 @@
 # Goal — Unified inspection views + code-level schema scanning
 
 Status: Active (2026-12-09)
-Source spec: `C:\Users\shuga\Desktop\shared\fnscope\unified_inspection_views_schema_scanning.md`
+Source spec: `../unified_inspection_views_schema_scanning.md` (operator-supplied, outside the repo)
 Base: `main` @ `58ca504` (Features 4–7 merged via #8)
 Stack: `feat/unified-selection-views` → `feat/schema-scanning` (native `gh stack`)
 
@@ -70,3 +70,26 @@ unless a gate forces an explicit, documented exception.
 ## Ledger
 
 `attempt → why it failed → what changed → next` is appended below as the run proceeds.
+
+## Item 1 — Unified selection & schema-aware views
+
+Attempt 1: delegated the whole UI change to one DeepSeek Flash worker in `usv-ui`, with the
+D-27 contract and the four view behaviours. Result: 64/64 UI tests, `UI_CHECK_OK (109)`, build
+green; browser walk passed.
+
+Decisions taken (recorded in the PRD addendum and D-27):
+- Selection is one primary `fn | schema | draft | null`; selecting one kind clears the other
+  primary selections, while Node's schema/draft multi-select stays canvas-local.
+- Function selection remains persisted (`selectedFnId`); schema/draft selection is in-memory so
+  a restart cannot strand the app on a deleted block.
+- A view receives `schemaLinks?: []` now; the scanner feature will populate it without changing
+  the view contract again.
+- Raw's Full Project payload is `{blueprint, schemas, drafts, functions}`.
+
+Failure: the first `cargo build` in the fresh worktree failed in `tree-sitter-cpp` with
+`ar: Cannot allocate memory` (parallel C builds on 3.7 GB). Retried with `CARGO_BUILD_JOBS=1`
+and it passed (3m14s). Guardrail: fresh-worktree Rust builds run with a single job when the
+machine is under 2.5 GB free.
+
+Evidence: `docs/features/workspace-ui/VERIFY-workspace-ui.md` addendum; screenshots in
+`.reports/unified-selection/`.
