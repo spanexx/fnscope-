@@ -18,12 +18,14 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use fnscope_core::ScanOptions;
 use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, FileCache, NoopEnricher};
-use fnscope_model::{EnrichCache, ProjectBlueprint, SchemaRecord};
+use fnscope_model::{DraftFnRecord, EnrichCache, ProjectBlueprint, SchemaRecord};
 use fnscope_server::ai_settings::{self, AiSettings};
-use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome, Store};
+use fnscope_store::{
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome, Store,
+};
 
 use crate::active_server::ActiveServer;
-use crate::cli::{Cli, Commands, InvokeKind, SchemaCommands};
+use crate::cli::{Cli, Commands, DraftCommands, InvokeKind, SchemaCommands};
 use crate::workspace::WorkspaceSelection;
 
 /// Scans a tree into the store, or into `--out` when a file was requested.
@@ -512,6 +514,396 @@ pub fn run_schema(command: SchemaCommands) -> Result<()> {
     }
 }
 
+/// Runs one `fnscope draft` subcommand.
+pub fn run_draft(command: DraftCommands) -> Result<()> {
+    match command {
+        DraftCommands::List { path, db, json } => run_draft_list(&path, db, json),
+        DraftCommands::Create {
+            path,
+            draft,
+            db,
+            json,
+        } => run_draft_create(&path, &draft, db, json),
+        DraftCommands::Get {
+            path,
+            fn_id,
+            db,
+            json,
+        } => run_draft_get(&path, &fn_id, db, json),
+        DraftCommands::Update {
+            path,
+            draft,
+            db,
+            json,
+        } => run_draft_update(&path, &draft, db, json),
+        DraftCommands::Delete {
+            path,
+            fn_id,
+            db,
+            json,
+        } => run_draft_delete(&path, &fn_id, db, json),
+    }
+}
+
+/// Resolves a project folder to its deterministic scope id and canonical root.
+fn draft_target(path: &Path) -> Result<(String, String)> {
+    schema_target(path)
+}
+
+/// Reads a draft body from inline JSON, `@file` or stdin (`-`).
+fn read_draft_body(spec: &str) -> Result<DraftFnRecord> {
+    let text = if spec == "-" {
+        let mut text = String::new();
+        use std::io::Read;
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading the draft body from stdin")?;
+        text
+    } else if let Some(file) = spec.strip_prefix('@') {
+        std::fs::read_to_string(file).with_context(|| format!("reading draft body {file}"))?
+    } else {
+        spec.to_owned()
+    };
+    let draft: DraftFnRecord =
+        serde_json::from_str(&text).context("draft body must be a JSON DraftFnRecord")?;
+    Ok(draft.normalized())
+}
+
+/// Lists drafts from the active server, falling back to the local store.
+fn run_draft_list(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = draft_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/drafts"),
+            None,
+        ) {
+            Ok((200, body)) => return print_draft_list(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft list returned HTTP {status}: {}", schema_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let drafts = store.list_drafts(Path::new(&root))?;
+    print_draft_list(&serde_json::json!({ "drafts": drafts }), json)
+}
+
+/// Creates a draft through the active server, falling back to the local store.
+fn run_draft_create(path: &Path, spec: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = draft_target(path)?;
+    let mut draft = read_draft_body(spec)?;
+    draft.ensure_ids();
+    draft.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&draft)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/drafts"),
+            Some(&payload),
+        ) {
+            Ok((201, body)) | Ok((200, body)) => return print_draft_saved(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "draft create returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let body = match store.create_draft(Path::new(&root), &draft)? {
+        CreateDraftOutcome::Created(draft) => serde_json::json!({ "draft": draft }),
+        CreateDraftOutcome::Duplicate => {
+            anyhow::bail!("draft id {} already exists", draft.id)
+        }
+    };
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_draft_saved(&body, json)
+}
+
+/// Reads one draft from the active server, falling back to the local store.
+fn run_draft_get(path: &Path, fn_id: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = draft_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/drafts"),
+            None,
+        ) {
+            Ok((200, body)) => {
+                let found = body
+                    .get("drafts")
+                    .and_then(|drafts| drafts.as_array())
+                    .and_then(|drafts| {
+                        drafts
+                            .iter()
+                            .find(|draft| draft.get("id").and_then(|id| id.as_str()) == Some(fn_id))
+                    })
+                    .cloned();
+                let Some(draft) = found else {
+                    anyhow::bail!("draft not found: {fn_id}")
+                };
+                return print_draft(&draft, json);
+            }
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("draft get returned HTTP {status}: {}", schema_error(&body));
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let Some(draft) = store.get_draft(Path::new(&root), fn_id)? else {
+        anyhow::bail!("draft not found: {fn_id}");
+    };
+    print_draft(&serde_json::to_value(draft)?, json)
+}
+
+/// Replaces a draft through the active server, falling back to the local store.
+fn run_draft_update(path: &Path, spec: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = draft_target(path)?;
+    let mut draft = read_draft_body(spec)?;
+    if draft.id.is_empty() {
+        anyhow::bail!("draft update body must include its id");
+    }
+    draft.ensure_ids();
+    draft.validate().map_err(anyhow::Error::msg)?;
+    let payload = serde_json::to_value(&draft)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "PUT",
+            &format!("/api/scopes/{scope_id}/drafts/{}", draft.id),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return print_draft_saved(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "draft update returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    if store.get_draft(Path::new(&root), &draft.id)?.is_none() {
+        anyhow::bail!("draft not found: {}", draft.id);
+    }
+    let updated = store.upsert_draft(Path::new(&root), &draft)?;
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_draft_saved(&serde_json::json!({ "draft": updated }), json)
+}
+
+/// Deletes one draft through the active server, falling back to the local store.
+fn run_draft_delete(path: &Path, fn_id: &str, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = draft_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "DELETE",
+            &format!("/api/scopes/{scope_id}/drafts/{fn_id}"),
+            None,
+        ) {
+            Ok((200, body)) => return print_draft_deleted(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "draft delete returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let body = match store.delete_draft(Path::new(&root), fn_id)? {
+        DeleteDraftOutcome::Deleted(draft) => {
+            serde_json::json!({ "ok": true, "deleted": draft.id })
+        }
+        DeleteDraftOutcome::NotFound => anyhow::bail!("draft not found: {fn_id}"),
+    };
+    if let Some(server) = &active {
+        let _ = active_server::refresh_remote(server.port);
+    }
+    print_draft_deleted(&body, json)
+}
+
+/// Prints a draft list result as JSON or one labelled row per draft.
+fn print_draft_list(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let drafts = body
+        .get("drafts")
+        .and_then(|drafts| drafts.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if drafts.is_empty() {
+        println!("no drafts");
+        return Ok(());
+    }
+    for draft in drafts {
+        let text = |key: &str| {
+            draft
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let count = |key: &str| {
+            draft
+                .get(key)
+                .and_then(|value| value.as_array())
+                .map(Vec::len)
+                .unwrap_or(0)
+        };
+        println!(
+            "{:<20} {:<16} {:<10} {} inputs  {} steps  {} edges",
+            text("name"),
+            text("id"),
+            text("kind"),
+            count("inputs"),
+            count("steps"),
+            count("edges")
+        );
+    }
+    Ok(())
+}
+
+/// Prints one draft as JSON or as labelled input, step and edge rows.
+fn print_draft(draft: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(draft)?);
+        return Ok(());
+    }
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    println!(
+        "draft {} ({}) [{}]",
+        text(draft, "name"),
+        text(draft, "id"),
+        text(draft, "kind")
+    );
+    if let Some(module) = draft.get("module").and_then(|value| value.as_str()) {
+        println!("  module: {module}");
+    }
+    if let Some(description) = draft.get("description").and_then(|value| value.as_str()) {
+        println!("  description: {description}");
+    }
+    for input in draft
+        .get("inputs")
+        .and_then(|inputs| inputs.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let required = if input.get("required").and_then(|value| value.as_bool()) == Some(true) {
+            "required"
+        } else {
+            "optional"
+        };
+        println!(
+            "  input {:<12} {:<10} {required}",
+            text(input, "name"),
+            text(input, "fieldType")
+        );
+    }
+    for (index, step) in draft
+        .get("steps")
+        .and_then(|steps| steps.as_array())
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        println!("  step {}: {}", index + 1, text(step, "title"));
+    }
+    let returns = text(draft, "returns");
+    if !returns.is_empty() {
+        println!("  returns: {returns}");
+    }
+    for edge in draft
+        .get("edges")
+        .and_then(|edges| edges.as_array())
+        .into_iter()
+        .flatten()
+    {
+        println!(
+            "  edge {} -> {}",
+            text(edge, "kind"),
+            text(edge, "targetSchemaId")
+        );
+    }
+    Ok(())
+}
+
+/// Prints a create/update result as JSON or a short confirmation.
+fn print_draft_saved(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let draft = &body["draft"];
+    let count = |key: &str| {
+        draft
+            .get(key)
+            .and_then(|value| value.as_array())
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    println!(
+        "saved draft {} (fnId: {})",
+        draft
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or(""),
+        draft
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+    );
+    println!(
+        "  inputs: {}   steps: {}   edges: {}",
+        count("inputs"),
+        count("steps"),
+        count("edges")
+    );
+    Ok(())
+}
+
+/// Prints a delete result as JSON or a short confirmation.
+fn print_draft_deleted(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    println!(
+        "deleted draft {}",
+        body.get("deleted")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+    );
+    Ok(())
+}
+
 /// Resolves a project folder to its deterministic scope id and canonical root.
 fn schema_target(path: &Path) -> Result<(String, String)> {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -759,11 +1151,16 @@ fn run_schema_delete(path: &Path, schema_id: &str, db: Option<PathBuf>, json: bo
             serde_json::json!({ "ok": true, "deleted": schema.id })
         }
         DeleteSchemaOutcome::NotFound => anyhow::bail!("schema not found: {schema_id}"),
-        DeleteSchemaOutcome::Referenced(referrers) => {
-            let names: Vec<String> = referrers
+        DeleteSchemaOutcome::Referenced { schemas, drafts } => {
+            let mut names: Vec<String> = schemas
                 .iter()
                 .map(|referrer| format!("{} ({})", referrer.name, referrer.relation_ids.join(", ")))
                 .collect();
+            names.extend(
+                drafts.iter().map(|referrer| {
+                    format!("{} ({})", referrer.name, referrer.edge_ids.join(", "))
+                }),
+            );
             anyhow::bail!("schema is referenced by {}", names.join(", "))
         }
     };
@@ -1130,6 +1527,7 @@ async fn main() -> Result<()> {
         Commands::Env { json } => run_env(json),
         Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
         Commands::Schema { command } => run_schema(command),
+        Commands::Draft { command } => run_draft(command),
     }
 }
 
@@ -1766,5 +2164,133 @@ mod tests {
             "a stale server must be ignored"
         );
         assert!(!path.exists(), "the stale server.json must be removed");
+    }
+
+    #[test]
+    fn draft_commands_write_read_update_and_delete_the_local_store() {
+        let out = TestDir::new("draft-cli");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+
+        let body = serde_json::json!({
+            "kind": "controller",
+            "name": "POST /checkout",
+            "inputs": [{"name": "amount", "fieldType": "money", "required": true}],
+            "steps": [{"title": "Charge the card"}]
+        })
+        .to_string();
+        run_draft_create(&target, &body, Some(db.clone()), true).expect("create draft");
+        let store = Store::open(&db).expect("store opens");
+        let draft = store
+            .list_drafts(&target)
+            .expect("list")
+            .into_iter()
+            .next()
+            .expect("draft exists");
+        assert!(draft.id.starts_with("dfn_"));
+        let input_id = draft.inputs[0].id.clone();
+
+        let update = serde_json::json!({
+            "id": draft.id.clone(),
+            "kind": "controller",
+            "name": "POST /checkout v2",
+            "inputs": [
+                {"id": input_id.clone(), "name": "amount", "fieldType": "money"},
+                {"name": "currency", "fieldType": "string", "required": false}
+            ],
+            "steps": []
+        })
+        .to_string();
+        run_draft_update(&target, &update, Some(db.clone()), true).expect("update draft");
+        let updated = store
+            .get_draft(&target, &draft.id)
+            .expect("get")
+            .expect("draft still exists");
+        assert_eq!(updated.name, "POST /checkout v2");
+        assert_eq!(updated.inputs[0].id, input_id);
+        assert_eq!(updated.inputs.len(), 2);
+        assert!(updated.steps.is_empty());
+
+        run_draft_get(&target, &draft.id, Some(db.clone()), true).expect("get draft");
+        run_draft_delete(&target, &draft.id, Some(db.clone()), true).expect("delete draft");
+        assert!(store.list_drafts(&target).expect("list").is_empty());
+        run_draft_list(&target, Some(db), true).expect("list after delete");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn draft_commands_forward_to_a_healthy_active_server() {
+        let out = TestDir::new("draft-forward");
+        let db = out.path().join("fnscope.db");
+        let store = Store::open(&db).expect("store opens");
+
+        let config = fnscope_server::stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("address"),
+            InvokeMode::Simulate,
+        )
+        .expect("empty stored config is valid");
+        let server = fnscope_server::WorkspaceServer::start(config)
+            .await
+            .expect("server starts");
+
+        let target = out.path().join("forwarded");
+        run_create(
+            target.clone(),
+            "forwarded".to_owned(),
+            "Go".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            false,
+        )
+        .expect("create project");
+
+        let body = serde_json::json!({
+            "kind": "service",
+            "name": "CheckoutService",
+            "inputs": [{"name": "amount", "fieldType": "money"}]
+        })
+        .to_string();
+        run_draft_create(&target, &body, Some(db.clone()), true).expect("forwarded create");
+        let draft = store
+            .list_drafts(&target)
+            .expect("list")
+            .into_iter()
+            .next()
+            .expect("forwarded draft is stored");
+
+        let update = serde_json::json!({
+            "id": draft.id.clone(),
+            "kind": "service",
+            "name": "CheckoutService v2",
+            "inputs": draft.inputs
+        })
+        .to_string();
+        run_draft_update(&target, &update, Some(db.clone()), true).expect("forwarded update");
+        assert_eq!(
+            store
+                .get_draft(&target, &draft.id)
+                .expect("get")
+                .expect("present")
+                .name,
+            "CheckoutService v2"
+        );
+
+        run_draft_delete(&target, &draft.id, Some(db.clone()), true).expect("forwarded delete");
+        assert!(store.list_drafts(&target).expect("list").is_empty());
+
+        server.shutdown().await;
     }
 }
