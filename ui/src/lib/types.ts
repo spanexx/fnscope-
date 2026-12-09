@@ -310,6 +310,8 @@ export interface AssistantRequest {
 export interface AssistantContextSummary {
   fnId: string;
   name: string;
+  /** True when no function was selected and the turn was scope-level. */
+  scopeOnly?: boolean;
   sourceIncluded: boolean;
   sourceTruncated: boolean;
   callers: number;
@@ -318,11 +320,21 @@ export interface AssistantContextSummary {
   included: number;
 }
 
+/** One validated workspace instruction returned with an answer. */
+export interface AssistantAction {
+  verb: string;
+  action: string;
+  args: Record<string, unknown>;
+  reason?: string;
+}
+
 export interface AssistantResponse {
   ok: boolean;
   answer?: string;
   error?: string;
   context?: AssistantContextSummary;
+  /** Validated instructions the UI may execute; absent on older servers. */
+  actions?: AssistantAction[];
 }
 
 /** Health payload; assistant setup is separate from server liveness. */

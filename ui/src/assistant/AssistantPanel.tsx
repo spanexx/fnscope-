@@ -3,6 +3,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bot,
+  Check,
+  Circle,
   CornerDownLeft,
   KeyRound,
   Loader2,
@@ -12,9 +14,19 @@ import {
   Sparkles,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import { applyBlueprintPatch, askAssistant, fetchBlueprintCheck, fetchHealth } from '../api';
+import { useActionBus } from '../actions';
+import {
+  applyChipOutcome,
+  cancelChip,
+  contextNote,
+  hydrateActionChips,
+  markChipRunning,
+  type ActionChip,
+} from './actions';
 import {
   sortFindings,
   type BlueprintCheckResult,
@@ -51,10 +63,13 @@ export interface AssistantPanelProps {
 }
 
 interface Turn {
+  /** Monotonic id; action chips update by turn id, not list position. */
+  id: number;
   role: 'user' | 'assistant';
   content: string;
   context?: AssistantContextSummary;
   mentions?: AssistantMention[];
+  actions?: ActionChip[];
 }
 
 const MAX_INCLUDED = 3;
@@ -96,6 +111,8 @@ export default function AssistantPanel({
   const listRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef<AbortController | null>(null);
   const checkRef = useRef<AbortController | null>(null);
+  const turnSeq = useRef(0);
+  const actionBus = useActionBus();
 
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
@@ -109,7 +126,8 @@ export default function AssistantPanel({
 
   const neighbours = useMemo(() => (fn ? assistantNeighbours(graph, fn) : []), [graph, fn]);
 
-  // A different function is a different conversation; context must not leak across selections.
+  // A different project is a different conversation. A selection change caused
+  // by an executed action must not erase the chips that reported it.
   useEffect(() => {
     requestRef.current?.abort();
     setTurns([]);
@@ -118,7 +136,7 @@ export default function AssistantPanel({
     setInclude([]);
     setError(null);
     setBusy(false);
-  }, [scope.id, fn?.id]);
+  }, [scope.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -152,17 +170,65 @@ export default function AssistantPanel({
     if (list) list.scrollTop = list.scrollHeight;
   }, [turns, busy]);
 
+  const updateChip = useCallback(
+    (turnId: number, chipId: string, update: (chip: ActionChip) => ActionChip) => {
+      setTurns((previous) =>
+        previous.map((turn) =>
+          turn.id === turnId && turn.actions
+            ? {
+                ...turn,
+                actions: turn.actions.map((chip) =>
+                  chip.id === chipId ? update(chip) : chip
+                ),
+              }
+            : turn
+        )
+      );
+    },
+    []
+  );
+
+  /** Runs chips in order and stops at a confirmation or the first failure. */
+  const runChips = useCallback(
+    async (turnId: number, chips: ActionChip[], start = 0, allowFirst = false) => {
+      const bus = actionBus?.bus;
+      if (!bus) return;
+      let allow = allowFirst;
+      for (let index = start; index < chips.length; index += 1) {
+        const chip = chips[index];
+        if (chip.status === 'done' || chip.status === 'cancelled') {
+          allow = false;
+          continue;
+        }
+        updateChip(turnId, chip.id, markChipRunning);
+        const outcome = await bus.dispatch(chip.envelope, { allow });
+        allow = false;
+        updateChip(turnId, chip.id, (current) => applyChipOutcome(current, outcome));
+        if (outcome.status !== 'done') return;
+      }
+    },
+    [actionBus, updateChip]
+  );
+
+  const cancelChips = useCallback(
+    (turnId: number, chips: ActionChip[], start = 0) => {
+      for (const chip of chips.slice(start)) updateChip(turnId, chip.id, cancelChip);
+    },
+    [updateChip]
+  );
+
   const ask = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!fn || !trimmed || busy || configured === false) return;
+      if (!trimmed || busy || configured === false) return;
       const activeMentions = mentions;
       const focus = activeMentions.length
         ? `The user explicitly mentioned: ${activeMentions
             .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
             .join('; ')}. Treat these as the focus of the question.`
         : '';
-      const serverQuestion = focus ? `${focus}\n\n${trimmed}` : trimmed;
+      const note = contextNote(actionBus?.contextHeader ?? null);
+      const serverQuestion = [focus, note, trimmed].filter(Boolean).join('\n\n');
       const history: AssistantMessage[] = turns
         .slice(-12)
         .map((turn) => ({ role: turn.role, content: turn.content }));
@@ -170,9 +236,10 @@ export default function AssistantPanel({
       const controller = new AbortController();
       requestRef.current = controller;
 
+      const userTurnId = ++turnSeq.current;
       setTurns((previous) => [
         ...previous,
-        { role: 'user', content: trimmed, mentions: activeMentions },
+        { id: userTurnId, role: 'user', content: trimmed, mentions: activeMentions },
       ]);
       setQuestion('');
       setMentions([]);
@@ -181,15 +248,24 @@ export default function AssistantPanel({
       try {
         const response = await askAssistant(
           scope,
-          { fnId: fn.id, question: serverQuestion, history, include },
+          { fnId: fn?.id ?? '', question: serverQuestion, history, include },
           controller.signal
         );
         if (controller.signal.aborted) return;
         if (response.ok && response.answer) {
+          const chips = hydrateActionChips(response.actions);
+          const assistantTurnId = ++turnSeq.current;
           setTurns((previous) => [
             ...previous,
-            { role: 'assistant', content: response.answer as string, context: response.context },
+            {
+              id: assistantTurnId,
+              role: 'assistant',
+              content: response.answer as string,
+              context: response.context,
+              ...(chips.length ? { actions: chips } : {}),
+            },
           ]);
+          if (chips.length) void runChips(assistantTurnId, chips);
           return;
         }
         const message = response.error || 'The assistant returned no answer.';
@@ -206,7 +282,7 @@ export default function AssistantPanel({
         if (!controller.signal.aborted) setBusy(false);
       }
     },
-    [busy, configured, fn, include, mentions, scope, turns]
+    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips]
   );
 
   const toggleNeighbour = useCallback((id: string) => {
@@ -258,6 +334,76 @@ export default function AssistantPanel({
   );
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
+
+  /** Inline chips: what ran, what failed, and the consent card for a gate. */
+  const renderTurnActions = (turn: Turn) => {
+    const actions = turn.actions;
+    if (!actions?.length) return null;
+    return (
+      <ul className="mt-2 space-y-1.5" aria-label="Workspace actions">
+        {actions.map((chip, index) => {
+          const icon =
+            chip.status === 'done' ? (
+              <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+            ) : chip.status === 'failed' || chip.status === 'cancelled' ? (
+              <XCircle className="h-3 w-3 shrink-0 text-err" aria-hidden="true" />
+            ) : chip.status === 'confirmation-required' ? (
+              <ShieldAlert className="h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
+            ) : chip.status === 'running' ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+            ) : (
+              <Circle className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+            );
+          return (
+            <li
+              key={chip.id}
+              data-action-chip={chip.status}
+              className="rounded-md border border-line bg-panel px-2 py-1.5"
+            >
+              <div className="flex items-center gap-1.5">
+                {icon}
+                <span className="min-w-0 flex-1 text-[11.5px] leading-4 text-ink">
+                  {chip.message}
+                </span>
+                <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.1em] text-faint">
+                  {chip.envelope.verb}.{chip.envelope.action}
+                </span>
+              </div>
+              {chip.envelope.reason ? (
+                <p className="mt-1 text-[10.5px] leading-4 text-muted">{chip.envelope.reason}</p>
+              ) : null}
+              {chip.status === 'confirmation-required' ? (
+                <div className="mt-1.5 rounded border border-warn/35 bg-warn/10 px-2 py-1.5">
+                  <p className="text-[11px] leading-4 text-ink">{chip.preview ?? chip.message}</p>
+                  <div className="mt-1.5 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void runChips(turn.id, actions, index, true)}
+                      className="rounded border border-accent bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      Allow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cancelChips(turn.id, actions, index)}
+                      className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {chip.status === 'failed' && chip.error ? (
+                <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
+                  {chip.error}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
 
   if (!open) return null;
 
@@ -431,13 +577,13 @@ export default function AssistantPanel({
               <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
               {fn
                 ? `Ask about ${fn.name}(); context stays local to this function.`
-                : 'Inspect the blueprint above, or select a function to ask questions about it.'}
+                : 'Ask about the project, or tell the operator what to create, wire or open.'}
             </p>
           ) : null}
 
-          {turns.map((turn, index) =>
+          {turns.map((turn) =>
             turn.role === 'user' ? (
-              <div key={index} className="ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink">
+              <div key={turn.id} className="ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink">
                 <span className="sr-only">You asked</span>
                 <p className="whitespace-pre-wrap">{turn.content}</p>
                 {turn.mentions?.length ? (
@@ -454,7 +600,7 @@ export default function AssistantPanel({
                 ) : null}
               </div>
             ) : (
-              <div key={index} className="mr-2 py-1">
+              <div key={turn.id} className="mr-2 py-1">
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
                   <Bot className="h-3 w-3 text-accent" aria-hidden="true" />
                   Assistant
@@ -462,6 +608,7 @@ export default function AssistantPanel({
                 <div className="assistant-markdown">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
                 </div>
+                {renderTurnActions(turn)}
                 {turn.context ? (
                   <p className="mt-2 border-t border-line/60 pt-1.5 font-mono text-[10.5px] leading-4 text-faint">
                     {assistantContextLine(turn.context)}
@@ -576,20 +723,20 @@ export default function AssistantPanel({
               }}
               rows={2}
               maxLength={2000}
-              disabled={busy || configured === false || !fn}
+              disabled={busy || configured === false}
               placeholder={
-                !fn
-                  ? 'Select a function to ask questions'
-                  : configured === false
-                    ? 'Configure a model backend first'
-                    : `Ask about ${fn.name}()…`
+                configured === false
+                  ? 'Configure a model backend first'
+                  : fn
+                    ? `Ask about ${fn.name}()\u2026`
+                    : 'Tell fnscope what to change\u2026'
               }
-              aria-label={fn ? `Ask about ${fn.name}` : 'Blueprint assistant question'}
+              aria-label={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
               className="max-h-28 min-h-[46px] flex-1 resize-y rounded-md border border-line bg-bg px-2 py-1.5 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={busy || configured === false || !fn || !question.trim()}
+              disabled={busy || configured === false || !question.trim()}
               aria-label="Send question"
               title="Send (Enter)"
               className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-accent bg-accent text-accent-ink transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"

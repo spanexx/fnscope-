@@ -1832,11 +1832,14 @@ async fn answer_in_scope(
     } else {
         scope.label.clone()
     };
-    let (context, summary) =
+    let (context, summary) = if request.fn_id.trim().is_empty() {
+        assistant::build_scope_context(&graph, &label)
+    } else {
         match assistant::build_context(&graph, &label, &request.fn_id, &request.include) {
             Ok(context) => context,
             Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
-        };
+        }
+    };
     let prompt = format!("{context}\nQuestion: {question}\n");
 
     let backend = Arc::clone(&backend);
@@ -1847,13 +1850,17 @@ async fn answer_in_scope(
     .await;
 
     match answered {
-        Ok(Ok(answer)) => Json(assistant::AssistantResponse {
-            ok: true,
-            answer: Some(answer),
-            error: None,
-            context: Some(summary),
-        })
-        .into_response(),
+        Ok(Ok(answer)) => {
+            let (answer, actions) = assistant::parse_action_block(&answer);
+            Json(assistant::AssistantResponse {
+                ok: true,
+                answer: Some(answer),
+                error: None,
+                context: Some(summary),
+                actions,
+            })
+            .into_response()
+        }
         Ok(Err(message)) => assistant_error(StatusCode::BAD_GATEWAY, message),
         Err(error) => assistant_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1871,6 +1878,7 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
             answer: None,
             error: Some(message),
             context: None,
+            actions: Vec::new(),
         }),
     )
         .into_response()
@@ -2630,6 +2638,27 @@ mod tests {
         }
     }
 
+    /// Returns an answer plus one executable fence, for the scope-level route test.
+    struct ActionMockAssistant {
+        prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl assistant::AssistantBackend for ActionMockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            prompt: &str,
+        ) -> Result<String, String> {
+            self.prompts
+                .lock()
+                .expect("prompt log")
+                .push(prompt.to_owned());
+            Ok("Creating the schema.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}}}]\n```"
+                .to_owned())
+        }
+    }
+
     /// Temporary AI config path so tests never touch the developer's real file.
     fn unique_ai_path() -> PathBuf {
         static NEXT_AI_PATH: std::sync::atomic::AtomicUsize =
@@ -2814,6 +2843,40 @@ mod tests {
         assert!(prompt.contains("Question: What does it do?"));
         assert!(!prompt.contains("export function caller"));
         assert!(!prompt.contains("unrelated"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn assistant_allows_a_scope_level_turn_and_returns_actions() {
+        let path = write_assistant_manifest();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router(
+            path.clone(),
+            Some(Arc::new(ActionMockAssistant {
+                prompts: Arc::clone(&prompts),
+            })),
+        );
+        let response = call(
+            app,
+            assistant_request("/api/assistant", "", "Create a User schema", Vec::new()),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["answer"], "Creating the schema.");
+        assert_eq!(body["context"]["scopeOnly"], true);
+        assert_eq!(body["context"]["fnId"], "");
+        assert_eq!(body["context"]["name"], "Default");
+        assert_eq!(body["actions"][0]["verb"], "blueprint");
+        assert_eq!(body["actions"][0]["action"], "upsertSchema");
+        assert_eq!(body["actions"][0]["args"]["schema"]["name"], "User");
+
+        let prompt = prompts.lock().expect("prompt log").join("\n");
+        assert!(prompt.contains("No function is selected"));
+        assert!(prompt.contains("Question: Create a User schema"));
+        assert!(!prompt.contains("```fnscope-actions"));
         let _ = std::fs::remove_file(&path);
     }
 

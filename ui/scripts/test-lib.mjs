@@ -89,6 +89,14 @@ const {
 } = await bundle('src/actions/contextHeader.ts', 'action-context');
 const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
 const {
+  applyChipOutcome,
+  cancelChip,
+  contextNote,
+  hydrateActionChips,
+  markChipRunning,
+  spokenSummary,
+} = await bundle('src/assistant/actions.ts', 'assistant-actions');
+const {
   PROJECT_PRESETS,
   applyPreset,
   buildCreatePayload,
@@ -1916,6 +1924,74 @@ test('dispatchAll stops at the first gate and keeps order', async () => {
   ]);
   assert.deepEqual(ran, ['view:node']);
   assert.deepEqual(outcomes.map((outcome) => outcome.status), ['done', 'confirmation-required']);
+});
+
+test('assistant action chips drop invalid envelopes and keep valid ones', () => {
+  const chips = hydrateActionChips([
+    { verb: 'ui', action: 'switchView', args: { view: 'map' }, reason: 'show the map' },
+    { verb: 'ui', action: 'launchMissiles', args: {} },
+    { verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 'sch_user' } },
+    { verb: 'terminal', action: 'run', args: {} },
+  ]);
+  assert.equal(chips.length, 2);
+  assert.equal(chips[0].id, 'action-0');
+  assert.equal(chips[0].status, 'queued');
+  assert.equal(chips[0].message, 'Switched to map view');
+  assert.match(chips[1].preview, /Delete schema sch_user/);
+});
+
+test('chip outcomes mirror the dispatcher, including consent and failure', async () => {
+  const chips = hydrateActionChips([
+    { verb: 'terminal', action: 'run', args: { command: 'cargo test' } },
+    { verb: 'ui', action: 'closeDrawer', args: {} },
+  ]);
+  const ran = [];
+  const bus = createActionBus({
+    'terminal.run': (args) => ran.push(args.command),
+    'ui.closeDrawer': () => ran.push('close'),
+  });
+
+  const running = markChipRunning(chips[0]);
+  assert.equal(running.status, 'running');
+
+  const gated = await bus.dispatch(chips[0].envelope);
+  const waiting = applyChipOutcome(running, gated);
+  assert.equal(waiting.status, 'confirmation-required');
+  assert.match(waiting.preview, /cargo test/);
+  assert.deepEqual(ran, []);
+
+  const allowed = await bus.dispatch(chips[0].envelope, { allow: true });
+  const done = applyChipOutcome(waiting, allowed);
+  assert.equal(done.status, 'done');
+  assert.deepEqual(ran, ['cargo test']);
+
+  const failed = applyChipOutcome(chips[1], {
+    status: 'failed',
+    message: 'No handler',
+    error: 'No handler',
+  });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'No handler');
+  assert.equal(cancelChip(chips[1]).status, 'cancelled');
+});
+
+test('the context note is compact JSON and spoken summaries stay short', () => {
+  const header = buildContextHeader({
+    activeScope: 'project-1',
+    activeView: 'map',
+    selected: { kind: 'draft', id: 'fn_checkout' },
+    openDrawer: { kind: 'draft', id: 'fn_checkout' },
+    visibleBlockIds: ['fn_checkout', 'sch_user'],
+  });
+  const note = contextNote(header);
+  assert.match(note, /^Active context: \{/);
+  const parsed = JSON.parse(note.replace('Active context: ', ''));
+  assert.equal(parsed.activeView, 'map');
+  assert.deepEqual(parsed.visibleBlockIds, ['fn_checkout', 'sch_user']);
+
+  const spoken = spokenSummary('## Done\n\n**Created** `User` with three fields.\n');
+  assert.equal(spoken, 'Done Created User with three fields.');
+  assert.ok(spokenSummary('x'.repeat(400)).length <= 240);
 });
 
 test('the active context header dedupes, caps and stays valid JSON', () => {
