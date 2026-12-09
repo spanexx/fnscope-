@@ -6,6 +6,7 @@ import type {
   AssistantRequest,
   AssistantResponse,
   CreateProjectPayload,
+  DraftFnRecord,
   EnvRuntime,
   FnGraph,
   FnRecord,
@@ -22,7 +23,10 @@ import type {
   ScopeListResult,
   SchemaRecord,
 } from './lib/types';
+import { normalizeDraftRecord } from './lib/drafts';
+import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaRecord } from './lib/schema';
+import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -386,6 +390,155 @@ export async function deleteSchema(
     method: 'DELETE',
     signal,
   });
+}
+
+function draftsUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/drafts`;
+}
+
+/**
+ * Load one scope's draft functions. A legacy server without the route reads as
+ * an empty list; any other failure is real and must not be hidden.
+ */
+export async function fetchDrafts(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<DraftFnRecord[]> {
+  const url = draftsUrl(scope);
+  if (!url) return [];
+  try {
+    const raw = await requestJson(url, { signal });
+    const list = isRecord(raw) && Array.isArray(raw.drafts) ? raw.drafts : [];
+    return list
+      .map((entry) => normalizeDraftRecord(entry))
+      .filter((draft): draft is DraftFnRecord => Boolean(draft));
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+function draftFromResponse(raw: unknown, url: string): DraftFnRecord {
+  const draft = normalizeDraftRecord(isRecord(raw) ? raw.draft : null);
+  if (!draft) throw new Error(`${url} did not return a draft`);
+  return draft;
+}
+
+/** Create a draft from the same body the HTTP route accepts. */
+export async function createDraft(
+  scope: ScopeDescriptor,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<DraftFnRecord> {
+  const url = draftsUrl(scope);
+  if (!url) throw new Error('drafts are unavailable in compatibility mode');
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return draftFromResponse(raw, url);
+}
+
+/** Replace one draft; the payload carries every existing id and stamps each edge. */
+export async function updateDraft(
+  scope: ScopeDescriptor,
+  fnId: string,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<DraftFnRecord> {
+  const base = draftsUrl(scope);
+  if (!base) throw new Error('drafts are unavailable in compatibility mode');
+  const url = `${base}/${encodeURIComponent(fnId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return draftFromResponse(raw, url);
+}
+
+/** Delete one draft; a missing id surfaces as a 404 from the server. */
+export async function deleteDraft(
+  scope: ScopeDescriptor,
+  fnId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const base = draftsUrl(scope);
+  if (!base) throw new Error('drafts are unavailable in compatibility mode');
+  await requestJsonDetailed(`${base}/${encodeURIComponent(fnId)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+function generateUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/generate`;
+}
+
+/**
+ * Plan or apply path-safe code generation. A dry run writes nothing; an apply
+ * writes and re-scans server-side. HTTP failures keep their ApiError body.
+ */
+export async function generateCode(
+  scope: ScopeDescriptor,
+  options: { dryRun: boolean; overwrite?: boolean },
+  signal?: AbortSignal
+): Promise<GeneratePlan> {
+  const url = generateUrl(scope);
+  if (!url) throw new Error('code generation is unavailable in compatibility mode');
+  const payload: Record<string, unknown> = { dryRun: options.dryRun === true };
+  if (options.overwrite !== undefined) payload.overwrite = options.overwrite === true;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return normalizeGeneratePlan(raw);
+}
+
+function blueprintCheckUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/blueprint/check`;
+}
+
+/**
+ * Run the read-only blueprint audit. A legacy scope has no blueprint route, so it
+ * reads as an empty check; every real HTTP failure keeps its ApiError and status.
+ */
+export async function fetchBlueprintCheck(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<BlueprintCheckResult> {
+  const url = blueprintCheckUrl(scope);
+  if (!url) return normalizeBlueprintCheck(null);
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return normalizeBlueprintCheck(raw);
+}
+
+/**
+ * Apply one deterministic finding patch through the existing write route. The check
+ * route is read-only; this is the only write path and only runs on a user click.
+ */
+export async function applyBlueprintPatch(
+  scope: ScopeDescriptor,
+  patch: BlueprintPatch
+): Promise<void> {
+  if (patch.resource === 'schema') {
+    await updateSchema(scope, patch.id, patch.body);
+    return;
+  }
+  if (patch.resource === 'draft') {
+    await updateDraft(scope, patch.id, patch.body);
+    return;
+  }
+  throw new Error(`Unsupported blueprint patch resource: ${String(patch.resource)}`);
 }
 
 /** Post to the selected scope's invoke route with the real response type. */

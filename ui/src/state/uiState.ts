@@ -43,6 +43,24 @@ export type SchemaPositions = Record<string, Record<string, SchemaPosition>>;
 /** Saved schema sizes keyed by scope id, then schema id. */
 export type SchemaSizes = Record<string, Record<string, SchemaSize>>;
 
+/** One freeform draft block position in scene coordinates. */
+export interface DraftPosition {
+  x: number;
+  y: number;
+}
+
+/** One manually resized draft block footprint. */
+export interface DraftSize {
+  width: number;
+  height: number;
+}
+
+/** Saved draft positions keyed by scope id, then draft id. */
+export type DraftPositions = Record<string, Record<string, DraftPosition>>;
+
+/** Saved draft sizes keyed by scope id, then draft id. */
+export type DraftSizes = Record<string, Record<string, DraftSize>>;
+
 /** Everything restored on launch. */
 export interface UiState {
   scopeId: string | null;
@@ -63,6 +81,10 @@ export interface UiState {
   schemaPositions: SchemaPositions;
   /** User-resized Schema Blocks; the saved footprint beats the default card. */
   schemaSizes: SchemaSizes;
+  /** User-placed draft blocks; a saved coordinate always beats auto-layout. */
+  draftPositions: DraftPositions;
+  /** User-resized draft blocks; the saved footprint beats the default card. */
+  draftSizes: DraftSizes;
 }
 
 /** Defaults used until hydration completes (or when storage is blocked). */
@@ -81,6 +103,8 @@ export function defaultUiState(): UiState {
     theme: 'paper',
     schemaPositions: {},
     schemaSizes: {},
+    draftPositions: {},
+    draftSizes: {},
   };
 }
 
@@ -169,6 +193,69 @@ export function normalizeSchemaPositions(value: unknown): SchemaPositions {
   return positions;
 }
 
+/** Keeps only finite, positive sizes for non-empty scope and draft ids. */
+export function normalizeDraftSizes(value: unknown): DraftSizes {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const sizes: DraftSizes = {};
+  for (const [scopeId, entries] of Object.entries(value as Record<string, unknown>)) {
+    if (!scopeId.trim() || typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
+      continue;
+    }
+    const scoped: Record<string, DraftSize> = {};
+    for (const [draftId, raw] of Object.entries(entries as Record<string, unknown>)) {
+      if (!draftId.trim() || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const record = raw as Record<string, unknown>;
+      if (
+        typeof record.width !== 'number' ||
+        !Number.isFinite(record.width) ||
+        record.width <= 0 ||
+        typeof record.height !== 'number' ||
+        !Number.isFinite(record.height) ||
+        record.height <= 0
+      ) {
+        continue;
+      }
+      scoped[draftId] = {
+        width: Math.round(record.width),
+        height: Math.round(record.height),
+      };
+    }
+    if (Object.keys(scoped).length) sizes[scopeId] = scoped;
+  }
+  return sizes;
+}
+
+/** Keeps only finite coordinates for non-empty scope and draft ids. */
+export function normalizeDraftPositions(value: unknown): DraftPositions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const positions: DraftPositions = {};
+  for (const [scopeId, entries] of Object.entries(value as Record<string, unknown>)) {
+    if (!scopeId.trim() || typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
+      continue;
+    }
+    const scoped: Record<string, DraftPosition> = {};
+    for (const [draftId, raw] of Object.entries(entries as Record<string, unknown>)) {
+      if (!draftId.trim() || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const record = raw as Record<string, unknown>;
+      if (
+        typeof record.x !== 'number' ||
+        !Number.isFinite(record.x) ||
+        typeof record.y !== 'number' ||
+        !Number.isFinite(record.y)
+      ) {
+        continue;
+      }
+      scoped[draftId] = { x: Math.round(record.x), y: Math.round(record.y) };
+    }
+    if (Object.keys(scoped).length) positions[scopeId] = scoped;
+  }
+  return positions;
+}
+
 /**
  * Validate an arbitrary stored object field by field. Unknown or stale values
  * fall back instead of poisoning the shell with an invalid view or NaN width.
@@ -212,6 +299,8 @@ export function normalizeUiState(raw: unknown): UiState {
     theme: isTheme(record.theme) ? record.theme : base.theme,
     schemaPositions: normalizeSchemaPositions(record.schemaPositions),
     schemaSizes: normalizeSchemaSizes(record.schemaSizes),
+    draftPositions: normalizeDraftPositions(record.draftPositions),
+    draftSizes: normalizeDraftSizes(record.draftSizes),
   };
 }
 
@@ -255,7 +344,9 @@ function sameState(left: UiState, right: UiState): boolean {
     left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
     left.theme === right.theme &&
     JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions) &&
-    JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes)
+    JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes) &&
+    JSON.stringify(left.draftPositions) === JSON.stringify(right.draftPositions) &&
+    JSON.stringify(left.draftSizes) === JSON.stringify(right.draftSizes)
   );
 }
 

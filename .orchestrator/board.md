@@ -59,7 +59,7 @@ accessibility/polish and acceptance.
 | J6 | Story / 1-Hop / Split / Raw views | `~/.config/superpowers/worktrees/fnscope/feature-ui-views` / `feature/ui-views` | Hy4 partial → paid continuation | 4/10 files written; paid continuation running |
 | J7 | Invoke drawer + real trace | `~/.config/superpowers/worktrees/fnscope/feature-ui-invoke` / `feature/ui-invoke` | Hy4 no-op → paid retry | paid retry running |
 
-Baseline: `ea10b09`. Each job owns a disjoint directory; none may edit `App.tsx` or
+Baseline: `ea10b09`. Each job owns a disjoint directory; none may edit `App.tsx` o
 `ui/dist`. The orchestrator wires the modules after review.
 
 Free-tier implementation failed before any edit; the paid fallback is the documented last-resort
@@ -130,7 +130,7 @@ user asked for sequential delivery, so no parallel wave or worktree was used for
 | N13 | Release `0.11.0` + `0.11.1` | complete; runs `47770185822` and `47770990292` green |
 | N14 | Tauri MVP desktop wrapper + installer workflows | complete; merged `fd3cbd4`; CI `47930070703`, Desktop `47930104702` green |
 
-All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
+All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runne
 registry, or the shared feature pack. No worker committed or pushed. The 0.10.0 branch is merged
 into `main` (`ae62d84`) and the published tag is `v0.10.0`. N10 is additive and unreleased.
 
@@ -222,17 +222,107 @@ Bases:
 4. `feat/codegen-loop` → `feat/blueprint-gap-checker`
 
 Roster for this run (environment verified 2026-12-09; the profile's free DeepSeek
-IDs are not in the catalog):
+IDs are not in the catalog; the operator restricted the run to DeepSeek Flash and SubQ):
 
 | Role | Model |
 |---|---|
 | Orchestrator | current session |
-| Implementation | `opencode-go/claude-haiku-5-5#high` |
-| Scout | `opencode-go/gpt-6-luna#high` |
-| Reviewer | `opencode-go/hy4#high` |
-| Critic | `opencode-go/minimax-m3.1-flash#high` |
+| Implementation | `opencode-go/deepseek-v4.1-flash#high` |
+| Scout | `opencode-go/subq-savant-1.4-free#max` |
+| Reviewer | `opencode-go/subq-savant-1.4-free#high` |
+| Critic | `opencode-go/deepseek-v4.1-flash#max` |
 | Free bulk fallback | `opencode-go/subq-savant-1.4-free#high` |
+
+DeepSeek Pro, GPT/Luna, Gemini and paid fallbacks are excluded by the operator for this
+run. Haiku is allowed only with an explicit review of its diff.
 
 Job board for Feature 4 is opened in the `feat/draft-functions` worktree; workers
 own disjoint crates and `ui/src` subtrees, and the orchestrator owns the contract,
 drift, status, feature docs and final gate.
+
+## Feature 4 — draft-functions (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-draft-functions`, branch
+`feat/draft-functions`, base `fix/schema-constraint-rules` (PR #4). Contract §19 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B | model, store schema 6, server routes, CLI + MCP | DeepSeek Flash | `286888e`; 18 new tests |
+| U | types, API, `uiState`, `lib/drafts.ts`, 8 tests | DeepSeek Flash | `c0d4755` |
+| C | draft layer/card/wires/hover/dialog, inspector, App/NodeView | DeepSeek Flash | `3d5be81` |
+| O | contract, docs, sim, SDK review, 409 referrers, plural/preview polish, gate | orchestrator | this run |
+
+Gate on the integrated tree: `cargo fmt --check`, 440 Rust tests, 47 UI tests,
+`UI_CHECK_OK (101)`, `CULTURE_OK`, `DRAFT_FUNCTIONS_SIM_OK`. Browser evidence covers
+Add Draft, module containers, resize/minimize + reload, hover, edge drag/duplicate,
+edge edit/delete, 409 draft referrers and a live external rename.
+
+Next: PR #5 stacked on #4; then Feature 5.
+
+## Feature 5 — blueprint-gap-checker (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-blueprint-gap-checker`, branch
+`feat/blueprint-gap-checker`, base `feat/draft-functions` (PR #5). Contract §20 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B5 | snapshot types, store snapshot, core rules, route, CLI + MCP | DeepSeek Flash | running |
+| U5 | findings helpers, API, assistant panel, Apply Fix, card badges, tests | DeepSeek Flash | running |
+| O | contract, docs, sim, gate, browser, PR | orchestrator | this run |
+
+Decision: v1 is a deterministic rule engine over the same compact snapshot an AI would
+receive; no model call, no API key, identical across HTTP/CLI/MCP. Findings are advisory;
+apply goes through the existing PUT routes.
+
+## Feature 5 — blueprint-gap-checker (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-blueprint-gap-checker`, branch
+`feat/blueprint-gap-checker`, base `feat/draft-functions` (PR #5). Contract §20 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B5 | snapshot types, store snapshot, nine core rules, route, CLI + MCP | DeepSeek Flash | `01519a8`; 27 new Rust tests |
+| U5 | findings helpers, API, assistant panel, Apply Fix, badges | DeepSeek Flash | `1ded585`; 6 new UI tests |
+| O | contract, docs, sim, cycle refactor, null-function assistant, gates, browser, PR | orchestrator | this run |
+
+Gate: `cargo fmt --check`, 460 Rust tests, 52 UI tests, `UI_CHECK_OK (102)`, `CULTURE_OK`,
+`BLUEPRINT_CHECK_SIM_OK`. Browser evidence covers Inspect Blueprint on a zero-function
+project, both Apply Fix patches, the re-check summary and the card badges.
+
+Next: PR stacked on #5; then Feature 6.
+
+## Feature 6 — codegen-loop (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-codegen-loop`, branch `feat/codegen-loop`,
+base `feat/blueprint-gap-checker` (PR #6). Contract §21 and the pack docs were written
+before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B6 | plan/apply engine, containment, templates, route+scan, CLI + MCP | DeepSeek Flash | running |
+| U6 | plan helpers, API, Generate dialog, header action, GENERATED chips | DeepSeek Flash | running |
+| O | contract, docs, sim, gates, browser, PR | orchestrator | this run |
+
+Decision: generated files carry a marker and only marked files are overwritten by default;
+the plan is the single source for dry-run and apply.
+
+## Feature 6 — codegen-loop (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-codegen-loop`, branch `feat/codegen-loop`,
+base `feat/blueprint-gap-checker` (PR #6). Contract §21 and the pack docs were written
+before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B6 | planner/apply, containment, templates, route+scan, CLI + MCP | DeepSeek Flash | `b5417e7`; 45+ new Rust tests |
+| U6 | plan helpers, API, Generate dialog, header action, GENERATED chips | DeepSeek Flash | `917b701`; 5 new UI tests |
+| O | contract, docs, sim, empty-plan fix, overwrite re-plan, gates, browser, PR | orchestrator | this run |
+
+Gate: `cargo fmt --check`, 474 Rust tests, 57 UI tests, `UI_CHECK_OK (104)`,
+`CULTURE_OK`, `CODEGEN_SIM_OK`. Browser evidence covers the plan dialog, apply+scan,
+GENERATED chip, blocked file and overwrite re-plan.
+
+Next: PR #7 stacked on #6; the stack is complete and awaits review.

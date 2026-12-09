@@ -1,7 +1,16 @@
 import type { Crumb } from '../components/BreadcrumbBar';
+import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
-import type { FnGraph, FnRecord, SchemaRecord, SchemaRelation, ViewId } from '../lib/types';
+import type {
+  DraftFnRecord,
+  FnGraph,
+  FnRecord,
+  FnSchemaEdge,
+  SchemaRecord,
+  SchemaRelation,
+  ViewId,
+} from '../lib/types';
 
 /**
  * Canvas contract shared by all five views. Selection, call path and drawer
@@ -34,6 +43,8 @@ export interface CanvasViewProps {
   onNodeDirectionChange: (direction: NodeDirection) => void;
   /** Language-neutral schemas for the active scope. */
   schemas: SchemaRecord[];
+  /** Worst blueprint finding severity per schema card id; absent means clean. */
+  schemaSeverities?: Record<string, BlueprintSeverity>;
   /** False on a legacy server with no schema route; hides every authoring action. */
   schemaEnabled: boolean;
   /** Saved freeform positions for this scope, keyed by schema id. */
@@ -62,6 +73,43 @@ export interface CanvasViewProps {
   onRerouteRelation: (sourceId: string, relation: SchemaRelation, targetId: string) => void;
   /** Remove a relation from the source schema. */
   onRemoveRelation: (sourceId: string, relationId: string) => void;
+  /** Draft functions on the same Node canvas. */
+  drafts: DraftFnRecord[];
+  /** Worst blueprint finding severity per draft card id; absent means clean. */
+  draftSeverities?: Record<string, BlueprintSeverity>;
+  /** Saved freeform positions for drafts, keyed by draft id. */
+  draftPositions: Record<string, { x: number; y: number }>;
+  /** Saved footprints for drafts, keyed by draft id. */
+  draftSizes: Record<string, { width: number; height: number }>;
+  /** Selected draft ids; separate from schema selection. */
+  draftSelectedIds: string[];
+  /** Select a draft without opening the inspector. */
+  onSelectDraft: (draftId: string, additive: boolean) => void;
+  /** Open the draft inspector for one id. */
+  onOpenDraft: (draftId: string) => void;
+  /** Focus a draft for dragging without opening the inspector. */
+  onFocusDraft: (draftId: string) => void;
+  /** Persist final positions for the moved draft blocks. */
+  onMoveDrafts: (positions: Record<string, { x: number; y: number }>) => void;
+  /** Persist the final footprint of one resized draft block. */
+  onResizeDrafts: (draftId: string, size: { width: number; height: number }) => void;
+  /** Open the inspector with a blank draft. */
+  onAddDraft: () => void;
+  /** Draft ids the last apply linked to a generated file; drives the GENERATED chip. */
+  generatedFnIds: string[];
+  /** Present when the server can plan and apply code; hides the header action otherwise. */
+  onGenerateCode?: () => void;
+  /** Persist a new draft-to-schema edge. */
+  onAddDraftEdge: (
+    draftId: string,
+    targetSchemaId: string,
+    kind: string,
+    label?: string
+  ) => void;
+  /** Persist a changed draft edge by id. */
+  onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;
+  /** Remove a draft edge by id. */
+  onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
   /** Surface a blocked-drop reason. */
   onWarning: (message: string) => void;
 }

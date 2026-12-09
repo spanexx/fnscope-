@@ -945,3 +945,348 @@ MCP tools (additive): `list_schemas`, `create_schema`, `update_schema`,
 `delete_schema`. Each accepts exactly one of `scopeId` or `path`; create/update take
 `schema` (the same JSON object), delete takes `schemaId`. Results carry the HTTP body
 as a text content block; failures are `isError:true`.
+
+## 19. Draft functions and schema edges (2026-12-09, additive to 0.12.0)
+
+A project can outline behaviour before any code exists: draft functions/controllers with
+typed inputs, ordered steps, returns and error branches, wired to the Schema Blocks they
+read or mutate. Drafts are neutral (kinds/labels are freeform), carry stable ids, and
+never touch `FnGraph` or `schemaVersion: "1.0.0"`. Store schema 6 adds four tables.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnRecord {
+    #[serde(default)]
+    pub id: String, // fnId; serialized as "id"
+    pub kind: String,          // controller | service | function | handler | freeform
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<DraftFnInput>,
+    #[serde(default)]
+    pub steps: Vec<DraftFnStep>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub returns: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub edges: Vec<FnSchemaEdge>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnInput {
+    #[serde(default)]
+    pub id: String, // inputId; serialized as "id"
+    pub name: String,
+    #[serde(rename = "fieldType")]
+    pub field_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnStep {
+    #[serde(default)]
+    pub id: String, // stepId; serialized as "id"
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct FnSchemaEdge {
+    #[serde(default)]
+    pub id: String, // edgeId; serialized as "id"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fn_id: String,
+    #[serde(rename = "targetSchemaId")]
+    pub target_schema_id: String,
+    pub kind: String, // reads | mutates | creates | deletes | freeform
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl DraftFnRecord {
+    /// Trims names, ids, kinds, labels, step text and the optional module/description.
+    pub fn normalized(&self) -> Self;
+    /// Fills missing draft/input/step/edge ids once with URL-safe generated ids
+    /// (`dfn_`, `inp_`, `stp_`, `fse_`) and stamps every edge's `fnId`.
+    pub fn ensure_ids(&mut self);
+    /// Non-empty name/kind/input/step/edge kinds, URL-safe ids, unique child ids,
+    /// unique input names (case-insensitive) and edges owned by `id`.
+    pub fn validate(&self) -> Result<(), String>;
+}
+
+pub enum CreateDraftOutcome { Created(DraftFnRecord), Duplicate }
+pub enum DeleteDraftOutcome { Deleted(DraftFnRecord), NotFound }
+pub enum DeleteSchemaOutcome {
+    Deleted(SchemaRecord),
+    NotFound,
+    Referenced {
+        schemas: Vec<SchemaReferrer>,
+        drafts: Vec<DraftSchemaReferrer>,
+    },
+}
+pub struct DraftSchemaReferrer {
+    pub fn_id: String,
+    pub name: String,
+    pub edge_ids: Vec<String>,
+}
+
+impl Store {
+    pub fn create_draft(&self, root: &Path, draft: &DraftFnRecord)
+        -> anyhow::Result<CreateDraftOutcome>;
+    pub fn upsert_draft(&self, root: &Path, draft: &DraftFnRecord)
+        -> anyhow::Result<DraftFnRecord>;
+    pub fn list_drafts(&self, root: &Path) -> anyhow::Result<Vec<DraftFnRecord>>;
+    pub fn get_draft(&self, root: &Path, fn_id: &str)
+        -> anyhow::Result<Option<DraftFnRecord>>;
+    pub fn delete_draft(&self, root: &Path, fn_id: &str)
+        -> anyhow::Result<DeleteDraftOutcome>;
+}
+```
+
+Store schema 6 adds `draft_functions`, `draft_fn_inputs`, `draft_fn_steps` and
+`fn_schema_edges`, keyed by `project_id` with `ON DELETE CASCADE` and explicit removal in
+`forget`. `upsert_draft` replaces the draft and all child rows in one transaction,
+preserving ids supplied in the payload. Deleting a schema that a draft edge targets
+returns the schema and draft referrers in the existing `409` body:
+
+```json
+{"error":"schema is still referenced","referrers":[...],
+ "draftReferrers":[{"fnId":"dfn_x","name":"POST /checkout","edgeIds":["fse_y"]}]}
+```
+
+HTTP routes (additive, scoped):
+
+```text
+GET    /api/scopes/{id}/drafts
+POST   /api/scopes/{id}/drafts
+PUT    /api/scopes/{id}/drafts/{fnId}
+DELETE /api/scopes/{id}/drafts/{fnId}
+```
+
+The GET list returns `{"drafts": [...]}` in creation order. A missing draft is `404`;
+duplicate ids and a blocked schema delete are `409`; validation is `400`; an unavailable
+store is `503`. Writes run in `spawn_blocking` and refresh the scope registry.
+
+CLI (additive):
+
+```text
+fnscope draft list   --path <DIR> [--db <FILE>] [--json]
+fnscope draft create --path <DIR> --draft <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope draft get    --path <DIR> <FN_ID> [--db <FILE>] [--json]
+fnscope draft update --path <DIR> --draft <JSON|@FILE|-> [--db <FILE>] [--json]
+fnscope draft delete --path <DIR> <FN_ID> [--db <FILE>] [--json]
+```
+
+`draft update` requires `draft.id` in the JSON body. Reads and writes try the healthy
+active server first and fall back to the local store on the same rules as `schema`.
+
+MCP tools (additive): `list_drafts`, `create_draft`, `update_draft`, `delete_draft`.
+Each accepts exactly one of `scopeId` or `path`; create/update take `draft` (the same
+JSON object), delete takes `fnId`. Results carry the HTTP body as a text content block;
+failures are `isError:true`.
+
+## 20. Blueprint gap-check (2026-12-09, additive to 0.12.0)
+
+A project can audit its whole blueprint (blueprint + schemas + draft functions + edges)
+before code exists. The checker is deterministic: the same snapshot yields the same
+findings and the same optional patches, so external agents and tests can rely on it.
+`FnGraph` and `schemaVersion` stay untouched.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ProjectBlueprint>,
+    #[serde(default)]
+    pub schemas: Vec<SchemaRecord>,
+    #[serde(default)]
+    pub drafts: Vec<DraftFnRecord>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintFinding {
+    pub id: String,       // fnd_<rule>_<target>; stable for the same target
+    pub severity: String, // error | warning | info
+    pub rule: String,     // snake_case rule id
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    #[serde(rename = "targetKind")]
+    pub target_kind: String, // schema | field | draft | step | blueprint
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintPatch {
+    pub resource: String, // schema | draft
+    pub id: String,       // schemaId or fnId
+    pub body: serde_json::Value, // a complete PUT body for the existing route
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheck {
+    pub findings: Vec<BlueprintFinding>,
+    pub checked: BlueprintCheckCounts,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheckCounts {
+    pub schemas: usize,
+    pub drafts: usize,
+    pub edges: usize,
+    pub rules: usize,
+}
+
+impl Store {
+    /// Loads the blueprint, schemas and drafts for one project in one call.
+    pub fn blueprint_snapshot(&self, root: &Path)
+        -> anyhow::Result<BlueprintSnapshot>;
+}
+
+/// Deterministic rules over one snapshot, ordered by severity then target.
+pub fn check_blueprint(snapshot: &BlueprintSnapshot) -> BlueprintCheck;
+```
+
+Rules (v1, `BlueprintSnapshot` in, findings out):
+
+| Rule | Severity | Trigger | Patch |
+|---|---|---|---|
+| `money_as_float` | warning | money-named field with a float/decimal type | change the type to `integer` |
+| `missing_primary_id` | info | schema with no `id`-named and no `unique` field | none |
+| `empty_schema` | warning | schema with zero fields | none |
+| `draft_without_steps` | warning | draft with zero steps | none |
+| `mutation_without_error_branch` | warning | draft with a mutates/creates/deletes edge or write step and no errors | add `UnexpectedError` |
+| `multi_mutation_transaction` | warning | two or more write steps and no transaction wording | none |
+| `draft_not_wired` | info | draft with zero edges | none |
+| `unknown_edge_target` | error | edge target is not a schema in the snapshot | none |
+| `duplicate_edge` | warning | same draft+target+kind+label twice | none |
+
+HTTP route (additive): `POST /api/scopes/{id}/blueprint/check` returns
+`{"findings":[...], "checked":{schemas,drafts,edges,rules}}`. It is read-only and never
+applies a patch; clients apply a patch through the existing schema/draft `PUT` routes.
+An unavailable store is `503`; an unknown scope is `404`.
+
+CLI (additive):
+
+```text
+fnscope check --path <DIR> [--db <FILE>] [--json]
+```
+
+Human output prints one line per finding (`severity rule target message`) and a total;
+`--json` prints the HTTP shape. It joins a healthy active server first and falls back to
+the local store on the same rules as the other read commands.
+
+MCP tool (additive): `check_blueprint`, accepting exactly one of `scopeId` or `path`;
+the result carries the HTTP body as a text content block and failures are `isError:true`.
+
+## 21. Path-safe code generation (2026-12-09, additive to 0.12.0)
+
+The blueprint can be turned into real source files and immediately scanned back. Generation
+is framework-aware, never installs packages, and can only write inside the project root.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct GenerateOptions {
+    pub dry_run: bool, // plan only; no write, no scan
+    pub overwrite: bool, // allow replacing a file without the generated marker
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFile {
+    pub path: String,  // project-relative, forward slashes
+    pub action: String, // created | updated | unchanged | blocked
+    pub bytes: usize,
+    pub diff: String,  // capped preview of the owned lines
+    pub generated: bool, // target already carries the fnscope:generated marker
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedLink {
+    pub fn_id: String, // the draft fnId
+    pub file: String,
+    pub symbol: String, // deterministic function name
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePlan {
+    pub files: Vec<GeneratedFile>,
+    pub links: Vec<GeneratedLink>,
+    pub language: String,
+    pub framework: Option<String>,
+    pub database: Option<String>,
+    pub created: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub blocked: usize,
+    pub applied: bool,
+}
+
+pub struct GenerateInput<'a> {
+    pub root: &'a std::path::Path,
+    pub blueprint: Option<&'a ProjectBlueprint>,
+    pub schemas: &'a [SchemaRecord],
+    pub drafts: &'a [DraftFnRecord],
+    pub overwrite: bool,
+}
+
+/// Plans every file without touching disk; the same plan feeds dry-run and apply.
+pub fn plan_generation(input: &GenerateInput) -> anyhow::Result<GeneratePlan>;
+
+/// Writes `created`/`updated` files atomically inside `input.root`; skips blocked.
+pub fn apply_generation(input: &GenerateInput, plan: &GeneratePlan) -> anyhow::Result<()>;
+```
+
+Path rules (reject before any write):
+
+- A generated path is built only from fixed directories plus slugs `[a-z0-9-]`; no caller
+  path segment is ever used raw.
+- Absolute paths and any `..` component are rejected.
+- The deepest existing ancestor of the target is canonicalized and must start with the
+  canonical project root, so a symlinked directory cannot escape.
+- Writes use a temporary file in the same directory followed by a rename.
+
+Ownership: every generated file begins with a language-appropriate marker
+(`// fnscope:generated`, `# fnscope:generated`) and draft functions add `fnscope:fn=<id>`.
+An existing file without the marker is `blocked` unless `overwrite: true`; `blocked` files
+are never written. `unchanged` files are skipped. An empty blueprint (no schemas and no
+drafts) produces zero files; a blueprint with schemas but no drafts produces only the
+schema file.
+
+Framework mapping (v1, freeform strings; unknown values fall back to the language default):
+
+| Blueprint | Schema file | Draft file |
+|---|---|---|
+| TypeScript | `src/models.ts` | `src/<module>/<slug>.ts` |
+| TypeScript + prisma database | `prisma/schema.prisma` | `src/<module>/<slug>.ts` |
+| Python | `app/models.py` | `app/<module>/<slug>.py` |
+| Rust | `src/generated/models.rs` | `src/generated/<module>/<slug>.rs` |
+| Go | `internal/models/models.go` | `internal/<module>/<slug>.go` |
+| anything else | `models.<ext>` | `<module>/<slug>.<ext>` |
+
+HTTP (additive): `POST /api/scopes/{id}/generate` with
+`{"dryRun": true|false, "overwrite": false}`. A dry run returns the plan and writes nothing.
+An apply writes, then re-scans the same project (`fnscope_core::scan` + `upsert_graph`) and
+refreshes the scope registry, so new functions appear in the existing views. 400 for a bad
+body, 404 for an unknown scope, 409 when every file is blocked, 503 for an unavailable store.
+
+CLI (additive):
+
+```text
+fnscope generate --path <DIR> [--dry-run] [--overwrite] [--db <FILE>] [--json]
+```
+
+Prints `action path (bytes)` per file, the link count and the applied flag. `--json` prints
+the HTTP shape. Joins a healthy active server first, else runs locally.
+
+MCP tool (additive): `generate_code`, accepting exactly one of `scopeId` or `path`, plus
+optional `dryRun` and `overwrite`; the result carries the JSON body and failures are
+`isError:true`.

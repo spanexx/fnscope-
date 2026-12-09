@@ -87,6 +87,48 @@
 > `docs/features/schema-blocks/`. Gates: 422 Rust tests, 36 UI tests,
 > `UI_CHECK_OK (92 source files)`, `CULTURE_OK`, `SCHEMA_BLOCKS_SIM_OK`.
 
+> **Constraint pills and window blocks (2026-12-09, unreleased).** The Schema Inspector now
+> shows only active constraints as removable pills with a `+ Rule` menu (`unique`, `min`, `max`,
+> `default`, `pattern`, `enum`, Custom; enum/custom use the JSON explorer) and slim field cards
+> with drag reorder. Schema Blocks select on one click, open on double-click, resize with a
+> persisted per-scope footprint, turn compact below 168×84, reflow their text, and show a
+> scrollable collision-aware hover popover. The canvas gained a dot grid and a `→ kind` wire
+> pill. Evidence: `docs/features/schema-blocks/` phase 7, D-20/D-21. Gates: 422 Rust tests,
+> 38 UI tests, `UI_CHECK_OK`, `CULTURE_OK`, `SCHEMA_BLOCKS_SIM_OK`.
+
+> **Draft functions and schema wires (2026-12-09, unreleased).** Feature 4 of the visual
+> system-architect direction: authors can create draft controllers/services/functions with typed
+> inputs, ordered steps, returns and error branches, group them in module containers, and wire
+> them to Schema Blocks with `reads`/`mutates`/`creates`/`deletes` edges. Drafts persist in
+> additive SQLite tables (store schema 6) with stable `dfn_`/`inp_`/`stp_`/`fse_` ids, survive
+> re-scans, and a draft edge blocks a schema delete with a `409` listing the draft and edge ids.
+> HTTP, CLI (`fnscope draft …`) and MCP (`list_drafts`, `create_draft`, `update_draft`,
+> `delete_draft`) share the same store. The canvas mirrors the schema physics and polls external
+> writes every 3 seconds. Evidence: `docs/features/draft-functions/`. Gates: 440 Rust tests,
+> 47 UI tests, `UI_CHECK_OK (101 source files)`, `CULTURE_OK`, `DRAFT_FUNCTIONS_SIM_OK`.
+
+> **Blueprint gap-checker (2026-12-09, unreleased).** Feature 5 audits the whole blueprint
+> with a deterministic rule engine over the same compact snapshot an AI would receive:
+> `money_as_float`, `missing_primary_id`, `empty_schema`, `draft_without_steps`,
+> `mutation_without_error_branch`, `multi_mutation_transaction`, `draft_not_wired`,
+> `unknown_edge_target` and `duplicate_edge`. Findings carry stable target ids and optional
+> complete PUT patches. The Assistant panel gains **Inspect Blueprint**, severity badges on
+> the matching canvas cards, and **Apply Fix** through the normal schema/draft routes; the
+> same audit is exposed as `POST /api/scopes/{id}/blueprint/check`, `fnscope check` and the
+> MCP tool `check_blueprint`. The assistant dock now opens on data-only projects so the audit
+> is reachable with zero functions. Evidence: `docs/features/blueprint-gap-checker/`.
+
+> **Path-safe code generation (2026-12-09, unreleased).** Feature 6 closes the loop: a
+> **Generate Code** dialog shows a dry-run plan with per-file diffs, blocked-file warnings and
+> an overwrite consent, then writes only inside the project's canonical root through temp
+> files and renames. Generated files carry a `fnscope:generated` marker and a
+> `fnscope:fn=<id>` line, so drafts link back to the scanned functions and gain a `GENERATED`
+> chip. TypeScript (plain or Prisma), Python, Rust and Go templates cover schema/ORM files
+> and one function file per draft; no package manager runs. The same plan is available as
+> `POST /api/scopes/{id}/generate`, `fnscope generate` and the MCP tool `generate_code`.
+> Evidence: `docs/features/codegen-loop/`. Gates: 474 Rust tests, 57 UI tests,
+> `UI_CHECK_OK (104 source files)`, `CULTURE_OK`, `CODEGEN_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

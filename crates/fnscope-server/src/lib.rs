@@ -16,6 +16,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -23,9 +24,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use fnscope_model::{
-    FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint, SchemaRecord, TraceEntry,
+    DraftFnRecord, FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint,
+    SchemaRecord, TraceEntry,
 };
-use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome};
+use fnscope_store::{
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
+};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -173,12 +177,25 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/blueprint", get(scoped_blueprint))
         .route(
+            "/api/scopes/{id}/blueprint/check",
+            post(scoped_blueprint_check),
+        )
+        .route("/api/scopes/{id}/generate", post(scoped_generate))
+        .route(
             "/api/scopes/{id}/schemas",
             get(scoped_schemas).post(create_scoped_schema),
         )
         .route(
             "/api/scopes/{id}/schemas/{schema_id}",
             put(update_scoped_schema).delete(delete_scoped_schema),
+        )
+        .route(
+            "/api/scopes/{id}/drafts",
+            get(scoped_drafts).post(create_scoped_draft),
+        )
+        .route(
+            "/api/scopes/{id}/drafts/{fn_id}",
+            put(update_scoped_draft).delete(delete_scoped_draft),
         )
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
@@ -667,6 +684,149 @@ async fn scoped_blueprint(
     }
 }
 
+/// Runs the deterministic gap-check over one scope; read-only, never applies a patch.
+async fn scoped_blueprint_check(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let snapshot = store.blueprint_snapshot(Path::new(&root))?;
+        Ok::<_, anyhow::Error>(fnscope_core::check_blueprint(&snapshot))
+    })
+    .await;
+    match checked {
+        Ok(Ok(check)) => Json(check).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not check blueprint: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint check task failed: {error}"),
+        ),
+    }
+}
+
+/// Body for a dry-run or apply generation request; both flags default to false.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GenerateRequest {
+    /// Build the plan only and leave the disk and graph untouched.
+    #[serde(default)]
+    dry_run: bool,
+    /// Allow replacing a target that lacks the generated marker.
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Result of one generation pass, including the "everything blocked" conflict flag.
+struct GenerateOutcome {
+    /// Plan shared by the dry-run response and the apply response.
+    plan: fnscope_model::GeneratePlan,
+    /// True when an apply had no writable file because every target is unowned.
+    conflict: bool,
+}
+
+/// Plans, optionally applies, then re-scans so generated functions enter the graph.
+async fn scoped_generate(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    payload: Result<Json<GenerateRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match payload {
+        Ok(payload) => payload,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("invalid generate body: {error}"),
+            )
+        }
+    };
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let root_path = PathBuf::from(&root);
+    let dry_run = request.dry_run;
+    let overwrite = request.overwrite;
+    let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<GenerateOutcome> {
+        let snapshot = store.blueprint_snapshot(&root_path)?;
+        let input = fnscope_core::GenerateInput {
+            root: &root_path,
+            blueprint: snapshot.blueprint.as_ref(),
+            schemas: &snapshot.schemas,
+            drafts: &snapshot.drafts,
+            overwrite,
+        };
+        let mut plan = fnscope_core::plan_generation(&input)?;
+        let all_blocked = !plan.files.is_empty()
+            && plan.created == 0
+            && plan.updated == 0
+            && plan.blocked == plan.files.len();
+        if dry_run || all_blocked {
+            return Ok(GenerateOutcome {
+                conflict: !dry_run && all_blocked,
+                plan,
+            });
+        }
+        fnscope_core::apply_generation(&input, &plan)?;
+        plan.applied = true;
+
+        // Re-scan with the same canonical root the registry stores so the new
+        // functions appear in the existing graph and every UI view.
+        let options = fnscope_core::ScanOptions {
+            target_dir: root_path.clone(),
+            ..Default::default()
+        };
+        let (graph, _) =
+            fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
+        let display_root = root_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        store.upsert_graph(&root_path, &display_root, "", "", &graph)?;
+        Ok(GenerateOutcome {
+            plan,
+            conflict: false,
+        })
+    })
+    .await;
+    let outcome = match outcome {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("generation failed: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("generation task failed: {error}"),
+            )
+        }
+    };
+    if outcome.conflict {
+        return error_response(
+            StatusCode::CONFLICT,
+            "every generated file is blocked; pass overwrite=true to replace unowned files"
+                .to_owned(),
+        );
+    }
+    if !dry_run {
+        if let Err(message) = state.registry.refresh_from_store() {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        }
+    }
+    Json(outcome.plan).into_response()
+}
+
 /// Resolves a scope id to its store and canonical project root for schema routes.
 fn schema_scope(
     state: &AppState,
@@ -898,8 +1058,8 @@ async fn delete_scoped_schema(
         Ok(Ok(DeleteSchemaOutcome::NotFound)) => {
             error_response(StatusCode::NOT_FOUND, "schema not found".to_owned())
         }
-        Ok(Ok(DeleteSchemaOutcome::Referenced(referrers))) => {
-            let referrers: Vec<Value> = referrers
+        Ok(Ok(DeleteSchemaOutcome::Referenced { schemas, drafts })) => {
+            let referrers: Vec<Value> = schemas
                 .into_iter()
                 .map(|referrer| {
                     json!({
@@ -909,9 +1069,23 @@ async fn delete_scoped_schema(
                     })
                 })
                 .collect();
+            let draft_referrers: Vec<Value> = drafts
+                .into_iter()
+                .map(|referrer| {
+                    json!({
+                        "fnId": referrer.fn_id,
+                        "name": referrer.name,
+                        "edgeIds": referrer.edge_ids,
+                    })
+                })
+                .collect();
             (
                 StatusCode::CONFLICT,
-                Json(json!({ "error": "schema is referenced", "referrers": referrers })),
+                Json(json!({
+                    "error": "schema is still referenced",
+                    "referrers": referrers,
+                    "draftReferrers": draft_referrers,
+                })),
             )
                 .into_response()
         }
@@ -922,6 +1096,195 @@ async fn delete_scoped_schema(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("schema task failed: {error}"),
+        ),
+    }
+}
+
+/// Rejects a draft edge that names an unknown schema before the write.
+fn validate_draft_targets(draft: &DraftFnRecord, known: &[String]) -> Result<(), String> {
+    for edge in &draft.edges {
+        if !known.iter().any(|id| id == &edge.target_schema_id) {
+            return Err(format!(
+                "edge {:?} targets unknown schema {:?}",
+                edge.id, edge.target_schema_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lists every draft in one store-backed scope, in creation order.
+async fn scoped_drafts(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let listed = tokio::task::spawn_blocking(move || store.list_drafts(Path::new(&root))).await;
+    match listed {
+        Ok(Ok(drafts)) => Json(json!({ "drafts": drafts })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list drafts: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Creates one draft, assigning missing ids and rejecting an unknown schema target.
+async fn create_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut draft): Json<DraftFnRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    draft = draft.normalized();
+    draft.ensure_ids();
+    if let Err(message) = draft.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let known = match known_schema_ids(Arc::clone(&store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = draft;
+    let created =
+        tokio::task::spawn_blocking(move || store.create_draft(Path::new(&root), &write)).await;
+    match created {
+        Ok(Ok(CreateDraftOutcome::Created(draft))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            (StatusCode::CREATED, Json(json!({ "draft": draft }))).into_response()
+        }
+        Ok(Ok(CreateDraftOutcome::Duplicate)) => {
+            error_response(StatusCode::CONFLICT, "draft id already exists".to_owned())
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Replaces one draft's inputs, steps and edges while keeping its id and position.
+async fn update_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, fn_id)): AxumPath<(String, String)>,
+    Json(mut draft): Json<DraftFnRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if !draft.id.trim().is_empty() && draft.id.trim() != fn_id {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "draft id in the body must match the path".to_owned(),
+        );
+    }
+    draft.id = fn_id.clone();
+    draft = draft.normalized();
+    draft.ensure_ids();
+    if let Err(message) = draft.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+
+    let lookup_store = Arc::clone(&store);
+    let lookup_root = root.clone();
+    let lookup_id = fn_id.clone();
+    let existing =
+        tokio::task::spawn_blocking(move || store.get_draft(Path::new(&lookup_root), &lookup_id))
+            .await;
+    match existing {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "draft not found".to_owned()),
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not read draft: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("draft task failed: {error}"),
+            )
+        }
+    }
+
+    let known = match known_schema_ids(Arc::clone(&lookup_store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = draft;
+    let updated =
+        tokio::task::spawn_blocking(move || lookup_store.upsert_draft(Path::new(&root), &write))
+            .await;
+    match updated {
+        Ok(Ok(draft)) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "draft": draft })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::BAD_REQUEST,
+            format!("could not update draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Deletes one draft and its child rows.
+async fn delete_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, fn_id)): AxumPath<(String, String)>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let removed =
+        tokio::task::spawn_blocking(move || store.delete_draft(Path::new(&root), &fn_id)).await;
+    match removed {
+        Ok(Ok(DeleteDraftOutcome::Deleted(draft))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "ok": true, "deleted": draft.id })).into_response()
+        }
+        Ok(Ok(DeleteDraftOutcome::NotFound)) => {
+            error_response(StatusCode::NOT_FOUND, "draft not found".to_owned())
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not delete draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
         ),
     }
 }
@@ -3094,6 +3457,374 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blueprint_check_route_is_read_only_and_maps_scope_statuses() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-blueprint-check-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/schemas"),
+                Some(json!({
+                    "name": "Wallet",
+                    "fields": [
+                        {"name": "id", "fieldType": "uuid", "required": true},
+                        {"name": "balance", "fieldType": "float", "required": true}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let checked = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/blueprint/check"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(checked.status(), StatusCode::OK);
+        let body = body_json(checked).await;
+        let findings = body["findings"].as_array().expect("findings array");
+        assert!(findings
+            .iter()
+            .any(|finding| finding["rule"] == "money_as_float"));
+        assert_eq!(body["checked"]["schemas"], 1);
+        assert_eq!(body["checked"]["drafts"], 0);
+        assert_eq!(body["checked"]["edges"], 0);
+        assert_eq!(body["checked"]["rules"], 9);
+
+        // The check must not touch the stored schema.
+        let listed = body_json(
+            call(
+                app.clone(),
+                schema_request("GET", &format!("/api/scopes/{scope_id}/schemas"), None),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(listed["schemas"][0]["fields"][1]["fieldType"], "float");
+
+        let missing = call(
+            app,
+            schema_request("POST", "/api/scopes/absent/blueprint/check", None),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // A database path that is a directory makes the store fail to open; the route
+        // must answer 503 instead of panicking or falling back to an empty check.
+        let mut config = store_workspace_config(&dir);
+        config.db_path = Some(dir.clone());
+        config.scopes = vec![workspace::ScopeConfig {
+            id: "demo".to_owned(),
+            label: "demo".to_owned(),
+            note: String::new(),
+            scan_root: dir.clone(),
+            display_root: ".".to_owned(),
+            manifest_path: PathBuf::new(),
+            project_root: Some(dir.to_string_lossy().into_owned()),
+            default_function_id: None,
+            invoke_mode: Some(InvokeMode::Simulate),
+        }];
+        config.default_scope = "demo".to_owned();
+        let unavailable = call(
+            workspace::workspace_router(config),
+            schema_request("POST", "/api/scopes/demo/blueprint/check", None),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Creates an empty TypeScript project so generation paths are the TS defaults.
+    async fn generate_project_app(dir: &Path) -> (Router, String) {
+        let app = workspace::workspace_router(store_workspace_config(dir));
+        let target = dir.join("demo");
+        let response = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                "/api/workspace/create",
+                Some(json!({
+                    "path": target.to_string_lossy(),
+                    "name": "demo",
+                    "language": "TypeScript",
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let scope_id = body["scopeId"]
+            .as_str()
+            .expect("create returns a scope id")
+            .to_owned();
+        (app, scope_id)
+    }
+
+    #[tokio::test]
+    async fn generate_dry_run_is_read_only_and_apply_scans_the_new_function() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-generate-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = generate_project_app(&dir).await;
+        let target = dir.join("demo");
+
+        let schema = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/schemas"),
+                Some(json!({
+                    "name": "User",
+                    "fields": [
+                        {"name": "id", "fieldType": "uuid", "required": true},
+                        {"name": "email", "fieldType": "string", "required": true}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(schema.status(), StatusCode::OK);
+        let draft = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/drafts"),
+                Some(json!({
+                    "kind": "function",
+                    "name": "createUser",
+                    "module": "accounts",
+                    "inputs": [{"name": "email", "fieldType": "string", "required": true}],
+                    "steps": [{"title": "Normalize the email"}],
+                    "returns": "string"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(draft.status(), StatusCode::CREATED);
+
+        let before = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(before["functions"].as_array().expect("array").len(), 0);
+
+        let dry = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({ "dryRun": true })),
+            ),
+        )
+        .await;
+        assert_eq!(dry.status(), StatusCode::OK);
+        let plan = body_json(dry).await;
+        assert_eq!(plan["applied"], false);
+        assert_eq!(plan["created"], 2);
+        assert_eq!(plan["blocked"], 0);
+        assert!(
+            !target.join("src/models.ts").exists(),
+            "dry run writes nothing"
+        );
+        assert!(!target.join("src/accounts/create-user.ts").exists());
+        let unchanged_graph = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            unchanged_graph["functions"]
+                .as_array()
+                .expect("array")
+                .len(),
+            0,
+            "dry run leaves the graph unchanged"
+        );
+
+        let applied = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(applied.status(), StatusCode::OK);
+        let plan = body_json(applied).await;
+        assert_eq!(plan["applied"], true);
+        assert_eq!(plan["created"], 2);
+        assert_eq!(plan["links"].as_array().expect("links").len(), 1);
+        assert!(target.join("src/models.ts").exists());
+        let draft_body = std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+            .expect("draft file");
+        assert!(draft_body.starts_with("// fnscope:generated"));
+
+        let graph = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            graph["functions"]
+                .as_array()
+                .expect("functions")
+                .iter()
+                .any(|function| function["name"] == "createUser"),
+            "the generated function must be scanned into the graph: {graph}"
+        );
+
+        let second = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        let second = body_json(second).await;
+        assert_eq!(second["unchanged"], 2);
+        assert_eq!(second["created"], 0);
+
+        // An unowned target is blocked; a later overwrite replaces it.
+        std::fs::write(target.join("src/models.ts"), "// hand written models\n")
+            .expect("plant schema");
+        std::fs::write(
+            target.join("src/accounts/create-user.ts"),
+            "export function createUser() {}\n",
+        )
+        .expect("plant draft");
+        let blocked = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+                .expect("blocked file"),
+            "export function createUser() {}\n"
+        );
+
+        let overwritten = call(
+            app,
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({ "overwrite": true })),
+            ),
+        )
+        .await;
+        assert_eq!(overwritten.status(), StatusCode::OK);
+        let plan = body_json(overwritten).await;
+        assert_eq!(plan["updated"], 2);
+        assert!(
+            std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+                .expect("updated")
+                .starts_with("// fnscope:generated")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn generate_route_maps_bad_bodies_and_unknown_scopes() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-generate-errors-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = generate_project_app(&dir).await;
+
+        let malformed = call(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/scopes/{scope_id}/generate"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("not json"))
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+
+        let missing = call(
+            app,
+            schema_request("POST", "/api/scopes/absent/generate", Some(json!({}))),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // A database path that is a directory makes the store unavailable.
+        let mut config = store_workspace_config(&dir);
+        config.db_path = Some(dir.clone());
+        config.scopes = vec![workspace::ScopeConfig {
+            id: "demo".to_owned(),
+            label: "demo".to_owned(),
+            note: String::new(),
+            scan_root: dir.clone(),
+            display_root: ".".to_owned(),
+            manifest_path: PathBuf::new(),
+            project_root: Some(dir.to_string_lossy().into_owned()),
+            default_function_id: None,
+            invoke_mode: Some(InvokeMode::Simulate),
+        }];
+        config.default_scope = "demo".to_owned();
+        let unavailable = call(
+            workspace::workspace_router(config),
+            schema_request("POST", "/api/scopes/demo/generate", Some(json!({}))),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn schema_routes_create_list_update_and_delete() {
         let dir =
             std::env::temp_dir().join(format!("fnscope-schema-{}-{}", std::process::id(), stamp()));
@@ -3184,7 +3915,7 @@ mod tests {
         .await;
         assert_eq!(blocked.status(), StatusCode::CONFLICT);
         let blocked = body_json(blocked).await;
-        assert_eq!(blocked["error"], "schema is referenced");
+        assert_eq!(blocked["error"], "schema is still referenced");
         assert_eq!(blocked["referrers"][0]["schemaId"], wallet_id.as_str());
 
         let deleted_wallet = call(
@@ -3291,6 +4022,242 @@ mod tests {
         )
         .await;
         assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn draft_routes_wrap_records_and_round_trip_crud() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-draft-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let schemas = format!("/api/scopes/{scope_id}/schemas");
+        let drafts = format!("/api/scopes/{scope_id}/drafts");
+
+        let user = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "POST",
+                    &schemas,
+                    Some(json!({"name": "Order", "fields": []})),
+                ),
+            )
+            .await,
+        )
+        .await["schema"]
+            .clone();
+        let schema_id = user["id"].as_str().expect("schema id").to_owned();
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &drafts,
+                Some(json!({
+                    "kind": "controller",
+                    "name": "POST /checkout",
+                    "inputs": [{"name": "amount", "fieldType": "money", "required": true}],
+                    "steps": [{"title": "Charge the card"}],
+                    "edges": [{"targetSchemaId": schema_id, "kind": "mutates"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = body_json(created).await;
+        let draft = created["draft"].clone();
+        let fn_id = draft["id"].as_str().expect("draft id").to_owned();
+        let input_id = draft["inputs"][0]["id"]
+            .as_str()
+            .expect("input id")
+            .to_owned();
+        assert!(fn_id.starts_with("dfn_"));
+        assert_eq!(draft["edges"][0]["fnId"], fn_id.as_str());
+        assert!(
+            created.get("ok").is_none(),
+            "create body is the draft wrapper"
+        );
+
+        let listed = body_json(call(app.clone(), schema_request("GET", &drafts, None)).await).await;
+        assert_eq!(listed["drafts"].as_array().expect("array").len(), 1);
+        assert!(
+            listed.get("ok").is_none(),
+            "list body is the drafts wrapper"
+        );
+
+        let updated = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{drafts}/{fn_id}"),
+                Some(json!({
+                    "id": fn_id.clone(),
+                    "kind": "controller",
+                    "name": "POST /checkout v2",
+                    "inputs": [
+                        {"id": input_id.clone(), "name": "amount", "fieldType": "money"},
+                        {"name": "currency", "fieldType": "string"}
+                    ],
+                    "steps": [],
+                    "edges": [{"targetSchemaId": schema_id, "kind": "reads"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = body_json(updated).await["draft"].clone();
+        assert_eq!(updated["id"], fn_id.as_str());
+        assert_eq!(updated["inputs"][0]["id"], input_id.as_str());
+        assert_eq!(updated["inputs"].as_array().expect("inputs").len(), 2);
+        assert!(updated["steps"].as_array().expect("steps").is_empty());
+
+        let deleted = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{drafts}/{fn_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+        assert_eq!(body_json(deleted).await["deleted"], fn_id.as_str());
+
+        let empty = body_json(call(app, schema_request("GET", &drafts, None)).await).await;
+        assert_eq!(empty["drafts"].as_array().expect("array").len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn draft_routes_report_status_codes_for_bad_input() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-draft-status-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}/drafts");
+
+        let fixed = json!({"id": "dfn_fixed", "kind": "service", "name": "Orders"});
+        assert_eq!(
+            call(
+                app.clone(),
+                schema_request("POST", &base, Some(fixed.clone()))
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            call(app.clone(), schema_request("POST", &base, Some(fixed)))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        let missing_update = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/dfn_absent"),
+                Some(json!({"kind": "service", "name": "Ghost"})),
+            ),
+        )
+        .await;
+        assert_eq!(missing_update.status(), StatusCode::NOT_FOUND);
+
+        let invalid = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({"kind": "service", "name": "   "})),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        let mismatched = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/dfn_fixed"),
+                Some(json!({"id": "dfn_other", "kind": "service", "name": "Orders"})),
+            ),
+        )
+        .await;
+        assert_eq!(mismatched.status(), StatusCode::BAD_REQUEST);
+
+        let unknown_scope = call(
+            app.clone(),
+            schema_request("GET", "/api/scopes/not-a-scope/drafts", None),
+        )
+        .await;
+        assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn schema_delete_reports_draft_referrers() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-draft-referrer-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let schemas = format!("/api/scopes/{scope_id}/schemas");
+        let drafts = format!("/api/scopes/{scope_id}/drafts");
+
+        let target = body_json(
+            call(
+                app.clone(),
+                schema_request("POST", &schemas, Some(json!({"name": "Order"}))),
+            )
+            .await,
+        )
+        .await["schema"]
+            .clone();
+        let schema_id = target["id"].as_str().expect("schema id").to_owned();
+
+        let draft = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "POST",
+                    &drafts,
+                    Some(json!({
+                        "kind": "controller",
+                        "name": "POST /checkout",
+                        "edges": [{"targetSchemaId": schema_id.clone(), "kind": "mutates"}]
+                    })),
+                ),
+            )
+            .await,
+        )
+        .await["draft"]
+            .clone();
+        let fn_id = draft["id"].as_str().expect("draft id").to_owned();
+        let edge_id = draft["edges"][0]["id"]
+            .as_str()
+            .expect("edge id")
+            .to_owned();
+
+        let blocked = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{schemas}/{schema_id}"), None),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let blocked = body_json(blocked).await;
+        assert_eq!(blocked["error"], "schema is still referenced");
+        assert_eq!(blocked["referrers"].as_array().expect("array").len(), 0);
+        let referrers = blocked["draftReferrers"].as_array().expect("array");
+        assert_eq!(referrers.len(), 1);
+        assert_eq!(referrers[0]["fnId"], fn_id.as_str());
+        assert_eq!(referrers[0]["name"], "POST /checkout");
+        assert_eq!(referrers[0]["edgeIds"][0], edge_id.as_str());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -150,6 +150,36 @@ D-21 changes the interaction model. Single click now selects and highlights conn
 
 **D-21 -> Resolved 2026-12-09.** Verified by: `clampSchemaSize`/`isCompactSchemaSize` and size-normalizer tests, the 38-test UI suite, and browser single-click, double-click, resize/minimize and hover checks, including a clamped-axis reversal and persisted footprint.
 
+
+    D-22 | 2026-12-09 | features_4_6_deep_dive_authoring_ai_gap_checker_codegen.md says Draft wiring gets "wiring endpoints", while docs/contract/rust-api.md §19 embeds edges in the draft record | Two write paths for one wire would let an edge and its draft disagree | Resolved | draft-functions
+
+D-22 is an orchestrator decision recorded in the locked GRILL: an edge is part of the draft payload (`edges[]`) and is replaced atomically with the draft `PUT`. The data still lives in `fn_schema_edges`; the 3-surface contract stays four routes instead of six. Feature 5/6 read the same edge rows.
+
+**D-22 -> Resolved 2026-12-09.** Verified by: contract §19, GRILL answer "what is the draft wire shape", store `upsert_draft` replacement test, and the HTTP/CLI/MCP edge round-trip.
+
+    D-23 | 2026-12-09 | execute-pack requires a pre-impl simulation before the PRD-TRD, but the operator asked for autonomous stacked delivery without a design-feedback gate | No human was available to run the pre-impl preview, so building one would have blocked the stack | Resolved | draft-functions
+
+D-23 records the exception: the pre-impl preview was skipped for Features 4–6. The GRILL decisions were locked by the orchestrator from the two supplied briefs, and the canonical `simulate.sh` plus browser evidence carry the proof. The user can still reject the shape at the PR gate.
+
+**D-23 -> Resolved 2026-12-09.** Verified by: IMPL lane table, `docs/features/draft-functions/simulate.sh`, and the PR body's evidence list.
+
+    D-24 | 2026-12-09 | docs/features/draft-functions/PRD-TRD-draft-functions.md scenario 7 and the deep-dive brief say the schema-delete 409 lists the referring draft function ids, but SchemaInspector rendered only relation referrers | A draft edge blocked the delete with only "schema is referenced", leaving no way to find the wire | Resolved | draft-functions
+
+D-24 was found in browser verification. `formatSchemaReferrers` now reads `draftReferrers` and renders `draft POST /checkout (fse_…)` beside the relation referrers; a helper test covers the shape.
+
+**D-24 -> Resolved 2026-12-09.** Verified by: new `formatSchemaReferrers` assertions, 47 UI tests, and the browser 409 panel listing the draft name and edge id.
+
+    D-25 | 2026-12-09 | docs/features/blueprint-gap-checker/PRD-TRD says Inspect Blueprint audits the whole blueprint from the Assistant panel, but the panel only rendered when a scanned function was selected | A schema/draft-only project (the target of the feature) could not open the assistant at all | Resolved | blueprint-gap-checker
+
+D-25 was found in browser verification. `AssistantPanel` now accepts a null selected function, keeps the audit available, and disables the chat composer with a "select a function" hint; App renders the dock whenever a scope is open.
+
+**D-25 -> Resolved 2026-12-09.** Verified by: `npm --prefix ui test`, the rebuilt UI, and the browser Inspect Blueprint run on a zero-function project.
+
+    D-26 | 2026-12-09 | docs/contract/rust-api.md §21 and PRD-TRD scenario 1 describe a schema file as part of every plan, including an empty blueprint | The planner wrote a schema file for a project with no schemas, so "generate" on an empty blueprint created an empty models file | Resolved | codegen-loop
+
+D-26 was found by the canonical simulation (empty project produced files). The planner now emits nothing when the blueprint has no schemas and no drafts; a schema file appears only when at least one schema exists. Contract §21 and the core test state the rule.
+
+**D-26 -> Resolved 2026-12-09.** Verified by: core test `empty_blueprint_produces_no_files`, sim step 8, and the rebuilt binary.
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

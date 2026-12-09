@@ -38,7 +38,24 @@ Rules:
 
 ## Open lessons
 
-_None yet. The first calibration wave will populate this section._
+- **2026-12-09 — worktree cleanup destroyed a worktree.** `git worktree remove --force`
+  was given a path containing a space created by a shell variable that PowerShell had
+  already expanded; git resolved it to the feature worktree and deleted its contents
+  before failing. Guardrail: never build a worktree path through a shell variable
+  crossing the Windows→WSL boundary; write the whole command into a script file under a
+  temp path and pass literal paths. Uncommitted docs were lost and rewritten; nothing
+  else was affected.
+- **2026-12-09 — API response wrapper missing from the brief.** The UI helper assumed
+  `{"draft": ...}` while contract §19 only specified the list wrapper. Guardrail: the
+  contract now states the single-record wrapper for POST/PUT, and worker briefs quote
+  it.
+- **2026-12-09 — UI workers assume the happy entry point.** The gap-check UI built the
+  panel but did not check that the assistant dock opens without a selected function, so
+  the feature was unreachable on its own data-only target. Guardrail: UI briefs must name
+  the entry path and the zero-state ("open with no function selected").
+- **2026-12-09 — simulation asserted a rule a previous step had just fixed.** The
+  gap-check sim grepped for `money_as_float` at the MCP step after the schema patch
+  cleared it. Guardrail: every sim assertion names the state at that step, not the seed.
 
 ## Retrospective prompts
 

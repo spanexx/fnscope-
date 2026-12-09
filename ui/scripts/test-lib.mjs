@@ -59,10 +59,13 @@ const {
   zoomAtPoint,
 } = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
-const { clampSidebarWidth, clampTerminalHeight, normalizeUiState } = await bundle(
-  'src/state/uiState.ts',
-  'ui-state'
-);
+const {
+  clampSidebarWidth,
+  clampTerminalHeight,
+  normalizeDraftPositions,
+  normalizeDraftSizes,
+  normalizeUiState,
+} = await bundle('src/state/uiState.ts', 'ui-state');
 const { isWorkspaceCommand, pathCompletionContext, promptFor, quoteCompletion, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
   'src/lib/terminal.ts',
   'terminal'
@@ -97,7 +100,39 @@ const {
   withConstraint,
 } = await bundle('src/lib/schema.ts', 'schema');
 const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
-const { fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
+const {
+  buildDraftPayload,
+  checkDraftEdge,
+  clampDraftSize,
+  draftEdgeLabel,
+  draftsEqual,
+  emptyDraft,
+  isCompactDraftSize,
+  layoutDraftBlocks,
+  moduleGroups,
+  newDraftEdge,
+  newDraftInput,
+  newDraftStep,
+  normalizeDraftRecord,
+} = await bundle('src/lib/drafts.ts', 'drafts');
+const { applyBlueprintPatch, fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle(
+  'src/api.ts',
+  'api'
+);
+const {
+  generatedFnIds: codegenFnIds,
+  isBlocked: codegenBlocked,
+  normalizeGeneratePlan,
+  planSummary: codegenSummary,
+} = await bundle('src/lib/codegen.ts', 'codegen');
+
+const {
+  findingCardId,
+  mergeSeverities,
+  normalizeBlueprintCheck,
+  severityRank,
+  sortFindings,
+} = await bundle('src/lib/blueprintCheck.ts', 'blueprint-check');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -133,6 +168,19 @@ function graphOf(functions) {
     rootDir: '.',
     functions,
   };
+}
+
+function draftOf(overrides) {
+  return normalizeDraftRecord({
+    id: 'dfn',
+    kind: 'controller',
+    name: 'Draft',
+    inputs: [],
+    steps: [],
+    errors: [],
+    edges: [],
+    ...overrides,
+  });
 }
 
 test('shortPath keeps the last path segments', () => {
@@ -808,6 +856,16 @@ test('409 referrers format as schema plus relation ids', () => {
     ['Wallet (rel_owner)', 'Order']
   );
   assert.deepEqual(formatSchemaReferrers({ error: 'nope' }), []);
+  assert.deepEqual(
+    formatSchemaReferrers({
+      referrers: [],
+      draftReferrers: [
+        { fnId: 'dfn_checkout', name: 'POST /checkout', edgeIds: ['fse_wallet'] },
+        { fnId: 'dfn_x', name: '', edgeIds: [] },
+      ],
+    }),
+    ['draft POST /checkout (fse_wallet)', 'draft dfn_x']
+  );
 });
 
 test('schema layout is a deterministic wrapped grid with relation wires', () => {
@@ -952,6 +1010,457 @@ test('schema sizes clamp and decide the compact card', () => {
   assert.equal(layout.positions.get('sch_user').height, 90);
   assert.equal(layout.positions.get('sch_wallet').width, 224);
   assert.ok(layout.width >= 500 + 224);
+});
+
+const SAMPLE_DRAFT = {
+  id: 'dfn_checkout',
+  kind: ' controller ',
+  name: ' POST /checkout ',
+  module: ' checkout ',
+  description: ' Takes payment ',
+  inputs: [
+    { id: 'inp_amount', name: ' amount ', fieldType: ' money ', required: true, default: ' 0 ' },
+    { id: '', name: '   ', fieldType: 'string' },
+  ],
+  steps: [
+    { id: 'stp_charge', title: ' Charge card ', detail: ' via stripe ' },
+    { id: '', title: '   ' },
+  ],
+  returns: ' Receipt ',
+  errors: ['  card_declined ', ''],
+  edges: [
+    { id: 'fse_pay', fnId: 'dfn_checkout', targetSchemaId: ' sch_payment ', kind: ' mutates ', label: ' owner ' },
+    { id: 'fse_bad', targetSchemaId: '', kind: 'reads' },
+  ],
+};
+
+test('draft normalization trims fields, keeps ids and drops malformed children', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(draft.id, 'dfn_checkout');
+  assert.equal(draft.kind, 'controller');
+  assert.equal(draft.name, 'POST /checkout');
+  assert.equal(draft.module, 'checkout');
+  assert.equal(draft.description, 'Takes payment');
+  assert.equal(draft.returns, 'Receipt');
+  assert.deepEqual(draft.errors, ['card_declined']);
+  assert.equal(draft.inputs.length, 1);
+  assert.equal(draft.inputs[0].id, 'inp_amount');
+  assert.equal(draft.inputs[0].fieldType, 'money');
+  assert.equal(draft.inputs[0].default, '0');
+  assert.equal(draft.steps.length, 1);
+  assert.equal(draft.steps[0].detail, 'via stripe');
+  assert.equal(draft.edges.length, 1);
+  assert.deepEqual(draft.edges[0], {
+    id: 'fse_pay',
+    fnId: 'dfn_checkout',
+    targetSchemaId: 'sch_payment',
+    kind: 'mutates',
+    label: 'owner',
+  });
+  assert.equal(normalizeDraftRecord({ name: '  ' }), null);
+  assert.equal(normalizeDraftRecord(null), null);
+});
+
+test('draft payload preserves supplied ids, omits blank ones and stamps edges', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  draft.inputs.push({ id: '', name: ' coupon ', fieldType: ' string ', required: false, default: '  ' });
+  draft.edges.push(newDraftEdge('dfn_checkout', ' sch_user ', ' reads ', '  '));
+  const payload = buildDraftPayload(draft);
+  assert.equal(payload.id, 'dfn_checkout');
+  assert.equal(payload.kind, 'controller');
+  assert.equal(payload.name, 'POST /checkout');
+  assert.equal(payload.module, 'checkout');
+  assert.equal(payload.inputs[0].id, 'inp_amount');
+  assert.equal(payload.inputs[0].default, '0');
+  assert.equal('id' in payload.inputs[1], false, 'a new input must omit its id');
+  assert.equal('default' in payload.inputs[1], false);
+  assert.equal(payload.steps[0].id, 'stp_charge');
+  assert.equal('detail' in payload.steps[0], true);
+  assert.equal(payload.edges[0].id, 'fse_pay');
+  assert.equal(payload.edges[0].fnId, 'dfn_checkout');
+  assert.equal(payload.edges[1].fnId, 'dfn_checkout', 'every edge is stamped with the owner');
+  assert.equal(payload.edges[1].label, undefined);
+
+  const blank = emptyDraft();
+  assert.equal(blank.kind, 'controller');
+  assert.equal(blank.name, '');
+  const blankPayload = buildDraftPayload(blank);
+  assert.equal('id' in blankPayload, false, 'a new draft must omit its id');
+  assert.deepEqual(blankPayload.inputs, []);
+  assert.deepEqual(blankPayload.steps, []);
+  assert.deepEqual(blankPayload.errors, []);
+  assert.deepEqual(blankPayload.edges, []);
+});
+
+test('new draft rows generate URL-safe ids and trim freeform labels', () => {
+  assert.match(newDraftInput().id, /^inp_[A-Za-z0-9_-]+$/);
+  assert.match(newDraftStep().id, /^stp_[A-Za-z0-9_-]+$/);
+  const edge = newDraftEdge(' dfn_x ', ' sch_y ', ' reads ', ' owner ');
+  assert.match(edge.id, /^fse_[A-Za-z0-9_-]+$/);
+  assert.equal(edge.fnId, 'dfn_x');
+  assert.equal(edge.targetSchemaId, 'sch_y');
+  assert.equal(edge.kind, 'reads');
+  assert.equal(edge.label, 'owner');
+  const bare = newDraftEdge('dfn_x', 'sch_y', 'custom', '   ');
+  assert.equal('label' in bare, false);
+});
+
+test('draft edge checks reject blanks, warn duplicates and ignore the edited edge', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', '', 'reads', '').verdict, 'invalid');
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', '  ', '').verdict, 'invalid');
+  const duplicate = checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'owner');
+  assert.equal(duplicate.verdict, 'warning');
+  assert.match(duplicate.reason, /Duplicate/);
+  assert.equal(
+    checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'owner', 'fse_pay').verdict,
+    'valid',
+    'the edge being edited is ignored'
+  );
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'other').verdict, 'valid');
+  assert.equal(draftEdgeLabel({ kind: ' reads ', label: ' owner ' }), 'reads · owner');
+  assert.equal(draftEdgeLabel({ kind: 'reads' }), 'reads');
+});
+
+test('draft sizes clamp and decide the compact card', () => {
+  assert.deepEqual(clampDraftSize(10, 10), { width: 160, height: 72 });
+  assert.deepEqual(clampDraftSize(900, 900), { width: 520, height: 460 });
+  assert.deepEqual(clampDraftSize(240.4, 136.5), { width: 240, height: 137 });
+  assert.equal(isCompactDraftSize(160, 72), true);
+  assert.equal(isCompactDraftSize(240, 136), false);
+  assert.equal(isCompactDraftSize(179, 460), true);
+});
+
+test('draft layout keeps saved positions and sizes and claims free cells', () => {
+  const checkout = draftOf({ id: 'dfn_checkout', name: 'Checkout', module: 'checkout' });
+  const audit = draftOf({ id: 'dfn_audit', name: 'Audit' });
+  assert.ok(checkout && audit);
+  const layout = layoutDraftBlocks(
+    [checkout, audit],
+    { dfn_checkout: { x: 500, y: 400 } },
+    { dfn_checkout: { width: 300, height: 210 } }
+  );
+  assert.deepEqual(layout.positions.get('dfn_checkout'), {
+    id: 'dfn_checkout',
+    x: 500,
+    y: 400,
+    width: 300,
+    height: 210,
+  });
+  const auto = layout.positions.get('dfn_audit');
+  assert.ok(auto);
+  assert.equal(auto.x, 36);
+  assert.equal(auto.y, 36);
+  assert.equal(auto.width, 240);
+  assert.equal(auto.height, 136);
+  assert.equal(layout.modules.length, 1);
+  assert.equal(layout.modules[0].name, 'checkout');
+  assert.deepEqual(layout.modules[0].rect, { x: 474, y: 374, width: 352, height: 262 });
+  assert.ok(layout.width >= 500 + 300 + 36);
+  assert.ok(layout.height >= 400 + 210 + 36);
+
+  const empty = layoutDraftBlocks([]);
+  assert.equal(empty.positions.size, 0);
+  assert.equal(empty.modules.length, 0);
+});
+
+test('draft module groups preserve order and skip blank modules', () => {
+  const drafts = [
+    draftOf({ id: 'dfn_a', name: 'A', module: 'checkout' }),
+    draftOf({ id: 'dfn_b', name: 'B' }),
+    draftOf({ id: 'dfn_c', name: 'C', module: ' checkout ' }),
+    draftOf({ id: 'dfn_d', name: 'D', module: 'auth' }),
+  ].filter(Boolean);
+  const groups = moduleGroups(drafts);
+  assert.deepEqual(
+    groups.map((group) => [group.name, group.drafts.map((draft) => draft.id)]),
+    [
+      ['checkout', ['dfn_a', 'dfn_c']],
+      ['auth', ['dfn_d']],
+    ]
+  );
+});
+
+test('draft lists compare by value and draft positions and sizes are sanitized', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(draftsEqual([draft], [draft]), true);
+  assert.equal(draftsEqual([draft], [{ ...draft, name: 'Other' }]), false);
+  assert.deepEqual(
+    normalizeDraftPositions({
+      'project-1': {
+        dfn_checkout: { x: 12.4, y: -3.6 },
+        bad: { x: 'nope', y: 2 },
+      },
+      '': { dfn_checkout: { x: 1, y: 1 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { dfn_checkout: { x: 12, y: -4 } } }
+  );
+  assert.deepEqual(
+    normalizeDraftSizes({
+      'project-1': {
+        dfn_checkout: { width: 300.4, height: 90.2 },
+        bad: { width: -1, height: 40 },
+      },
+      '': { dfn_checkout: { width: 200, height: 80 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { dfn_checkout: { width: 300, height: 90 } } }
+  );
+});
+
+test('generate plan normalization drops junk files and links and defaults the stack', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: ' src/models.ts ', action: 'created', bytes: 12.6, diff: 'line', generated: true },
+      { path: 'prisma/schema.prisma', action: 'updated', bytes: -1 },
+      { path: '', action: 'created' },
+      { path: 'src/bad.ts', action: 'deleted' },
+      { action: 'blocked' },
+      'junk',
+    ],
+    links: [
+      { fnId: ' dfn_a ', file: ' src/a.ts ', symbol: ' a ' },
+      { fnId: '', file: 'src/b.ts', symbol: 'b' },
+      { fnId: 'dfn_c', file: 'src/c.ts' },
+    ],
+    language: '',
+    framework: '  NestJS ',
+    database: '   ',
+    applied: 'yes',
+  });
+
+  assert.deepEqual(
+    plan.files.map((file) => [file.path, file.action, file.bytes, file.generated]),
+    [
+      ['src/models.ts', 'created', 13, true],
+      ['prisma/schema.prisma', 'updated', 0, false],
+    ]
+  );
+  assert.equal(plan.files[1].diff, '');
+  assert.deepEqual(plan.links, [
+    { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+  ]);
+  assert.equal(plan.language, 'typescript');
+  assert.equal(plan.framework, 'NestJS');
+  assert.equal('database' in plan, false);
+  assert.equal(plan.applied, false);
+  assert.deepEqual(normalizeGeneratePlan(null).files, []);
+  assert.equal(normalizeGeneratePlan({ language: 'Python' }).language, 'Python');
+});
+
+test('generate plan counts are recomputed from normalized files, never trusted', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'created' },
+      { path: 'c.ts', action: 'updated' },
+      { path: 'd.ts', action: 'unchanged' },
+      { path: 'e.ts', action: 'blocked' },
+      { path: 'f.ts', action: 'blocked' },
+    ],
+    created: 99,
+    updated: 99,
+    unchanged: 99,
+    blocked: 99,
+  });
+  assert.equal(plan.created, 2);
+  assert.equal(plan.updated, 1);
+  assert.equal(plan.unchanged, 1);
+  assert.equal(plan.blocked, 2);
+});
+
+test('plan summary carries every count plus the link total', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'updated' },
+    ],
+    links: [{ fnId: 'dfn_a', file: 'a.ts', symbol: 'a' }],
+  });
+  assert.deepEqual(codegenSummary(plan), {
+    created: 1,
+    updated: 1,
+    unchanged: 0,
+    blocked: 0,
+    links: 1,
+  });
+  assert.deepEqual(codegenSummary(normalizeGeneratePlan({})), {
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    blocked: 0,
+    links: 0,
+  });
+});
+
+test('generated fn ids come only from applied links and are empty before an apply', () => {
+  const dry = normalizeGeneratePlan({
+    files: [{ path: 'src/a.ts', action: 'created' }],
+  });
+  assert.deepEqual([...codegenFnIds(dry)], []);
+
+  const applied = normalizeGeneratePlan({
+    applied: true,
+    files: [{ path: 'src/a.ts', action: 'created' }],
+    links: [
+      { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+      { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+      { fnId: 'dfn_b', file: 'src/b.ts', symbol: 'b' },
+    ],
+  });
+  assert.deepEqual([...codegenFnIds(applied)].sort(), ['dfn_a', 'dfn_b']);
+  assert.equal(applied.applied, true);
+});
+
+test('blocked detection warns only when a plan has protected targets', () => {
+  const clean = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'unchanged' },
+    ],
+  });
+  assert.equal(codegenBlocked(clean), false);
+  const blocked = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'blocked' },
+    ],
+  });
+  assert.equal(codegenBlocked(blocked), true);
+  assert.equal(codegenBlocked(normalizeGeneratePlan({})), false);
+});
+
+const CHECK_SCHEMAS = [
+  {
+    id: 'sch_wallet',
+    name: 'Wallet',
+    fields: [
+      { id: 'fld_balance', name: 'balance', fieldType: 'float', required: true, constraints: {} },
+    ],
+    relations: [],
+  },
+];
+
+const CHECK_DRAFTS = [
+  {
+    id: 'dfn_checkout',
+    kind: 'controller',
+    name: 'Checkout',
+    inputs: [],
+    steps: [{ id: 'stp_charge', title: 'Charge' }],
+    errors: [],
+    edges: [],
+  },
+];
+
+/** Minimal finding; tests override only the fields under test. */
+function findingOf(overrides) {
+  return {
+    id: 'fnd_rule_target',
+    severity: 'warning',
+    rule: 'rule',
+    targetId: 'sch_wallet',
+    targetKind: 'schema',
+    message: 'message',
+    ...overrides,
+  };
+}
+
+test('blueprint check normalization drops malformed findings and zeroes counts', () => {
+  const result = normalizeBlueprintCheck({
+    findings: [
+      findingOf({ id: 'fnd_a' }),
+      findingOf({ id: 'fnd_b', severity: 'fatal' }),
+      findingOf({ id: 'fnd_c', message: '   ' }),
+      { severity: 'error' },
+      findingOf({
+        id: 'fnd_patch',
+        patch: { resource: 'schema', id: 'sch_wallet', body: { id: 'sch_wallet' } },
+      }),
+      findingOf({ id: 'fnd_bad_patch', patch: { resource: 'table', id: 'x', body: {} } }),
+    ],
+    checked: { schemas: 1.9, drafts: 'nope' },
+  });
+
+  assert.deepEqual(
+    result.findings.map((finding) => finding.id),
+    ['fnd_a', 'fnd_patch', 'fnd_bad_patch']
+  );
+  assert.equal(result.findings[1].patch.resource, 'schema');
+  assert.equal('patch' in result.findings[2], false);
+  assert.deepEqual(result.checked, { schemas: 1, drafts: 0, edges: 0, rules: 0 });
+
+  const empty = { findings: [], checked: { schemas: 0, drafts: 0, edges: 0, rules: 0 } };
+  assert.deepEqual(normalizeBlueprintCheck(null), empty);
+  assert.deepEqual(normalizeBlueprintCheck({ findings: {} }), empty);
+});
+
+test('severity rank orders errors before warnings before info, then target and rule', () => {
+  assert.equal(severityRank('error'), 0);
+  assert.equal(severityRank('warning'), 1);
+  assert.equal(severityRank('info'), 2);
+
+  const sorted = sortFindings([
+    findingOf({ id: 'info', severity: 'info', targetId: 'b', rule: 'r1' }),
+    findingOf({ id: 'warn', severity: 'warning', targetId: 'z', rule: 'r1' }),
+    findingOf({ id: 'err-b2', severity: 'error', targetId: 'b', rule: 'r2' }),
+    findingOf({ id: 'err-a9', severity: 'error', targetId: 'a', rule: 'r9' }),
+    findingOf({ id: 'err-a1', severity: 'error', targetId: 'a', rule: 'r1' }),
+  ]);
+  assert.deepEqual(
+    sorted.map((finding) => finding.id),
+    ['err-a1', 'err-a9', 'err-b2', 'warn', 'info']
+  );
+});
+
+test('field and step findings resolve to their owning schema or draft card', () => {
+  const cardOf = (overrides) =>
+    findingCardId(findingOf(overrides), CHECK_SCHEMAS, CHECK_DRAFTS);
+
+  assert.equal(cardOf({ targetKind: 'field', targetId: 'fld_balance' }), 'sch_wallet');
+  assert.equal(cardOf({ targetKind: 'step', targetId: 'stp_charge' }), 'dfn_checkout');
+  assert.equal(cardOf({ targetKind: 'schema', targetId: 'sch_wallet' }), 'sch_wallet');
+  assert.equal(cardOf({ targetKind: 'draft', targetId: 'dfn_checkout' }), 'dfn_checkout');
+  assert.equal(cardOf({ targetKind: 'blueprint', targetId: 'blueprint' }), null);
+  assert.equal(cardOf({ targetKind: 'field', targetId: 'fld_missing' }), null);
+});
+
+test('merged severities keep the worst finding per card and ignore blueprint-wide rows', () => {
+  const merged = mergeSeverities(
+    [
+      findingOf({ id: 'a', severity: 'info', targetKind: 'schema', targetId: 'sch_wallet' }),
+      findingOf({ id: 'b', severity: 'error', targetKind: 'field', targetId: 'fld_balance' }),
+      findingOf({ id: 'c', severity: 'warning', targetKind: 'draft', targetId: 'dfn_checkout' }),
+      findingOf({ id: 'd', severity: 'info', targetKind: 'step', targetId: 'stp_charge' }),
+      findingOf({ id: 'e', severity: 'error', targetKind: 'blueprint', targetId: 'blueprint' }),
+    ],
+    CHECK_SCHEMAS,
+    CHECK_DRAFTS
+  );
+  assert.deepEqual(merged, { sch_wallet: 'error', dfn_checkout: 'warning' });
+});
+
+test('an empty blueprint check is clean, not missing', () => {
+  const result = normalizeBlueprintCheck({
+    findings: [],
+    checked: { schemas: 0, drafts: 0, edges: 0, rules: 9 },
+  });
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.checked.rules, 9);
+  assert.deepEqual(mergeSeverities(result.findings, CHECK_SCHEMAS, CHECK_DRAFTS), {});
+  assert.deepEqual(sortFindings(result.findings), []);
+});
+
+test('applyBlueprintPatch refuses an unknown resource before any write', async () => {
+  await assert.rejects(
+    () => applyBlueprintPatch({ id: 'scope' }, { resource: 'table', id: 'x', body: {} }),
+    /Unsupported blueprint patch resource/
+  );
 });
 
 test('a compatibility scope never requests schemas', async () => {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BookOpen, Maximize2, Minus, Plus } from 'lucide-react';
+import { BookOpen, FileCode2, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import {
@@ -18,9 +18,11 @@ import {
   type NodeDirection,
 } from '../lib/nodeView';
 import { layoutSchemaBlocks } from '../lib/schema';
+import { layoutDraftBlocks } from '../lib/drafts';
 import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
 import RunStatus from './RunStatus';
 import SchemaLayer from './schema/SchemaLayer';
+import DraftLayer from './drafts/DraftLayer';
 import type { CanvasViewProps } from './props';
 
 const CARD_W = 212;
@@ -129,6 +131,7 @@ export default function NodeView({
   onNodeDirectionChange,
   schemas,
   schemaEnabled,
+  schemaSeverities = {},
   schemaPositions,
   schemaSizes,
   schemaSelectedIds,
@@ -143,6 +146,22 @@ export default function NodeView({
   onRerouteRelation,
   onRemoveRelation,
   onWarning,
+  drafts,
+  draftSeverities = {},
+  draftPositions,
+  draftSizes,
+  draftSelectedIds,
+  onSelectDraft,
+  onOpenDraft,
+  onFocusDraft,
+  onMoveDrafts,
+  onResizeDrafts,
+  onAddDraft,
+  generatedFnIds = [],
+  onGenerateCode,
+  onAddDraftEdge,
+  onUpdateDraftEdge,
+  onRemoveDraftEdge,
 }: CanvasViewProps) {
   const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
@@ -165,7 +184,13 @@ export default function NodeView({
     () => layoutSchemaBlocks(schemas, schemaPositions, schemaSizes),
     [schemas, schemaPositions, schemaSizes]
   );
+  const draftLayout = useMemo(
+    () => layoutDraftBlocks(drafts, draftPositions, draftSizes),
+    [drafts, draftPositions, draftSizes]
+  );
   const hasSchemas = schemas.length > 0;
+  const hasDrafts = drafts.length > 0;
+  const draftOrigin = { x: hasSchemas ? schemaLayout.width + 64 : 0, y: 0 };
   const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
   const view = useMemo(
     () =>
@@ -174,7 +199,7 @@ export default function NodeView({
         : { rootId: '', direction, nodes: [], edges: [], layers: [], truncated: false },
     [graph, fn, direction]
   );
-  if (!fn && !hasSchemas) return null;
+  if (!fn && !hasSchemas && !hasDrafts) return null;
 
   const maxDepth = view.layers.length ? view.layers[view.layers.length - 1].depth : 0;
   const maxRows = Math.max(1, ...view.layers.map((layer) => layer.nodes.length));
@@ -193,8 +218,15 @@ export default function NodeView({
     view.nodes.length > 0 ? PAD * 2 + (maxDepth + 1) * CARD_W + maxDepth * COL_GAP : 0;
   const functionHeight =
     view.nodes.length > 0 ? PAD * 2 + maxRows * CARD_H + (maxRows - 1) * ROW_GAP : 0;
-  const width = Math.max(schemaLayout.width, functionWidth);
-  const height = schemaRegionHeight + functionHeight;
+  const width = Math.max(
+    schemaLayout.width,
+    functionWidth,
+    hasDrafts ? draftOrigin.x + draftLayout.width : 0
+  );
+  const height = Math.max(
+    schemaRegionHeight + functionHeight,
+    hasDrafts ? draftOrigin.y + draftLayout.height : 0
+  );
 
   const screenRects = new Map<string, Rect>();
   for (const [id, position] of positions) {
@@ -310,6 +342,7 @@ export default function NodeView({
     if (
       target.closest('[data-node-card]') ||
       target.closest('[data-schema-card]') ||
+      target.closest('[data-draft-card]') ||
       target.closest('[data-node-popover]') ||
       target.closest('[data-zoom-controls]')
     ) {
@@ -427,11 +460,13 @@ export default function NodeView({
                 Anchored on {fn.id} · {view.nodes.length} blocks · {view.edges.length} edges ·
                 depth {NODE_DEPTH} · max {NODE_LIMIT}
                 {hasSchemas ? ` · ${schemas.length} schemas` : ''}
+                {hasDrafts ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'}` : ''}
               </>
             ) : (
               <>
                 {schemas.length} schemas · {schemaLayout.wires.length} relation
                 {schemaLayout.wires.length === 1 ? '' : 's'} · {graph.functions.length} functions
+                {hasDrafts ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'}` : ''}
               </>
             )}
           </p>
@@ -439,10 +474,27 @@ export default function NodeView({
 
         <div className="flex items-center gap-2">
           {schemaEnabled ? (
-            <Button size="sm" variant="secondary" onClick={onAddSchema}>
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Add Schema
-            </Button>
+            <>
+              <Button size="sm" variant="secondary" onClick={onAddSchema}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Schema
+              </Button>
+              <Button size="sm" variant="secondary" onClick={onAddDraft}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Draft
+              </Button>
+              {onGenerateCode ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onGenerateCode}
+                  data-generate-button
+                >
+                  <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Generate Code
+                </Button>
+              ) : null}
+            </>
           ) : null}
           {fn ? (
             <>
@@ -519,6 +571,7 @@ export default function NodeView({
             <>
               <SchemaLayer
                 schemas={schemas}
+                severities={schemaSeverities}
                 layout={schemaLayout}
                 selectedIds={schemaSelectedIds}
                 zoom={transform.zoom}
@@ -535,6 +588,30 @@ export default function NodeView({
                 onWarning={onWarning}
               />
             </>
+          ) : null}
+
+          {hasDrafts ? (
+            <DraftLayer
+              drafts={drafts}
+              severities={draftSeverities}
+              layout={draftLayout}
+              selectedIds={draftSelectedIds}
+              generatedFnIds={generatedFnIds}
+              zoom={transform.zoom}
+              schemas={schemas}
+              schemaLayout={schemaLayout}
+              origin={draftOrigin}
+              onFocusDraft={onFocusDraft}
+              onSelectDraft={onSelectDraft}
+              onOpenDraft={onOpenDraft}
+              onMoveDrafts={onMoveDrafts}
+              onResizeDraft={onResizeDrafts}
+              onAddDraftEdge={onAddDraftEdge}
+              onUpdateDraftEdge={onUpdateDraftEdge}
+              onRemoveDraftEdge={onRemoveDraftEdge}
+              onWarning={onWarning}
+              onManualAdjust={markAdjusted}
+            />
           ) : null}
 
           {fn ? (

@@ -28,21 +28,33 @@ import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
 import {
+  fetchDrafts,
   fetchScopeGraph,
   fetchScopeList,
   fetchSchemas,
+  generateCode,
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
+  updateDraft,
   updateSchema,
 } from './api';
+import { buildDraftPayload, draftsEqual, layoutDraftBlocks, newDraftEdge } from './lib/drafts';
+import { generatedFnIds as planFnIds, type GeneratePlan } from './lib/codegen';
+import {
+  mergeSeverities,
+  type BlueprintFinding,
+  type BlueprintSeverity,
+} from './lib/blueprintCheck';
 import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, layoutSchemaBlocks, schemaListsEqual } from './lib/schema';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
+  DraftFnRecord,
   FnGraph,
+  FnSchemaEdge,
   SchemaRecord,
   SchemaRelation,
   ScopeDescriptor,
@@ -51,6 +63,8 @@ import type {
   ShellStatus,
   ViewId,
 } from './lib/types';
+import DraftInspector from './drafts/DraftInspector';
+import GenerateDialog from './views/codegen/GenerateDialog';
 import SchemaInspector from './schemas/SchemaInspector';
 import {
   clampSidebarWidth,
@@ -155,6 +169,23 @@ function WorkspaceApp() {
   schemasLoadedRef.current = schemasLoaded;
   const schemaScopeRef = useRef<string | null>(null);
   const schemaNodePinned = useRef<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftFnRecord[]>([]);
+  const [draftsLoaded, setDraftsLoaded] = useState(false);
+  const [blueprintFindings, setBlueprintFindings] = useState<BlueprintFinding[]>([]);
+  const [draftSelectedIds, setDraftSelectedIds] = useState<string[]>([]);
+  const [draftEditor, setDraftEditor] = useState<{
+    mode: 'create' | 'edit';
+    fnId: string | null;
+  } | null>(null);
+  const [draftRefreshKey, setDraftRefreshKey] = useState(0);
+  const draftEditorRef = useRef<typeof draftEditor>(null);
+  draftEditorRef.current = draftEditor;
+  const draftsLoadedRef = useRef(false);
+  draftsLoadedRef.current = draftsLoaded;
+  const draftScopeRef = useRef<string | null>(null);
+  const [generatePlan, setGeneratePlan] = useState<GeneratePlan | null>(null);
+  const [generateOverwrite, setGenerateOverwrite] = useState(false);
+  const [generatedFnIds, setGeneratedFnIds] = useState<string[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
@@ -193,6 +224,17 @@ function WorkspaceApp() {
   useEffect(() => {
     if (hydrated && scopeId) setUiState({ scopeId });
   }, [scopeId, hydrated]);
+
+  // An audit belongs to one project snapshot; a scope switch must not leak badges.
+  useEffect(() => {
+    setBlueprintFindings([]);
+  }, [scopeId]);
+
+  // Generated chips belong to one project's last apply; a scope switch clears both.
+  useEffect(() => {
+    setGeneratePlan(null);
+    setGeneratedFnIds([]);
+  }, [scopeId]);
 
   useEffect(() => {
     if (narrowSidebar) setSidebarOpen(false);
@@ -381,6 +423,21 @@ function WorkspaceApp() {
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
 
+  /**
+   * Re-read the active manifest without a loading state, so an apply that adds
+   * generated functions keeps the Node canvas mounted and its zoom/pan intact.
+   */
+  const refreshGraph = useCallback(async (target: ScopeDescriptor) => {
+    const request = ++graphRequest.current;
+    try {
+      const next = await fetchScopeGraph(target);
+      if (graphRequest.current !== request) return;
+      setGraphLoad({ status: 'ready', scopeId: target.id, graph: next });
+    } catch {
+      // Generation succeeded; keep the last good manifest instead of blanking it.
+    }
+  }, []);
+
   /** Terminal scans write to the shared store; refresh the registry before reloading. */
   const refreshAfterTerminal = useCallback(async () => {
     try {
@@ -452,33 +509,42 @@ function WorkspaceApp() {
     setSchemaEditor(null);
     setSchemaSelectedId(null);
     setSchemaSelectedIds([]);
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
+    setDraftSelectedIds([]);
     // A finished run stays on the canvas; an in-flight one is cancelled and cleared.
     if (runVisual?.phase === 'running' || runVisual?.phase === 'revealing') resetRun();
-  }, [schemaEditor, runVisual, resetRun]);
+  }, [schemaEditor, draftEditor, runVisual, resetRun]);
   const mention = useCallback((id: string, label: string, detail: string) => {
     assistantSeq.current += 1;
     setAssistantMention({ seq: assistantSeq.current, id, label, detail });
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
     setSchemaEditor(null);
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
     setAssistantOpen(true);
-  }, [schemaEditor]);
+  }, [schemaEditor, draftEditor]);
   const openAssistant = useCallback(() => {
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
     setSchemaEditor(null);
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
     setAssistantOpen(true);
-  }, [schemaEditor]);
+  }, [schemaEditor, draftEditor]);
   const toggleAssistant = useCallback(() => {
     setAssistantOpen((current) => {
       if (!current) {
         if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
         setDrawerOpen(false);
         setSchemaEditor(null);
+        if (draftEditor) setDraftRefreshKey((key) => key + 1);
+        setDraftEditor(null);
       }
       return !current;
     });
-  }, [schemaEditor]);
+  }, [schemaEditor, draftEditor]);
   const assistantActions = useMemo(
     () => ({ mention, openAssistant }),
     [mention, openAssistant]
@@ -602,14 +668,98 @@ function WorkspaceApp() {
     };
   }, [scope, schemaRefreshKey]);
 
+  // Draft list polls on the same 3 s cadence; an open editor pauses the refresh.
+  useEffect(() => {
+    if (!scope || scope.compatibility) {
+      setDrafts([]);
+      setDraftsLoaded(true);
+      setDraftSelectedIds([]);
+      setDraftEditor(null);
+      draftScopeRef.current = null;
+      return;
+    }
+    if (draftScopeRef.current !== scope.id) {
+      draftScopeRef.current = scope.id;
+      setDrafts([]);
+      setDraftsLoaded(false);
+      setDraftSelectedIds([]);
+      setDraftEditor(null);
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    let inFlight: AbortController | null = null;
+
+    const load = () => {
+      // The editor holds a private copy; a background write must not replace it.
+      if (inFlight || document.visibilityState === 'hidden' || draftEditorRef.current) return;
+      const controller = new AbortController();
+      inFlight = controller;
+      fetchDrafts(scope, controller.signal)
+        .then((list) => {
+          if (cancelled) return;
+          setDrafts((current) => (draftsEqual(current, list) ? current : list));
+          setDraftsLoaded(true);
+          setDraftSelectedIds((current) =>
+            current.filter((id) => list.some((draft) => draft.id === id))
+          );
+          setDraftEditor((current) =>
+            current?.mode === 'edit' &&
+            current.fnId &&
+            !list.some((draft) => draft.id === current.fnId)
+              ? null
+              : current
+          );
+        })
+        .catch(() => {
+          if (cancelled) return;
+          // Keep the last good list; only the first failure ends the loading state.
+          if (!draftsLoadedRef.current) {
+            setDrafts([]);
+            setDraftsLoaded(true);
+          }
+        })
+        .finally(() => {
+          if (inFlight === controller) inFlight = null;
+        });
+    };
+
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === 'hidden') return;
+      timer = window.setInterval(load, LIVE_SCOPE_INTERVAL_MS);
+    };
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      inFlight?.abort();
+      inFlight = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stop();
+        return;
+      }
+      start();
+      load();
+    };
+
+    load();
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stop();
+    };
+  }, [scope, draftRefreshKey]);
+
   useEffect(() => {
     if (!scope || !graph) return;
     if (schemaNodePinned.current === scope.id) return;
-    if (graph.functions.length === 0 && schemas.length > 0) {
+    if (graph.functions.length === 0 && (schemas.length > 0 || drafts.length > 0)) {
       schemaNodePinned.current = scope.id;
       if (view !== 'node') setView('node');
     }
-  }, [graph, schemas.length, scope, view]);
+  }, [graph, schemas.length, drafts.length, scope, view]);
 
   // Claim a stable position for every new block once, so later drags never reflow it.
   useEffect(() => {
@@ -636,6 +786,27 @@ function WorkspaceApp() {
     });
   }, [schemas, scope, ui.schemaPositions, ui.schemaSizes]);
 
+  // Claim a saved position for every new draft once, so a poll never reflows a placed block.
+  useEffect(() => {
+    if (!scope || !drafts.length) return;
+    const scoped = ui.draftPositions[scope.id] ?? {};
+    const missing = drafts.filter((draft) => draft.id && !scoped[draft.id]);
+    if (!missing.length) return;
+    const layout = layoutDraftBlocks(drafts, scoped, ui.draftSizes[scope.id] ?? {});
+    const claimed: Record<string, { x: number; y: number }> = {};
+    for (const draft of missing) {
+      const position = layout.positions.get(draft.id);
+      if (position) claimed[draft.id] = { x: position.x, y: position.y };
+    }
+    if (!Object.keys(claimed).length) return;
+    setUiState({
+      draftPositions: {
+        ...ui.draftPositions,
+        [scope.id]: { ...scoped, ...claimed },
+      },
+    });
+  }, [drafts, scope, ui.draftPositions, ui.draftSizes]);
+
   // Wait for the graph so the boot's temporary null does not erase the saved function.
   useEffect(() => {
     if (hydrated && graph && selectedId) setUiState({ selectedFnId: selectedId });
@@ -646,11 +817,36 @@ function WorkspaceApp() {
   const editorSchema = schemaEditor?.schemaId
     ? schemas.find((schema) => schema.id === schemaEditor.schemaId) ?? null
     : null;
+  const editorDraft = draftEditor?.fnId
+    ? drafts.find((draft) => draft.id === draftEditor.fnId) ?? null
+    : null;
+
+  // Worst severity per card; one badge per card, never one per finding.
+  const blueprintSeverities = useMemo(
+    () => mergeSeverities(blueprintFindings, schemas, drafts),
+    [blueprintFindings, schemas, drafts]
+  );
+  const schemaSeverities = useMemo(() => {
+    const map: Record<string, BlueprintSeverity> = {};
+    for (const schema of schemas) {
+      const severity = blueprintSeverities[schema.id];
+      if (severity) map[schema.id] = severity;
+    }
+    return map;
+  }, [blueprintSeverities, schemas]);
+  const draftSeverities = useMemo(() => {
+    const map: Record<string, BlueprintSeverity> = {};
+    for (const draft of drafts) {
+      const severity = blueprintSeverities[draft.id];
+      if (severity) map[draft.id] = severity;
+    }
+    return map;
+  }, [blueprintSeverities, drafts]);
 
   useEffect(() => {
-    // A schema inspector with no schema left must not fall through to the invoke empty state.
-    if (!schemaEditor && drawerOpen && !selectedFn) setDrawerOpen(false);
-  }, [schemaEditor, drawerOpen, selectedFn]);
+    // An inspector with no record left must not fall through to the invoke empty state.
+    if (!schemaEditor && !draftEditor && drawerOpen && !selectedFn) setDrawerOpen(false);
+  }, [schemaEditor, draftEditor, drawerOpen, selectedFn]);
 
   // The visual replay belongs to the function that was run; a new selection
   // owns a fresh canvas.
@@ -680,7 +876,7 @@ function WorkspaceApp() {
   else if (graph) {
     if (graph.functions.length > 0) status = 'ready';
     else if (!schemasLoaded) status = 'loading';
-    else status = schemas.length > 0 ? 'ready' : 'empty';
+    else status = schemas.length > 0 || drafts.length > 0 ? 'ready' : 'empty';
   } else if (boot.status === 'ready' && !scope) status = 'ready';
 
   const error: ExplorerError | null =
@@ -753,27 +949,37 @@ function WorkspaceApp() {
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setAssistantOpen(false);
     setSchemaEditor(null);
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
     setDrawerOpen(true);
-  }, [selectedFn, schemaEditor, push]);
+  }, [selectedFn, schemaEditor, draftEditor, push]);
 
   const openSchemaEditor = useCallback((schemaId: string) => {
     setSchemaSelectedId(schemaId);
     setSchemaSelectedIds([schemaId]);
     setSchemaEditor({ mode: 'edit', schemaId });
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
+    setDraftSelectedIds([]);
     setAssistantOpen(false);
     setDrawerOpen(true);
     setDrawerExpanded(true);
-  }, []);
+  }, [draftEditor]);
 
   const focusSchema = useCallback((schemaId: string) => {
     setSchemaSelectedId(schemaId);
     setSchemaSelectedIds([schemaId]);
+    if (draftEditor) {
+      setDraftEditor(null);
+      setDrawerOpen(false);
+      setDraftRefreshKey((key) => key + 1);
+    }
     if (schemaEditor) {
       setSchemaEditor(null);
       setDrawerOpen(false);
       setSchemaRefreshKey((key) => key + 1);
     }
-  }, [schemaEditor]);
+  }, [schemaEditor, draftEditor]);
 
   const selectSchema = useCallback(
     (schemaId: string, additive: boolean) => {
@@ -826,10 +1032,13 @@ function WorkspaceApp() {
     setSchemaSelectedId(null);
     setSchemaSelectedIds([]);
     setSchemaEditor({ mode: 'create', schemaId: null });
+    if (draftEditor) setDraftRefreshKey((key) => key + 1);
+    setDraftEditor(null);
+    setDraftSelectedIds([]);
     setAssistantOpen(false);
     setDrawerOpen(true);
     setDrawerExpanded(true);
-  }, [scope]);
+  }, [scope, draftEditor]);
 
   const closeSchemaEditor = useCallback(() => {
     setSchemaEditor(null);
@@ -950,9 +1159,224 @@ function WorkspaceApp() {
     setSchemaRefreshKey((key) => key + 1);
   }, [scope, ui.schemaPositions, ui.schemaSizes]);
 
+  const focusDraft = useCallback(
+    (draftId: string) => {
+      setDraftSelectedIds([draftId]);
+      if (draftEditor) {
+        setDraftEditor(null);
+        setDrawerOpen(false);
+        setDraftRefreshKey((key) => key + 1);
+      }
+    },
+    [draftEditor]
+  );
+
+  const selectDraft = useCallback((draftId: string, additive: boolean) => {
+    if (!additive) {
+      setDraftSelectedIds([draftId]);
+      return;
+    }
+    setDraftSelectedIds((current) =>
+      current.includes(draftId)
+        ? current.filter((id) => id !== draftId)
+        : [...current, draftId]
+    );
+  }, []);
+
+  const openDraftEditor = useCallback(
+    (draftId: string) => {
+      setDraftSelectedIds([draftId]);
+      setDraftEditor({ mode: 'edit', fnId: draftId });
+      if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+      setSchemaEditor(null);
+      setSchemaSelectedId(null);
+      setSchemaSelectedIds([]);
+      setAssistantOpen(false);
+      setDrawerOpen(true);
+      setDrawerExpanded(true);
+    },
+    [schemaEditor]
+  );
+
+  const moveDrafts = useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      if (!scope) return;
+      const scoped = ui.draftPositions[scope.id] ?? {};
+      setUiState({
+        draftPositions: {
+          ...ui.draftPositions,
+          [scope.id]: { ...scoped, ...positions },
+        },
+      });
+    },
+    [scope, ui.draftPositions]
+  );
+
+  const resizeDrafts = useCallback(
+    (draftId: string, size: { width: number; height: number }) => {
+      if (!scope) return;
+      const scoped = ui.draftSizes[scope.id] ?? {};
+      setUiState({
+        draftSizes: {
+          ...ui.draftSizes,
+          [scope.id]: { ...scoped, [draftId]: size },
+        },
+      });
+    },
+    [scope, ui.draftSizes]
+  );
+
+  const addDraft = useCallback(() => {
+    if (!scope || scope.compatibility) return;
+    setDraftSelectedIds([]);
+    setDraftEditor({ mode: 'create', fnId: null });
+    if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
+    setSchemaEditor(null);
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
+    setAssistantOpen(false);
+    setDrawerOpen(true);
+    setDrawerExpanded(true);
+  }, [scope, schemaEditor]);
+
+  const closeDraftEditor = useCallback(() => {
+    setDraftEditor(null);
+    setDraftSelectedIds([]);
+    setDrawerOpen(false);
+    setDraftRefreshKey((key) => key + 1);
+  }, []);
+
+  const persistDraft = useCallback(
+    async (previous: DraftFnRecord, next: DraftFnRecord) => {
+      if (!scope) return;
+      // Optimistic: the wire appears now; a rejection restores this snapshot.
+      setDrafts((current) =>
+        current.map((entry) => (entry.id === next.id ? next : entry))
+      );
+      try {
+        const saved = await updateDraft(scope, next.id, buildDraftPayload(next));
+        setDrafts((current) =>
+          current.map((entry) => (entry.id === saved.id ? saved : entry))
+        );
+      } catch (error) {
+        setDrafts((current) =>
+          current.map((entry) => (entry.id === previous.id ? previous : entry))
+        );
+        push(errorMessage(error), 'error');
+      }
+    },
+    [scope, push]
+  );
+
+  const changeDraftEdges = useCallback(
+    (draftId: string, update: (edges: FnSchemaEdge[]) => FnSchemaEdge[]) => {
+      const draft = drafts.find((entry) => entry.id === draftId);
+      if (!draft) return;
+      void persistDraft(draft, { ...draft, edges: update(draft.edges) });
+    },
+    [drafts, persistDraft]
+  );
+
+  const addDraftEdge = useCallback(
+    (draftId: string, targetSchemaId: string, kind: string, label?: string) => {
+      changeDraftEdges(draftId, (edges) => [
+        ...edges,
+        newDraftEdge(draftId, targetSchemaId, kind, label),
+      ]);
+    },
+    [changeDraftEdges]
+  );
+
+  const updateDraftEdge = useCallback(
+    (draftId: string, edge: FnSchemaEdge) => {
+      changeDraftEdges(draftId, (edges) =>
+        edges.map((entry) => (entry.id === edge.id ? edge : entry))
+      );
+    },
+    [changeDraftEdges]
+  );
+
+  const removeDraftEdge = useCallback(
+    (draftId: string, edgeId: string) => {
+      changeDraftEdges(draftId, (edges) => edges.filter((entry) => entry.id !== edgeId));
+    },
+    [changeDraftEdges]
+  );
+
+  const handleDraftSaved = useCallback((saved: DraftFnRecord) => {
+    setDrafts((current) => {
+      const exists = current.some((entry) => entry.id === saved.id);
+      return exists
+        ? current.map((entry) => (entry.id === saved.id ? saved : entry))
+        : [...current, saved];
+    });
+    setDraftSelectedIds([saved.id]);
+    setDraftEditor(null);
+    setDrawerOpen(false);
+    setDraftRefreshKey((key) => key + 1);
+  }, []);
+
+  const handleDraftDeleted = useCallback(
+    (fnId: string) => {
+      setDrafts((current) => current.filter((entry) => entry.id !== fnId));
+      setDraftSelectedIds([]);
+      setDraftEditor(null);
+      setDrawerOpen(false);
+      if (scope) {
+        const scoped = { ...(ui.draftPositions[scope.id] ?? {}) };
+        delete scoped[fnId];
+        const sizes = { ...(ui.draftSizes[scope.id] ?? {}) };
+        delete sizes[fnId];
+        setUiState({
+          draftPositions: { ...ui.draftPositions, [scope.id]: scoped },
+          draftSizes: { ...ui.draftSizes, [scope.id]: sizes },
+        });
+      }
+      setDraftRefreshKey((key) => key + 1);
+    },
+    [scope, ui.draftPositions, ui.draftSizes]
+  );
+
   const warnSchema = useCallback(
     (message: string) => push(message, 'info'),
     [push]
+  );
+
+  /** Dry-run first: the dialog shows the plan and nothing touches disk. */
+  const openGenerate = useCallback(async () => {
+    if (!scope || scope.compatibility) return;
+    try {
+      const plan = await generateCode(scope, { dryRun: true });
+      setGenerateOverwrite(false);
+      setGeneratePlan(plan);
+    } catch (error) {
+      push(errorMessage(error), 'error');
+    }
+  }, [scope, push]);
+
+  /** Confirm applies the same plan, then refreshes drafts, schemas and the graph. */
+  const confirmGenerate = useCallback(async () => {
+    if (!scope) return;
+    const applied = await generateCode(scope, { dryRun: false, overwrite: generateOverwrite });
+    setGeneratedFnIds([...planFnIds(applied)]);
+    setGeneratePlan(null);
+    setDraftRefreshKey((key) => key + 1);
+    setSchemaRefreshKey((key) => key + 1);
+    void refreshGraph(scope);
+    const written = applied.created + applied.updated;
+    push(`Generated ${written} file${written === 1 ? '' : 's'}.`, 'info');
+  }, [scope, push, refreshGraph, generateOverwrite]);
+
+  /** Re-plan when the overwrite consent changes so the dialog shows the real actions. */
+  const changeGenerateOverwrite = useCallback(
+    (next: boolean) => {
+      setGenerateOverwrite(next);
+      if (!scope) return;
+      generateCode(scope, { dryRun: true, overwrite: next })
+        .then((plan) => setGeneratePlan(plan))
+        .catch((error) => push(errorMessage(error), 'error'));
+    },
+    [scope, push]
   );
 
   const requestRun = useCallback(() => {
@@ -1110,7 +1534,7 @@ function WorkspaceApp() {
         />
       }
       canvas={
-        graph && (graph.functions.length > 0 || schemas.length > 0) ? (
+        graph && (graph.functions.length > 0 || schemas.length > 0 || drafts.length > 0) ? (
           <CanvasViews
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
@@ -1127,6 +1551,7 @@ function WorkspaceApp() {
             onNodeDirectionChange={setNodeDirection}
             schemas={schemas}
             schemaEnabled={Boolean(scope && !scope.compatibility)}
+            schemaSeverities={schemaSeverities}
             schemaPositions={scope ? ui.schemaPositions[scope.id] ?? {} : {}}
             schemaSizes={scope ? ui.schemaSizes[scope.id] ?? {} : {}}
             schemaSelectedIds={schemaSelectedIds}
@@ -1140,6 +1565,24 @@ function WorkspaceApp() {
             onUpdateRelation={updateRelation}
             onRerouteRelation={rerouteRelation}
             onRemoveRelation={removeRelation}
+            drafts={drafts}
+            draftSeverities={draftSeverities}
+            draftPositions={scope ? ui.draftPositions[scope.id] ?? {} : {}}
+            draftSizes={scope ? ui.draftSizes[scope.id] ?? {} : {}}
+            draftSelectedIds={draftSelectedIds}
+            onSelectDraft={selectDraft}
+            onOpenDraft={openDraftEditor}
+            onFocusDraft={focusDraft}
+            onMoveDrafts={moveDrafts}
+            onResizeDrafts={resizeDrafts}
+            onAddDraft={addDraft}
+            generatedFnIds={generatedFnIds}
+            onGenerateCode={
+              scope && !scope.compatibility ? () => void openGenerate() : undefined
+            }
+            onAddDraftEdge={addDraftEdge}
+            onUpdateDraftEdge={updateDraftEdge}
+            onRemoveDraftEdge={removeDraftEdge}
             onWarning={warnSchema}
           />
         ) : (
@@ -1153,11 +1596,12 @@ function WorkspaceApp() {
             openingFolder={openingFolder}
             desktop={isDesktopShell()}
             onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
+            onAddDraft={scope && !scope.compatibility ? addDraft : undefined}
           />
         )
       }
       assistant={
-        scope && selectedFn && graph ? (
+        scope && graph ? (
           <AssistantPanel
             key={scope.id}
             scope={scope}
@@ -1171,12 +1615,24 @@ function WorkspaceApp() {
             mention={assistantMention}
             aiRevision={aiRevision}
             onOpenSettings={openAiSettings}
+            onFindingsChange={setBlueprintFindings}
           />
         ) : null
       }
-      assistantOpen={assistantOpen && Boolean(scope && selectedFn && graph)}
+      assistantOpen={assistantOpen && Boolean(scope)}
       drawer={
-        schemaEditor && scope && (schemaEditor.mode === 'create' || editorSchema) ? (
+        draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
+          <DraftInspector
+            key={`draft:${draftEditor.mode}:${draftEditor.fnId ?? 'new'}`}
+            scope={scope}
+            mode={draftEditor.mode}
+            draft={editorDraft}
+            schemas={schemas}
+            onClose={closeDraftEditor}
+            onSaved={handleDraftSaved}
+            onDeleted={handleDraftDeleted}
+          />
+        ) : schemaEditor && scope && (schemaEditor.mode === 'create' || editorSchema) ? (
           <SchemaInspector
             key={`${schemaEditor.mode}:${schemaEditor.schemaId ?? 'new'}`}
             scope={scope}
@@ -1249,6 +1705,13 @@ function WorkspaceApp() {
         onClose={() => setNewProjectOpen(false)}
         onCreated={newProjectCreated}
       />
+      <GenerateDialog
+        plan={generatePlan}
+        onConfirm={confirmGenerate}
+        onCancel={() => setGeneratePlan(null)}
+        overwrite={generateOverwrite}
+        onOverwriteChange={changeGenerateOverwrite}
+      />
       <ConfirmDialog
         open={Boolean(removeTarget)}
         title="Remove scanned scope?"
@@ -1279,6 +1742,7 @@ interface CanvasStatusProps {
   openingFolder: boolean;
   desktop: boolean;
   onAddSchema?: () => void;
+  onAddDraft?: () => void;
 }
 
 /** Canvas states that precede a loaded graph; no view can invent facts without it. */
@@ -1292,6 +1756,7 @@ function CanvasStatus({
   openingFolder,
   desktop,
   onAddSchema,
+  onAddDraft,
 }: CanvasStatusProps) {
   if (status === 'loading') {
     return (
@@ -1345,6 +1810,12 @@ function CanvasStatus({
         Add schema
       </Button>
     ) : undefined;
+    const draftAction = onAddDraft ? (
+      <Button variant="secondary" onClick={onAddDraft}>
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        Add draft
+      </Button>
+    ) : undefined;
     return (
       <EmptyState
         icon={<Inbox className="h-4 w-4" aria-hidden="true" />}
@@ -1353,6 +1824,7 @@ function CanvasStatus({
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
             {schemaAction}
+            {draftAction}
             {scanAction}
           </div>
         }

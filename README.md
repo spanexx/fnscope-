@@ -178,14 +178,75 @@ the command forwards to it; otherwise it uses the local store. `--json` prints t
 
 ### Schema blocks on the canvas
 
-The **Node** view renders the active scope's schemas as `SCHEMA` cards above the function
+The **Node** view renders the active scope's schemas as `SCHEMA` cards beside the function
 reachability graph, even when the project has no functions. Cards can be dragged freely; each
-position is saved per scope in the UI state. Dragging the outbound port draws a relation wire,
-and the target card shows a live verdict: red for a duplicate kind, amber for a self-relation,
-inverse relation or target without an `id`, and accent for a valid link. A selected wire exposes
-a target handle for re-routing; dropping it on empty space or pressing Delete removes the
-relation. Clicking a card opens the inspector for fields, constraints, relations and protected
-delete. External CLI/MCP writes appear on the next 3-second poll without resetting zoom or pan.
+position and window-style footprint is saved per scope in the UI state. A single click selects a
+card and highlights its wires, a double-click opens the inspector, and the bottom-right handle
+resizes down to a compact card that keeps the name and counts. Hovering a card shows every field,
+type, required flag and constraint in a collision-aware scrollable popover. Dragging the outbound
+port draws a relation wire, and the target card shows a live verdict: red for a duplicate kind,
+amber for a self-relation, inverse relation or target without an `id`, and accent for a valid
+link. A selected wire exposes a target handle for re-routing; dropping it on empty space or
+pressing Delete removes the relation. The inspector edits fields with removable constraint pills
+and a `+ Rule` menu (`unique`, `min`, `max`, `default`, `pattern`, `enum`, Custom), relations and
+a protected delete. External CLI/MCP writes appear on the next 3-second poll without resetting
+zoom or pan.
+
+### `draft`
+
+```text
+fnscope draft list   --path <DIR> [--db FILE] [--json]
+fnscope draft create --path <DIR> --draft <JSON|@FILE|-> [--db FILE] [--json]
+fnscope draft get    --path <DIR> <FN_ID> [--db FILE] [--json]
+fnscope draft update --path <DIR> --draft <JSON|@FILE|-> [--db FILE] [--json]
+fnscope draft delete --path <DIR> <FN_ID> [--db FILE] [--json]
+```
+
+Authors the project's behaviour before code exists. A draft function has a stable `id` (`fnId`),
+a freeform `kind` (controller/service/function/handler), an optional `module` and `description`,
+an ordered list of typed `inputs` (`inputId`, name, freeform type, required, optional default),
+ordered `steps` (`stepId`, title, detail), `returns`, error branches, and `schemaEdges`
+(`edgeId`, `targetSchemaId`, freeform kind, optional label) that wire it to Schema Blocks.
+Missing ids are generated once; an update keeps the ids it is sent and replaces the child lists.
+Deleting a schema that a draft still targets is refused with the draft referrers. When a fnscope
+server is running the command forwards to it; otherwise it uses the local store. `--json` prints
+the HTTP shape.
+
+### Draft function blocks on the canvas
+
+Drafts appear as `DRAFT FN` cards to the right of the schema region, grouped in dashed module
+containers by `module`. They share the schema canvas physics: freeform drag, per-scope resize and
+persisted footprint, single-click select, double-click for the Draft Inspector, and a hover
+popover with inputs, steps, returns, errors and edges. Dragging a card's right port onto a Schema
+Block opens an edge dialog (`reads`, `mutates`, `creates`, `deletes` or a custom label); a
+duplicate edge shows a warning instead of saving. The inspector edits every field, ordered list
+and error branch, and the Fit control includes both regions.
+
+### `check`
+
+```text
+fnscope check --path <DIR> [--db FILE] [--json]
+```
+
+Audits the whole blueprint (ProjectBlueprint + schemas + draft functions + edges) with a
+deterministic rule engine and prints `severity rule kind:id message` per finding plus a
+total. `--json` prints `{"findings":[…],"checked":{schemas,drafts,edges,rules}}`. Findings
+that carry a patch name a complete PUT body; applying it is a normal `schema update` or
+`draft update`. The check itself is read-only and joins a running server first.
+
+### `generate`
+
+```text
+fnscope generate --path <DIR> [--dry-run] [--overwrite] [--db FILE] [--json]
+```
+
+Turns the blueprint into real source files inside the project. A dry run returns the plan
+without touching disk; an apply writes `created`/`updated` files through a temp file and
+rename, then re-scans the project so the new functions appear in the canvas, explorer and
+Invoke Drawer. Generated files carry a `fnscope:generated` marker and a `fnscope:fn=<id>`
+line; an existing file without the marker is `blocked` unless `--overwrite` is passed. The
+planner supports TypeScript (plain or Prisma), Python, Rust and Go, and never runs a package
+manager. Files are confined to the project's canonical root.
 
 ### `mcp`
 
@@ -197,7 +258,8 @@ Runs a Model Context Protocol server over stdio so an external coding agent can 
 inspect projects. If a fnscope server is already running, it joins that port; otherwise it starts
 the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
 `list_projects`, `probe_environment`, `list_schemas`, `create_schema`, `update_schema`,
-`delete_schema`. Status lines go to stderr; stdout is protocol-only.
+`delete_schema`, `list_drafts`, `create_draft`, `update_draft`, `delete_draft`,
+`check_blueprint`, `generate_code`. Status lines go to stderr; stdout is protocol-only.
 
 ### `forget`
 

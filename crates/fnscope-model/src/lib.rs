@@ -703,6 +703,401 @@ impl SchemaRecord {
     }
 }
 
+/// Longest accepted draft/input/step/edge id, matching the URL segment budget.
+const DRAFT_ID_MAX_LEN: usize = 128;
+
+/// Reports whether an id is trimmed, bounded and safe inside a URL path segment.
+///
+/// Draft ids are stricter than schema ids: only `A-Za-z0-9_-` are allowed so a
+/// generated id is always safe to paste into an edge or a code reference later.
+fn is_valid_draft_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= DRAFT_ID_MAX_LEN
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// One behaviour outline authored before any code exists.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnRecord {
+    /// Stable draft id (`fnId`); optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Freeform role such as `controller`, `service`, `function` or `handler`.
+    pub kind: String,
+    /// Human-readable name shown on a Draft Block and in the inspector.
+    pub name: String,
+    /// Optional module name used to group Draft Blocks on the canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    /// Optional explanation of what the draft is meant to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Ordered typed inputs accepted by the draft.
+    #[serde(default)]
+    pub inputs: Vec<DraftFnInput>,
+    /// Ordered implementation steps, freeform text.
+    #[serde(default)]
+    pub steps: Vec<DraftFnStep>,
+    /// Neutral return type text; empty when nothing is returned.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub returns: String,
+    /// Error branches, one freeform line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    /// Links from this draft to the schemas it reads or mutates.
+    #[serde(default)]
+    pub edges: Vec<FnSchemaEdge>,
+}
+
+/// One typed input accepted by a draft function.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnInput {
+    /// Stable input id (`inputId`); optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Input name unique within its draft, compared case-insensitively.
+    pub name: String,
+    /// Neutral type text such as `string`, `money` or a custom domain type.
+    #[serde(rename = "fieldType")]
+    pub field_type: String,
+    /// Whether a caller must supply a value.
+    #[serde(default)]
+    pub required: bool,
+    /// Optional default value text, kept freeform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+/// One ordered implementation step, authored as freeform text.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFnStep {
+    /// Stable step id (`stepId`); optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Short title shown in the ordered step list.
+    pub title: String,
+    /// Optional longer explanation of the step.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+/// One link from a draft function to a schema it reads or mutates.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FnSchemaEdge {
+    /// Stable edge id (`edgeId`); optional on input and generated once when absent.
+    #[serde(default)]
+    pub id: String,
+    /// Draft that owns the edge; stamped from the record id by `ensure_ids`.
+    #[serde(rename = "fnId", default, skip_serializing_if = "String::is_empty")]
+    pub fn_id: String,
+    /// Id of the schema the draft points at.
+    #[serde(rename = "targetSchemaId")]
+    pub target_schema_id: String,
+    /// Freeform relation kind such as `reads`, `mutates`, `creates` or `deletes`.
+    pub kind: String,
+    /// Optional display label, including a custom relation name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl DraftFnRecord {
+    /// Trims every authored string so storage never keeps surrounding whitespace.
+    pub fn normalized(&self) -> Self {
+        Self {
+            id: self.id.trim().to_owned(),
+            kind: self.kind.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            module: trimmed_optional(&self.module),
+            description: trimmed_optional(&self.description),
+            inputs: self
+                .inputs
+                .iter()
+                .map(|input| DraftFnInput {
+                    id: input.id.trim().to_owned(),
+                    name: input.name.trim().to_owned(),
+                    field_type: input.field_type.trim().to_owned(),
+                    required: input.required,
+                    default: trimmed_optional(&input.default),
+                })
+                .collect(),
+            steps: self
+                .steps
+                .iter()
+                .map(|step| DraftFnStep {
+                    id: step.id.trim().to_owned(),
+                    title: step.title.trim().to_owned(),
+                    detail: step.detail.trim().to_owned(),
+                })
+                .collect(),
+            returns: self.returns.trim().to_owned(),
+            errors: self
+                .errors
+                .iter()
+                .map(|error| error.trim().to_owned())
+                .filter(|error| !error.is_empty())
+                .collect(),
+            edges: self
+                .edges
+                .iter()
+                .map(|edge| FnSchemaEdge {
+                    id: edge.id.trim().to_owned(),
+                    fn_id: edge.fn_id.trim().to_owned(),
+                    target_schema_id: edge.target_schema_id.trim().to_owned(),
+                    kind: edge.kind.trim().to_owned(),
+                    label: trimmed_optional(&edge.label),
+                })
+                .collect(),
+        }
+    }
+
+    /// Fills every missing id once and stamps each edge with the draft id.
+    pub fn ensure_ids(&mut self) {
+        if self.id.is_empty() {
+            self.id = generated_schema_id("dfn");
+        }
+        for input in &mut self.inputs {
+            if input.id.is_empty() {
+                input.id = generated_schema_id("inp");
+            }
+        }
+        for step in &mut self.steps {
+            if step.id.is_empty() {
+                step.id = generated_schema_id("stp");
+            }
+        }
+        for edge in &mut self.edges {
+            if edge.id.is_empty() {
+                edge.id = generated_schema_id("fse");
+            }
+            edge.fn_id = self.id.clone();
+        }
+    }
+
+    /// Checks shape only: names, kinds, ids, duplicate child ids and edge ownership.
+    /// Edge targets are checked by the store, which can see every schema.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("draft name must not be empty".to_owned());
+        }
+        if self.kind.trim().is_empty() {
+            return Err("draft kind must not be empty".to_owned());
+        }
+        if !is_valid_draft_id(&self.id) {
+            return Err(format!(
+                "draft id {:?} must use letters, digits, '_' or '-' (max {DRAFT_ID_MAX_LEN})",
+                self.id
+            ));
+        }
+
+        let mut input_names = HashSet::new();
+        let mut input_ids = HashSet::new();
+        for input in &self.inputs {
+            if input.name.trim().is_empty() {
+                return Err("input name must not be empty".to_owned());
+            }
+            if !input_names.insert(input.name.trim().to_lowercase()) {
+                return Err(format!(
+                    "input name {:?} is duplicated in draft {:?}",
+                    input.name, self.name
+                ));
+            }
+            if input.field_type.trim().is_empty() {
+                return Err(format!("input {:?} needs a fieldType", input.name));
+            }
+            if !is_valid_draft_id(&input.id) {
+                return Err(format!("input id {:?} is not URL-safe", input.id));
+            }
+            if !input_ids.insert(input.id.as_str()) {
+                return Err(format!("input id {:?} is duplicated", input.id));
+            }
+        }
+
+        let mut step_ids = HashSet::new();
+        for step in &self.steps {
+            if step.title.trim().is_empty() {
+                return Err("step title must not be empty".to_owned());
+            }
+            if !is_valid_draft_id(&step.id) {
+                return Err(format!("step id {:?} is not URL-safe", step.id));
+            }
+            if !step_ids.insert(step.id.as_str()) {
+                return Err(format!("step id {:?} is duplicated", step.id));
+            }
+        }
+
+        let mut edge_ids = HashSet::new();
+        for edge in &self.edges {
+            if edge.kind.trim().is_empty() {
+                return Err("edge kind must not be empty".to_owned());
+            }
+            if edge.target_schema_id.trim().is_empty() {
+                return Err("edge targetSchemaId must not be empty".to_owned());
+            }
+            if edge.fn_id != self.id {
+                return Err(format!(
+                    "edge {:?} is owned by {:?} instead of {:?}",
+                    edge.id, edge.fn_id, self.id
+                ));
+            }
+            if !is_valid_draft_id(&edge.id) {
+                return Err(format!("edge id {:?} is not URL-safe", edge.id));
+            }
+            if !edge_ids.insert(edge.id.as_str()) {
+                return Err(format!("edge id {:?} is duplicated", edge.id));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Everything the gap-checker reads for one project, assembled by the store.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintSnapshot {
+    /// Intended stack; omitted when the project has no blueprint row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ProjectBlueprint>,
+    /// Every schema in creation order.
+    #[serde(default)]
+    pub schemas: Vec<SchemaRecord>,
+    /// Every draft in creation order, with inputs, steps and edges.
+    #[serde(default)]
+    pub drafts: Vec<DraftFnRecord>,
+}
+
+/// One deterministic gap found in a snapshot, with an optional fix.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintFinding {
+    /// Stable id (`fnd_<rule>_<target>`) so a repeated check returns the same finding.
+    pub id: String,
+    /// `error`, `warning` or `info`.
+    pub severity: String,
+    /// Snake_case rule id such as `money_as_float`.
+    pub rule: String,
+    /// Id the finding points at: a schema, field, draft or step.
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    /// Kind of target: `schema`, `field`, `draft`, `step` or `blueprint`.
+    #[serde(rename = "targetKind")]
+    pub target_kind: String,
+    /// Human-readable explanation shown in the CLI and the inspector.
+    pub message: String,
+    /// Complete PUT body that clears the finding; omitted when no safe fix exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+
+/// A complete replacement body for the existing schema or draft `PUT` route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintPatch {
+    /// Resource the patch updates: `schema` or `draft`.
+    pub resource: String,
+    /// Schema id or draft fnId that the PUT path uses.
+    pub id: String,
+    /// Full record JSON; a partial body would erase untouched fields.
+    pub body: serde_json::Value,
+}
+
+/// Findings plus the counts of what the checker inspected.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheck {
+    /// Deterministic findings, ordered by severity then target.
+    pub findings: Vec<BlueprintFinding>,
+    /// Size of the snapshot the findings came from.
+    pub checked: BlueprintCheckCounts,
+}
+
+/// How much the checker looked at, so callers can show coverage.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheckCounts {
+    /// Number of schemas inspected.
+    pub schemas: usize,
+    /// Number of drafts inspected.
+    pub drafts: usize,
+    /// Total draft-to-schema edges inspected.
+    pub edges: usize,
+    /// Number of rules the checker ran.
+    pub rules: usize,
+}
+
+/// Caller options for a planned or applied code generation run.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateOptions {
+    /// Build the plan only; never write and never scan.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Allow replacing an existing target that lacks the generated marker.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// One file the planner would write, with its ownership check and a capped preview.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFile {
+    /// Project-relative path with forward slashes; assembled only from slugs.
+    pub path: String,
+    /// `created`, `updated`, `unchanged` or `blocked`.
+    pub action: String,
+    /// Number of bytes in the rendered file.
+    pub bytes: usize,
+    /// Capped preview of the lines that would change.
+    pub diff: String,
+    /// Whether the target on disk already carries the fnscope generated marker.
+    pub generated: bool,
+}
+
+/// Stable mapping from a draft to the function symbol written for it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedLink {
+    /// Draft `fnId` whose behaviour the function represents.
+    pub fn_id: String,
+    /// Generated file that owns the symbol.
+    pub file: String,
+    /// Deterministic function name used inside that file.
+    pub symbol: String,
+}
+
+/// Complete generation plan shared by the dry-run response and the apply step.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePlan {
+    /// One entry per schema file and per draft file.
+    pub files: Vec<GeneratedFile>,
+    /// Draft continuity links, one per rendered draft.
+    pub links: Vec<GeneratedLink>,
+    /// Intended language from the blueprint.
+    pub language: String,
+    /// Optional framework from the blueprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework: Option<String>,
+    /// Optional database from the blueprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Number of files that do not exist yet.
+    pub created: usize,
+    /// Number of files that would replace a marker-owned target.
+    pub updated: usize,
+    /// Number of marker-owned files that are already identical.
+    pub unchanged: usize,
+    /// Number of unowned existing targets that must not be written.
+    pub blocked: usize,
+    /// Whether [`apply_generation`] already wrote this plan.
+    pub applied: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1307,5 +1702,222 @@ mod tests {
         let mut blank_kind = sample_schema();
         blank_kind.relations[0].kind = "".to_owned();
         assert!(blank_kind.validate().is_err());
+    }
+
+    /// Builds a draft with one input, one step and one schema edge.
+    fn sample_draft() -> DraftFnRecord {
+        DraftFnRecord {
+            id: "dfn_checkout".to_owned(),
+            kind: "controller".to_owned(),
+            name: "POST /checkout".to_owned(),
+            module: Some("orders".to_owned()),
+            description: Some("Places an order.".to_owned()),
+            inputs: vec![DraftFnInput {
+                id: "inp_amount".to_owned(),
+                name: "amount".to_owned(),
+                field_type: "money".to_owned(),
+                required: true,
+                default: Some("0".to_owned()),
+            }],
+            steps: vec![DraftFnStep {
+                id: "stp_charge".to_owned(),
+                title: "Charge the card".to_owned(),
+                detail: "Calls the payment provider.".to_owned(),
+            }],
+            returns: "Order".to_owned(),
+            errors: vec!["card declined".to_owned()],
+            edges: vec![FnSchemaEdge {
+                id: "fse_order".to_owned(),
+                fn_id: "dfn_checkout".to_owned(),
+                target_schema_id: "sch_order".to_owned(),
+                kind: "mutates".to_owned(),
+                label: Some("writes".to_owned()),
+            }],
+        }
+    }
+
+    #[test]
+    fn draft_round_trips_with_exact_camel_case_keys() {
+        let draft = sample_draft();
+        let encoded = serde_json::to_value(&draft).expect("draft must serialize");
+        assert_eq!(encoded["id"], "dfn_checkout");
+        assert_eq!(encoded["inputs"][0]["fieldType"], "money");
+        assert_eq!(encoded["inputs"][0]["default"], "0");
+        assert_eq!(encoded["edges"][0]["fnId"], "dfn_checkout");
+        assert_eq!(encoded["edges"][0]["targetSchemaId"], "sch_order");
+        assert_eq!(encoded["returns"], "Order");
+        assert_eq!(encoded["errors"][0], "card declined");
+        assert_no_snake_case_keys(&encoded);
+
+        let decoded: DraftFnRecord =
+            serde_json::from_value(encoded).expect("draft must deserialize");
+        assert_eq!(decoded, draft);
+    }
+
+    #[test]
+    fn draft_defaults_allow_a_minimal_body_and_generate_ids_once() {
+        let mut draft: DraftFnRecord = serde_json::from_value(json!({
+            "kind": "service",
+            "name": "CheckoutService",
+            "inputs": [{"name": "amount", "fieldType": "money"}],
+            "steps": [{"title": "Validate cart"}],
+            "edges": [{"targetSchemaId": "sch_order", "kind": "reads"}]
+        }))
+        .expect("id, required, detail, default, returns and errors are optional");
+        assert!(draft.id.is_empty());
+        assert!(draft.module.is_none());
+        assert!(draft.validate().is_err(), "an empty draft id is invalid");
+
+        draft.ensure_ids();
+        assert!(draft.id.starts_with("dfn_"));
+        assert!(draft.inputs[0].id.starts_with("inp_"));
+        assert!(draft.steps[0].id.starts_with("stp_"));
+        assert!(draft.edges[0].id.starts_with("fse_"));
+        assert_eq!(
+            draft.edges[0].fn_id, draft.id,
+            "ensure_ids must stamp the edge owner"
+        );
+        let generated = draft.clone();
+        draft.ensure_ids();
+        assert_eq!(draft, generated, "ensure_ids must never regenerate an id");
+        assert!(draft.validate().is_ok());
+    }
+
+    #[test]
+    fn draft_accepts_freeform_kinds_labels_and_custom_types() {
+        let mut draft = sample_draft();
+        draft.kind = "workflow".to_owned();
+        draft.inputs[0].field_type = "postal-code".to_owned();
+        draft.edges[0].kind = "archives".to_owned();
+        draft.edges[0].label = Some("nightly sweep".to_owned());
+        assert!(
+            draft.validate().is_ok(),
+            "freeform kinds, labels and types must be accepted"
+        );
+    }
+
+    #[test]
+    fn draft_rejects_blank_names_kinds_types_and_titles() {
+        let cases: [fn(&mut DraftFnRecord); 8] = [
+            |draft: &mut DraftFnRecord| draft.name = "  ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.kind = String::new(),
+            |draft: &mut DraftFnRecord| draft.inputs[0].name = " ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.inputs[0].field_type = " ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.steps[0].title = " ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.edges[0].kind = String::new(),
+            |draft: &mut DraftFnRecord| draft.edges[0].target_schema_id = " ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.edges[0].fn_id = "dfn_other".to_owned(),
+        ];
+        for break_it in cases {
+            let mut draft = sample_draft();
+            break_it(&mut draft);
+            assert!(
+                draft.validate().is_err(),
+                "blank text and foreign edge ownership must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn draft_rejects_duplicates_unsafe_ids_and_normalizes_whitespace() {
+        let mut duplicate_name = sample_draft();
+        duplicate_name.inputs.push(DraftFnInput {
+            id: "inp_other".to_owned(),
+            name: " AMOUNT ".to_owned(),
+            field_type: "money".to_owned(),
+            required: false,
+            default: None,
+        });
+        assert!(duplicate_name.validate().is_err());
+
+        let mut duplicate_input_id = sample_draft();
+        duplicate_input_id.inputs.push(DraftFnInput {
+            id: "inp_amount".to_owned(),
+            name: "other".to_owned(),
+            field_type: "money".to_owned(),
+            required: false,
+            default: None,
+        });
+        assert!(duplicate_input_id.validate().is_err());
+
+        let mut unsafe_id = sample_draft();
+        unsafe_id.id = "../escape".to_owned();
+        unsafe_id.edges[0].fn_id = unsafe_id.id.clone();
+        assert!(unsafe_id.validate().is_err());
+
+        let mut padded = sample_draft();
+        padded.name = "  POST /checkout ".to_owned();
+        padded.module = Some("  orders  ".to_owned());
+        padded.inputs[0].default = Some("   ".to_owned());
+        padded.errors = vec!["  card declined  ".to_owned(), "   ".to_owned()];
+        let normalized = padded.normalized();
+        assert_eq!(normalized.name, "POST /checkout");
+        assert_eq!(normalized.module.as_deref(), Some("orders"));
+        assert_eq!(normalized.inputs[0].default, None);
+        assert_eq!(normalized.errors, vec!["card declined".to_owned()]);
+        assert!(normalized.validate().is_ok());
+    }
+
+    #[test]
+    fn blueprint_snapshot_round_trips_with_exact_camel_case_keys() {
+        let snapshot = BlueprintSnapshot {
+            blueprint: Some(ProjectBlueprint {
+                name: "orders".to_owned(),
+                language: "Rust".to_owned(),
+                framework: Some("Axum".to_owned()),
+                database: None,
+                notes: None,
+            }),
+            schemas: vec![sample_schema()],
+            drafts: vec![sample_draft()],
+        };
+        let encoded = serde_json::to_value(&snapshot).expect("snapshot must serialize");
+        assert_eq!(encoded["schemas"][0]["fields"][0]["fieldType"], "money");
+        assert_eq!(encoded["drafts"][0]["edges"][0]["fnId"], "dfn_checkout");
+        assert!(
+            encoded.get("findings").is_none(),
+            "a snapshot has no findings"
+        );
+        assert_no_snake_case_keys(&encoded);
+
+        let decoded: BlueprintSnapshot =
+            serde_json::from_value(encoded).expect("snapshot must deserialize");
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn blueprint_finding_round_trips_with_and_without_a_patch() {
+        let finding = BlueprintFinding {
+            id: "fnd_money_as_float_fld_balance".to_owned(),
+            severity: "warning".to_owned(),
+            rule: "money_as_float".to_owned(),
+            target_id: "fld_balance".to_owned(),
+            target_kind: "field".to_owned(),
+            message: "balance uses a float type".to_owned(),
+            patch: Some(BlueprintPatch {
+                resource: "schema".to_owned(),
+                id: "sch_wallet".to_owned(),
+                body: serde_json::json!({ "id": "sch_wallet", "name": "Wallet" }),
+            }),
+        };
+        let encoded = serde_json::to_value(&finding).expect("finding must serialize");
+        assert_eq!(encoded["targetId"], "fld_balance");
+        assert_eq!(encoded["targetKind"], "field");
+        assert_eq!(encoded["patch"]["id"], "sch_wallet");
+        assert_no_snake_case_keys(&encoded);
+        let decoded: BlueprintFinding =
+            serde_json::from_value(encoded).expect("finding must deserialize");
+        assert_eq!(decoded, finding);
+
+        let bare = serde_json::json!({
+            "id": "fnd_draft_not_wired_dfn_x",
+            "severity": "info",
+            "rule": "draft_not_wired",
+            "targetId": "dfn_x",
+            "targetKind": "draft",
+            "message": "draft has no edges"
+        });
+        let decoded: BlueprintFinding = serde_json::from_value(bare).expect("patch is optional");
+        assert_eq!(decoded.patch, None);
     }
 }

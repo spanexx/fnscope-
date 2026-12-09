@@ -1,0 +1,70 @@
+# GRILL — blueprint-gap-checker (Feature 5)
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + blueprint-gap-checker pack
+
+## User request (verbatim)
+
+> Feature 5: AI Blueprint Gap-Checker (Run via Surgical Change)
+>
+> Upgrade the existing AI Assistant / Enrich capability so it can audit the entire
+> connected blueprint (ProjectBlueprint + Schemas + Draft Functions + Wires) for
+> architectural gaps, missing validations, and design flaws before any code is generated.
+>
+> 1. Whole-Blueprint Context Builder ...
+> 2. Structured Findings & Deterministic Patches ...
+> 3. UI Integration & 3-Surface Parity ...
+> 4. Verification ...
+
+## Locked answers
+
+Q: Who performs the analysis in v1?
+A: A deterministic rule engine (`fnscope-core::check_blueprint`) over a `BlueprintSnapshot`.
+The snapshot is exactly the compact context an AI would receive (blueprint, schemas,
+drafts, edges, every stable id), and the same engine backs the HTTP route, CLI and MCP.
+No model call, no API key, no network.
+WHY: The brief's hard requirements are structured findings and deterministic patches.
+A rule engine is testable, offline and identical across surfaces. The assistant can pass
+the same snapshot to a model later without changing the contract.
+SOURCE: user brief §1–§2; orchestrator decision.
+
+Q: How are patches applied?
+A: A patch carries `resource` (`schema`|`draft`), the target id, and a complete PUT body.
+The UI's Apply Fix calls the existing `updateSchema`/`updateDraft` client; external agents
+call the same PUT routes. The check route is strictly read-only.
+WHY: No new write seam, no silent mutation, and the 400/404/409 semantics stay in one place.
+SOURCE: user brief §3.
+
+Q: Which rules ship in v1?
+A: Nine rules: `money_as_float`, `missing_primary_id`, `empty_schema`,
+`draft_without_steps`, `mutation_without_error_branch`, `multi_mutation_transaction`,
+`draft_not_wired`, `unknown_edge_target`, `duplicate_edge`. Severity is
+`error`/`warning`/`info`; two rules carry a patch (type change, error branch).
+WHY: They cover the brief's examples (float money, missing error branch, transaction) and
+are checkable without naming a framework.
+SOURCE: user brief §2; contract §20.
+
+Q: How does the UI show findings?
+A: The Assistant panel gets an **Inspect Blueprint** action. It calls the check route and
+lists findings with severity chips and target ids; findings with a patch get **Apply Fix**,
+which applies through the existing PUT and re-runs the check. Matching schema/draft cards
+get a small severity badge; selecting a finding highlights its target.
+WHY: The brief asks for highlighted blocks, severity badges and one-click apply.
+SOURCE: user brief §3.
+
+Q: What are the parity surfaces?
+A: `POST /api/scopes/{id}/blueprint/check`, `fnscope check --path <DIR> [--json]`, and the
+MCP tool `check_blueprint`. CLI/MCP join the active server first and fall back to the local
+store; a live 400/404 surfaces.
+WHY: The brief locks 3-surface parity.
+SOURCE: user brief §3.
+
+Q: What is out of scope?
+A: Calling a model, storing findings, auto-applying on load, code generation, and mutating
+the blueprint without a user action.
+WHY: Feature 5 is an audit surface; Feature 6 closes the code loop.
+SOURCE: user brief; GRILL of Feature 6.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.
