@@ -1,5 +1,6 @@
 import React from 'react';
 import { isCompactDraftSize, type DraftBlockPosition } from '../../lib/drafts';
+import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import type { DraftFnRecord } from '../../lib/types';
 
 interface DraftCardProps {
@@ -7,6 +8,8 @@ interface DraftCardProps {
   position: DraftBlockPosition;
   selected: boolean;
   resizing: boolean;
+  /** Worst blueprint finding severity for this draft; absent means clean. */
+  severity?: BlueprintSeverity;
   onHoverEnter: (draftId: string, element: HTMLElement) => void;
   onHoverLeave: () => void;
   onOpen: (draftId: string) => void;
@@ -21,12 +24,20 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
+/** Corner dot tone per severity: the canvas never invents a fourth colour. */
+const SEVERITY_BADGE: Record<BlueprintSeverity, string> = {
+  error: 'bg-err',
+  warning: 'bg-warn',
+  info: 'bg-accent',
+};
+
 /** One draft block: badge, kind, name, module chip, counts, port and resize handle. */
 export default function DraftCard({
   draft,
   position,
   selected,
   resizing,
+  severity,
   onHoverEnter,
   onHoverLeave,
   onOpen,
@@ -95,6 +106,15 @@ export default function DraftCard({
         }
       }}
     >
+      {severity ? (
+        <span
+          data-blueprint-badge
+          role="status"
+          aria-label={`${severity} blueprint finding`}
+          title={`Blueprint finding: ${severity}`}
+          className={`pointer-events-none absolute left-1 top-1 h-2 w-2 rounded-full ${SEVERITY_BADGE[severity]}`}
+        />
+      ) : null}
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="shrink-0 border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
           DRAFT FN

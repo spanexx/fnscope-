@@ -39,6 +39,11 @@ import {
   updateSchema,
 } from './api';
 import { buildDraftPayload, draftsEqual, layoutDraftBlocks, newDraftEdge } from './lib/drafts';
+import {
+  mergeSeverities,
+  type BlueprintFinding,
+  type BlueprintSeverity,
+} from './lib/blueprintCheck';
 import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
@@ -163,6 +168,7 @@ function WorkspaceApp() {
   const schemaNodePinned = useRef<string | null>(null);
   const [drafts, setDrafts] = useState<DraftFnRecord[]>([]);
   const [draftsLoaded, setDraftsLoaded] = useState(false);
+  const [blueprintFindings, setBlueprintFindings] = useState<BlueprintFinding[]>([]);
   const [draftSelectedIds, setDraftSelectedIds] = useState<string[]>([]);
   const [draftEditor, setDraftEditor] = useState<{
     mode: 'create' | 'edit';
@@ -212,6 +218,11 @@ function WorkspaceApp() {
   useEffect(() => {
     if (hydrated && scopeId) setUiState({ scopeId });
   }, [scopeId, hydrated]);
+
+  // An audit belongs to one project snapshot; a scope switch must not leak badges.
+  useEffect(() => {
+    setBlueprintFindings([]);
+  }, [scopeId]);
 
   useEffect(() => {
     if (narrowSidebar) setSidebarOpen(false);
@@ -782,6 +793,28 @@ function WorkspaceApp() {
   const editorDraft = draftEditor?.fnId
     ? drafts.find((draft) => draft.id === draftEditor.fnId) ?? null
     : null;
+
+  // Worst severity per card; one badge per card, never one per finding.
+  const blueprintSeverities = useMemo(
+    () => mergeSeverities(blueprintFindings, schemas, drafts),
+    [blueprintFindings, schemas, drafts]
+  );
+  const schemaSeverities = useMemo(() => {
+    const map: Record<string, BlueprintSeverity> = {};
+    for (const schema of schemas) {
+      const severity = blueprintSeverities[schema.id];
+      if (severity) map[schema.id] = severity;
+    }
+    return map;
+  }, [blueprintSeverities, schemas]);
+  const draftSeverities = useMemo(() => {
+    const map: Record<string, BlueprintSeverity> = {};
+    for (const draft of drafts) {
+      const severity = blueprintSeverities[draft.id];
+      if (severity) map[draft.id] = severity;
+    }
+    return map;
+  }, [blueprintSeverities, drafts]);
 
   useEffect(() => {
     // An inspector with no record left must not fall through to the invoke empty state.
@@ -1454,6 +1487,7 @@ function WorkspaceApp() {
             onNodeDirectionChange={setNodeDirection}
             schemas={schemas}
             schemaEnabled={Boolean(scope && !scope.compatibility)}
+            schemaSeverities={schemaSeverities}
             schemaPositions={scope ? ui.schemaPositions[scope.id] ?? {} : {}}
             schemaSizes={scope ? ui.schemaSizes[scope.id] ?? {} : {}}
             schemaSelectedIds={schemaSelectedIds}
@@ -1468,6 +1502,7 @@ function WorkspaceApp() {
             onRerouteRelation={rerouteRelation}
             onRemoveRelation={removeRelation}
             drafts={drafts}
+            draftSeverities={draftSeverities}
             draftPositions={scope ? ui.draftPositions[scope.id] ?? {} : {}}
             draftSizes={scope ? ui.draftSizes[scope.id] ?? {} : {}}
             draftSelectedIds={draftSelectedIds}
@@ -1498,7 +1533,7 @@ function WorkspaceApp() {
         )
       }
       assistant={
-        scope && selectedFn && graph ? (
+        scope && graph ? (
           <AssistantPanel
             key={scope.id}
             scope={scope}
@@ -1512,10 +1547,11 @@ function WorkspaceApp() {
             mention={assistantMention}
             aiRevision={aiRevision}
             onOpenSettings={openAiSettings}
+            onFindingsChange={setBlueprintFindings}
           />
         ) : null
       }
-      assistantOpen={assistantOpen && Boolean(scope && selectedFn && graph)}
+      assistantOpen={assistantOpen && Boolean(scope)}
       drawer={
         draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
           <DraftInspector

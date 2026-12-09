@@ -115,7 +115,17 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
+const { applyBlueprintPatch, fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle(
+  'src/api.ts',
+  'api'
+);
+const {
+  findingCardId,
+  mergeSeverities,
+  normalizeBlueprintCheck,
+  severityRank,
+  sortFindings,
+} = await bundle('src/lib/blueprintCheck.ts', 'blueprint-check');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -1193,6 +1203,134 @@ test('draft lists compare by value and draft positions and sizes are sanitized',
       'project-2': 'not-a-map',
     }),
     { 'project-1': { dfn_checkout: { width: 300, height: 90 } } }
+  );
+});
+
+const CHECK_SCHEMAS = [
+  {
+    id: 'sch_wallet',
+    name: 'Wallet',
+    fields: [
+      { id: 'fld_balance', name: 'balance', fieldType: 'float', required: true, constraints: {} },
+    ],
+    relations: [],
+  },
+];
+
+const CHECK_DRAFTS = [
+  {
+    id: 'dfn_checkout',
+    kind: 'controller',
+    name: 'Checkout',
+    inputs: [],
+    steps: [{ id: 'stp_charge', title: 'Charge' }],
+    errors: [],
+    edges: [],
+  },
+];
+
+/** Minimal finding; tests override only the fields under test. */
+function findingOf(overrides) {
+  return {
+    id: 'fnd_rule_target',
+    severity: 'warning',
+    rule: 'rule',
+    targetId: 'sch_wallet',
+    targetKind: 'schema',
+    message: 'message',
+    ...overrides,
+  };
+}
+
+test('blueprint check normalization drops malformed findings and zeroes counts', () => {
+  const result = normalizeBlueprintCheck({
+    findings: [
+      findingOf({ id: 'fnd_a' }),
+      findingOf({ id: 'fnd_b', severity: 'fatal' }),
+      findingOf({ id: 'fnd_c', message: '   ' }),
+      { severity: 'error' },
+      findingOf({
+        id: 'fnd_patch',
+        patch: { resource: 'schema', id: 'sch_wallet', body: { id: 'sch_wallet' } },
+      }),
+      findingOf({ id: 'fnd_bad_patch', patch: { resource: 'table', id: 'x', body: {} } }),
+    ],
+    checked: { schemas: 1.9, drafts: 'nope' },
+  });
+
+  assert.deepEqual(
+    result.findings.map((finding) => finding.id),
+    ['fnd_a', 'fnd_patch', 'fnd_bad_patch']
+  );
+  assert.equal(result.findings[1].patch.resource, 'schema');
+  assert.equal('patch' in result.findings[2], false);
+  assert.deepEqual(result.checked, { schemas: 1, drafts: 0, edges: 0, rules: 0 });
+
+  const empty = { findings: [], checked: { schemas: 0, drafts: 0, edges: 0, rules: 0 } };
+  assert.deepEqual(normalizeBlueprintCheck(null), empty);
+  assert.deepEqual(normalizeBlueprintCheck({ findings: {} }), empty);
+});
+
+test('severity rank orders errors before warnings before info, then target and rule', () => {
+  assert.equal(severityRank('error'), 0);
+  assert.equal(severityRank('warning'), 1);
+  assert.equal(severityRank('info'), 2);
+
+  const sorted = sortFindings([
+    findingOf({ id: 'info', severity: 'info', targetId: 'b', rule: 'r1' }),
+    findingOf({ id: 'warn', severity: 'warning', targetId: 'z', rule: 'r1' }),
+    findingOf({ id: 'err-b2', severity: 'error', targetId: 'b', rule: 'r2' }),
+    findingOf({ id: 'err-a9', severity: 'error', targetId: 'a', rule: 'r9' }),
+    findingOf({ id: 'err-a1', severity: 'error', targetId: 'a', rule: 'r1' }),
+  ]);
+  assert.deepEqual(
+    sorted.map((finding) => finding.id),
+    ['err-a1', 'err-a9', 'err-b2', 'warn', 'info']
+  );
+});
+
+test('field and step findings resolve to their owning schema or draft card', () => {
+  const cardOf = (overrides) =>
+    findingCardId(findingOf(overrides), CHECK_SCHEMAS, CHECK_DRAFTS);
+
+  assert.equal(cardOf({ targetKind: 'field', targetId: 'fld_balance' }), 'sch_wallet');
+  assert.equal(cardOf({ targetKind: 'step', targetId: 'stp_charge' }), 'dfn_checkout');
+  assert.equal(cardOf({ targetKind: 'schema', targetId: 'sch_wallet' }), 'sch_wallet');
+  assert.equal(cardOf({ targetKind: 'draft', targetId: 'dfn_checkout' }), 'dfn_checkout');
+  assert.equal(cardOf({ targetKind: 'blueprint', targetId: 'blueprint' }), null);
+  assert.equal(cardOf({ targetKind: 'field', targetId: 'fld_missing' }), null);
+});
+
+test('merged severities keep the worst finding per card and ignore blueprint-wide rows', () => {
+  const merged = mergeSeverities(
+    [
+      findingOf({ id: 'a', severity: 'info', targetKind: 'schema', targetId: 'sch_wallet' }),
+      findingOf({ id: 'b', severity: 'error', targetKind: 'field', targetId: 'fld_balance' }),
+      findingOf({ id: 'c', severity: 'warning', targetKind: 'draft', targetId: 'dfn_checkout' }),
+      findingOf({ id: 'd', severity: 'info', targetKind: 'step', targetId: 'stp_charge' }),
+      findingOf({ id: 'e', severity: 'error', targetKind: 'blueprint', targetId: 'blueprint' }),
+    ],
+    CHECK_SCHEMAS,
+    CHECK_DRAFTS
+  );
+  assert.deepEqual(merged, { sch_wallet: 'error', dfn_checkout: 'warning' });
+});
+
+test('an empty blueprint check is clean, not missing', () => {
+  const result = normalizeBlueprintCheck({
+    findings: [],
+    checked: { schemas: 0, drafts: 0, edges: 0, rules: 9 },
+  });
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.checked.rules, 9);
+  assert.deepEqual(mergeSeverities(result.findings, CHECK_SCHEMAS, CHECK_DRAFTS), {});
+  assert.deepEqual(sortFindings(result.findings), []);
+});
+
+test('applyBlueprintPatch refuses an unknown resource before any write', async () => {
+  await assert.rejects(
+    () => applyBlueprintPatch({ id: 'scope' }, { resource: 'table', id: 'x', body: {} }),
+    /Unsupported blueprint patch resource/
   );
 });
 

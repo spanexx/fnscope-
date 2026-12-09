@@ -107,6 +107,17 @@
 > writes every 3 seconds. Evidence: `docs/features/draft-functions/`. Gates: 440 Rust tests,
 > 47 UI tests, `UI_CHECK_OK (101 source files)`, `CULTURE_OK`, `DRAFT_FUNCTIONS_SIM_OK`.
 
+> **Blueprint gap-checker (2026-12-09, unreleased).** Feature 5 audits the whole blueprint
+> with a deterministic rule engine over the same compact snapshot an AI would receive:
+> `money_as_float`, `missing_primary_id`, `empty_schema`, `draft_without_steps`,
+> `mutation_without_error_branch`, `multi_mutation_transaction`, `draft_not_wired`,
+> `unknown_edge_target` and `duplicate_edge`. Findings carry stable target ids and optional
+> complete PUT patches. The Assistant panel gains **Inspect Blueprint**, severity badges on
+> the matching canvas cards, and **Apply Fix** through the normal schema/draft routes; the
+> same audit is exposed as `POST /api/scopes/{id}/blueprint/check`, `fnscope check` and the
+> MCP tool `check_blueprint`. The assistant dock now opens on data-only projects so the audit
+> is reachable with zero functions. Evidence: `docs/features/blueprint-gap-checker/`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

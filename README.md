@@ -222,6 +222,18 @@ Block opens an edge dialog (`reads`, `mutates`, `creates`, `deletes` or a custom
 duplicate edge shows a warning instead of saving. The inspector edits every field, ordered list
 and error branch, and the Fit control includes both regions.
 
+### `check`
+
+```text
+fnscope check --path <DIR> [--db FILE] [--json]
+```
+
+Audits the whole blueprint (ProjectBlueprint + schemas + draft functions + edges) with a
+deterministic rule engine and prints `severity rule kind:id message` per finding plus a
+total. `--json` prints `{"findings":[…],"checked":{schemas,drafts,edges,rules}}`. Findings
+that carry a patch name a complete PUT body; applying it is a normal `schema update` or
+`draft update`. The check itself is read-only and joins a running server first.
+
 ### `mcp`
 
 ```text
@@ -232,8 +244,8 @@ Runs a Model Context Protocol server over stdio so an external coding agent can 
 inspect projects. If a fnscope server is already running, it joins that port; otherwise it starts
 the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
 `list_projects`, `probe_environment`, `list_schemas`, `create_schema`, `update_schema`,
-`delete_schema`, `list_drafts`, `create_draft`, `update_draft`, `delete_draft`. Status lines go
-to stderr; stdout is protocol-only.
+`delete_schema`, `list_drafts`, `create_draft`, `update_draft`, `delete_draft`,
+`check_blueprint`. Status lines go to stderr; stdout is protocol-only.
 
 ### `forget`
 

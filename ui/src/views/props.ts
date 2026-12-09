@@ -1,4 +1,5 @@
 import type { Crumb } from '../components/BreadcrumbBar';
+import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
 import type {
@@ -42,6 +43,8 @@ export interface CanvasViewProps {
   onNodeDirectionChange: (direction: NodeDirection) => void;
   /** Language-neutral schemas for the active scope. */
   schemas: SchemaRecord[];
+  /** Worst blueprint finding severity per schema card id; absent means clean. */
+  schemaSeverities?: Record<string, BlueprintSeverity>;
   /** False on a legacy server with no schema route; hides every authoring action. */
   schemaEnabled: boolean;
   /** Saved freeform positions for this scope, keyed by schema id. */
@@ -72,6 +75,8 @@ export interface CanvasViewProps {
   onRemoveRelation: (sourceId: string, relationId: string) => void;
   /** Draft functions on the same Node canvas. */
   drafts: DraftFnRecord[];
+  /** Worst blueprint finding severity per draft card id; absent means clean. */
+  draftSeverities?: Record<string, BlueprintSeverity>;
   /** Saved freeform positions for drafts, keyed by draft id. */
   draftPositions: Record<string, { x: number; y: number }>;
   /** Saved footprints for drafts, keyed by draft id. */

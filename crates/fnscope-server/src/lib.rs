@@ -176,6 +176,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/blueprint", get(scoped_blueprint))
         .route(
+            "/api/scopes/{id}/blueprint/check",
+            post(scoped_blueprint_check),
+        )
+        .route(
             "/api/scopes/{id}/schemas",
             get(scoped_schemas).post(create_scoped_schema),
         )
@@ -674,6 +678,33 @@ async fn scoped_blueprint(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("blueprint task failed: {error}"),
+        ),
+    }
+}
+
+/// Runs the deterministic gap-check over one scope; read-only, never applies a patch.
+async fn scoped_blueprint_check(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let snapshot = store.blueprint_snapshot(Path::new(&root))?;
+        Ok::<_, anyhow::Error>(fnscope_core::check_blueprint(&snapshot))
+    })
+    .await;
+    match checked {
+        Ok(Ok(check)) => Json(check).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not check blueprint: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("blueprint check task failed: {error}"),
         ),
     }
 }
@@ -3305,6 +3336,97 @@ mod tests {
             .expect("create returns a scope id")
             .to_owned();
         (app, scope_id)
+    }
+
+    #[tokio::test]
+    async fn blueprint_check_route_is_read_only_and_maps_scope_statuses() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-blueprint-check-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/schemas"),
+                Some(json!({
+                    "name": "Wallet",
+                    "fields": [
+                        {"name": "id", "fieldType": "uuid", "required": true},
+                        {"name": "balance", "fieldType": "float", "required": true}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let checked = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/blueprint/check"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(checked.status(), StatusCode::OK);
+        let body = body_json(checked).await;
+        let findings = body["findings"].as_array().expect("findings array");
+        assert!(findings
+            .iter()
+            .any(|finding| finding["rule"] == "money_as_float"));
+        assert_eq!(body["checked"]["schemas"], 1);
+        assert_eq!(body["checked"]["drafts"], 0);
+        assert_eq!(body["checked"]["edges"], 0);
+        assert_eq!(body["checked"]["rules"], 9);
+
+        // The check must not touch the stored schema.
+        let listed = body_json(
+            call(
+                app.clone(),
+                schema_request("GET", &format!("/api/scopes/{scope_id}/schemas"), None),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(listed["schemas"][0]["fields"][1]["fieldType"], "float");
+
+        let missing = call(
+            app,
+            schema_request("POST", "/api/scopes/absent/blueprint/check", None),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // A database path that is a directory makes the store fail to open; the route
+        // must answer 503 instead of panicking or falling back to an empty check.
+        let mut config = store_workspace_config(&dir);
+        config.db_path = Some(dir.clone());
+        config.scopes = vec![workspace::ScopeConfig {
+            id: "demo".to_owned(),
+            label: "demo".to_owned(),
+            note: String::new(),
+            scan_root: dir.clone(),
+            display_root: ".".to_owned(),
+            manifest_path: PathBuf::new(),
+            project_root: Some(dir.to_string_lossy().into_owned()),
+            default_function_id: None,
+            invoke_mode: Some(InvokeMode::Simulate),
+        }];
+        config.default_scope = "demo".to_owned();
+        let unavailable = call(
+            workspace::workspace_router(config),
+            schema_request("POST", "/api/scopes/demo/blueprint/check", None),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

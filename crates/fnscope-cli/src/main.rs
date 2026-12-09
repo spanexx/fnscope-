@@ -483,6 +483,70 @@ pub fn run_env(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Runs the deterministic blueprint gap-check, forwarding to a healthy active server.
+pub fn run_check(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/blueprint/check"),
+            None,
+        ) {
+            Ok((200, body)) => return print_check(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "blueprint check returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    print_check(&local_blueprint_check(&root, db)?, json)
+}
+
+/// Runs the same rules over the local store and returns the HTTP response shape.
+fn local_blueprint_check(root: &str, db: Option<PathBuf>) -> Result<serde_json::Value> {
+    let store = open_store(db)?;
+    let snapshot = store.blueprint_snapshot(Path::new(root))?;
+    Ok(serde_json::to_value(fnscope_core::check_blueprint(
+        &snapshot,
+    ))?)
+}
+
+/// Prints findings as JSON or one `severity rule kind:id message` line plus a total.
+fn print_check(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let findings = body
+        .get("findings")
+        .and_then(|findings| findings.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for finding in &findings {
+        let text = |key: &str| {
+            finding
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+        };
+        println!(
+            "{}  {}  {}:{}  {}",
+            text("severity"),
+            text("rule"),
+            text("targetKind"),
+            text("targetId"),
+            text("message")
+        );
+    }
+    println!("{} findings", findings.len());
+    Ok(())
+}
+
 /// Runs one `fnscope schema` subcommand.
 pub fn run_schema(command: SchemaCommands) -> Result<()> {
     match command {
@@ -1525,6 +1589,7 @@ async fn main() -> Result<()> {
             json,
         } => run_create(path, name, language, framework, database, notes, db, json),
         Commands::Env { json } => run_env(json),
+        Commands::Check { path, db, json } => run_check(&path, db, json),
         Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
@@ -2018,6 +2083,60 @@ mod tests {
         assert!(graph.functions.is_empty());
         assert_eq!(graph.tool, "fnscope");
         assert_eq!(graph.schema_version, "1.0.0");
+    }
+
+    #[test]
+    fn check_command_reports_findings_without_writing() {
+        let out = TestDir::new("check-cli");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        run_schema_create(
+            &target,
+            r#"{"name":"Wallet","fields":[{"name":"balance","fieldType":"float","required":true}]}"#,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create wallet");
+
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let first = local_blueprint_check(&root, Some(db.clone())).expect("local check");
+        let findings = first["findings"].as_array().expect("findings array");
+        let money = findings
+            .iter()
+            .find(|finding| finding["rule"] == "money_as_float")
+            .expect("money float must be found");
+        assert_eq!(money["severity"], "warning");
+        assert_eq!(money["patch"]["resource"], "schema");
+        assert_eq!(
+            money["patch"]["body"]["fields"][0]["fieldType"], "integer",
+            "the patch must carry the complete repaired schema"
+        );
+        assert_eq!(first["checked"]["rules"], 9);
+
+        let second = local_blueprint_check(&root, Some(db.clone())).expect("local check");
+        assert_eq!(first, second, "the CLI check must be deterministic");
+
+        let before = Store::open(&db)
+            .expect("store opens")
+            .list_schemas(&target)
+            .expect("list before");
+        run_check(&target, Some(db.clone()), true).expect("run_check prints findings");
+        let after = Store::open(&db)
+            .expect("store opens")
+            .list_schemas(&target)
+            .expect("list after");
+        assert_eq!(before, after, "check must never write the store");
     }
 
     #[test]
