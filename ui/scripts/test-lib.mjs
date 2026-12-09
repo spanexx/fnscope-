@@ -125,6 +125,17 @@ const {
   terminalShowState,
 } = await bundle('src/assistant/actions.ts', 'assistant-actions');
 const {
+  HUD_DRAG_THRESHOLD,
+  HUD_MARGIN,
+  HUD_SIZE,
+  clampHudPosition,
+  defaultHudPosition,
+  hudPresentationText,
+  isHudDrag,
+  latestReply,
+  pendingChips,
+} = await bundle('src/assistant/hud.ts', 'assistant-hud');
+const {
   PROJECT_PRESETS,
   applyPreset,
   buildCreatePayload,
@@ -360,6 +371,68 @@ test('assistant context disclosure names every included part', () => {
     }),
     'Context sent: selected source \u00b7 2 callers \u00b7 0 callees \u00b7 6 steps \u00b7 1 neighbour source'
   );
+});
+
+test('live operator HUD clamps positions, sizes and the drag threshold', () => {
+  const viewport = { width: 1000, height: 800 };
+  assert.equal(HUD_SIZE, 44);
+  assert.equal(HUD_MARGIN, 12);
+  assert.equal(HUD_DRAG_THRESHOLD, 4);
+  assert.deepEqual(defaultHudPosition(viewport), {
+    x: 1000 - HUD_SIZE - HUD_MARGIN,
+    y: 800 - HUD_SIZE - HUD_MARGIN,
+  });
+  assert.deepEqual(clampHudPosition({ x: -20, y: -4 }, viewport), { x: 12, y: 12 });
+  assert.deepEqual(clampHudPosition({ x: 5000, y: 5000 }, viewport), {
+    x: 1000 - HUD_SIZE - HUD_MARGIN,
+    y: 800 - HUD_SIZE - HUD_MARGIN,
+  });
+  assert.deepEqual(clampHudPosition({ x: 40.4, y: 88.6 }, viewport), { x: 40, y: 89 });
+  assert.deepEqual(clampHudPosition({ x: 999, y: 999 }, { width: 20, height: 20 }), {
+    x: HUD_MARGIN,
+    y: HUD_MARGIN,
+  });
+
+  assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 0 }), false);
+  assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 0, y: -3 }), false);
+  assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
+  assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
+});
+
+test('live operator presentation reuses the clean spoken summary', () => {
+  assert.equal(hudPresentationText('## Done\n\n**Wired** `orders` to `checkout`.'), 'Done Wired orders to checkout.');
+  assert.equal(hudPresentationText('```js\nconst a = 1;\n```'), '');
+  assert.equal(hudPresentationText('   '), '');
+  const long = hudPresentationText('x'.repeat(300));
+  assert.equal(long.length, 240);
+  assert.ok(long.endsWith('\u2026'));
+});
+
+test('live operator reply picks the newest answer and only consent chips', () => {
+  const turns = [
+    { id: 1, role: 'user', content: 'first' },
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'answer',
+      actions: [
+        { id: 'action-0', status: 'done' },
+        { id: 'action-1', status: 'confirmation-required' },
+        { id: 'action-2', status: 'queued' },
+      ],
+    },
+    { id: 3, role: 'user', content: 'again' },
+  ];
+  const reply = latestReply(turns);
+  assert.equal(reply.id, 2);
+  assert.deepEqual(
+    pendingChips(reply).map((chip) => chip.id),
+    ['action-1']
+  );
+  assert.deepEqual(pendingChips({ id: 4, role: 'assistant', content: 'plain' }), []);
+  assert.equal(latestReply([{ id: 5, role: 'user', content: 'only' }]), null);
+  assert.equal(latestReply([]), null);
+  assert.deepEqual(pendingChips(null), []);
 });
 
 test('JSON preview summaries stay short and honest', () => {
@@ -612,6 +685,31 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   });
   assert.deepEqual(historyState.terminalHistory, ['ls', 'cd src']);
   assert.equal(historyState.terminalMaximized, true);
+});
+
+test('ui state normalizes live operator HUD settings', () => {
+  const defaults = normalizeUiState({});
+  assert.equal(defaults.liveOperatorEnabled, false);
+  assert.equal(defaults.liveOperatorPos, null);
+  assert.equal(defaults.liveOperatorSpeakReplies, true);
+
+  const saved = normalizeUiState({
+    liveOperatorEnabled: true,
+    liveOperatorPos: { x: 12.6, y: 99.2 },
+    liveOperatorSpeakReplies: false,
+  });
+  assert.equal(saved.liveOperatorEnabled, true);
+  assert.deepEqual(saved.liveOperatorPos, { x: 13, y: 99 });
+  assert.equal(saved.liveOperatorSpeakReplies, false);
+
+  const invalid = normalizeUiState({
+    liveOperatorEnabled: 'yes',
+    liveOperatorPos: { x: '12', y: 4 },
+    liveOperatorSpeakReplies: 'yes',
+  });
+  assert.equal(invalid.liveOperatorEnabled, false);
+  assert.equal(invalid.liveOperatorPos, null);
+  assert.equal(invalid.liveOperatorSpeakReplies, true);
 });
 
 test('takeover pub/sub reports the session once per event and unsubscribes', () => {

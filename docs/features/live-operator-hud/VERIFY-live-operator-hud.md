@@ -1,0 +1,60 @@
+# VERIFY — floating Live Operator HUD
+
+## Scope
+
+UI-only. No backend route, table, action verb, provider or contract change. Worktree
+`feat-live-operator-hud`, base `main` `9f64804`.
+
+## Commands (real output)
+
+Run in WSL Debian from the worktree root:
+
+- `npm --prefix ui test` -> **109 passed, 0 failed**.
+- `node ui/scripts/check-ui.mjs --source` -> `UI_CHECK_OK (135 source files, source only)`.
+- `bash ui/build.sh` -> `Done`; `dist/app.js` **1,151,582** bytes, `dist/app.css` **56,762** bytes.
+- `node ui/scripts/check-ui.mjs` (after build) -> `UI_CHECK_OK (135 source files)`.
+- `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+- Java/Rust unchanged; no cargo run for this UI-only layer.
+
+## Browser evidence
+
+Server served from the new `dist` on `http://172.25.126.9:4359` (WSL, `--host 0.0.0.0`), mock
+OpenAI-compatible assistant returning one `blueprint.upsertSchema` and one
+`blueprint.deleteSchema` action.
+
+- Status-bar `Live Operator` toggles `aria-pressed` true/false and shows/hides
+  `[data-live-operator]`.
+- Icon starts at `(1014, 830)` in a 1068x900 viewport; a pointer drag to `(260, 180)` lands at
+  `(238, 158)` (44px icon + 12px margin clamp) and persists.
+- Clicking the icon expands the compact pill: one-line composer, conditional mic, speaker,
+  one `↗`, operator collapse. Enter submits.
+- `Create a User schema` ran through the ActionBus: the HUD shows the clean floating summary
+  “Mapped the User schema and prepared the cleanup step.”, a **done** chip “Saved schema User”,
+  and a **confirmation-required** chip for the destructive delete with Allow/Cancel. The real
+  schema `User` exists in `/api/scopes/project-cc28e7f477f70f54/schemas`.
+- Cancel turns the chip into `cancelled`; the done chip remains.
+- `↗` opens the drawer with the same turn: “You asked Create a User schema”, the same assistant
+  text, `Saved schema User`, and `Cancelled`.
+- Toggling off removes the HUD; `aria-pressed=false`.
+- **Zero console errors** for the final run (the earlier compatibility-scope 404s are gone).
+
+Final visual: `.reports/live-operator-hud/hud-final.jpeg`.
+
+## Drift and fixes found during the layer
+
+- The provider reset keyed on `scope.id`, so resolving the legacy `default` alias to the scanned
+  scope id cleared the conversation and the drawer opened empty. It now keys on the project root;
+  the HUD and drawer keep the same turn across that resolution.
+- The schema/links/drafts polls queried `/api/scopes/default/*` before the scoped list loaded and
+  logged three 404s. The polls now skip the `default` compatibility alias. No real scope's poll
+  changed.
+
+## Risks stated honestly
+
+- The status-bar pill is the last footer item and the footer hides overflow; at very narrow widths
+  its label can clip. It fits at 1068px; a future footer overflow pass can compact it further.
+- Reply auto-dismiss is 6 s from the reply, not from TTS completion (the provider does not expose a
+  TTS completion signal). Pending confirmations never auto-dismiss.
+- The mic is hidden when no voice provider resolves; voice was not exercised with a live Speech
+  Spark provider in this layer (the existing provider path is reused unchanged).
+- Drag is tested with pointer events and a real rendered icon; no separate mobile touch E2E.

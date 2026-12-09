@@ -1,0 +1,633 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  applyBlueprintPatch,
+  askAssistant,
+  fetchAiSettings,
+  fetchBlueprintCheck,
+  fetchHealth,
+} from '../api';
+import { useActionBus } from '../actions';
+import { captureViewport, shouldAttachViewport } from '../vision';
+import {
+  applyChipOutcome,
+  cancelChip,
+  cancelSendOnTakeover,
+  contextNote,
+  hydrateActionChips,
+  markChipRunning,
+  spokenSummary,
+  type ActionChip,
+} from './actions';
+import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
+import {
+  sortFindings,
+  type BlueprintCheckResult,
+  type BlueprintFinding,
+  type BlueprintSeverity,
+} from '../lib/blueprintCheck';
+import type {
+  AssistantContextSummary,
+  AssistantMessage,
+  FnGraph,
+  FnRecord,
+  ScopeDescriptor,
+} from '../lib/types';
+import { assistantNeighbours } from './context';
+import type { AssistantMention } from './askContext';
+import { subscribeTakeover } from '../terminal/takeover';
+
+/** One rendered conversation entry; chips update by turn id, not list position. */
+export interface Turn {
+  /** Monotonic id; action chips update by turn id, not list position. */
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  context?: AssistantContextSummary;
+  mentions?: AssistantMention[];
+  actions?: ActionChip[];
+  /** True when a viewport image was attached to this user turn. */
+  viewport?: boolean;
+}
+
+/**
+ * The one assistant runtime shared by the drawer and the floating HUD.
+ * Both surfaces read and write this object, so history and consent never fork.
+ */
+export interface AssistantRuntime {
+  scope: ScopeDescriptor | null;
+  fn: FnRecord | null;
+  graph: FnGraph | null;
+  neighbours: FnRecord[];
+  configured: boolean | null;
+  turns: Turn[];
+  question: string;
+  setQuestion(value: string): void;
+  mentions: AssistantMention[];
+  addMention(mention: AssistantMention): void;
+  removeMention(id: string): void;
+  include: string[];
+  toggleNeighbour(id: string): void;
+  busy: boolean;
+  error: string | null;
+  vision: boolean;
+  attachViewport: boolean;
+  setAttachViewport(value: boolean): void;
+  voicePlugin: VoicePlugin | null;
+  listening: boolean;
+  toggleVoice(): void;
+  autoSpeak: boolean;
+  setAutoSpeak(value: boolean): void;
+  blueprint: BlueprintCheckResult | null;
+  checking: boolean;
+  blueprintError: string | null;
+  applyingFix: string | null;
+  findings: BlueprintFinding[];
+  severityCounts: Record<BlueprintSeverity, number>;
+  ask(text: string): Promise<void>;
+  allowChip(turnId: number, chipId: string): void;
+  cancelPending(turnId: number, chipId: string): void;
+  runBlueprintCheck(): Promise<void>;
+  applyFinding(finding: BlueprintFinding): Promise<void>;
+  /** Selects a terminal session from a chip result; never focuses the xterm. */
+  showTerminal(sessionId: string): void;
+}
+
+export interface AssistantProviderProps {
+  scope: ScopeDescriptor | null;
+  /** The focused function; null on a data-only project where only the audit runs. */
+  fn: FnRecord | null;
+  graph: FnGraph | null;
+  /** Bumped when AI settings are saved, so capability is re-checked. */
+  aiRevision?: number;
+  /** Hands the latest workspace findings to App so the canvas can badge cards. */
+  onFindingsChange?: (findings: BlueprintFinding[]) => void;
+  /** Opens the terminal panel on one session; explicit user click only. */
+  onShowTerminal?: (sessionId: string) => void;
+  /** Auto-speak preference owned by App so both surfaces share one value. */
+  autoSpeak: boolean;
+  onAutoSpeakChange(value: boolean): void;
+  children: React.ReactNode;
+}
+
+const MAX_INCLUDED = 3;
+
+const AssistantContext = createContext<AssistantRuntime | null>(null);
+
+/**
+ * Owns the drawer's conversation, composer and capability probes once, so the
+ * dock and the HUD cannot start two ask loops or disagree about pending chips.
+ */
+export function AssistantProvider({
+  scope,
+  fn,
+  graph,
+  aiRevision = 0,
+  onFindingsChange,
+  onShowTerminal,
+  autoSpeak,
+  onAutoSpeakChange,
+  children,
+}: AssistantProviderProps) {
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [question, setQuestion] = useState('');
+  const [mentions, setMentions] = useState<AssistantMention[]>([]);
+  const [include, setInclude] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [blueprint, setBlueprint] = useState<BlueprintCheckResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [applyingFix, setApplyingFix] = useState<string | null>(null);
+  const [blueprintError, setBlueprintError] = useState<string | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const checkRef = useRef<AbortController | null>(null);
+  const turnSeq = useRef(0);
+  const actionBus = useActionBus();
+  const [vision, setVision] = useState(false);
+  const [attachViewport, setAttachViewportState] = useState(false);
+  const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
+  const [listening, setListening] = useState(false);
+
+  const findings = useMemo(
+    () => (blueprint ? sortFindings(blueprint.findings) : []),
+    [blueprint]
+  );
+  const severityCounts = useMemo(() => {
+    const counts: Record<BlueprintSeverity, number> = { error: 0, warning: 0, info: 0 };
+    for (const finding of blueprint?.findings ?? []) counts[finding.severity] += 1;
+    return counts;
+  }, [blueprint]);
+
+  const neighbours = useMemo(
+    () => (fn && graph ? assistantNeighbours(graph, fn) : []),
+    [graph, fn]
+  );
+
+  // The compatibility lane starts on `default` and resolves to the scanned scope
+  // id for the same project. Only a different project root is a new conversation.
+  const projectKey = scope ? scope.rootDir || scope.id : '';
+
+  // A different project is a different conversation. A selection change caused
+  // by an executed action must not erase the chips that reported it.
+  useEffect(() => {
+    requestRef.current?.abort();
+    checkRef.current?.abort();
+    setTurns([]);
+    setQuestion('');
+    setMentions([]);
+    setInclude([]);
+    setError(null);
+    setBusy(false);
+    setAttachViewportState(false);
+    setBlueprint(null);
+    setChecking(false);
+    setBlueprintError(null);
+    setApplyingFix(null);
+  }, [projectKey]);
+
+  // Capability is probed even while both assistant surfaces are closed: the HUD
+  // must know whether it can show a setup message or a composer before it opens.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchHealth(controller.signal)
+      .then((health) => setConfigured(health.assistant?.configured ?? null))
+      .catch(() => {
+        // An older server may not report assistant capability; the first ask decides.
+      });
+    return () => controller.abort();
+  }, [aiRevision]);
+
+  // Vision is a server capability; an older server without the flag stays text-only.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAiSettings(controller.signal)
+      .then((settings) => setVision(settings.vision === true))
+      .catch(() => setVision(false));
+    return () => controller.abort();
+  }, [aiRevision]);
+
+  // Voice is optional: a missing provider resolves to null and renders nothing.
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    void probeVoiceStatus(controller.signal)
+      .then((status) => {
+        if (cancelled) return;
+        setVoicePlugin(createVoicePlugin(status));
+      })
+      .catch(() => {
+        if (!cancelled) setVoicePlugin(null);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [aiRevision]);
+
+  useEffect(() => () => requestRef.current?.abort(), []);
+  useEffect(() => () => checkRef.current?.abort(), []);
+
+  const updateChip = useCallback(
+    (turnId: number, chipId: string, update: (chip: ActionChip) => ActionChip) => {
+      setTurns((previous) =>
+        previous.map((turn) =>
+          turn.id === turnId && turn.actions
+            ? {
+                ...turn,
+                actions: turn.actions.map((chip) =>
+                  chip.id === chipId ? update(chip) : chip
+                ),
+              }
+            : turn
+        )
+      );
+    },
+    []
+  );
+
+  /** Runs chips in order and stops at a confirmation or the first failure. */
+  const runChips = useCallback(
+    async (turnId: number, chips: ActionChip[], start = 0, allowFirst = false) => {
+      const bus = actionBus?.bus;
+      if (!bus) return;
+      let allow = allowFirst;
+      for (let index = start; index < chips.length; index += 1) {
+        const chip = chips[index];
+        if (chip.status === 'done' || chip.status === 'cancelled') {
+          allow = false;
+          continue;
+        }
+        updateChip(turnId, chip.id, markChipRunning);
+        const outcome = await bus.dispatch(chip.envelope, { allow });
+        allow = false;
+        updateChip(turnId, chip.id, (current) => applyChipOutcome(current, outcome));
+        if (outcome.status !== 'done') return;
+      }
+    },
+    [actionBus, updateChip]
+  );
+
+  const cancelChips = useCallback(
+    (turnId: number, chips: ActionChip[], start = 0) => {
+      for (const chip of chips.slice(start)) updateChip(turnId, chip.id, cancelChip);
+    },
+    [updateChip]
+  );
+
+  // Typing in the target session is consent withdrawal: the pending send chip
+  // is cancelled before its Allow click can race the user's own keystrokes.
+  useEffect(
+    () =>
+      subscribeTakeover((sessionId) => {
+        setTurns((previous) => {
+          let anyChanged = false;
+          const nextTurns = previous.map((turn) => {
+            if (!turn.actions?.length) return turn;
+            let changed = false;
+            const actions = turn.actions.map((chip) => {
+              const cancelled = cancelSendOnTakeover(chip, sessionId);
+              if (!cancelled) return chip;
+              changed = true;
+              return cancelled;
+            });
+            if (!changed) return turn;
+            anyChanged = true;
+            return { ...turn, actions };
+          });
+          return anyChanged ? nextTurns : previous;
+        });
+      }),
+    []
+  );
+
+  /** Starts one dictation window, or stops the active one. */
+  const toggleVoice = useCallback(async () => {
+    if (!voicePlugin) return;
+    if (listening) {
+      voicePlugin.stopListening();
+      setListening(false);
+      return;
+    }
+    setListening(true);
+    setError(null);
+    try {
+      await voicePlugin.startListening(
+        (text) => {
+          const next = text.trim();
+          if (next) setQuestion((previous) => (previous ? `${previous} ${next}` : next));
+          setListening(false);
+        },
+        (message) => {
+          setError(message);
+          setListening(false);
+        }
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setListening(false);
+    }
+  }, [listening, voicePlugin]);
+
+  const addMention = useCallback((mention: AssistantMention) => {
+    setMentions((previous) => {
+      if (previous.some((entry) => entry.id === mention.id)) return previous;
+      return [...previous, mention];
+    });
+  }, []);
+
+  const removeMention = useCallback((id: string) => {
+    setMentions((previous) => previous.filter((entry) => entry.id !== id));
+  }, []);
+
+  const setAttachViewport = useCallback((value: boolean) => {
+    setAttachViewportState(value);
+  }, []);
+
+  const setAutoSpeak = useCallback(
+    (value: boolean) => {
+      onAutoSpeakChange(value);
+    },
+    [onAutoSpeakChange]
+  );
+
+  const ask = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || busy || configured === false || !scope) return;
+      const activeMentions = mentions;
+      const focus = activeMentions.length
+        ? `The user explicitly mentioned: ${activeMentions
+            .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
+            .join('; ')}. Treat these as the focus of the question.`
+        : '';
+      const note = contextNote(actionBus?.contextHeader ?? null);
+      const serverQuestion = [focus, note, trimmed].filter(Boolean).join('\n\n');
+      let image: string | undefined;
+      if (shouldAttachViewport({ vision, requested: attachViewport, question: trimmed })) {
+        try {
+          image = (await captureViewport('auto')).data;
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+          return;
+        }
+      }
+      setAttachViewportState(false);
+      const history: AssistantMessage[] = turns
+        .slice(-12)
+        .map((turn) => ({ role: turn.role, content: turn.content }));
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+
+      const userTurnId = ++turnSeq.current;
+      setTurns((previous) => [
+        ...previous,
+        {
+          id: userTurnId,
+          role: 'user',
+          content: trimmed,
+          mentions: activeMentions,
+          ...(image ? { viewport: true } : {}),
+        },
+      ]);
+      setQuestion('');
+      setMentions([]);
+      setBusy(true);
+      setError(null);
+      try {
+        const response = await askAssistant(
+          scope,
+          {
+            fnId: fn?.id ?? '',
+            question: serverQuestion,
+            history,
+            include,
+            ...(image ? { image } : {}),
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        if (response.ok && response.answer) {
+          const chips = hydrateActionChips(response.actions);
+          const assistantTurnId = ++turnSeq.current;
+          setTurns((previous) => [
+            ...previous,
+            {
+              id: assistantTurnId,
+              role: 'assistant',
+              content: response.answer as string,
+              context: response.context,
+              ...(chips.length ? { actions: chips } : {}),
+            },
+          ]);
+          if (chips.length) void runChips(assistantTurnId, chips);
+          if (autoSpeak && voicePlugin) {
+            void voicePlugin
+              .speak(spokenSummary(response.answer as string))
+              .catch(() => setAutoSpeak(false));
+          }
+          return;
+        }
+        const message = response.error || 'The assistant returned no answer.';
+        if (/not configured/i.test(message)) {
+          setConfigured(false);
+          setError(null);
+        } else {
+          setError(message);
+        }
+      } catch (caught) {
+        if (controller.signal.aborted) return;
+        setError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        if (!controller.signal.aborted) setBusy(false);
+      }
+    },
+    [
+      busy,
+      configured,
+      fn,
+      include,
+      mentions,
+      scope,
+      turns,
+      actionBus,
+      runChips,
+      vision,
+      attachViewport,
+      autoSpeak,
+      voicePlugin,
+      setAutoSpeak,
+    ]
+  );
+
+  const toggleNeighbour = useCallback((id: string) => {
+    setInclude((previous) => {
+      if (previous.includes(id)) return previous.filter((entry) => entry !== id);
+      if (previous.length >= MAX_INCLUDED) return previous;
+      return [...previous, id];
+    });
+  }, []);
+
+  /** Read-only audit of the whole blueprint; App receives the findings for badges. */
+  const runBlueprintCheck = useCallback(async () => {
+    if (!scope) return;
+    checkRef.current?.abort();
+    const controller = new AbortController();
+    checkRef.current = controller;
+    setChecking(true);
+    setBlueprintError(null);
+    try {
+      const result = await fetchBlueprintCheck(scope, controller.signal);
+      if (controller.signal.aborted) return;
+      setBlueprint(result);
+      onFindingsChange?.(result.findings);
+    } catch (caught) {
+      if (controller.signal.aborted) return;
+      setBlueprintError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }, [onFindingsChange, scope]);
+
+  /** Apply a deterministic patch through the normal PUT, then re-audit. */
+  const applyFinding = useCallback(
+    async (finding: BlueprintFinding) => {
+      if (!finding.patch || applyingFix || !scope) return;
+      setApplyingFix(finding.id);
+      setBlueprintError(null);
+      try {
+        await applyBlueprintPatch(scope, finding.patch);
+        await runBlueprintCheck();
+      } catch (caught) {
+        setBlueprintError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        setApplyingFix(null);
+      }
+    },
+    [applyingFix, runBlueprintCheck, scope]
+  );
+
+  /** Allow runs from the clicked consent chip with consent, then later chips. */
+  const allowChip = useCallback(
+    (turnId: number, chipId: string) => {
+      const turn = turns.find((entry) => entry.id === turnId);
+      if (!turn?.actions) return;
+      const index = turn.actions.findIndex((chip) => chip.id === chipId);
+      if (index < 0) return;
+      void runChips(turnId, turn.actions, index, true);
+    },
+    [runChips, turns]
+  );
+
+  /** Cancel drops the clicked chip and every instruction after it. */
+  const cancelPending = useCallback(
+    (turnId: number, chipId: string) => {
+      const turn = turns.find((entry) => entry.id === turnId);
+      if (!turn?.actions) return;
+      const index = turn.actions.findIndex((chip) => chip.id === chipId);
+      if (index < 0) return;
+      cancelChips(turnId, turn.actions, index);
+    },
+    [cancelChips, turns]
+  );
+
+  const showTerminal = useCallback(
+    (sessionId: string) => {
+      onShowTerminal?.(sessionId);
+    },
+    [onShowTerminal]
+  );
+
+  const value = useMemo<AssistantRuntime>(
+    () => ({
+      scope,
+      fn,
+      graph,
+      neighbours,
+      configured,
+      turns,
+      question,
+      setQuestion,
+      mentions,
+      addMention,
+      removeMention,
+      include,
+      toggleNeighbour,
+      busy,
+      error,
+      vision,
+      attachViewport,
+      setAttachViewport,
+      voicePlugin,
+      listening,
+      toggleVoice,
+      autoSpeak,
+      setAutoSpeak,
+      blueprint,
+      checking,
+      blueprintError,
+      applyingFix,
+      findings,
+      severityCounts,
+      ask,
+      allowChip,
+      cancelPending,
+      runBlueprintCheck,
+      applyFinding,
+      showTerminal,
+    }),
+    [
+      scope,
+      fn,
+      graph,
+      neighbours,
+      configured,
+      turns,
+      question,
+      mentions,
+      addMention,
+      removeMention,
+      include,
+      toggleNeighbour,
+      busy,
+      error,
+      vision,
+      attachViewport,
+      setAttachViewport,
+      voicePlugin,
+      listening,
+      toggleVoice,
+      autoSpeak,
+      setAutoSpeak,
+      blueprint,
+      checking,
+      blueprintError,
+      applyingFix,
+      findings,
+      severityCounts,
+      ask,
+      allowChip,
+      cancelPending,
+      runBlueprintCheck,
+      applyFinding,
+      showTerminal,
+    ]
+  );
+
+  return <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>;
+}
+
+/** Drawer and HUD both read the same runtime; outside the provider is a bug. */
+export function useAssistant(): AssistantRuntime {
+  const value = useContext(AssistantContext);
+  if (!value) throw new Error('useAssistant must be used inside AssistantProvider');
+  return value;
+}

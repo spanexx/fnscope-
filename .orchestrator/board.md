@@ -341,3 +341,24 @@ scout/review.
 |---|---|---|---|
 | 1 | surgical (D-27) | `fnscope-worktrees/fnscope/unified-selection-views` | complete: PR #9 in stack #11; 64 UI, 474 Rust, `UI_CHECK_OK (109)`, browser walk |
 | 2 | feature-pipeline | `fnscope-worktrees/fnscope/schema-scanning` | complete: PR #10 in stack #11; 490 Rust, 71 UI, `UI_CHECK_OK (111)`, `CULTURE_OK`, `SCHEMA_SCANNING_SIM_OK` |
+
+## Goal run — live operator HUD + session memory (2026-12-09)
+
+Source specs: floating Live Operator HUD and 50K cache-ordered session memory.
+Goal contract: `.reports/goal-live-operator-session-memory.md`.
+Base: `main` @ `9f64804` (v0.14.1). Model: every child `opencode-go/deepseek-v4.1-flash`
+(variant #high/#max) per operator mandate; free roster is stale.
+
+Stack (native `gh stack`): HUD (bottom) -> session-archive -> session-prompt-builder ->
+session-recall -> session-ui.
+
+| Layer | Worktree | Branch | State |
+|---|---|---|---|
+| 1 HUD | `feat-live-operator-hud` | `feat/live-operator-hud` | implementation running |
+| 2 archive | `feat-session-archive` | `feat/session-archive` | docs drafted |
+| 3 prompt | `feat-session-prompt-builder` | `feat/session-prompt-builder` | planned |
+| 4 recall | `feat-session-recall` | `feat/session-recall` | planned |
+| 5 UI | `feat-session-ui` | `feat/session-ui` | planned |
+
+Shared locks: contract §28, `docs/drift.md`, `docs/STATUS.md`, `docs/features/session-memory/`,
+`Cargo.toml/lock`, `ui/dist`, `App.tsx` (one owner per layer).

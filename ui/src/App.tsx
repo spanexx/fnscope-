@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
-import { AssistantActionsProvider, AssistantPanel } from './assistant';
+import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
 import {
@@ -592,6 +592,14 @@ function WorkspaceApp() {
       return !current;
     });
   }, [schemaEditor, draftEditor]);
+  /** The status-bar pill owns the persisted on/off switch for the HUD. */
+  const toggleLiveOperator = useCallback(() => {
+    setUiState({ liveOperatorEnabled: !getUiState().liveOperatorEnabled });
+  }, []);
+  /** Both assistant surfaces share the one persisted auto-speak preference. */
+  const setAutoSpeakPreference = useCallback((value: boolean) => {
+    setUiState({ liveOperatorSpeakReplies: value });
+  }, []);
   const assistantActions = useMemo(
     () => ({ mention, openAssistant }),
     [mention, openAssistant]
@@ -629,7 +637,8 @@ function WorkspaceApp() {
 
   // Schema list is a separate poll so a graph refresh never resets zoom or selection.
   useEffect(() => {
-    if (!scope) {
+    // The legacy `default` alias has no scoped schema routes; polling it only logs 404s.
+    if (!scope || scope.id === 'default') {
       setSchemas([]);
       setSchemaLinks([]);
       setSchemasLoaded(false);
@@ -737,7 +746,7 @@ function WorkspaceApp() {
 
   // Draft list polls on the same 3 s cadence; an open editor pauses the refresh.
   useEffect(() => {
-    if (!scope || scope.compatibility) {
+    if (!scope || scope.compatibility || scope.id === 'default') {
       setDrafts([]);
       setDraftsLoaded(true);
       setDraftSelectedIds([]);
@@ -1842,6 +1851,16 @@ function WorkspaceApp() {
   return (
     <AssistantActionsProvider value={assistantActions}>
       <ActionBusProvider value={actionBusValue}>
+      <AssistantProvider
+        scope={scope}
+        fn={selectedFn ?? null}
+        graph={graph}
+        aiRevision={aiRevision}
+        onFindingsChange={setBlueprintFindings}
+        onShowTerminal={showTerminalSession}
+        autoSpeak={ui.liveOperatorSpeakReplies}
+        onAutoSpeakChange={setAutoSpeakPreference}
+      >
       <>
       <AppShell
         topBar={
@@ -1966,19 +1985,13 @@ function WorkspaceApp() {
         scope && graph ? (
           <AssistantPanel
             key={scope.id}
-            scope={scope}
-            fn={selectedFn}
-            graph={graph}
             open={assistantOpen}
             onClose={() => {
               setAssistantOpen(false);
               setAssistantMention(null);
             }}
             mention={assistantMention}
-            aiRevision={aiRevision}
             onOpenSettings={openAiSettings}
-            onFindingsChange={setBlueprintFindings}
-            onShowTerminal={showTerminalSession}
           />
         ) : null
       }
@@ -2037,6 +2050,8 @@ function WorkspaceApp() {
           graph={graph}
           compatibility={compatibility}
           activity={activity}
+          liveOperatorEnabled={ui.liveOperatorEnabled}
+          onToggleLiveOperator={toggleLiveOperator}
         />
       }
       terminal={
@@ -2090,7 +2105,16 @@ function WorkspaceApp() {
         onConfirm={() => void confirmRemoveScope()}
         onCancel={cancelRemoveScope}
       />
+      {ui.liveOperatorEnabled && scope ? (
+        <LiveOperatorHud
+          enabled
+          position={ui.liveOperatorPos}
+          onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
+          onExpand={openAssistant}
+        />
+      ) : null}
       </>
+      </AssistantProvider>
       </ActionBusProvider>
     </AssistantActionsProvider>
   );

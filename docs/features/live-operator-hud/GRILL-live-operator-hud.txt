@@ -1,0 +1,81 @@
+# GRILL — floating Live Operator HUD
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + live-operator-hud pack
+Source: `floating_live_operator_hud_specification.md` (user-supplied, read in full)
+
+## User request (verbatim)
+
+> Build a minimized, draggable Live Operator HUD that shares the exact same assistant state,
+> ActionBus, Vision gate, and VoicePlugin as the side drawer—without modifying any backend routes
+> or SQLite schemas.
+
+## Locked answers
+
+Q: Where is the on/off control?
+A: A `Live Operator` pill in the bottom status bar, beside `invoke: …`, with a glowing dot when on.
+WHY: The spec puts the toggle there and wants the HUD to disappear completely when off.
+SOURCE: spec §3A.
+
+Q: Does the HUD keep its own conversation?
+A: No. The drawer's conversation, pending chips, busy/error, voice and auto-speak state move into
+one shared `AssistantProvider`; both surfaces read and write the same runtime.
+WHY: Two loops would fork history and Allow/Cancel state; the spec requires 100% sync.
+SOURCE: spec §3B/§4; UI scout map (`AssistantPanel.tsx:127-147`).
+Rejected: a second `askAssistant` loop inside the HUD.
+
+Q: What does "collapsed" render?
+A: Only one circular draggable operator button. No input, mic or speaker controls.
+WHY: "Zero clutter" and the icon is the only surface until clicked.
+SOURCE: spec §3B.
+
+Q: How do drag and click differ?
+A: A pointer gesture under 4 px is a click (expand/collapse); 4 px or more is a drag. Positions are
+clamped inside the viewport and persisted as `liveOperatorPos`.
+WHY: A hand tremor must not collapse the bar; a click must not move it.
+SOURCE: spec §3B/§3C; goal decision.
+Rejected: a separate drag handle.
+
+Q: What is in the expanded bar?
+A: Operator icon (collapse), one-line composer, mic toggle only when a voice provider resolves,
+speaker toggle, and exactly one `↗` expand button.
+WHY: The spec calls for a minimal 3-control bar and warns "Do NOT duplicate expand buttons."
+SOURCE: spec §3C.
+
+Q: What happens to replies?
+A: The latest assistant reply renders as clean floating text above the bar with a subtle shadow;
+its chips/Allow/Cancel render below; it fades after 6 s after completion/TTS, or immediately when
+the user types/collapses. Pending confirmations do not auto-dismiss. Full turns stay in the drawer.
+WHY: The spec forbids a heavy chat card and asks for a short presentation summary.
+SOURCE: spec §3D; `spokenSummary` already exists in `assistant/actions.ts:162`.
+
+Q: Which capabilities must the HUD reuse?
+A: The same send path (context, mentions, image gate, history), ActionBus chips, vision capture and
+voice plugin. The HUD adds no backend route, table or action verb.
+WHY: The spec is explicitly UI-only and requires 100% of the same capabilities.
+SOURCE: spec §1/§4.
+
+Q: How does `↗` behave now, before session memory lands?
+A: It opens the assistant drawer through the existing `openAssistant`; the session-memory layer
+later scrolls to the active `m<N>`.
+WHY: The drawer is the full-history surface; the HUD is the quick surface.
+SOURCE: spec §3C; session spec §3B.
+
+Q: Is the speaker preference persisted?
+A: Yes, as `liveOperatorSpeakReplies` (default true), alongside `liveOperatorEnabled` and
+`liveOperatorPos` in `uiState`.
+WHY: Every other HUD setting survives reload; an auto-speak surprise after reload is worse.
+SOURCE: goal decision; spec §3C.
+
+Q: What about no voice provider or no LLM?
+A: The mic hides when `resolveVoicePlugin` is null; a `configured === false` assistant shows the
+same setup/error text as the drawer and never invents an answer.
+WHY: Voice and the model are optional; the HUD must not break when absent.
+SOURCE: spec §3C; assistant GRILL; goal decision.
+
+Q: Accessibility and small screens?
+A: The icon/bar is keyboard operable (Enter/Space expands, Escape collapses), has aria labels and
+`aria-pressed` states, respects reduced motion, and clamps to the viewport on resize.
+WHY: The existing UI is keyboard-accessible; a floating surface must not trap focus.
+SOURCE: workspace UI rules; goal decision.

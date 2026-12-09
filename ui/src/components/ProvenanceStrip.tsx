@@ -19,6 +19,9 @@ interface ProvenanceStripProps {
   graph: FnGraph | null;
   compatibility: boolean;
   activity?: ActivityState | null;
+  /** Whether the floating Live Operator surface is on. */
+  liveOperatorEnabled: boolean;
+  onToggleLiveOperator: () => void;
 }
 
 /** Footer proving where the data came from and what is currently active. */
@@ -28,6 +31,8 @@ export default function ProvenanceStrip({
   graph,
   compatibility,
   activity = null,
+  liveOperatorEnabled,
+  onToggleLiveOperator,
 }: ProvenanceStripProps) {
   const summary = graph ? graphSummary(graph) : null;
   const [now, setNow] = React.useState(() => Date.now());
@@ -94,6 +99,28 @@ export default function ProvenanceStrip({
       ) : null}
       <span className="ml-auto hidden h-3 w-px shrink-0 bg-line sm:block" />
       <span className="shrink-0">{invokeLabel}</span>
+      <button
+        type="button"
+        aria-label="Live Operator"
+        aria-pressed={liveOperatorEnabled}
+        disabled={!scope}
+        onClick={onToggleLiveOperator}
+        title={scope ? 'Toggle the floating Live Operator' : 'Open a project first'}
+        className="inline-flex shrink-0 items-center gap-1.5 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 rounded-full ${
+            liveOperatorEnabled ? 'bg-accent' : 'bg-faint'
+          }`}
+          style={
+            liveOperatorEnabled
+              ? { boxShadow: '0 0 6px rgb(var(--accent) / 0.8)' }
+              : undefined
+          }
+        />
+        Live Operator
+      </button>
       {status === 'loading' ? <Badge tone="neutral">loading</Badge> : null}
       {status === 'error' ? <Badge tone="err">load error</Badge> : null}
       {status === 'empty' ? <Badge tone="warn">empty</Badge> : null}
