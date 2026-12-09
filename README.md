@@ -234,6 +234,20 @@ total. `--json` prints `{"findings":[…],"checked":{schemas,drafts,edges,rules}
 that carry a patch name a complete PUT body; applying it is a normal `schema update` or
 `draft update`. The check itself is read-only and joins a running server first.
 
+### `generate`
+
+```text
+fnscope generate --path <DIR> [--dry-run] [--overwrite] [--db FILE] [--json]
+```
+
+Turns the blueprint into real source files inside the project. A dry run returns the plan
+without touching disk; an apply writes `created`/`updated` files through a temp file and
+rename, then re-scans the project so the new functions appear in the canvas, explorer and
+Invoke Drawer. Generated files carry a `fnscope:generated` marker and a `fnscope:fn=<id>`
+line; an existing file without the marker is `blocked` unless `--overwrite` is passed. The
+planner supports TypeScript (plain or Prisma), Python, Rust and Go, and never runs a package
+manager. Files are confined to the project's canonical root.
+
 ### `mcp`
 
 ```text
@@ -245,7 +259,7 @@ inspect projects. If a fnscope server is already running, it joins that port; ot
 the workspace server on `--port`. Tools: `create_project`, `get_project_blueprint`,
 `list_projects`, `probe_environment`, `list_schemas`, `create_schema`, `update_schema`,
 `delete_schema`, `list_drafts`, `create_draft`, `update_draft`, `delete_draft`,
-`check_blueprint`. Status lines go to stderr; stdout is protocol-only.
+`check_blueprint`, `generate_code`. Status lines go to stderr; stdout is protocol-only.
 
 ### `forget`
 
