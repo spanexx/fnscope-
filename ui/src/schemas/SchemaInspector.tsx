@@ -1,9 +1,11 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2, X } from 'lucide-react';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import JsonExplorer from '../components/JsonExplorer';
+import { SelectField, TypeField } from '../components/SelectField';
+import { ADD, CARD, INPUT, LABEL, PILL, TEXTAREA } from '../components/formStyles';
 import { ApiError, createSchema, deleteSchema, updateSchema } from '../api';
 import {
   buildSchemaPayload,
@@ -52,9 +54,6 @@ function presetForKey(key: string): RuleName {
   return (PRESET_RULES as string[]).includes(key) ? (key as ConstraintPreset) : 'custom';
 }
 
-const INPUT_CLASS =
-  'h-8 w-full rounded-md border border-line bg-bg px-2 font-mono text-[12px] text-ink placeholder:text-faint focus-visible:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30';
-
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
@@ -70,7 +69,6 @@ export default function SchemaInspector({
   onSaved,
   onDeleted,
 }: SchemaInspectorProps) {
-  const typeListId = useId();
   const [draft, setDraft] = useState<SchemaRecord>(() =>
     schema ? draftFromSchema(schema) : emptySchemaDraft()
   );
@@ -336,8 +334,8 @@ export default function SchemaInspector({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
-        <span className="border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-accent">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3">
+        <span className="rounded-md border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-accent">
           SCHEMA
         </span>
         <div className="min-w-0 flex-1">
@@ -351,13 +349,11 @@ export default function SchemaInspector({
         </IconButton>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         <label className="block">
-          <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint">
-            Name
-          </span>
+          <span className={LABEL}>Name</span>
           <input
-            className={INPUT_CLASS}
+            className={INPUT}
             value={draft.name}
             onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
             placeholder="User"
@@ -365,11 +361,9 @@ export default function SchemaInspector({
         </label>
 
         <label className="block">
-          <span className="mb-1 block font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint">
-            Description
-          </span>
+          <span className={LABEL}>Description</span>
           <textarea
-            className={`${INPUT_CLASS} h-16 resize-y py-1.5`}
+            className={`${TEXTAREA} h-16`}
             value={draft.description || ''}
             onChange={(event) =>
               setDraft((current) => ({ ...current, description: event.target.value }))
@@ -380,21 +374,19 @@ export default function SchemaInspector({
 
         <div>
           <div className="mb-2 flex items-center justify-between">
-            <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint">
-              Fields ({draft.fields.length})
-            </span>
-            <Button size="sm" variant="ghost" onClick={addField}>
+            <span className={LABEL}>Fields ({draft.fields.length})</span>
+            <button type="button" className={ADD} onClick={addField}>
               <Plus className="h-3 w-3" aria-hidden="true" />
               Add field
-            </Button>
+            </button>
           </div>
           <div className="space-y-2">
             {draft.fields.length ? (
               draft.fields.map((field, index) => (
                 <div
                   key={`${field.id || 'new'}:${index}`}
-                  className={`border bg-bg p-2 transition-colors ${
-                    fieldDragIndex === index ? 'border-accent/60' : 'border-line'
+                  className={`${CARD} transition-shadow ${
+                    fieldDragIndex === index ? 'ring-1 ring-accent/60' : ''
                   }`}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => {
@@ -403,14 +395,14 @@ export default function SchemaInspector({
                     setFieldDragIndex(null);
                   }}
                 >
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
                     <span
                       draggable
                       role="button"
                       tabIndex={-1}
                       aria-label={`Drag ${field.name || 'field'} to reorder`}
                       title="Drag to reorder"
-                      className="grid h-7 w-5 shrink-0 cursor-grab place-items-center text-faint hover:text-ink"
+                      className="grid h-9 w-5 shrink-0 cursor-grab place-items-center text-faint hover:text-ink"
                       onDragStart={(event) => {
                         event.dataTransfer.setData('text/plain', String(index));
                         event.dataTransfer.effectAllowed = 'move';
@@ -422,33 +414,26 @@ export default function SchemaInspector({
                     </span>
                     <input
                       aria-label="Field name"
-                      className="h-8 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1.5 font-mono text-[12px] text-ink placeholder:text-faint hover:border-line focus:border-line focus:bg-surface focus:outline-none focus:ring-1 focus:ring-accent/30"
+                      className={`${INPUT} min-w-0 flex-1`}
                       value={field.name}
                       onChange={(event) => updateField(index, { name: event.target.value })}
                       placeholder="email"
                     />
-                    <div className="relative w-28 shrink-0">
-                      <input
-                        aria-label="Field type"
-                        className="h-8 w-full appearance-none rounded border border-line bg-bg pl-2 pr-6 font-mono text-[11px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none focus:ring-1 focus:ring-accent/30"
-                        list={typeListId}
-                        value={field.fieldType}
-                        onChange={(event) => updateField(index, { fieldType: event.target.value })}
-                        placeholder="string"
-                      />
-                      <ChevronDown
-                        className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
-                        aria-hidden="true"
-                      />
-                    </div>
+                    <TypeField
+                      ariaLabel="Field type"
+                      className="w-32 shrink-0"
+                      value={field.fieldType}
+                      options={FIELD_TYPES}
+                      onChange={(next) => updateField(index, { fieldType: next })}
+                    />
                     <button
                       type="button"
                       aria-pressed={field.required}
                       title="Toggle required"
-                      className={`h-7 shrink-0 border px-2 font-mono text-[10px] transition-colors ${
+                      className={`h-8 shrink-0 rounded-md border px-2.5 font-mono text-[10px] transition-colors ${
                         field.required
-                          ? 'border-accent/50 bg-accent/10 text-accent'
-                          : 'border-line text-muted hover:border-line-strong hover:text-ink'
+                          ? 'border-warn/50 bg-warn/10 text-warn'
+                          : 'border-line bg-bg text-muted hover:border-line-strong hover:text-ink'
                       }`}
                       onClick={() => updateField(index, { required: !field.required })}
                     >
@@ -470,17 +455,19 @@ export default function SchemaInspector({
                     >
                       <ArrowDown className="h-3 w-3" aria-hidden="true" />
                     </IconButton>
-                    <IconButton label="Remove field" size="sm" onClick={() => removeField(index)}>
+                    <IconButton
+                      label="Remove field"
+                      size="sm"
+                      className="hover:text-err hover:border-err/30 hover:bg-err/10"
+                      onClick={() => removeField(index)}
+                    >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />
                     </IconButton>
                   </div>
 
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pl-7">
                     {Object.entries(field.constraints).map(([key, value]) => (
-                      <span
-                        key={key}
-                        className="inline-flex items-center gap-0.5 border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] text-muted"
-                      >
+                      <span key={key} className={PILL}>
                         <button
                           type="button"
                           className="max-w-[190px] truncate text-left hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
@@ -502,7 +489,7 @@ export default function SchemaInspector({
                     <button
                       type="button"
                       aria-label={`Add rule to ${field.name || 'field'}`}
-                      className="inline-flex h-6 items-center gap-0.5 border border-dashed border-line px-1.5 font-mono text-[10px] text-accent hover:border-accent/60 hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                      className="inline-flex h-[26px] items-center gap-0.5 rounded-md border border-dashed border-accent/50 px-2 font-mono text-[10px] text-accent hover:border-accent hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
                       onClick={(event) => openRuleMenu(index, event)}
                     >
                       <Plus className="h-2.5 w-2.5" aria-hidden="true" />
@@ -516,44 +503,43 @@ export default function SchemaInspector({
               <p className="font-mono text-[11px] text-faint">No fields yet.</p>
             )}
           </div>
-          <datalist id={typeListId}>
-            {FIELD_TYPES.map((type) => (
-              <option key={type} value={type} />
-            ))}
-          </datalist>
         </div>
 
         <div>
-          <span className="mb-2 block font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint">
-            Relations
-          </span>
+          <span className={LABEL}>Relations</span>
           <div className="space-y-2">
             {draft.relations.map((relation, index) => (
-              <div key={`${relation.id || 'new'}:${index}`} className="flex items-center gap-1">
-                <input
-                  aria-label="Relation kind"
-                  className={INPUT_CLASS}
-                  list="fnscope-relation-kinds"
+              <div key={`${relation.id || 'new'}:${index}`} className="flex items-center gap-2">
+                <SelectField
+                  ariaLabel="Relation kind"
+                  className="w-32 shrink-0"
                   value={relation.kind}
-                  onChange={(event) => updateRelation(index, { kind: event.target.value })}
+                  options={RELATION_KINDS}
+                  onChange={(kind) => updateRelation(index, { kind })}
                 />
-                <select
-                  aria-label="Relation target"
-                  className={INPUT_CLASS}
-                  value={relation.targetSchemaId}
-                  onChange={(event) =>
-                    updateRelation(index, { targetSchemaId: event.target.value })
-                  }
-                >
-                  {targets.map((target) => (
-                    <option key={target.id} value={target.id}>
-                      {target.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative min-w-0 flex-1">
+                  <select
+                    aria-label="Relation target"
+                    className={`${INPUT} cursor-pointer appearance-none pr-7`}
+                    value={relation.targetSchemaId}
+                    onChange={(event) =>
+                      updateRelation(index, { targetSchemaId: event.target.value })
+                    }
+                  >
+                    {targets.map((target) => (
+                      <option key={target.id} value={target.id}>
+                        {target.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
+                    aria-hidden="true"
+                  />
+                </div>
                 <input
                   aria-label="Relation label"
-                  className={INPUT_CLASS}
+                  className={`${INPUT} min-w-0 flex-1`}
                   value={relation.label || ''}
                   placeholder="label"
                   onChange={(event) =>
@@ -563,6 +549,7 @@ export default function SchemaInspector({
                 <IconButton
                   label="Remove relation"
                   size="sm"
+                  className="hover:text-err hover:border-err/30 hover:bg-err/10"
                   onClick={() => removeRelation(index)}
                 >
                   <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -571,40 +558,44 @@ export default function SchemaInspector({
             ))}
           </div>
           {targets.length ? (
-            <div className="mt-2 flex items-center gap-1">
-              <input
-                aria-label="New relation kind"
-                className={INPUT_CLASS}
-                list="fnscope-relation-kinds"
+            <div className="mt-2 flex items-center gap-2">
+              <SelectField
+                ariaLabel="New relation kind"
+                className="w-32 shrink-0"
                 value={newRelation.kind}
-                onChange={(event) =>
-                  setNewRelation((current) => ({ ...current, kind: event.target.value }))
-                }
+                options={RELATION_KINDS}
+                onChange={(kind) => setNewRelation((current) => ({ ...current, kind }))}
               />
-              <select
-                aria-label="New relation target"
-                className={INPUT_CLASS}
-                value={newRelation.targetSchemaId}
-                onChange={(event) =>
-                  setNewRelation((current) => ({ ...current, targetSchemaId: event.target.value }))
-                }
-              >
-                {targets.map((target) => (
-                  <option key={target.id} value={target.id}>
-                    {target.name}
-                  </option>
-                ))}
-              </select>
+              <div className="relative min-w-0 flex-1">
+                <select
+                  aria-label="New relation target"
+                  className={`${INPUT} cursor-pointer appearance-none pr-7`}
+                  value={newRelation.targetSchemaId}
+                  onChange={(event) =>
+                    setNewRelation((current) => ({ ...current, targetSchemaId: event.target.value }))
+                  }
+                >
+                  {targets.map((target) => (
+                    <option key={target.id} value={target.id}>
+                      {target.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
+                  aria-hidden="true"
+                />
+              </div>
               <input
                 aria-label="New relation label"
-                className={INPUT_CLASS}
+                className={`${INPUT} min-w-0 flex-1`}
                 value={newRelation.label}
                 placeholder="label"
                 onChange={(event) =>
                   setNewRelation((current) => ({ ...current, label: event.target.value }))
                 }
               />
-              <Button size="sm" variant="secondary" onClick={addRelation}>
+              <Button size="drawer" variant="secondary" onClick={addRelation}>
                 Add
               </Button>
             </div>
@@ -613,11 +604,6 @@ export default function SchemaInspector({
               Create another schema to add a relation.
             </p>
           )}
-          <datalist id="fnscope-relation-kinds">
-            {RELATION_KINDS.map((kind) => (
-              <option key={kind} value={kind} />
-            ))}
-          </datalist>
         </div>
 
         {error ? (
@@ -639,21 +625,17 @@ export default function SchemaInspector({
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-t border-line px-4 py-2.5">
-        <Button variant="primary" onClick={save} disabled={saving}>
+      <div className="flex shrink-0 items-center gap-2 border-t border-line px-5 py-3.5">
+        <Button size="drawer" variant="primary" onClick={save} disabled={saving}>
           {saving ? 'Saving…' : 'Save schema'}
         </Button>
         {isNew ? null : (
-          <Button
-            variant={confirmingDelete ? 'primary' : 'secondary'}
-            onClick={remove}
-            disabled={deleting}
-          >
+          <Button size="drawer" variant="danger" onClick={remove} disabled={deleting}>
             {deleting ? 'Deleting…' : confirmingDelete ? 'Confirm delete' : 'Delete'}
           </Button>
         )}
         <span className="flex-1" />
-        <Button variant="ghost" onClick={onClose}>
+        <Button size="drawer" variant="secondary" onClick={onClose}>
           Cancel
         </Button>
       </div>
