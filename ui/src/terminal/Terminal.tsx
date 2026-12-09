@@ -79,6 +79,8 @@ export interface TerminalProps {
   onWorkspaceChanged: () => void | Promise<void>;
   /** Reports the running command so the status bar can show it. */
   onActivity?: (activity: { command: string; startedAt: number } | null) => void;
+  /** A command queued by the action bus; the seq prevents replay on re-render. */
+  pendingCommand?: { seq: number; command: string } | null;
 }
 
 /** Maps a notice tone to the small left border used by the entry list. */
@@ -159,6 +161,7 @@ export default function Terminal({
   onHeightChange,
   onWorkspaceChanged,
   onActivity,
+  pendingCommand,
 }: TerminalProps) {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [sessionCwd, setSessionCwd] = useState<string | null>(cwd);
@@ -180,6 +183,8 @@ export default function Terminal({
   const resizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const suppressAutoScroll = useRef(false);
   const nextId = useRef(1);
+  /** Last bus-issued sequence already executed, so a re-render never replays a command. */
+  const pendingSeq = useRef(0);
 
   useEffect(() => {
     if (cwd) setSessionCwd(cwd);
@@ -434,6 +439,15 @@ export default function Terminal({
       value,
     ]
   );
+
+  // A bus command enters through the same path as Enter, so history, cwd,
+  // formatting and the desktop-only notice behave identically.
+  useEffect(() => {
+    if (!open || !pendingCommand) return;
+    if (pendingCommand.seq === pendingSeq.current) return;
+    pendingSeq.current = pendingCommand.seq;
+    void run(pendingCommand.command);
+  }, [open, pendingCommand, run]);
 
   const acceptSuggestion = (suggestion: Suggestion) => {
     setValue('');

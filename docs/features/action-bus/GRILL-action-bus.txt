@@ -1,0 +1,38 @@
+GRILL — action-bus
+
+Status: Locked
+Source: live_operator_assistant_voice_plugin_roadmap.md, optimized in docs/features/live-operator/PLAN-live-operator.md
+
+Q: Should the assistant receive the 35+ MCP tool schemas directly?
+A: No. Use four verbs and a validated envelope.
+WHY: Each turn would carry thousands of tokens of schemas and every new tool would widen the
+attack surface. A small catalog keeps the context compact and lets the UI reject an action before
+it executes.
+SOURCE: roadmap Step 1 "4 Compact Verbs (instead of 35+ bulky MCP tool schemas)"; repository
+inspection of crates/fnscope-server/src/assistant.rs (system prompt is text-only today).
+
+Q: Where does the dispatcher live?
+A: In the UI (ui/src/actions/), calling the existing REST routes.
+WHY: App.tsx already owns every workspace mutation and selection. A server-side executor would
+duplicate selection state and the existing 409/path protections.
+SOURCE: ui/src/App.tsx handlers; ui/src/api.ts create/update/delete schema and draft, generate,
+check, invoke.
+
+Q: How is a destructive action stopped?
+A: The bus returns confirmation-required with a preview; the caller re-dispatches with allow=true.
+WHY: A prompt-level request can be ignored by the model. The gate must be mechanical.
+SOURCE: roadmap "Safety Gates"; D-28 precedent that controls must behave deterministically.
+
+Q: What is in the active context header?
+A: activeScope, activeView, selected, openDrawer, visibleBlockIds, capped at 24 ids and 900 chars.
+WHY: The model needs the current surface, not the whole graph; the cap bounds the turn.
+SOURCE: roadmap Step 1 "Tiny Context Header".
+
+[agent decision] Scope-level operator turns are deferred to item 2.
+WHY: Item 1 is UI-only and must not touch the assistant protocol; the bus can be exercised without
+an LLM.
+SOURCE: plan stack item 1; locked contract §10 stays unchanged in item 1.
+
+[agent decision] terminal.run queues a command in the existing Terminal panel.
+WHY: The panel already owns the shell, cwd and result rendering; a second executor would drift.
+SOURCE: ui/src/terminal/Terminal.tsx submit path; TerminalProps has no external run entry today.
