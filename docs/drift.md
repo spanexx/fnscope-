@@ -174,6 +174,12 @@ D-24 was found in browser verification. `formatSchemaReferrers` now reads `draft
 D-25 was found in browser verification. `AssistantPanel` now accepts a null selected function, keeps the audit available, and disables the chat composer with a "select a function" hint; App renders the dock whenever a scope is open.
 
 **D-25 -> Resolved 2026-12-09.** Verified by: `npm --prefix ui test`, the rebuilt UI, and the browser Inspect Blueprint run on a zero-function project.
+
+    D-26 | 2026-12-09 | docs/contract/rust-api.md §21 and PRD-TRD scenario 1 describe a schema file as part of every plan, including an empty blueprint | The planner wrote a schema file for a project with no schemas, so "generate" on an empty blueprint created an empty models file | Resolved | codegen-loop
+
+D-26 was found by the canonical simulation (empty project produced files). The planner now emits nothing when the blueprint has no schemas and no drafts; a schema file appears only when at least one schema exists. Contract §21 and the core test state the rule.
+
+**D-26 -> Resolved 2026-12-09.** Verified by: core test `empty_blueprint_produces_no_files`, sim step 8, and the rebuilt binary.
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

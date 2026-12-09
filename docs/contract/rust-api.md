@@ -1257,7 +1257,9 @@ Path rules (reject before any write):
 Ownership: every generated file begins with a language-appropriate marker
 (`// fnscope:generated`, `# fnscope:generated`) and draft functions add `fnscope:fn=<id>`.
 An existing file without the marker is `blocked` unless `overwrite: true`; `blocked` files
-are never written. `unchanged` files are skipped.
+are never written. `unchanged` files are skipped. An empty blueprint (no schemas and no
+drafts) produces zero files; a blueprint with schemas but no drafts produces only the
+schema file.
 
 Framework mapping (v1, freeform strings; unknown values fall back to the language default):
 
