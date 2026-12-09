@@ -75,3 +75,8 @@
 `0.4.0`, additive to the 0.3.0 assistant and 0.2.0 store. No graph schema, existing route, invoke
 behavior or store schema changed. `0.5.1` is a patch on the same surface: it adds provider
 diagnostics and OpenCode session headers without changing the settings file, routes or schema.
+
+## Vision capability (2026-12-09, additive)
+
+`AiSettingsView.vision` reports whether the effective model accepts image parts, using the
+conservative `is_vision_model` allowlist. The assistant route enforces the same flag. Contract §24.

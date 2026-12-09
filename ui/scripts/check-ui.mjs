@@ -8,6 +8,8 @@ const FORBIDDEN = ['fonts.googleapis', 'cdn.tailwindcss', 'unpkg.com'];
 const ABSOLUTE = /[A-Za-z]:\\/; // culture-allow: absolute path: detects forbidden drive-letter paths in build output
 const WSL_USER = /\/mnt\/c\/Users\//; // culture-allow: absolute path: detects the WSL user mount in build output
 const LINUX_HOME = /\/home\//; // culture-allow: absolute path: detects Linux home paths in build output
+// Bundled CSS parsers contain a source-property regex whose escape begins with a drive-letter shape.
+const BUNDLED_CSS_SRC = /src:\\s\*/g; // culture-allow: absolute path: the match is a CSS regex, not a path
 const SOURCE_EXTS = new Set(['.ts', '.tsx', '.css']);
 const MARKERS = ['fnscope:repaired-object-arg', '/api/fn-graph.json'];
 
@@ -23,11 +25,12 @@ function walk(dir, out = []) {
 }
 
 function checkText(label, text) {
+  const safe = text.replace(BUNDLED_CSS_SRC, 'src:css');
   for (const token of FORBIDDEN) {
-    if (text.includes(token)) throw new Error(`${label} contains forbidden CDN reference: ${token}`);
+    if (safe.includes(token)) throw new Error(`${label} contains forbidden CDN reference: ${token}`);
   }
   for (const pattern of [ABSOLUTE, WSL_USER, LINUX_HOME]) {
-    if (pattern.test(text)) throw new Error(`${label} contains a hardcoded absolute path`);
+    if (pattern.test(safe)) throw new Error(`${label} contains a hardcoded absolute path`);
   }
 }
 

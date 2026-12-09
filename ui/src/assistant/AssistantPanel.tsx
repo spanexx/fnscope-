@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bot,
+  Camera,
   Check,
   Circle,
   CornerDownLeft,
@@ -17,8 +18,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
-import { applyBlueprintPatch, askAssistant, fetchBlueprintCheck, fetchHealth } from '../api';
+import {
+  applyBlueprintPatch,
+  askAssistant,
+  fetchAiSettings,
+  fetchBlueprintCheck,
+  fetchHealth,
+} from '../api';
 import { useActionBus } from '../actions';
+import { captureViewport, shouldAttachViewport } from '../vision';
 import {
   applyChipOutcome,
   cancelChip,
@@ -70,6 +78,8 @@ interface Turn {
   context?: AssistantContextSummary;
   mentions?: AssistantMention[];
   actions?: ActionChip[];
+  /** True when a viewport image was attached to this user turn. */
+  viewport?: boolean;
 }
 
 const MAX_INCLUDED = 3;
@@ -113,6 +123,8 @@ export default function AssistantPanel({
   const checkRef = useRef<AbortController | null>(null);
   const turnSeq = useRef(0);
   const actionBus = useActionBus();
+  const [vision, setVision] = useState(false);
+  const [attachViewport, setAttachViewport] = useState(false);
 
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
@@ -146,6 +158,16 @@ export default function AssistantPanel({
       .catch(() => {
         // An older server may not report assistant capability; the first ask decides.
       });
+    return () => controller.abort();
+  }, [open, aiRevision]);
+
+  // Vision is a server capability; an older server without the flag stays text-only.
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    fetchAiSettings(controller.signal)
+      .then((settings) => setVision(settings.vision === true))
+      .catch(() => setVision(false));
     return () => controller.abort();
   }, [open, aiRevision]);
 
@@ -229,6 +251,16 @@ export default function AssistantPanel({
         : '';
       const note = contextNote(actionBus?.contextHeader ?? null);
       const serverQuestion = [focus, note, trimmed].filter(Boolean).join('\n\n');
+      let image: string | undefined;
+      if (shouldAttachViewport({ vision, requested: attachViewport, question: trimmed })) {
+        try {
+          image = (await captureViewport('auto')).data;
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+          return;
+        }
+      }
+      setAttachViewport(false);
       const history: AssistantMessage[] = turns
         .slice(-12)
         .map((turn) => ({ role: turn.role, content: turn.content }));
@@ -239,7 +271,13 @@ export default function AssistantPanel({
       const userTurnId = ++turnSeq.current;
       setTurns((previous) => [
         ...previous,
-        { id: userTurnId, role: 'user', content: trimmed, mentions: activeMentions },
+        {
+          id: userTurnId,
+          role: 'user',
+          content: trimmed,
+          mentions: activeMentions,
+          ...(image ? { viewport: true } : {}),
+        },
       ]);
       setQuestion('');
       setMentions([]);
@@ -248,7 +286,13 @@ export default function AssistantPanel({
       try {
         const response = await askAssistant(
           scope,
-          { fnId: fn?.id ?? '', question: serverQuestion, history, include },
+          {
+            fnId: fn?.id ?? '',
+            question: serverQuestion,
+            history,
+            include,
+            ...(image ? { image } : {}),
+          },
           controller.signal
         );
         if (controller.signal.aborted) return;
@@ -282,7 +326,7 @@ export default function AssistantPanel({
         if (!controller.signal.aborted) setBusy(false);
       }
     },
-    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips]
+    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips, vision, attachViewport]
   );
 
   const toggleNeighbour = useCallback((id: string) => {
@@ -432,6 +476,18 @@ export default function AssistantPanel({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            {vision ? (
+              <IconButton
+                label="Attach viewport"
+                size="sm"
+                active={attachViewport}
+                aria-pressed={attachViewport}
+                onClick={() => setAttachViewport((current) => !current)}
+                title="Attach a compact screenshot to the next question"
+              >
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            ) : null}
             {onOpenSettings ? (
               <IconButton
                 label="AI setup"
@@ -597,6 +653,12 @@ export default function AssistantPanel({
                       </span>
                     ))}
                   </div>
+                ) : null}
+                {turn.viewport ? (
+                  <span className="mt-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                    <Camera className="h-2.5 w-2.5" aria-hidden="true" />
+                    Viewport attached
+                  </span>
                 ) : null}
               </div>
             ) : (

@@ -1,0 +1,39 @@
+GRILL — vision-hook
+
+Status: Locked
+Source: docs/features/live-operator/PLAN-live-operator.md prompt 3; live_operator_assistant_voice_plugin_roadmap.md Step 3
+
+Q: When may the assistant receive an image?
+A: Only when the configured model is vision-capable and the turn asks for visual help (or the user
+presses the camera).
+WHY: A text-only model fails the whole request when it receives an image part, and every image
+costs tokens even when the question is about code.
+SOURCE: roadmap Step 3 "Model-Capability Gate"; existing OpenAI-compatible backend in
+crates/fnscope-server/src/assistant.rs.
+
+Q: Where is the capability decided?
+A: Server-side from the configured model name, exposed as `vision` in `/api/ai/settings`, and
+enforced again when an image arrives.
+WHY: The browser cannot be the only guard; an older or modified client must not send an image to a
+text model.
+SOURCE: roadmap "Text-only models never receive image payloads"; assistant route.
+
+Q: What exactly is captured?
+A: The visible canvas or open drawer as a JPEG no wider than 1024 px at quality 0.62.
+WHY: The roadmap asks for a compact, token-efficient image; a full-resolution screenshot is
+unnecessary and can exceed the model's limits.
+SOURCE: roadmap "single compressed screenshot", "~384 tokens"; CSP `img-src 'self' data:`.
+
+Q: How is a rasterizer added without a server dependency?
+A: `html-to-image` in the UI bundle; the browser already has canvas.
+WHY: The Rust server has no DOM; adding a native screenshot stack would be a much larger surface.
+SOURCE: ui/build.sh esbuild bundle; ui/scripts/check-ui.mjs.
+
+[agent decision] Unknown model names are text-only.
+WHY: A wrong guess sends an image to a model that cannot read it and loses the turn. A conservative
+default keeps text working; the user can choose a recognized vision model.
+SOURCE: `is_vision_model` allowlist; tests `vision_is_a_conservative_model_capability`.
+
+[agent decision] The capture is attached to the next request only, not stored.
+WHY: A viewport is a moment, not durable context. Reusing a stale image would mislead the model.
+SOURCE: roadmap "On-Demand Capture".

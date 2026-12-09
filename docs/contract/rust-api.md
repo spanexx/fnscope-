@@ -1433,7 +1433,23 @@ with no fence is byte-identical and `actions` is omitted. The UI re-validates ev
 dispatch. Destructive actions (`deleteSchema`, `deleteDraft`, non-dry-run `generateCode`,
 `terminal.run`) still require explicit user consent in the UI.
 
-Allowlist (additive): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal}`,
+Allowlist (additive): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport}`,
 `blueprint.{upsertSchema,deleteSchema,upsertDraft,deleteDraft,wireEdge}`,
 `workspace.{checkBlueprint,applyFix,generateCode,scanProject,invokeFn}`,
 `terminal.{open,run}`.
+
+## 24. Vision-gated viewport image (2026-12-09, additive to 0.13.1)
+
+`AiSettingsView` gains `vision: bool`, derived from a conservative model-name allowlist. Unknown
+or empty model names are text-only. `AssistantRequest` gains `image: Option<String>`, a
+`data:image/png|jpeg|webp;base64,…` URL capped at `MAX_IMAGE_CHARS = 2_800_000` (about 2 MB
+decoded).
+
+An image sent while the configured model is not vision-capable returns `400` before the backend is
+called. A valid image is forwarded exactly once to the backend. Text-only requests serialize the
+user message `content` as a string, unchanged; image requests use the OpenAI content-part array
+`[{type:"text",text},{type:"image_url",image_url:{url}}]`.
+
+The UI exposes no camera control when `vision` is false. `ui.captureViewport` accepts an optional
+`target` of `canvas`, `drawer` or `auto`; the handler captures the open drawer for `auto`, otherwise
+the canvas, as a JPEG no wider than 1024 px at quality 0.62.

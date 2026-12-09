@@ -304,6 +304,8 @@ export interface AssistantRequest {
   question: string;
   history: AssistantMessage[];
   include: string[];
+  /** Compact `data:image/jpeg;base64,...` viewport, only for a vision model. */
+  image?: string;
 }
 
 /** What context the server actually sent to the model, disclosed with each answer. */
@@ -354,6 +356,8 @@ export interface AiSettings {
   configured: boolean;
   baseUrl: string;
   model: string;
+  /** Server-derived model capability; absent on older servers. */
+  vision?: boolean;
   apiKeySet: boolean;
   apiKeyHint: string | null;
   enrichScans: boolean;

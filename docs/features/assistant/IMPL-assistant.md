@@ -81,4 +81,6 @@ and API are unchanged.
   stops at destructive consent, and keeps failures on the chip.
 - The chat now resets on a project switch only. An executed action that changes the selection no
   longer erases its own chips; the next request still carries the current `fnId` and context header.
-- Evidence: `docs/features/assistant-actions/`.
+- A vision model may receive one compact viewport image per request; `ui.captureViewport` and the
+  camera toggle are gated by `AiSettingsView.vision`. Contract §24.
+- Evidence: `docs/features/assistant-actions/` and `docs/features/vision-hook/`.

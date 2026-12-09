@@ -100,6 +100,12 @@ export const ACTION_CATALOG: Record<ActionVerb, Record<string, ActionSpec>> = {
         return 'Toggled the terminal';
       },
     },
+    captureViewport: {
+      args: {
+        target: { type: 'string', values: ['canvas', 'drawer', 'auto'], optional: true },
+      },
+      summary: (args) => `Captured the ${text(args, 'target', 'auto')} viewport`,
+    },
   },
   blueprint: {
     upsertSchema: {

@@ -99,6 +99,7 @@ impl AiSettings {
             configured: self.configured(),
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            vision: is_vision_model(&self.model),
             api_key_set: self
                 .api_key
                 .as_deref()
@@ -121,6 +122,8 @@ pub struct AiSettingsView {
     pub base_url: String,
     /// Effective model.
     pub model: String,
+    /// Whether the model accepts image content parts.
+    pub vision: bool,
     /// Whether a key is stored or inherited.
     pub api_key_set: bool,
     /// Masked key hint such as `…1234`.
@@ -373,6 +376,42 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Shows only the last four key characters.
+/// Model families that accept OpenAI-style image content parts.
+///
+/// This is deliberately conservative: an unknown model is text-only, because
+/// sending an image to a model that cannot read it fails the whole turn.
+const VISION_MARKERS: &[&str] = &[
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-4-turbo",
+    "gpt-5",
+    "o3",
+    "o4",
+    "claude-3",
+    "claude-4",
+    "gemini",
+    "llava",
+    "llama-3.2-vision",
+    "qwen-vl",
+    "qwen2.5-vl",
+    "qwen3-vl",
+    "deepseek-vl",
+    "glm-4v",
+    "pixtral",
+    "internvl",
+    "minicpm-v",
+    "vision",
+];
+
+/// Reports whether the configured model name belongs to a vision-capable family.
+pub fn is_vision_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    if model.is_empty() {
+        return false;
+    }
+    VISION_MARKERS.iter().any(|marker| model.contains(marker))
+}
+
 fn key_hint(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     let start = chars.len().saturating_sub(4);
@@ -497,5 +536,18 @@ mod tests {
         assert!(!path.exists());
         let after = effective(&path).expect("resolve");
         assert_ne!(after.source, AiSource::Saved);
+    }
+
+    #[test]
+    fn vision_is_a_conservative_model_capability() {
+        assert!(is_vision_model("gpt-4o-mini"));
+        assert!(is_vision_model("gpt-4.1"));
+        assert!(is_vision_model("claude-3-5-sonnet"));
+        assert!(is_vision_model("qwen2.5-vl-7b"));
+        assert!(is_vision_model("deepseek-vl2"));
+        assert!(!is_vision_model("gpt-3.5-turbo"));
+        assert!(!is_vision_model("deepseek-v4.1-flash"));
+        assert!(!is_vision_model("llama-3.1-70b"));
+        assert!(!is_vision_model(""));
     }
 }

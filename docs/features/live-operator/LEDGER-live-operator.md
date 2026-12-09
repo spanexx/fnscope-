@@ -41,3 +41,20 @@ Each iteration records attempt → why it failed → what changed → next.
 - **Result:** `CARGO_BUILD_JOBS=1 cargo test --workspace` → `CARGO_EXIT=0`, 497 passed, 0 failed.
 - **Commit:** `feat(assistant): execute validated workspace actions` on `feat/assistant-actions`.
 - **Next:** item 3 (vision-gated viewport) stacked on this head.
+
+## 2026-12-09 — item 3 browser pass
+
+- **Attempt:** vision model `gpt-4o-mini` with a mock backend, ask a layout question.
+- **What was found:** the UI captured a 39,519-character JPEG, showed the `Viewport attached`
+  badge and the vision answer. The mock also exposed the first text-only run through the same
+  route: `vision` absent from the camera, `/last` `hasImage:false`.
+- **Gate adjustment:** the bundled `html-to-image` CSS regex mirrored a drive-letter path and
+  tripped `check-ui.mjs`; the scanner now strips that one literal. Every real path still fails.
+- **Next:** full workspace test, commit, then the voice item.
+
+## 2026-12-09 — item 3 green
+
+- **Result:** `cargo test --workspace` → `CARGO_EXIT=0`, 504 passed, 0 failed; `npm test` 84;
+  `UI_CHECK_OK (122)`; `CULTURE_OK`; `FMT_OK`.
+- **Commit:** `feat(assistant): capture a viewport only for a vision model`.
+- **Next:** item 4 (voice adapter) stacked on this head.
