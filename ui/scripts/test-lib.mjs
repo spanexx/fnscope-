@@ -59,10 +59,13 @@ const {
   zoomAtPoint,
 } = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
-const { clampSidebarWidth, clampTerminalHeight, normalizeUiState } = await bundle(
-  'src/state/uiState.ts',
-  'ui-state'
-);
+const {
+  clampSidebarWidth,
+  clampTerminalHeight,
+  normalizeDraftPositions,
+  normalizeDraftSizes,
+  normalizeUiState,
+} = await bundle('src/state/uiState.ts', 'ui-state');
 const { isWorkspaceCommand, pathCompletionContext, promptFor, quoteCompletion, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
   'src/lib/terminal.ts',
   'terminal'
@@ -97,7 +100,22 @@ const {
   withConstraint,
 } = await bundle('src/lib/schema.ts', 'schema');
 const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
-const { fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
+const {
+  buildDraftPayload,
+  checkDraftEdge,
+  clampDraftSize,
+  draftEdgeLabel,
+  draftsEqual,
+  emptyDraft,
+  isCompactDraftSize,
+  layoutDraftBlocks,
+  moduleGroups,
+  newDraftEdge,
+  newDraftInput,
+  newDraftStep,
+  normalizeDraftRecord,
+} = await bundle('src/lib/drafts.ts', 'drafts');
+const { fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
 
 /** Minimal real-shaped FnRecord; tests override only the fields under test. */
 function fnRecord(overrides) {
@@ -133,6 +151,19 @@ function graphOf(functions) {
     rootDir: '.',
     functions,
   };
+}
+
+function draftOf(overrides) {
+  return normalizeDraftRecord({
+    id: 'dfn',
+    kind: 'controller',
+    name: 'Draft',
+    inputs: [],
+    steps: [],
+    errors: [],
+    edges: [],
+    ...overrides,
+  });
 }
 
 test('shortPath keeps the last path segments', () => {
@@ -952,6 +983,207 @@ test('schema sizes clamp and decide the compact card', () => {
   assert.equal(layout.positions.get('sch_user').height, 90);
   assert.equal(layout.positions.get('sch_wallet').width, 224);
   assert.ok(layout.width >= 500 + 224);
+});
+
+const SAMPLE_DRAFT = {
+  id: 'dfn_checkout',
+  kind: ' controller ',
+  name: ' POST /checkout ',
+  module: ' checkout ',
+  description: ' Takes payment ',
+  inputs: [
+    { id: 'inp_amount', name: ' amount ', fieldType: ' money ', required: true, default: ' 0 ' },
+    { id: '', name: '   ', fieldType: 'string' },
+  ],
+  steps: [
+    { id: 'stp_charge', title: ' Charge card ', detail: ' via stripe ' },
+    { id: '', title: '   ' },
+  ],
+  returns: ' Receipt ',
+  errors: ['  card_declined ', ''],
+  edges: [
+    { id: 'fse_pay', fnId: 'dfn_checkout', targetSchemaId: ' sch_payment ', kind: ' mutates ', label: ' owner ' },
+    { id: 'fse_bad', targetSchemaId: '', kind: 'reads' },
+  ],
+};
+
+test('draft normalization trims fields, keeps ids and drops malformed children', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(draft.id, 'dfn_checkout');
+  assert.equal(draft.kind, 'controller');
+  assert.equal(draft.name, 'POST /checkout');
+  assert.equal(draft.module, 'checkout');
+  assert.equal(draft.description, 'Takes payment');
+  assert.equal(draft.returns, 'Receipt');
+  assert.deepEqual(draft.errors, ['card_declined']);
+  assert.equal(draft.inputs.length, 1);
+  assert.equal(draft.inputs[0].id, 'inp_amount');
+  assert.equal(draft.inputs[0].fieldType, 'money');
+  assert.equal(draft.inputs[0].default, '0');
+  assert.equal(draft.steps.length, 1);
+  assert.equal(draft.steps[0].detail, 'via stripe');
+  assert.equal(draft.edges.length, 1);
+  assert.deepEqual(draft.edges[0], {
+    id: 'fse_pay',
+    fnId: 'dfn_checkout',
+    targetSchemaId: 'sch_payment',
+    kind: 'mutates',
+    label: 'owner',
+  });
+  assert.equal(normalizeDraftRecord({ name: '  ' }), null);
+  assert.equal(normalizeDraftRecord(null), null);
+});
+
+test('draft payload preserves supplied ids, omits blank ones and stamps edges', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  draft.inputs.push({ id: '', name: ' coupon ', fieldType: ' string ', required: false, default: '  ' });
+  draft.edges.push(newDraftEdge('dfn_checkout', ' sch_user ', ' reads ', '  '));
+  const payload = buildDraftPayload(draft);
+  assert.equal(payload.id, 'dfn_checkout');
+  assert.equal(payload.kind, 'controller');
+  assert.equal(payload.name, 'POST /checkout');
+  assert.equal(payload.module, 'checkout');
+  assert.equal(payload.inputs[0].id, 'inp_amount');
+  assert.equal(payload.inputs[0].default, '0');
+  assert.equal('id' in payload.inputs[1], false, 'a new input must omit its id');
+  assert.equal('default' in payload.inputs[1], false);
+  assert.equal(payload.steps[0].id, 'stp_charge');
+  assert.equal('detail' in payload.steps[0], true);
+  assert.equal(payload.edges[0].id, 'fse_pay');
+  assert.equal(payload.edges[0].fnId, 'dfn_checkout');
+  assert.equal(payload.edges[1].fnId, 'dfn_checkout', 'every edge is stamped with the owner');
+  assert.equal(payload.edges[1].label, undefined);
+
+  const blank = emptyDraft();
+  assert.equal(blank.kind, 'controller');
+  assert.equal(blank.name, '');
+  const blankPayload = buildDraftPayload(blank);
+  assert.equal('id' in blankPayload, false, 'a new draft must omit its id');
+  assert.deepEqual(blankPayload.inputs, []);
+  assert.deepEqual(blankPayload.steps, []);
+  assert.deepEqual(blankPayload.errors, []);
+  assert.deepEqual(blankPayload.edges, []);
+});
+
+test('new draft rows generate URL-safe ids and trim freeform labels', () => {
+  assert.match(newDraftInput().id, /^inp_[A-Za-z0-9_-]+$/);
+  assert.match(newDraftStep().id, /^stp_[A-Za-z0-9_-]+$/);
+  const edge = newDraftEdge(' dfn_x ', ' sch_y ', ' reads ', ' owner ');
+  assert.match(edge.id, /^fse_[A-Za-z0-9_-]+$/);
+  assert.equal(edge.fnId, 'dfn_x');
+  assert.equal(edge.targetSchemaId, 'sch_y');
+  assert.equal(edge.kind, 'reads');
+  assert.equal(edge.label, 'owner');
+  const bare = newDraftEdge('dfn_x', 'sch_y', 'custom', '   ');
+  assert.equal('label' in bare, false);
+});
+
+test('draft edge checks reject blanks, warn duplicates and ignore the edited edge', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', '', 'reads', '').verdict, 'invalid');
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', '  ', '').verdict, 'invalid');
+  const duplicate = checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'owner');
+  assert.equal(duplicate.verdict, 'warning');
+  assert.match(duplicate.reason, /Duplicate/);
+  assert.equal(
+    checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'owner', 'fse_pay').verdict,
+    'valid',
+    'the edge being edited is ignored'
+  );
+  assert.equal(checkDraftEdge([draft], 'dfn_checkout', 'sch_payment', 'mutates', 'other').verdict, 'valid');
+  assert.equal(draftEdgeLabel({ kind: ' reads ', label: ' owner ' }), 'reads · owner');
+  assert.equal(draftEdgeLabel({ kind: 'reads' }), 'reads');
+});
+
+test('draft sizes clamp and decide the compact card', () => {
+  assert.deepEqual(clampDraftSize(10, 10), { width: 160, height: 72 });
+  assert.deepEqual(clampDraftSize(900, 900), { width: 520, height: 460 });
+  assert.deepEqual(clampDraftSize(240.4, 136.5), { width: 240, height: 137 });
+  assert.equal(isCompactDraftSize(160, 72), true);
+  assert.equal(isCompactDraftSize(240, 136), false);
+  assert.equal(isCompactDraftSize(179, 460), true);
+});
+
+test('draft layout keeps saved positions and sizes and claims free cells', () => {
+  const checkout = draftOf({ id: 'dfn_checkout', name: 'Checkout', module: 'checkout' });
+  const audit = draftOf({ id: 'dfn_audit', name: 'Audit' });
+  assert.ok(checkout && audit);
+  const layout = layoutDraftBlocks(
+    [checkout, audit],
+    { dfn_checkout: { x: 500, y: 400 } },
+    { dfn_checkout: { width: 300, height: 210 } }
+  );
+  assert.deepEqual(layout.positions.get('dfn_checkout'), {
+    id: 'dfn_checkout',
+    x: 500,
+    y: 400,
+    width: 300,
+    height: 210,
+  });
+  const auto = layout.positions.get('dfn_audit');
+  assert.ok(auto);
+  assert.equal(auto.x, 36);
+  assert.equal(auto.y, 36);
+  assert.equal(auto.width, 240);
+  assert.equal(auto.height, 136);
+  assert.equal(layout.modules.length, 1);
+  assert.equal(layout.modules[0].name, 'checkout');
+  assert.deepEqual(layout.modules[0].rect, { x: 474, y: 374, width: 352, height: 262 });
+  assert.ok(layout.width >= 500 + 300 + 36);
+  assert.ok(layout.height >= 400 + 210 + 36);
+
+  const empty = layoutDraftBlocks([]);
+  assert.equal(empty.positions.size, 0);
+  assert.equal(empty.modules.length, 0);
+});
+
+test('draft module groups preserve order and skip blank modules', () => {
+  const drafts = [
+    draftOf({ id: 'dfn_a', name: 'A', module: 'checkout' }),
+    draftOf({ id: 'dfn_b', name: 'B' }),
+    draftOf({ id: 'dfn_c', name: 'C', module: ' checkout ' }),
+    draftOf({ id: 'dfn_d', name: 'D', module: 'auth' }),
+  ].filter(Boolean);
+  const groups = moduleGroups(drafts);
+  assert.deepEqual(
+    groups.map((group) => [group.name, group.drafts.map((draft) => draft.id)]),
+    [
+      ['checkout', ['dfn_a', 'dfn_c']],
+      ['auth', ['dfn_d']],
+    ]
+  );
+});
+
+test('draft lists compare by value and draft positions and sizes are sanitized', () => {
+  const draft = normalizeDraftRecord(SAMPLE_DRAFT);
+  assert.ok(draft);
+  assert.equal(draftsEqual([draft], [draft]), true);
+  assert.equal(draftsEqual([draft], [{ ...draft, name: 'Other' }]), false);
+  assert.deepEqual(
+    normalizeDraftPositions({
+      'project-1': {
+        dfn_checkout: { x: 12.4, y: -3.6 },
+        bad: { x: 'nope', y: 2 },
+      },
+      '': { dfn_checkout: { x: 1, y: 1 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { dfn_checkout: { x: 12, y: -4 } } }
+  );
+  assert.deepEqual(
+    normalizeDraftSizes({
+      'project-1': {
+        dfn_checkout: { width: 300.4, height: 90.2 },
+        bad: { width: -1, height: 40 },
+      },
+      '': { dfn_checkout: { width: 200, height: 80 } },
+      'project-2': 'not-a-map',
+    }),
+    { 'project-1': { dfn_checkout: { width: 300, height: 90 } } }
+  );
 });
 
 test('a compatibility scope never requests schemas', async () => {
