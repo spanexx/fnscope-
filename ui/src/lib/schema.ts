@@ -3,6 +3,12 @@ import type { SchemaField, SchemaRecord, SchemaRelation } from './types';
 /** Fixed card size the Node canvas uses for schema blocks. */
 export const SCHEMA_CARD_WIDTH = 224;
 export const SCHEMA_CARD_HEIGHT = 112;
+export const SCHEMA_MIN_WIDTH = 140;
+export const SCHEMA_MIN_HEIGHT = 56;
+export const SCHEMA_MAX_WIDTH = 520;
+export const SCHEMA_MAX_HEIGHT = 420;
+export const SCHEMA_COMPACT_WIDTH = 168;
+export const SCHEMA_COMPACT_HEIGHT = 84;
 export const SCHEMA_COLUMN_GAP = 150;
 export const SCHEMA_ROW_GAP = 28;
 export const SCHEMA_PAD = 24;
@@ -219,6 +225,22 @@ export interface SchemaLayout {
 /** Saved positions keyed by schema id; missing entries get an automatic cell. */
 export type SchemaPositionMap = Record<string, { x: number; y: number }>;
 
+/** Saved footprints keyed by schema id; missing entries use the default card. */
+export type SchemaSizeMap = Record<string, { width: number; height: number }>;
+
+/** Keeps a dragged footprint inside the usable card range. */
+export function clampSchemaSize(width: number, height: number): { width: number; height: number } {
+  return {
+    width: Math.min(SCHEMA_MAX_WIDTH, Math.max(SCHEMA_MIN_WIDTH, Math.round(width))),
+    height: Math.min(SCHEMA_MAX_HEIGHT, Math.max(SCHEMA_MIN_HEIGHT, Math.round(height))),
+  };
+}
+
+/** A card below either compact threshold hides its field list. */
+export function isCompactSchemaSize(width: number, height: number): boolean {
+  return width < SCHEMA_COMPACT_WIDTH || height < SCHEMA_COMPACT_HEIGHT;
+}
+
 function overlaps(
   left: { x: number; y: number; width: number; height: number },
   right: { x: number; y: number; width: number; height: number }
@@ -237,7 +259,8 @@ function overlaps(
  */
 export function layoutSchemaBlocks(
   schemas: SchemaRecord[],
-  saved: SchemaPositionMap = {}
+  saved: SchemaPositionMap = {},
+  sizes: SchemaSizeMap = {}
 ): SchemaLayout {
   const positions = new Map<string, SchemaBlockPosition>();
   const occupied: Array<{ x: number; y: number; width: number; height: number }> = [];
@@ -249,14 +272,17 @@ export function layoutSchemaBlocks(
       Number.isFinite(point.x) &&
       Number.isFinite(point.y)
     ) {
+      const size = sizes[schema.id]
+        ? clampSchemaSize(sizes[schema.id].width, sizes[schema.id].height)
+        : { width: SCHEMA_CARD_WIDTH, height: SCHEMA_CARD_HEIGHT };
       positions.set(schema.id, {
         id: schema.id,
         x: point.x,
         y: point.y,
-        width: SCHEMA_CARD_WIDTH,
-        height: SCHEMA_CARD_HEIGHT,
+        width: size.width,
+        height: size.height,
       });
-      occupied.push({ x: point.x, y: point.y, width: SCHEMA_CARD_WIDTH, height: SCHEMA_CARD_HEIGHT });
+      occupied.push({ x: point.x, y: point.y, ...size });
     }
   }
 
@@ -316,6 +342,30 @@ export function layoutSchemaBlocks(
 /** True when two normalized schema lists are byte-identical, so a poll can skip a write. */
 export function schemaListsEqual(left: SchemaRecord[], right: SchemaRecord[]): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+export const CONSTRAINT_PRESETS = ['unique', 'min', 'max', 'default', 'pattern', 'enum'] as const;
+export type ConstraintPreset = (typeof CONSTRAINT_PRESETS)[number];
+
+/** Compact pill text: a bare `unique`, or `key: value` with JSON for structured values. */
+export function constraintPillLabel(key: string, value: unknown): string {
+  if (key === 'unique' && value === true) return 'unique';
+  if (value === undefined || value === '') return key;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return `${key}: ${text}`;
+}
+
+/** Parses the scalar preset inputs; enum values come from the JSON explorer instead. */
+export function parsePresetValue(preset: Exclude<ConstraintPreset, 'unique' | 'enum'>, text: string): unknown {
+  const value = text.trim();
+  if (preset === 'min' || preset === 'max') {
+    if (!value || !Number.isFinite(Number(value))) {
+      throw new Error(`${preset} must be a number`);
+    }
+    return Number(value);
+  }
+  if (!value) throw new Error(`${preset} must not be empty`);
+  return parseConstraintValue(value);
 }
 
 /** How a candidate connection should be presented before a drop. */

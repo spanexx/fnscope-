@@ -1,15 +1,19 @@
-import React, { useId, useMemo, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2, X } from 'lucide-react';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
+import JsonExplorer from '../components/JsonExplorer';
 import { ApiError, createSchema, deleteSchema, updateSchema } from '../api';
 import {
   buildSchemaPayload,
+  constraintPillLabel,
   draftFromSchema,
   emptySchemaDraft,
   formatSchemaReferrers,
-  parseConstraintValue,
+  parsePresetValue,
   withConstraint,
+  type ConstraintPreset,
 } from '../lib/schema';
 import type { SchemaField, SchemaRecord, SchemaRelation, ScopeDescriptor } from '../lib/types';
 
@@ -25,20 +29,35 @@ interface SchemaInspectorProps {
 
 const FIELD_TYPES = ['string', 'integer', 'number', 'boolean', 'datetime', 'uuid', 'money', 'json', 'text'];
 const RELATION_KINDS = ['hasOne', 'hasMany', 'belongsTo', 'manyToMany'];
-const PRESET_CONSTRAINTS = new Set(['unique', 'min', 'max', 'default']);
+const PRESET_RULES: ConstraintPreset[] = ['unique', 'min', 'max', 'default', 'pattern', 'enum'];
+const RULE_MENU_WIDTH = 246;
+
+type RuleName = ConstraintPreset | 'custom';
+
+/** One open rule menu or editor, anchored beside the field's + Rule button or pill. */
+interface RulePanel {
+  fieldIndex: number;
+  x: number;
+  y: number;
+  stage: 'menu' | 'edit';
+  rule: RuleName;
+  key: string;
+  text: string;
+  value: unknown;
+  originalKey?: string;
+  error: string | null;
+}
+
+function presetForKey(key: string): RuleName {
+  return (PRESET_RULES as string[]).includes(key) ? (key as ConstraintPreset) : 'custom';
+}
+
 const INPUT_CLASS =
   'h-8 w-full rounded-md border border-line bg-bg px-2 font-mono text-[12px] text-ink placeholder:text-faint focus-visible:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30';
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
-}
-
-function asText(value: unknown): string {
-  if (value === undefined || value === null) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return JSON.stringify(value);
 }
 
 /** Drawer body for creating or editing one schema; all ids stay server-owned. */
@@ -60,7 +79,8 @@ export default function SchemaInspector({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [referrers, setReferrers] = useState<string[]>([]);
-  const [customDrafts, setCustomDrafts] = useState<Record<number, { key: string; value: string }>>({});
+  const [rulePanel, setRulePanel] = useState<RulePanel | null>(null);
+  const [fieldDragIndex, setFieldDragIndex] = useState<number | null>(null);
   const [newRelation, setNewRelation] = useState({
     kind: 'belongsTo',
     targetSchemaId: schemas.find((entry) => entry.id !== draft.id)?.id ?? '',
@@ -93,6 +113,17 @@ export default function SchemaInspector({
     });
   };
 
+  /** Moves a dragged field to the drop index without swapping unrelated rows. */
+  const moveFieldTo = (from: number, to: number) => {
+    setDraft((current) => {
+      if (from === to || from < 0 || to < 0 || from >= current.fields.length) return current;
+      const next = [...current.fields];
+      const [field] = next.splice(from, 1);
+      next.splice(Math.min(to, next.length), 0, field);
+      return { ...current, fields: next };
+    });
+  };
+
   const removeField = (index: number) => {
     setDraft((current) => ({
       ...current,
@@ -116,12 +147,108 @@ export default function SchemaInspector({
     });
   };
 
-  const addCustomConstraint = (index: number) => {
-    const entry = customDrafts[index];
-    if (!entry || !entry.key.trim()) return;
-    setConstraint(index, entry.key, parseConstraintValue(entry.value));
-    setCustomDrafts((current) => ({ ...current, [index]: { key: '', value: '' } }));
+  const openRuleMenu = (index: number, event: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setRulePanel({
+      fieldIndex: index,
+      x: rect.left,
+      y: rect.bottom + 6,
+      stage: 'menu',
+      rule: 'unique',
+      key: '',
+      text: '',
+      value: '',
+      error: null,
+    });
   };
+
+  const openRuleEditor = (
+    index: number,
+    key: string,
+    value: unknown,
+    event: React.MouseEvent<HTMLElement>
+  ) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const rule = presetForKey(key);
+    setRulePanel({
+      fieldIndex: index,
+      x: rect.left,
+      y: rect.bottom + 6,
+      stage: 'edit',
+      rule,
+      key,
+      text: rule === 'enum' || rule === 'custom' ? '' : String(value ?? ''),
+      value: rule === 'enum' || rule === 'custom' ? value ?? (rule === 'enum' ? [] : '') : '',
+      originalKey: key,
+      error: null,
+    });
+  };
+
+  const chooseRule = (rule: RuleName) => {
+    if (!rulePanel) return;
+    if (rule === 'unique') {
+      setConstraint(rulePanel.fieldIndex, 'unique', true);
+      setRulePanel(null);
+      return;
+    }
+    setRulePanel({
+      ...rulePanel,
+      stage: 'edit',
+      rule,
+      key: rule === 'custom' ? '' : rule,
+      text: '',
+      value: rule === 'enum' ? [] : '',
+      originalKey: undefined,
+      error: null,
+    });
+  };
+
+  const saveRule = () => {
+    if (!rulePanel) return;
+    const key = rulePanel.rule === 'custom' ? rulePanel.key.trim() : rulePanel.rule;
+    if (!key) {
+      setRulePanel({ ...rulePanel, error: 'Rule key is required.' });
+      return;
+    }
+    let value: unknown;
+    if (rulePanel.rule === 'unique') {
+      value = true;
+    } else if (rulePanel.rule === 'enum' || rulePanel.rule === 'custom') {
+      value = rulePanel.value;
+    } else {
+      try {
+        value = parsePresetValue(rulePanel.rule, rulePanel.text);
+      } catch (error) {
+        setRulePanel({
+          ...rulePanel,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+    }
+    if (rulePanel.rule === 'enum' && (!Array.isArray(value) || value.length === 0)) {
+      setRulePanel({ ...rulePanel, error: 'Enum needs at least one value.' });
+      return;
+    }
+    if (rulePanel.rule !== 'unique' && (value === '' || value === undefined || value === null)) {
+      setRulePanel({ ...rulePanel, error: 'Rule value is required.' });
+      return;
+    }
+    if (rulePanel.originalKey && rulePanel.originalKey !== key) {
+      setConstraint(rulePanel.fieldIndex, rulePanel.originalKey, undefined);
+    }
+    setConstraint(rulePanel.fieldIndex, key, value);
+    setRulePanel(null);
+  };
+
+  useEffect(() => {
+    if (!rulePanel) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setRulePanel(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [rulePanel]);
 
   const updateRelation = (index: number, patch: Partial<SchemaRelation>) => {
     setDraft((current) => ({
@@ -254,7 +381,7 @@ export default function SchemaInspector({
         <div>
           <div className="mb-2 flex items-center justify-between">
             <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint">
-              Fields
+              Fields ({draft.fields.length})
             </span>
             <Button size="sm" variant="ghost" onClick={addField}>
               <Plus className="h-3 w-3" aria-hidden="true" />
@@ -264,34 +391,69 @@ export default function SchemaInspector({
           <div className="space-y-2">
             {draft.fields.length ? (
               draft.fields.map((field, index) => (
-                <div key={`${field.id || 'new'}:${index}`} className="border border-line bg-bg p-2">
+                <div
+                  key={`${field.id || 'new'}:${index}`}
+                  className={`border bg-bg p-2 transition-colors ${
+                    fieldDragIndex === index ? 'border-accent/60' : 'border-line'
+                  }`}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (fieldDragIndex !== null) moveFieldTo(fieldDragIndex, index);
+                    setFieldDragIndex(null);
+                  }}
+                >
                   <div className="flex items-center gap-1">
+                    <span
+                      draggable
+                      role="button"
+                      tabIndex={-1}
+                      aria-label={`Drag ${field.name || 'field'} to reorder`}
+                      title="Drag to reorder"
+                      className="grid h-7 w-5 shrink-0 cursor-grab place-items-center text-faint hover:text-ink"
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData('text/plain', String(index));
+                        event.dataTransfer.effectAllowed = 'move';
+                        setFieldDragIndex(index);
+                      }}
+                      onDragEnd={() => setFieldDragIndex(null)}
+                    >
+                      <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
                     <input
                       aria-label="Field name"
-                      className={INPUT_CLASS}
+                      className="h-8 min-w-0 flex-1 rounded border border-transparent bg-transparent px-1.5 font-mono text-[12px] text-ink placeholder:text-faint hover:border-line focus:border-line focus:bg-surface focus:outline-none focus:ring-1 focus:ring-accent/30"
                       value={field.name}
                       onChange={(event) => updateField(index, { name: event.target.value })}
                       placeholder="email"
                     />
-                    <input
-                      aria-label="Field type"
-                      className={INPUT_CLASS}
-                      list={typeListId}
-                      value={field.fieldType}
-                      onChange={(event) => updateField(index, { fieldType: event.target.value })}
-                      placeholder="string"
-                    />
-                    <label
-                      className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-muted"
-                      title="Required"
-                    >
+                    <div className="relative w-28 shrink-0">
                       <input
-                        type="checkbox"
-                        checked={field.required}
-                        onChange={(event) => updateField(index, { required: event.target.checked })}
+                        aria-label="Field type"
+                        className="h-8 w-full appearance-none rounded border border-line bg-bg pl-2 pr-6 font-mono text-[11px] text-ink placeholder:text-faint focus:border-accent/60 focus:outline-none focus:ring-1 focus:ring-accent/30"
+                        list={typeListId}
+                        value={field.fieldType}
+                        onChange={(event) => updateField(index, { fieldType: event.target.value })}
+                        placeholder="string"
                       />
-                      req
-                    </label>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      aria-pressed={field.required}
+                      title="Toggle required"
+                      className={`h-7 shrink-0 border px-2 font-mono text-[10px] transition-colors ${
+                        field.required
+                          ? 'border-accent/50 bg-accent/10 text-accent'
+                          : 'border-line text-muted hover:border-line-strong hover:text-ink'
+                      }`}
+                      onClick={() => updateField(index, { required: !field.required })}
+                    >
+                      ✓ req
+                    </button>
                     <IconButton
                       label="Move field up"
                       size="sm"
@@ -313,80 +475,39 @@ export default function SchemaInspector({
                     </IconButton>
                   </div>
 
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-faint">
-                    <label className="flex items-center gap-1">
-                      <input
-                        type="checkbox"
-                        checked={field.constraints.unique === true}
-                        onChange={(event) =>
-                          setConstraint(index, 'unique', event.target.checked ? true : undefined)
-                        }
-                      />
-                      unique
-                    </label>
-                    {(['min', 'max', 'default'] as const).map((key) => (
-                      <label key={key} className="flex items-center gap-1">
-                        {key}
-                        <input
-                          className="h-6 w-20 rounded border border-line bg-bg px-1 font-mono text-[10px] text-ink"
-                          value={asText(field.constraints[key])}
-                          onChange={(event) =>
-                            setConstraint(index, key, parseConstraintValue(event.target.value))
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-
-                  <div className="mt-1 flex flex-wrap items-center gap-1">
-                    {Object.entries(field.constraints)
-                      .filter(([key]) => !PRESET_CONSTRAINTS.has(key))
-                      .map(([key, value]) => (
-                        <span
-                          key={key}
-                          className="inline-flex items-center gap-1 border border-line px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                    {Object.entries(field.constraints).map(([key, value]) => (
+                      <span
+                        key={key}
+                        className="inline-flex items-center gap-0.5 border border-line bg-bg px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                      >
+                        <button
+                          type="button"
+                          className="max-w-[190px] truncate text-left hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                          title={`Edit ${key} rule`}
+                          onClick={(event) => openRuleEditor(index, key, value, event)}
                         >
-                          {key}: {asText(value)}
-                          <button
-                            type="button"
-                            aria-label={`Remove ${key} constraint`}
-                            className="text-faint hover:text-err"
-                            onClick={() => setConstraint(index, key, undefined)}
-                          >
-                            <X className="h-2.5 w-2.5" aria-hidden="true" />
-                          </button>
-                        </span>
-                      ))}
-                    <input
-                      aria-label="Custom constraint key"
-                      className="h-6 w-20 rounded border border-line bg-bg px-1 font-mono text-[10px]"
-                      placeholder="key"
-                      value={customDrafts[index]?.key ?? ''}
-                      onChange={(event) =>
-                        setCustomDrafts((current) => ({
-                          ...current,
-                          [index]: { key: event.target.value, value: current[index]?.value ?? '' },
-                        }))
-                      }
-                    />
-                    <input
-                      aria-label="Custom constraint value"
-                      className="h-6 w-24 rounded border border-line bg-bg px-1 font-mono text-[10px]"
-                      placeholder="value"
-                      value={customDrafts[index]?.value ?? ''}
-                      onChange={(event) =>
-                        setCustomDrafts((current) => ({
-                          ...current,
-                          [index]: { key: current[index]?.key ?? '', value: event.target.value },
-                        }))
-                      }
-                    />
+                          {constraintPillLabel(key, value)}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${key} rule`}
+                          className="text-faint hover:text-err focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-err/50"
+                          onClick={() => setConstraint(index, key, undefined)}
+                        >
+                          <X className="h-2.5 w-2.5" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
                     <button
                       type="button"
-                      className="font-mono text-[10px] text-accent hover:underline"
-                      onClick={() => addCustomConstraint(index)}
+                      aria-label={`Add rule to ${field.name || 'field'}`}
+                      className="inline-flex h-6 items-center gap-0.5 border border-dashed border-line px-1.5 font-mono text-[10px] text-accent hover:border-accent/60 hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                      onClick={(event) => openRuleMenu(index, event)}
                     >
-                      + add
+                      <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+                      Rule
+                      <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -536,6 +657,188 @@ export default function SchemaInspector({
           Cancel
         </Button>
       </div>
+
+      {rulePanel
+        ? createPortal(
+            <>
+              <button
+                type="button"
+                aria-label="Close rule editor"
+                className="fixed inset-0 z-30 cursor-default bg-transparent"
+                onClick={() => setRulePanel(null)}
+              />
+              <div
+                role="dialog"
+                aria-label={rulePanel.stage === 'menu' ? 'Add rule' : 'Edit rule'}
+                className="fixed z-40 border border-line-strong bg-panel p-2.5 shadow-2xl"
+                style={{
+                  width: RULE_MENU_WIDTH,
+                  left: Math.min(
+                    window.innerWidth - RULE_MENU_WIDTH - 12,
+                    Math.max(8, rulePanel.x)
+                  ),
+                  top: Math.min(window.innerHeight - 360, Math.max(8, rulePanel.y)),
+                }}
+              >
+                {rulePanel.stage === 'menu' ? (
+                  <>
+                    <div className="mb-2 font-mono text-[9px] uppercase tracking-[0.14em] text-faint">
+                      Add rule · {draft.fields[rulePanel.fieldIndex]?.name || 'field'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {PRESET_RULES.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="h-7 border border-line bg-bg px-2 text-left font-mono text-[10.5px] text-muted hover:border-accent/50 hover:text-ink"
+                          onClick={() => chooseRule(preset)}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="col-span-2 h-7 border border-line bg-bg px-2 text-left font-mono text-[10.5px] text-muted hover:border-accent/50 hover:text-ink"
+                        onClick={() => chooseRule('custom')}
+                      >
+                        Custom key / value…
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-faint">
+                        {rulePanel.originalKey ? 'Edit rule' : 'Add rule'} ·{' '}
+                        {draft.fields[rulePanel.fieldIndex]?.name || 'field'}
+                      </span>
+                      <span className="ml-auto border border-line px-1 font-mono text-[9px] text-muted">
+                        {rulePanel.rule}
+                      </span>
+                    </div>
+
+                    {rulePanel.rule === 'custom' ? (
+                      <label className="mb-2 block">
+                        <span className="mb-0.5 block font-mono text-[9px] uppercase tracking-[0.12em] text-faint">
+                          Rule key
+                        </span>
+                        <input
+                          aria-label="Rule key"
+                          className="h-7 w-full rounded border border-line bg-bg px-1.5 font-mono text-[11px]"
+                          value={rulePanel.key}
+                          placeholder="validate"
+                          autoFocus
+                          onChange={(event) =>
+                            setRulePanel((current) =>
+                              current
+                                ? { ...current, key: event.target.value, error: null }
+                                : current
+                            )
+                          }
+                        />
+                      </label>
+                    ) : null}
+
+                    {rulePanel.rule === 'unique' ? (
+                      <p className="mb-2 font-mono text-[10.5px] text-muted">
+                        Reject duplicate values for this field.
+                      </p>
+                    ) : rulePanel.rule === 'enum' || rulePanel.rule === 'custom' ? (
+                      <div className="mb-2 border border-line bg-bg p-1">
+                        <div className="mb-1 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.12em] text-faint">
+                          <span>JSON value</span>
+                          <span className="normal-case tracking-normal text-faint">
+                            add / edit with the JSON explorer
+                          </span>
+                        </div>
+                        <JsonExplorer
+                          value={
+                            rulePanel.value ??
+                            (rulePanel.rule === 'enum' ? [] : '')
+                          }
+                          onChange={(value) =>
+                            setRulePanel((current) =>
+                              current ? { ...current, value, error: null } : current
+                            )
+                          }
+                          rootLabel={rulePanel.key || 'value'}
+                          maxHeight={150}
+                        />
+                      </div>
+                    ) : (
+                      <label className="mb-2 block">
+                        <span className="mb-0.5 block font-mono text-[9px] uppercase tracking-[0.12em] text-faint">
+                          Rule value
+                        </span>
+                        <input
+                          aria-label="Rule value"
+                          className="h-7 w-full rounded border border-line bg-bg px-1.5 font-mono text-[11px]"
+                          value={rulePanel.text}
+                          autoFocus
+                          inputMode={
+                            rulePanel.rule === 'min' || rulePanel.rule === 'max'
+                              ? 'decimal'
+                              : 'text'
+                          }
+                          placeholder={
+                            rulePanel.rule === 'min' || rulePanel.rule === 'max'
+                              ? '0'
+                              : rulePanel.rule === 'pattern'
+                                ? '^[a-z]+$'
+                                : 'value'
+                          }
+                          onChange={(event) =>
+                            setRulePanel((current) =>
+                              current
+                                ? { ...current, text: event.target.value, error: null }
+                                : current
+                            )
+                          }
+                        />
+                      </label>
+                    )}
+
+                    {rulePanel.error ? (
+                      <p className="mb-2 font-mono text-[10px] text-err">{rulePanel.error}</p>
+                    ) : null}
+
+                    <div className="flex items-center gap-1">
+                      {!rulePanel.originalKey ? (
+                        <button
+                          type="button"
+                          className="h-7 border border-line px-2 font-mono text-[10px] text-muted"
+                          onClick={() =>
+                            setRulePanel((current) =>
+                              current ? { ...current, stage: 'menu', error: null } : current
+                            )
+                          }
+                        >
+                          Back
+                        </button>
+                      ) : null}
+                      <span className="flex-1" />
+                      <button
+                        type="button"
+                        className="h-7 border border-line px-2 font-mono text-[10px] text-muted"
+                        onClick={() => setRulePanel(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="h-7 border border-accent bg-accent px-2 font-mono text-[10px] text-accent-ink"
+                        onClick={saveRule}
+                      >
+                        {rulePanel.originalKey ? 'Save' : 'Add'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

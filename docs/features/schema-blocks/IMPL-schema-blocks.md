@@ -139,9 +139,31 @@ browser reveals a missing server field, stop and log drift before editing Rust.
 
 **Blocked by:** Phase 5.
 
+### Phase 7: Constraint pills and spatial block interactions — Complete 2026-12-09
+
+**Build:**
+- Replace the flat constraint inputs with active-rule pills and a `+ Rule` menu
+  (`unique`, `min`, `max`, `default`, `pattern`, `enum`, Custom); enum/Custom values
+  use the existing JSON explorer and the stored JSON map is unchanged.
+- Single-click selects a Schema Block and its wires; double-click opens the inspector.
+- Add a bottom-right resize handle and persist `{width,height}` per scope/schema in
+  `UiState.schemaSizes`; compact cards hide the field list.
+- Add a collision-aware, scrollable hover popover with every field, type, required
+  flag and constraint.
+
+**Verify:**
+- [ ] `npm --prefix ui test` covers pill labels, preset parsing, size clamping and
+  position/size normalization
+- [ ] browser: add/remove preset + custom rules, save/reload
+- [ ] browser: single-click select, double-click drawer, resize/minimize persistence
+- [ ] browser: hover popover stays inside the viewport and scrolls
+- [ ] `node ui/scripts/check-ui.mjs`
+
+**Blocked by:** Phase 6.
+
 ## Phase Dependencies
 
-`1 -> 2 -> 3 -> 4 -> 5 -> 6`. The canvas needs the schema state; the inspector and
+`1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7`. The canvas needs the schema state; the inspector and
 wiring need the canvas selection and the API client; the final sim needs the built UI.
 
 ## Test Strategy

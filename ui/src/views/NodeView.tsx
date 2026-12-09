@@ -130,10 +130,13 @@ export default function NodeView({
   schemas,
   schemaEnabled,
   schemaPositions,
+  schemaSizes,
   schemaSelectedIds,
   onSelectSchema,
+  onOpenSchema,
   onFocusSchema,
   onMoveSchemas,
+  onResizeSchemas,
   onAddSchema,
   onAddRelation,
   onUpdateRelation,
@@ -159,8 +162,8 @@ export default function NodeView({
   } | null>(null);
   const markerId = useId().replace(/:/g, '');
   const schemaLayout = useMemo(
-    () => layoutSchemaBlocks(schemas, schemaPositions),
-    [schemas, schemaPositions]
+    () => layoutSchemaBlocks(schemas, schemaPositions, schemaSizes),
+    [schemas, schemaPositions, schemaSizes]
   );
   const hasSchemas = schemas.length > 0;
   const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
@@ -497,7 +500,12 @@ export default function NodeView({
         className={`relative mt-3 min-h-0 flex-1 overflow-hidden border border-line bg-bg ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
-        style={{ touchAction: 'none' }}
+        style={{
+          touchAction: 'none',
+          backgroundImage: 'radial-gradient(rgb(var(--line-strong) / 0.5) 1px, transparent 1px)',
+          backgroundSize: `${24 * transform.zoom}px ${24 * transform.zoom}px`,
+          backgroundPosition: `${transform.x}px ${transform.y}px`,
+        }}
       >
         <div
           className="absolute left-0 top-0 origin-top-left"
@@ -509,12 +517,6 @@ export default function NodeView({
         >
           {hasSchemas ? (
             <>
-              <div
-                className="absolute left-0 top-0 font-mono text-[9.5px] uppercase tracking-[0.14em] text-faint"
-                style={{ left: 24 }}
-              >
-                Data model · {schemas.length} schema{schemas.length === 1 ? '' : 's'}
-              </div>
               <SchemaLayer
                 schemas={schemas}
                 layout={schemaLayout}
@@ -522,7 +524,9 @@ export default function NodeView({
                 zoom={transform.zoom}
                 onFocusSchema={onFocusSchema}
                 onSelectSchema={onSelectSchema}
+                onOpenSchema={onOpenSchema}
                 onMoveSchemas={onMoveSchemas}
+                onResizeSchema={onResizeSchemas}
                 onManualAdjust={markAdjusted}
                 onAddRelation={onAddRelation}
                 onUpdateRelation={onUpdateRelation}

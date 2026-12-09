@@ -142,6 +142,26 @@ hint; an ordinary target is accent and snaps.
 **Then** the previous relation list is restored exactly and the server's message is
 shown. A successful write replaces the optimistic record with the returned one.
 
+### Scenario 17: Constraint pills and the Rule menu
+
+**Given** a field with constraints
+**When** the inspector renders
+**Then** only active constraints appear as removable pills, `+ Rule` offers the
+presets plus Custom, the custom/enum value is edited through the JSON explorer, and
+the saved `constraints` JSON map is unchanged in shape.
+
+### Scenario 18: Select, edit, resize and hover
+
+**Given** a Schema Block
+**When** the author clicks it once, double-clicks it, drags its resize handle, or
+hovers it
+**Then** one click selects the block and its wires without opening the drawer,
+double-click opens the inspector, the footprint persists per scope and a compact card
+hides its field list, and the hover popover shows every field and constraint without
+covering the cards where possible. The card text reflows with its footprint:
+pluralised counts, abbreviated labels when narrow, only the rows that fit, a dot-grid
+canvas, and a directional `→ kind` relation pill.
+
 ## Simulation Contract
 
 `docs/features/schema-blocks/simulate.sh` seeds a temporary database and starts the
@@ -167,7 +187,9 @@ The browser evidence (recorded in VERIFY) must cover:
 5. click the wire, edit it, remove it;
 6. attempt to delete `User` while referenced, read the 409 list;
 7. create/update a schema via CLI or MCP and see it appear without a reload;
-8. zoom/pan, then trigger an external write, and confirm the transform survives.
+8. zoom/pan, then trigger an external write, and confirm the transform survives;
+9. add/remove preset and custom constraint pills, save and reload;
+10. single-click select, double-click edit, resize/minimize a block, and hover its fields.
 
 ## Technical Design
 
@@ -251,10 +273,13 @@ renders a schema region above the function region inside the same transform:
 
 The inspector is the existing drawer slot, expanded, with a header, name,
 description, ordered field rows, constraints and relations. Field rows offer name,
-type input with a datalist, required, up/down, remove, and a constraint block
-(unique, min, max, default, custom key/value). Save calls create or update and then
-refreshes; Delete uses an inline confirmation. A `409` body is rendered as a list of
-referring schemas and relation ids; the drawer and draft stay open.
+type input with a datalist, required, up/down and remove. Active constraints appear
+as compact removable pills; `+ Rule` opens a menu for `unique`, `min`, `max`,
+`default`, `pattern`, `enum` and Custom. Enum and Custom values use the existing JSON
+explorer, so the stored `constraints` map keeps its freeform JSON shape. Save calls
+create or update and then refreshes; Delete uses an inline confirmation. A `409` body
+is rendered as a list of referring schemas and relation ids; the drawer and draft stay
+open.
 
 ### Wiring
 
@@ -265,15 +290,15 @@ refreshes the list, so validation and status codes stay in one place.
 
 ### Spatial state
 
-`UiState` gains `schemaPositions: Record<scopeId, Record<schemaId, {x, y}>>`.
-`layoutSchemaBlocks(schemas, saved)` uses a saved position when present and otherwise
-claims the next free grid cell, so an external schema gets a place without moving
-anything the author placed. A card drag is a pointer gesture with a movement
-threshold: below the threshold it is a click (select + open inspector), above it the
-selected set moves. The final positions are written to UI state on pointer-up, not
-on every frame; the in-flight offsets are local so React state stays quiet.
-Selection is `string[]`; Shift+Click toggles a member, and a drag moves every
-selected card. The inspector still edits the primary id.
+`UiState` gains `schemaPositions` and `schemaSizes`, each keyed by scope id and then
+schema id. `layoutSchemaBlocks(schemas, saved, sizes)` uses a saved position and
+footprint when present and otherwise claims the next free grid cell, so an external
+schema gets a place without moving anything the author placed. A card drag is a
+pointer gesture with a movement threshold: below the threshold it selects, above it
+the selected set moves. A resize handle persists the final footprint; below the
+compact thresholds the field list is hidden. Selection is `string[]`; Shift+Click
+toggles a member, and a drag moves every selected card. Single click selects,
+double-click opens the inspector, and the hover popover shows the full fields.
 
 ### Wire interaction and validation
 

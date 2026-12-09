@@ -81,6 +81,7 @@ curl -fsS "$URL/app.js" >"$TMP/app.js"
 grep -q 'data-schema-layer' "$TMP/app.js" || fail "app.js has no schema layer"
 grep -q 'data-schema-port' "$TMP/app.js" || fail "app.js has no connection ports"
 grep -q 'schemaPositions' "$TMP/app.js" || fail "app.js has no saved layout"
+grep -q 'schemaSizes' "$TMP/app.js" || fail "app.js has no saved sizes"
 grep -q 'Add Schema' "$TMP/app.js" || fail "app.js has no Add Schema action"
 
 say "== 5. an external CLI update reaches the live route =="

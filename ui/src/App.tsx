@@ -617,7 +617,11 @@ function WorkspaceApp() {
     const scoped = ui.schemaPositions[scope.id] ?? {};
     const missing = schemas.filter((schema) => !scoped[schema.id]);
     if (!missing.length) return;
-    const layout = layoutSchemaBlocks(schemas, scoped);
+    const layout = layoutSchemaBlocks(
+      schemas,
+      scoped,
+      ui.schemaSizes[scope.id] ?? {}
+    );
     const claimed: Record<string, { x: number; y: number }> = {};
     for (const schema of missing) {
       const position = layout.positions.get(schema.id);
@@ -630,7 +634,7 @@ function WorkspaceApp() {
         [scope.id]: { ...scoped, ...claimed },
       },
     });
-  }, [schemas, scope, ui.schemaPositions]);
+  }, [schemas, scope, ui.schemaPositions, ui.schemaSizes]);
 
   // Wait for the graph so the boot's temporary null does not erase the saved function.
   useEffect(() => {
@@ -774,7 +778,8 @@ function WorkspaceApp() {
   const selectSchema = useCallback(
     (schemaId: string, additive: boolean) => {
       if (!additive) {
-        openSchemaEditor(schemaId);
+        setSchemaSelectedId(schemaId);
+        setSchemaSelectedIds([schemaId]);
         return;
       }
       const next = schemaSelectedIds.includes(schemaId)
@@ -785,7 +790,7 @@ function WorkspaceApp() {
         current && next.includes(current) ? current : next[0] ?? null
       );
     },
-    [schemaSelectedIds, openSchemaEditor]
+    [schemaSelectedIds]
   );
 
   const moveSchemas = useCallback(
@@ -800,6 +805,20 @@ function WorkspaceApp() {
       });
     },
     [scope, ui.schemaPositions]
+  );
+
+  const resizeSchemas = useCallback(
+    (schemaId: string, size: { width: number; height: number }) => {
+      if (!scope) return;
+      const scoped = ui.schemaSizes[scope.id] ?? {};
+      setUiState({
+        schemaSizes: {
+          ...ui.schemaSizes,
+          [scope.id]: { ...scoped, [schemaId]: size },
+        },
+      });
+    },
+    [scope, ui.schemaSizes]
   );
 
   const addSchema = useCallback(() => {
@@ -921,12 +940,15 @@ function WorkspaceApp() {
     if (scope) {
       const scoped = { ...(ui.schemaPositions[scope.id] ?? {}) };
       delete scoped[schemaId];
+      const sizes = { ...(ui.schemaSizes[scope.id] ?? {}) };
+      delete sizes[schemaId];
       setUiState({
         schemaPositions: { ...ui.schemaPositions, [scope.id]: scoped },
+        schemaSizes: { ...ui.schemaSizes, [scope.id]: sizes },
       });
     }
     setSchemaRefreshKey((key) => key + 1);
-  }, [scope, ui.schemaPositions]);
+  }, [scope, ui.schemaPositions, ui.schemaSizes]);
 
   const warnSchema = useCallback(
     (message: string) => push(message, 'info'),
@@ -1106,10 +1128,13 @@ function WorkspaceApp() {
             schemas={schemas}
             schemaEnabled={Boolean(scope && !scope.compatibility)}
             schemaPositions={scope ? ui.schemaPositions[scope.id] ?? {} : {}}
+            schemaSizes={scope ? ui.schemaSizes[scope.id] ?? {} : {}}
             schemaSelectedIds={schemaSelectedIds}
             onSelectSchema={selectSchema}
+            onOpenSchema={openSchemaEditor}
             onFocusSchema={focusSchema}
             onMoveSchemas={moveSchemas}
+            onResizeSchemas={resizeSchemas}
             onAddSchema={addSchema}
             onAddRelation={addRelation}
             onUpdateRelation={updateRelation}
