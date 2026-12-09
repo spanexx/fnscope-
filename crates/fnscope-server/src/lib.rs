@@ -1705,7 +1705,8 @@ async fn ai_test(State(state): State<Arc<AppState>>) -> Response {
     let started = Instant::now();
     let system = "You are a connection test. Reply with the single word OK.";
     let answered =
-        tokio::task::spawn_blocking(move || backend.answer(system, &[], "Reply with OK.")).await;
+        tokio::task::spawn_blocking(move || backend.answer(system, &[], "Reply with OK.", None))
+            .await;
     let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
     match answered {
         Ok(Ok(message)) => Json(AiTestResponse {
@@ -1809,12 +1810,17 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
-    let backend = state
-        .ai
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .backend
-        .clone();
+    let (backend, model, vision) = {
+        let ai = state
+            .ai
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            ai.backend.clone(),
+            ai.settings.model.clone(),
+            crate::ai_settings::is_vision_model(&ai.settings.model),
+        )
+    };
     let Some(backend) = backend else {
         return assistant_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1822,6 +1828,21 @@ async fn answer_in_scope(
              model and key, or point FNSCOPE_LLM_BASE_URL at a local model"
                 .to_owned(),
         );
+    };
+    let image = match request.image.as_deref() {
+        Some(raw) => {
+            if !vision {
+                return assistant_error(
+                    StatusCode::BAD_REQUEST,
+                    format!("the configured model '{model}' does not accept images"),
+                );
+            }
+            match assistant::validate_image_data_url(raw) {
+                Ok(image) => Some(image.to_owned()),
+                Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+            }
+        }
+        None => None,
     };
     let graph = match state.registry.load(&scope).await {
         Ok(graph) => graph,
@@ -1845,7 +1866,12 @@ async fn answer_in_scope(
     let backend = Arc::clone(&backend);
     let history = request.history.clone();
     let answered = tokio::task::spawn_blocking(move || {
-        backend.answer(assistant::system_prompt(), &history, &prompt)
+        backend.answer(
+            assistant::system_prompt(),
+            &history,
+            &prompt,
+            image.as_deref(),
+        )
     })
     .await;
 
@@ -2629,6 +2655,7 @@ mod tests {
             _system: &str,
             _history: &[assistant::AssistantMessage],
             prompt: &str,
+            _image: Option<&str>,
         ) -> Result<String, String> {
             self.prompts
                 .lock()
@@ -2649,6 +2676,7 @@ mod tests {
             _system: &str,
             _history: &[assistant::AssistantMessage],
             prompt: &str,
+            _image: Option<&str>,
         ) -> Result<String, String> {
             self.prompts
                 .lock()
@@ -2656,6 +2684,27 @@ mod tests {
                 .push(prompt.to_owned());
             Ok("Creating the schema.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}}}]\n```"
                 .to_owned())
+        }
+    }
+
+    /// Records the image that reached the backend, or `None` for a text turn.
+    struct ImageMockAssistant {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+    }
+
+    impl assistant::AssistantBackend for ImageMockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            image: Option<&str>,
+        ) -> Result<String, String> {
+            self.seen
+                .lock()
+                .expect("image log")
+                .push(image.map(str::to_owned));
+            Ok("I can see the viewport.".to_owned())
         }
     }
 
@@ -2808,6 +2857,39 @@ mod tests {
             .expect("valid assistant request")
     }
 
+    /// Posts one assistant question with a viewport image.
+    fn assistant_request_with_image(uri: &str, fn_id: &str, image: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "fnId": fn_id,
+                    "question": "What is clipped here?",
+                    "include": [],
+                    "image": image,
+                })
+                .to_string(),
+            ))
+            .expect("valid assistant request")
+    }
+
+    /// Writes one effective model so the route can derive its vision capability.
+    fn write_ai_model(path: &Path, model: &str) -> PathBuf {
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({
+                "baseUrl": "http://127.0.0.1:9/v1",
+                "model": model,
+                "enrichScans": false,
+            }))
+            .expect("settings serialize"),
+        )
+        .expect("temporary AI config must be writable");
+        path.to_path_buf()
+    }
+
     #[tokio::test]
     async fn assistant_answers_with_selected_source_and_callers_only() {
         let path = write_assistant_manifest();
@@ -2878,6 +2960,64 @@ mod tests {
         assert!(prompt.contains("Question: Create a User schema"));
         assert!(!prompt.contains("```fnscope-actions"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn a_text_only_model_rejects_an_image_before_the_backend_runs() {
+        let path = write_assistant_manifest();
+        let ai_path = write_ai_model(&unique_ai_path(), "text-only-model");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router_with_ai(
+            path.clone(),
+            Some(Arc::new(ImageMockAssistant {
+                seen: Arc::clone(&seen),
+            })),
+            ai_path.clone(),
+        );
+        let response = call(
+            app,
+            assistant_request_with_image("/api/assistant", "target", "data:image/jpeg;base64,AAAA"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert!(body["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("does not accept images")));
+        assert!(seen.lock().expect("image log").is_empty());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&ai_path);
+    }
+
+    #[tokio::test]
+    async fn a_vision_model_receives_the_validated_image_once() {
+        let path = write_assistant_manifest();
+        let ai_path = write_ai_model(&unique_ai_path(), "gpt-4o-mini");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = assistant_router_with_ai(
+            path.clone(),
+            Some(Arc::new(ImageMockAssistant {
+                seen: Arc::clone(&seen),
+            })),
+            ai_path.clone(),
+        );
+        let image = "data:image/jpeg;base64,BBBB";
+        let response = call(
+            app,
+            assistant_request_with_image("/api/assistant", "target", image),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        assert_eq!(body["ok"], true);
+        let logged = seen.lock().expect("image log");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].as_deref(), Some(image));
+        drop(logged);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&ai_path);
     }
 
     #[tokio::test]

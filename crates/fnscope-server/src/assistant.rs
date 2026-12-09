@@ -27,6 +27,8 @@ pub const MAX_INCLUDED: usize = 3;
 pub const MAX_HISTORY: usize = 12;
 /// Longest accepted question.
 pub const MAX_QUESTION_CHARS: usize = 2_000;
+/// Largest accepted data-URL image, roughly two megabytes decoded.
+pub const MAX_IMAGE_CHARS: usize = 2_800_000;
 /// Longest source slice kept for an included neighbour.
 const MAX_INCLUDED_SOURCE_CHARS: usize = 6_000;
 /// Longest step code kept in the prompt.
@@ -60,6 +62,9 @@ pub struct AssistantRequest {
     /// Direct callers/callees the user asked to include this turn.
     #[serde(default)]
     pub include: Vec<String>,
+    /// Optional compressed viewport as a `data:image/...;base64,` URL.
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -89,6 +94,7 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "closeDrawer",
             "focusBlock",
             "toggleTerminal",
+            "captureViewport",
         ],
     ),
     (
@@ -433,14 +439,15 @@ pub fn system_prompt() -> &'static str {
      secrets unnecessarily. When the user asks for a workspace change, reply briefly and \
      append exactly one fenced block named fnscope-actions containing a JSON array of at \
      most four actions from this closed catalog: ui.switchView, ui.selectBlock, \
-     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal; \
+     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal, ui.captureViewport; \
      blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
      blueprint.deleteDraft, blueprint.wireEdge; workspace.checkBlueprint, \
      workspace.applyFix, workspace.generateCode, workspace.scanProject, \
      workspace.invokeFn; terminal.open, terminal.run. Each item looks like \
      {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. Never put prose \
      inside the block. A destructive action still waits for the user's confirmation, so do \
-     not claim it succeeded until the workspace reports it."
+     not claim it succeeded until the workspace reports it. If a viewport image is attached, \
+     describe only what is visible in it and use it for layout, clipping or overlap questions."
 }
 
 /// Renders the selected context as a compact markdown prompt.
@@ -706,14 +713,65 @@ fn signature(function: &FnRecord) -> String {
     }
 }
 
+/// Validates a browser data URL before it reaches the provider.
+pub fn validate_image_data_url(image: &str) -> Result<&str, String> {
+    if image.len() > MAX_IMAGE_CHARS {
+        return Err("image is too large (limit is about 2 MB)".to_owned());
+    }
+    const PREFIXES: [&str; 3] = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/webp;base64,",
+    ];
+    if !PREFIXES.iter().any(|prefix| image.starts_with(prefix)) {
+        return Err("image must be a png, jpeg or webp data URL".to_owned());
+    }
+    Ok(image)
+}
+
+/// Builds the OpenAI-compatible message list. Text-only turns keep the string
+/// content shape; an image turn uses the content-part array.
+pub(crate) fn build_messages(
+    system: &str,
+    history: &[AssistantMessage],
+    prompt: &str,
+    image: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut messages = Vec::new();
+    messages.push(serde_json::json!({ "role": "system", "content": system }));
+    for message in history.iter().take(MAX_HISTORY) {
+        let role = match message.role.as_str() {
+            "assistant" => "assistant",
+            _ => "user",
+        };
+        messages.push(serde_json::json!({
+            "role": role,
+            "content": clip(&message.content, 4_000),
+        }));
+    }
+    messages.push(match image {
+        Some(url) => serde_json::json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": prompt },
+                { "type": "image_url", "image_url": { "url": url } },
+            ],
+        }),
+        None => serde_json::json!({ "role": "user", "content": prompt }),
+    });
+    messages
+}
+
 /// One model backend; tests inject a fake.
 pub trait AssistantBackend: Send + Sync {
-    /// Answers one question with the fixed system prompt and prior turns.
+    /// Answers one question with the fixed system prompt, prior turns and an
+    /// optional viewport image.
     fn answer(
         &self,
         system: &str,
         history: &[AssistantMessage],
         prompt: &str,
+        image: Option<&str>,
     ) -> Result<String, String>;
 }
 
@@ -825,20 +883,9 @@ impl AssistantBackend for OpenAiAssistant {
         system: &str,
         history: &[AssistantMessage],
         prompt: &str,
+        image: Option<&str>,
     ) -> Result<String, String> {
-        let mut messages = Vec::new();
-        messages.push(serde_json::json!({ "role": "system", "content": system }));
-        for message in history.iter().take(MAX_HISTORY) {
-            let role = match message.role.as_str() {
-                "assistant" => "assistant",
-                _ => "user",
-            };
-            messages.push(serde_json::json!({
-                "role": role,
-                "content": clip(&message.content, 4_000),
-            }));
-        }
-        messages.push(serde_json::json!({ "role": "user", "content": prompt }));
+        let messages = build_messages(system, history, prompt, image);
 
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let body = serde_json::json!({
@@ -1102,5 +1149,48 @@ mod tests {
         assert_eq!(summary.fn_id, "");
         assert_eq!(summary.name, "project");
         assert!(!summary.source_included);
+    }
+
+    #[test]
+    fn text_turns_keep_the_string_content_shape() {
+        let messages = build_messages(
+            "system",
+            &[AssistantMessage {
+                role: "user".to_owned(),
+                content: "earlier".to_owned(),
+            }],
+            "question",
+            None,
+        );
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["content"], "question");
+        assert!(messages[2]["content"].is_string());
+    }
+
+    #[test]
+    fn an_image_turn_uses_a_content_part_array() {
+        let image = "data:image/jpeg;base64,AAAA";
+        let messages = build_messages("system", &[], "look", Some(image));
+        let parts = messages[1]["content"].as_array().expect("content parts");
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "look");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], image);
+    }
+
+    #[test]
+    fn only_png_jpeg_or_webp_data_urls_are_accepted() {
+        assert!(validate_image_data_url("data:image/png;base64,AAAA").is_ok());
+        assert!(validate_image_data_url("data:image/jpeg;base64,AAAA").is_ok());
+        assert!(validate_image_data_url("data:image/webp;base64,AAAA").is_ok());
+        assert!(validate_image_data_url("https://example.com/a.png").is_err());
+        assert!(validate_image_data_url("data:image/gif;base64,AAAA").is_err());
+        let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_IMAGE_CHARS));
+        assert!(validate_image_data_url(&huge).is_err());
+    }
+
+    #[test]
+    fn system_prompt_mentions_the_viewport() {
+        assert!(system_prompt().contains("viewport image"));
     }
 }

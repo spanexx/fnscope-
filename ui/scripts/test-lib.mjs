@@ -88,6 +88,7 @@ const {
   serializeContextHeader,
 } = await bundle('src/actions/contextHeader.ts', 'action-context');
 const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
+const { shouldAttachViewport, VISION_QUESTION } = await bundle('src/vision/gate.ts', 'vision-gate');
 const {
   applyChipOutcome,
   cancelChip,
@@ -1992,6 +1993,48 @@ test('the context note is compact JSON and spoken summaries stay short', () => {
   const spoken = spokenSummary('## Done\n\n**Created** `User` with three fields.\n');
   assert.equal(spoken, 'Done Created User with three fields.');
   assert.ok(spokenSummary('x'.repeat(400)).length <= 240);
+});
+
+test('vision gate attaches only for a vision model and a visual turn', () => {
+  assert.equal(
+    shouldAttachViewport({ vision: false, requested: false, question: 'why is this clipped?' }),
+    false
+  );
+  assert.equal(
+    shouldAttachViewport({ vision: false, requested: true, question: 'create a schema' }),
+    false
+  );
+  assert.equal(
+    shouldAttachViewport({ vision: true, requested: false, question: 'why is this clipped?' }),
+    true
+  );
+  assert.equal(
+    shouldAttachViewport({ vision: true, requested: false, question: 'show me the layout' }),
+    true
+  );
+  assert.equal(
+    shouldAttachViewport({ vision: true, requested: false, question: 'create a User schema' }),
+    false
+  );
+  assert.equal(
+    shouldAttachViewport({ vision: true, requested: true, question: 'create a User schema' }),
+    true
+  );
+  assert.equal(VISION_QUESTION.test('the drawer overlaps the footer'), true);
+});
+
+test('the viewport action is part of the closed catalog', () => {
+  const parsed = validateEnvelope({
+    verb: 'ui',
+    action: 'captureViewport',
+    args: { target: 'drawer' },
+  });
+  assert.equal(parsed.ok, true);
+  assert.equal(summarizeAction(parsed.envelope), 'Captured the drawer viewport');
+  assert.equal(
+    validateEnvelope({ verb: 'ui', action: 'captureViewport', args: { target: 'monitor' } }).ok,
+    false
+  );
 });
 
 test('the active context header dedupes, caps and stays valid JSON', () => {

@@ -329,6 +329,7 @@ ORIGIN_PATH_PACKS=(
   ui/src/assistant=assistant
   ui/src/ai=ai-settings
   ui/src/actions=action-bus
+  ui/src/vision=vision-hook
   ui/src=fnscope-base
 )
 
@@ -377,7 +378,7 @@ changed_code_paths() {
     $1 == "ui" && $2 == "src" {
       if ($3 == "lib" || $3 == "state" || $3 == "components" ||
           $3 == "explorer" || $3 == "views" || $3 == "invoke" ||
-          $3 == "styles" || $3 == "assistant" || $3 == "actions") {
+          $3 == "styles" || $3 == "assistant" || $3 == "actions" || $3 == "vision") {
         print "ui/src/" $3;
       } else if ($3 == "main.tsx" || $3 == "App.tsx" || $3 == "api.ts" ||
                  $3 == "types.ts" || $3 == "input.css" || $3 == "theme.css") {

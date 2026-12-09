@@ -7,9 +7,9 @@ import {
   ActionBusProvider,
   buildContextHeader,
   createActionBus,
-  type ActionBus,
   type ActionHandler,
 } from './actions';
+import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import Button from './components/Button';
 import ConfirmDialog from './components/ConfirmDialog';
@@ -1656,6 +1656,11 @@ function WorkspaceApp() {
         terminalOpen:
           typeof args.open === 'boolean' ? args.open : !ui.terminalOpen,
       });
+    },
+    'ui.captureViewport': (args) => {
+      const target =
+        args.target === 'drawer' || args.target === 'canvas' ? args.target : 'auto';
+      return captureViewport(target);
     },
     'blueprint.upsertSchema': async (args) => {
       if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
