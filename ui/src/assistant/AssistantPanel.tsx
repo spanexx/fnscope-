@@ -9,10 +9,14 @@ import {
   CornerDownLeft,
   KeyRound,
   Loader2,
+  Mic,
+  MicOff,
   Send,
   Settings2,
   ShieldAlert,
   Sparkles,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
   XCircle,
@@ -33,8 +37,14 @@ import {
   contextNote,
   hydrateActionChips,
   markChipRunning,
+  spokenSummary,
   type ActionChip,
 } from './actions';
+import {
+  createVoicePlugin,
+  probeVoiceStatus,
+  type VoicePlugin,
+} from '../voice';
 import {
   sortFindings,
   type BlueprintCheckResult,
@@ -125,6 +135,9 @@ export default function AssistantPanel({
   const actionBus = useActionBus();
   const [vision, setVision] = useState(false);
   const [attachViewport, setAttachViewport] = useState(false);
+  const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
+  const [listening, setListening] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
 
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
@@ -170,6 +183,25 @@ export default function AssistantPanel({
       .catch(() => setVision(false));
     return () => controller.abort();
   }, [open, aiRevision]);
+
+  // Voice is optional: a missing provider resolves to null and renders nothing.
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void probeVoiceStatus(controller.signal)
+      .then((status) => {
+        if (cancelled) return;
+        setVoicePlugin(createVoicePlugin(status));
+      })
+      .catch(() => {
+        if (!cancelled) setVoicePlugin(null);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -238,6 +270,37 @@ export default function AssistantPanel({
     },
     [updateChip]
   );
+
+  /** Starts one dictation window, or stops the active one. */
+  const toggleVoice = useCallback(async () => {
+    if (!voicePlugin) return;
+    if (listening) {
+      voicePlugin.stopListening();
+      setListening(false);
+      return;
+    }
+    setListening(true);
+    setError(null);
+    try {
+      await voicePlugin.startListening(
+        (text) => {
+          const next = text.trim();
+          if (next) setQuestion((previous) => (previous ? `${previous} ${next}` : next));
+          inputRef.current?.focus();
+          setListening(false);
+        },
+        (message) => {
+          setError(message);
+          setListening(false);
+        }
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      setListening(false);
+    }
+  }, [listening, voicePlugin]);
+
+  const toggleAutoSpeak = useCallback(() => setAutoSpeak((value) => !value), []);
 
   const ask = useCallback(
     async (text: string) => {
@@ -310,6 +373,11 @@ export default function AssistantPanel({
             },
           ]);
           if (chips.length) void runChips(assistantTurnId, chips);
+          if (autoSpeak && voicePlugin) {
+            void voicePlugin
+              .speak(spokenSummary(response.answer as string))
+              .catch(() => setAutoSpeak(false));
+          }
           return;
         }
         const message = response.error || 'The assistant returned no answer.';
@@ -326,7 +394,7 @@ export default function AssistantPanel({
         if (!controller.signal.aborted) setBusy(false);
       }
     },
-    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips, vision, attachViewport]
+    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips, vision, attachViewport, autoSpeak, voicePlugin]
   );
 
   const toggleNeighbour = useCallback((id: string) => {
@@ -773,6 +841,38 @@ export default function AssistantPanel({
           }}
         >
           <div className="flex items-end gap-1.5">
+            {voicePlugin ? (
+              <div className="flex shrink-0 flex-col items-center gap-0.5">
+                <IconButton
+                  label={listening ? 'Stop voice input' : 'Start voice input'}
+                  size="sm"
+                  active={listening}
+                  aria-pressed={listening}
+                  onClick={() => void toggleVoice()}
+                  title={listening ? 'Stop dictation' : 'Dictate with your voice'}
+                >
+                  {listening ? (
+                    <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </IconButton>
+                <IconButton
+                  label="Auto-speak replies"
+                  size="sm"
+                  active={autoSpeak}
+                  aria-pressed={autoSpeak}
+                  onClick={toggleAutoSpeak}
+                  title={autoSpeak ? 'Stop reading replies aloud' : 'Read replies aloud'}
+                >
+                  {autoSpeak ? (
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </IconButton>
+              </div>
+            ) : null}
             <textarea
               ref={inputRef}
               value={question}
@@ -815,7 +915,9 @@ export default function AssistantPanel({
               <CornerDownLeft className="h-2.5 w-2.5" aria-hidden="true" />
               Enter sends {'\u00b7'} Shift+Enter adds a line
             </span>
-            <span>only the selected context is sent</span>
+            <span>
+              {listening ? 'Listening\u2026 click the mic to stop' : 'only the selected context is sent'}
+            </span>
           </p>
         </form>
     </section>

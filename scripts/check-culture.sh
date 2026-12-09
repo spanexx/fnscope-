@@ -307,6 +307,7 @@ ORIGIN_PATH_PACKS=(
   crates/fnscope-cli/src/source.rs=github-source
   crates/fnscope-server/src/assistant.rs=assistant
   crates/fnscope-server/src/ai_settings.rs=ai-settings
+  crates/fnscope-server/src/voice.rs=voice-adapter
   crates/fnscope-server/src/lib.rs=assistant
   crates/fnscope-server/src/runner=unified-runners
   crates/fnscope-server/src/runner.rs=unified-runners
@@ -330,6 +331,7 @@ ORIGIN_PATH_PACKS=(
   ui/src/ai=ai-settings
   ui/src/actions=action-bus
   ui/src/vision=vision-hook
+  ui/src/voice=voice-adapter
   ui/src=fnscope-base
 )
 
@@ -364,6 +366,7 @@ changed_code_paths() {
       if ($2 == "fnscope-server" && $3 == "src" && NF >= 4 &&
           ($4 == "workspace.rs" || $4 == "scope.rs" ||
            $4 == "assistant.rs" || $4 == "ai_settings.rs" ||
+           $4 == "voice.rs" ||
            $4 == "lib.rs" || $4 == "runner.rs" || $4 == "runner")) {
         print "crates/fnscope-server/src/" $4;
       } else if ($2 == "fnscope-cli" && $3 == "src" && NF >= 4 && $4 == "launch.rs") {
@@ -378,7 +381,8 @@ changed_code_paths() {
     $1 == "ui" && $2 == "src" {
       if ($3 == "lib" || $3 == "state" || $3 == "components" ||
           $3 == "explorer" || $3 == "views" || $3 == "invoke" ||
-          $3 == "styles" || $3 == "assistant" || $3 == "actions" || $3 == "vision") {
+          $3 == "styles" || $3 == "assistant" || $3 == "actions" ||
+          $3 == "vision" || $3 == "voice") {
         print "ui/src/" $3;
       } else if ($3 == "main.tsx" || $3 == "App.tsx" || $3 == "api.ts" ||
                  $3 == "types.ts" || $3 == "input.css" || $3 == "theme.css") {

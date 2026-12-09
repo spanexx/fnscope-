@@ -58,3 +58,42 @@ Each iteration records attempt → why it failed → what changed → next.
   `UI_CHECK_OK (122)`; `CULTURE_OK`; `FMT_OK`.
 - **Commit:** `feat(assistant): capture a viewport only for a vision model`.
 - **Next:** item 4 (voice adapter) stacked on this head.
+
+## 2026-12-09 — item 4 implementation
+
+- **Server:** three additive proxy routes; status degrades to `available:false`, TTS returns WAV,
+  STT forwards a capped WAV window. Six unit tests pass.
+- **UI:** WAV encoder, Speech Spark plugin, browser fallback, hidden state when neither resolves;
+  opt-in auto-speak. UI tests 86, `UI_CHECK_OK (128)`.
+- **Next:** proxy curl checks and the two-state browser pass before the full gate.
+
+## 2026-12-09 — voice fallback corrected
+
+- **Attempt:** restart without Speech Spark and expect no mic.
+- **Why it failed:** Chromium exposes `webkitSpeechRecognition`, so the browser fallback resolved a
+  plugin and kept the mic visible with no working provider. That contradicts the roadmap's explicit
+  "hide the mic when Speech Spark is absent".
+- **What changed:** the browser fallback and `browser.ts` were removed; `chooseVoiceProvider(status)`
+  returns Speech Spark only when available+tts+stt, otherwise null. OS dictation and text chat stay
+  the documented fallback. UI tests updated.
+- **Next:** rebuild, re-run the two-state browser pass, then the full gate.
+
+## 2026-12-09 — item 4 browser and proxy pass
+
+- **Available:** mock Speech Spark on `:4598`; mic/speaker rendered, auto-speak pressed, TTS proxy
+  received the 21-character answer, zero console errors. Proxy curl: TTS 200 `RIFF` 52 bytes; STT
+  returned `wire the checkout draft to User`.
+- **Unavailable:** `:9`; status false, no mic, no speaker, no alert, zero console errors.
+- **Next:** full workspace test; commit only if green.
+
+## 2026-12-09 — CI caught the offline harness pin
+
+- **Attempt:** PR CI on the stack.
+- **Why it failed:** the generated harness used `--offline`; the pin to serde 1.0.228 was only in the
+  developer cache, while CI had the workspace-locked (yanked but valid) 1.0.229. CI therefore could
+  not resolve the pin. Recorded in `.reports/goal-build-fnscope.md` entry 103.
+- **What changed:** the harness now copies the nearest `Cargo.lock` from the target tree and removes
+  the pins, so it reuses the project's locked graph. `workspace_lock_is_found_above_a_nested_crate`
+  covers the walk. The fix is a commit on `feat/assistant-actions`; items 3 and 4 were rebased onto
+  it.
+- **Next:** rerun the full suite, force-push the rebased stack, watch CI.

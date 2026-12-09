@@ -271,14 +271,14 @@ Feature: pluggable voice adapter for Speech Spark (stack item 4, base = feat/vis
    - SpeechSparkPlugin talks only to the fnscope routes above: status probe, WAV TTS via fetch ->
      AudioContext.decodeAudioData -> BufferSource (CSP-safe), WAV recording via MediaRecorder ->
      decode -> encodeWav (pure, tested) -> POST stt. Transcript replaces the composer draft.
-   - BrowserPlugin fallback: speechSynthesis for speak, SpeechRecognition for listen when present.
-   - resolveVoicePlugin({status, browser}) returns SpeechSpark, else Browser, else null.
-     Zero-breakage: null hides the mic; no console error, no thrown promise.
+   - resolveVoicePlugin({status}) returns SpeechSpark when both directions answer, otherwise null.
+     Zero-breakage: null hides the mic; no console error, no thrown promise. The roadmap requires
+     the mic hidden when Speech Spark is absent; external OS dictation and text chat remain.
    - Assistant panel: mic button only when a plugin resolves; while listening show a pulsing state
      and a Stop control; a speaker toggle enables auto-speak of the first 240 chars of each answer.
 
 3. Verification
-   - UI tests: resolveVoicePlugin fallback matrix; encodeWav header/length for 2 samples; transcript
+   - UI tests: provider-resolution matrix; encodeWav header/length for 2 samples; transcript
      append helper; speak text cap.
    - Rust tests above.
    - Browser: with Speech Spark stopped, no mic and no console error; with status available mocked

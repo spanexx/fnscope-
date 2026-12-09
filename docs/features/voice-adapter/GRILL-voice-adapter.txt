@@ -1,0 +1,44 @@
+GRILL — voice-adapter
+
+Status: Locked
+Source: docs/features/live-operator/PLAN-live-operator.md prompt 4; live_operator_assistant_voice_plugin_roadmap.md Step 4
+
+Q: Can the browser call Speech Spark directly?
+A: No. The UI reaches `:3847` only through three same-origin fnscope routes.
+WHY: The embedded shell's CSP is `connect-src 'self'`; relaxing it for a third-party origin would
+weaken every page. A proxy also keeps the token server-side.
+SOURCE: crates/fnscope-server/src/lib.rs CONTENT_SECURITY_POLICY; roadmap Step 4.
+
+Q: What happens when Speech Spark is missing?
+A: `/api/voice/status` returns `available:false`, the panel resolves no plugin, and no mic is
+rendered. No error is logged.
+WHY: The roadmap's zero-breakage rule. A voice feature must never make the text assistant worse.
+SOURCE: roadmap "Zero-Breakage Fallback"; item 4 brief.
+
+Q: Which provider wins?
+A: Speech Spark when TTS and STT both answer; otherwise none. The mic is hidden.
+WHY: The roadmap explicitly asks the mic to hide when Speech Spark is absent; external OS
+dictation and text chat remain. A browser recognition fallback kept a mic visible with no working
+provider and contradicted that requirement.
+SOURCE: roadmap "Zero-Breakage Fallback" and "hides/disables the mic toggle cleanly".
+
+Q: How is dictation sent?
+A: MediaRecorder records one window, Web Audio decodes it, `encodeWav` writes mono 16-bit PCM, and
+the WAV goes to `/api/voice/stt`.
+WHY: Speech Spark accepts raw Ogg/Opus or WAV, while Chromium MediaRecorder emits webm/opus. The
+decode + WAV path is deterministic and testable without a microphone.
+SOURCE: speechSpark `docs/api/stt.md`; `encodeWav` unit test.
+
+Q: What are the limits?
+A: 600 characters per TTS call, 512 KiB per audio window, session ids 1-64 `[A-Za-z0-9_-]`, and a
+2 s status probe.
+WHY: These bound a local provider and keep query injection impossible.
+SOURCE: roadmap "compact"; voice.rs tests.
+
+[agent decision] The mic is hidden, not disabled, when no provider exists.
+WHY: A disabled control promises a feature that is not installed. Hidden keeps the composer clean.
+SOURCE: zero-breakage rule; `chooseVoiceProvider` test.
+
+[agent decision] Auto-speak is opt-in per session and reads at most 240 characters.
+WHY: Speaking every answer by default is disruptive, and long answers are not useful as speech.
+SOURCE: `spokenSummary`; panel state.
