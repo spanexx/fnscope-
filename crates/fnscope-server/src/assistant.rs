@@ -117,7 +117,7 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "invokeFn",
         ],
     ),
-    ("terminal", &["open", "run"]),
+    ("terminal", &["open", "run", "send", "read"]),
 ];
 
 /// Opening fence the model must use for executable instructions.
@@ -443,11 +443,14 @@ pub fn system_prompt() -> &'static str {
      blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
      blueprint.deleteDraft, blueprint.wireEdge; workspace.checkBlueprint, \
      workspace.applyFix, workspace.generateCode, workspace.scanProject, \
-     workspace.invokeFn; terminal.open, terminal.run. Each item looks like \
-     {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. Never put prose \
-     inside the block. A destructive action still waits for the user's confirmation, so do \
-     not claim it succeeded until the workspace reports it. If a viewport image is attached, \
-     describe only what is visible in it and use it for layout, clipping or overlap questions."
+     workspace.invokeFn; terminal.open, terminal.run, terminal.send, terminal.read. Each item \
+     looks like {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. \
+     terminal.run takes command, an optional sessionId to target an existing PTY and an optional \
+     timeoutMs; terminal.send writes input to sessionId verbatim; terminal.read reads its tail. \
+     Never put prose inside the block. A destructive action still waits for the user's \
+     confirmation, so do not claim it succeeded until the workspace reports it. If a viewport \
+     image is attached, describe only what is visible in it and use it for layout, clipping or \
+     overlap questions."
 }
 
 /// Renders the selected context as a compact markdown prompt.
@@ -1086,7 +1089,17 @@ mod tests {
         assert!(prompt.contains("fnscope-actions"));
         assert!(prompt.contains("blueprint.upsertSchema"));
         assert!(prompt.contains("terminal.run"));
+        assert!(prompt.contains("terminal.send"));
+        assert!(prompt.contains("terminal.read"));
         assert!(prompt.contains("at most four actions"));
+    }
+
+    #[test]
+    fn terminal_verbs_are_allowlisted() {
+        for action in ["open", "run", "send", "read"] {
+            assert!(action_is_allowed("terminal", action), "{action}");
+        }
+        assert!(!action_is_allowed("terminal", "delete"));
     }
 
     #[test]

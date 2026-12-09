@@ -46,3 +46,37 @@ export function nextTabIndex(current: number, count: number, key: string): numbe
   if (key === 'ArrowRight') return (current + 1) % count;
   return null;
 }
+
+/**
+ * Focus follows intent: only an unconsumed direct tab selection focuses xterm.
+ * A programmatic `terminalSessionId` change (assistant Show Terminal) has no
+ * request, so it can never steal the user's keyboard.
+ */
+export function shouldFocusActivation(
+  active: boolean,
+  requestSeq: number | null | undefined,
+  consumedSeq: number | null
+): boolean {
+  if (!active || requestSeq === null || requestSeq === undefined) return false;
+  return requestSeq !== consumedSeq;
+}
+
+/**
+ * Union of the tab list and a fresh server list, server rows winning. A session
+ * created while the panel is open is added without dropping tabs already shown.
+ */
+export function mergeTerminalSessions(
+  current: TerminalSessionView[],
+  incoming: TerminalSessionView[]
+): TerminalSessionView[] {
+  const byId = new Map(current.map((session) => [session.id, session]));
+  for (const session of incoming) byId.set(session.id, session);
+  const seen = new Set<string>();
+  const merged: TerminalSessionView[] = [];
+  for (const session of [...current, ...incoming]) {
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    merged.push(byId.get(session.id) ?? session);
+  }
+  return merged;
+}

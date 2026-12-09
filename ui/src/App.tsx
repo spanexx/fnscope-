@@ -3,6 +3,7 @@ import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel } from './assistant';
 import type { AssistantMention } from './assistant';
+import { terminalShowState } from './assistant/actions';
 import {
   ActionBusProvider,
   buildContextHeader,
@@ -38,6 +39,7 @@ import {
   applyBlueprintPatch,
   createDraft,
   createSchema,
+  createTerminalSession,
   deleteDraft as deleteDraftRequest,
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
@@ -46,6 +48,7 @@ import {
   fetchScopeList,
   fetchSchemaLinks,
   fetchSchemas,
+  fetchTerminalOutput,
   generateCode,
   invokeFunction,
   openWorkspace,
@@ -53,6 +56,7 @@ import {
   removeScope as removeScopeRequest,
   updateDraft,
   updateSchema,
+  writeTerminalInput,
 } from './api';
 import {
   buildDraftPayload,
@@ -102,6 +106,12 @@ import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
 import Terminal from './terminal';
+import {
+  readTerminalTail,
+  runTerminalCommand,
+  sendTerminalBytes,
+  type TerminalAgentApi,
+} from './terminal/agent';
 import CanvasViews from './views';
 
 type Boot =
@@ -140,6 +150,13 @@ function scopeIdKey(scopes: { id: string }[]): string {
     .join(',');
 }
 
+/** Binds the agent verb helpers to the same HTTP API the terminal panel uses. */
+const terminalAgentApi: TerminalAgentApi = {
+  createSession: ({ owner, command }) => createTerminalSession({ owner, command }),
+  readOutput: (sessionId, lines) => fetchTerminalOutput(sessionId, lines),
+  writeInput: (sessionId, input) => writeTerminalInput(sessionId, input),
+};
+
 function WorkspaceApp() {
   const { push } = useToast();
   const ui = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
@@ -166,10 +183,6 @@ function WorkspaceApp() {
   const activity = scanActivity ?? terminalActivity;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [terminalCommand, setTerminalCommand] = useState<{ seq: number; command: string } | null>(
-    null
-  );
-  const terminalCommandSeq = useRef(0);
   const actionHandlersRef = useRef<Record<string, ActionHandler>>({});
   const actionBus = useMemo(
     () => createActionBus((key) => actionHandlersRef.current[key]),
@@ -1768,13 +1781,10 @@ function WorkspaceApp() {
     'terminal.open': () => {
       setUiState({ terminalOpen: true });
     },
-    'terminal.run': (args) => {
-      const command = String(args.command);
-      setUiState({ terminalOpen: true, terminalTab: 'cards' });
-      terminalCommandSeq.current += 1;
-      setTerminalCommand({ seq: terminalCommandSeq.current, command });
-      return { command };
-    },
+    'terminal.run': (args) => runTerminalCommand(terminalAgentApi, args),
+    'terminal.send': (args) => sendTerminalBytes(terminalAgentApi, args),
+    'terminal.read': (args) =>
+      readTerminalTail(terminalAgentApi, String(args.sessionId), args.lines),
   };
 
   const visibleBlockIds = useMemo(
@@ -1822,6 +1832,12 @@ function WorkspaceApp() {
     () => ({ bus: actionBus, contextHeader }),
     [actionBus, contextHeader]
   );
+  /** Chip-only navigation: select the session, never focus the xterm. */
+  const showTerminalSession = useCallback((sessionId: string) => {
+    const id = sessionId.trim();
+    if (!id) return;
+    setUiState(terminalShowState(id));
+  }, []);
 
   return (
     <AssistantActionsProvider value={assistantActions}>
@@ -1962,6 +1978,7 @@ function WorkspaceApp() {
             aiRevision={aiRevision}
             onOpenSettings={openAiSettings}
             onFindingsChange={setBlueprintFindings}
+            onShowTerminal={showTerminalSession}
           />
         ) : null
       }
@@ -2031,7 +2048,6 @@ function WorkspaceApp() {
           onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
           onWorkspaceChanged={refreshAfterTerminal}
           onActivity={handleTerminalActivity}
-          pendingCommand={terminalCommand}
         />
       }
         sidebarOpen={sidebarOpen}

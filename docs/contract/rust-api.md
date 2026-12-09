@@ -1431,12 +1431,12 @@ four envelopes. The server strips the fence from `answer`, validates each entry 
 allowlist, drops malformed/unknown entries, and returns only the survivors in `actions`. An answer
 with no fence is byte-identical and `actions` is omitted. The UI re-validates every envelope before
 dispatch. Destructive actions (`deleteSchema`, `deleteDraft`, non-dry-run `generateCode`,
-`terminal.run`) still require explicit user consent in the UI.
+`terminal.run`, `terminal.send`) still require explicit user consent in the UI.
 
-Allowlist (additive): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport}`,
+Allowlist (additive, extended by §27): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport}`,
 `blueprint.{upsertSchema,deleteSchema,upsertDraft,deleteDraft,wireEdge}`,
 `workspace.{checkBlueprint,applyFix,generateCode,scanProject,invokeFn}`,
-`terminal.{open,run}`.
+`terminal.{open,run,send,read}`.
 
 ## 24. Vision-gated viewport image (2026-12-09, additive to 0.13.1)
 
@@ -1509,3 +1509,42 @@ on non-zero, hard-capped at 1,200 characters. Raw PTY output is never sent to th
 The shell is `FNSCOPE_TERMINAL_SHELL`, else `powershell.exe` on Windows, else `$SHELL` or `/bin/sh`.
 Command sessions run `-lc <command>` (POSIX), `-Command <command>` (PowerShell) or `/C <command>`
 (cmd). The PTY sets `TERM=xterm-256color` and `FNSCOPE_TERMINAL=1`.
+
+## 27. Session-aware agent terminal verbs (2026-12-09, additive to 0.13.1)
+
+The assistant may now start, answer and inspect §26 PTY sessions through three action verbs in
+addition to `terminal.open`. This section is additive: no §23/§26 route, field or meaning changes,
+and no new HTTP route is introduced — the verbs are action-layer handlers over the §26 API.
+
+| Verb | Arguments | Class | Handler result |
+| --- | --- | --- | --- |
+| `terminal.run` | `{ command: string, sessionId?: string, timeoutMs?: number }` | destructive | `{ status, sessionId, exitCode?, digest?, tail }` |
+| `terminal.send` | `{ sessionId: string, input: string }` | destructive | `{ status, sessionId, exitCode?, digest?, tail }` |
+| `terminal.read` | `{ sessionId: string, lines?: number }` | read-only | `{ status, sessionId, exitCode?, digest?, tail }` |
+
+`status` is `done`, `awaiting_input` or `running`. `exitCode` and `digest` are present only after the
+session exits; `tail` is always an ANSI-stripped §26 text tail. Raw PTY bytes never enter the chat
+or the model context.
+
+- `terminal.run` without `sessionId` creates an agent-owned §26 command session with `command`, then
+  polls the output route every 150 ms until the session exits or the action times out. `timeoutMs`
+  defaults to 30,000 ms and is capped at 120,000 ms; malformed values fall back to the default.
+  Exit returns `status: "done"` with `exitCode` and the stripped `digest`. A timeout returns
+  `awaiting_input` when the tail matches the prompt heuristic, otherwise `running`, so the operator
+  can inspect or take over the live session.
+- `terminal.run` with `sessionId` writes `command + "\r"` into that session, waits a short quiet
+  window and returns the tail. Completion is observed by a later `terminal.read`, never guessed.
+- `terminal.send` writes `input` verbatim — no newline is added — to `sessionId`, then returns the
+  tail. It always requires the §23 UI Allow gate. A manual key in that session cancels a matching
+  pending confirmation chip and labels it "You took over this prompt"; no assistant message is
+  injected.
+- `terminal.read` fetches the ANSI-stripped tail with `lines` defaulting to 25 and clamped to 1..100.
+  It is not gated because it cannot mutate the shell.
+
+Results render inside the action chip: the `digest` first, then the `tail`, plus a `Show Terminal`
+button when the result carries a `sessionId`. The button sets `terminalOpen: true`,
+`terminalTab: "pty"` and `terminalSessionId` through an explicit user click; it never focuses the
+xterm input. Agent runs never change the tab, selected session or focus by themselves.
+
+The §23 allowlist extends `terminal.{open,run}` to `terminal.{open,run,send,read}`; `terminal.run`
+and `terminal.send` join the destructive set, while `terminal.read` stays read-only.

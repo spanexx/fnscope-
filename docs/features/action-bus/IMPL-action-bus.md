@@ -13,8 +13,8 @@
 - `ui/scripts/test-lib.mjs` — bundles the pure modules and tests validation, safety and the header.
 - `ui/src/App.tsx` — builds the handler map from existing callbacks, keeps it in a ref so the bus
   identity stays stable, and provides the bus + header to the shell.
-- `ui/src/terminal/Terminal.tsx` — adds `pendingCommand?: {seq, command} | null`; an effect feeds
-  the command through the existing submit path (which already runs `terminal_run`).
+- `ui/src/terminal/Terminal.tsx` — item 2 added `pendingCommand?: {seq, command} | null`; item 3
+  removed it when `terminal.run` moved to the agent PTY verbs in `ui/src/terminal/agent.ts`.
 - `scripts/check-culture.sh` — maps `ui/src/actions` to the `action-bus` pack.
 
 ## Phases
@@ -43,7 +43,7 @@ The bus never invents a write path:
 | generateCode | `generateCode` (dry-run default) |
 | scanProject | `openWorkspace(path)` or `refreshWorkspace` |
 | invokeFn | `invokeFunction` |
-| terminal.run | open the terminal and queue `pendingCommand` |
+| terminal.run | create/poll an agent PTY through `ui/src/terminal/agent.ts` (item 3; the earlier `pendingCommand` Cards queue was removed) |
 
 ## Decisions
 

@@ -27,6 +27,8 @@ export interface ActionChip {
   message: string;
   preview?: string;
   error?: string;
+  /** Payload returned by a done handler; terminal verbs use it for the result block. */
+  data?: unknown;
 }
 
 /**
@@ -58,7 +60,7 @@ export function markChipRunning(chip: ActionChip): ActionChip {
 /** Folds one dispatcher outcome back into the chip. */
 export function applyChipOutcome(chip: ActionChip, outcome: ActionOutcome): ActionChip {
   if (outcome.status === 'done') {
-    return { ...chip, status: 'done', message: outcome.message };
+    return { ...chip, status: 'done', message: outcome.message, data: outcome.data };
   }
   if (outcome.status === 'confirmation-required') {
     return {
@@ -79,6 +81,75 @@ export function applyChipOutcome(chip: ActionChip, outcome: ActionOutcome): Acti
 /** Cancels this chip and every instruction that has not started. */
 export function cancelChip(chip: ActionChip): ActionChip {
   return { ...chip, status: 'cancelled', message: 'Cancelled' };
+}
+
+/** Only a plain object can be a terminal verb result; arrays and primitives are ignored. */
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Validated slice of a terminal chip payload used by the result block. */
+export interface TerminalChipData {
+  status: 'done' | 'awaiting_input' | 'running' | null;
+  sessionId: string | null;
+  /** §27 result fields: the digest renders first, then the stripped tail. */
+  digest: string | null;
+  tail: string | null;
+}
+
+/** Reads only the fields a terminal chip is allowed to render. */
+export function terminalChipData(data: unknown): TerminalChipData | null {
+  const record = recordOf(data);
+  if (!record) return null;
+  const sessionId =
+    typeof record.sessionId === 'string' && record.sessionId.trim()
+      ? record.sessionId.trim()
+      : null;
+  const status =
+    record.status === 'done' ||
+    record.status === 'awaiting_input' ||
+    record.status === 'running'
+      ? record.status
+      : null;
+  const digest =
+    typeof record.digest === 'string' && record.digest.trim()
+      ? record.digest.trimEnd()
+      : null;
+  const tail =
+    typeof record.tail === 'string' && record.tail.trim()
+      ? record.tail.trimEnd()
+      : null;
+  if (!sessionId && !digest && !tail) return null;
+  return { status, sessionId, digest, tail };
+}
+
+/**
+ * State patch behind Show Terminal; it selects a session but never focuses it.
+ */
+export function terminalShowState(sessionId: string): {
+  terminalOpen: true;
+  terminalTab: 'pty';
+  terminalSessionId: string;
+} {
+  return { terminalOpen: true, terminalTab: 'pty', terminalSessionId: sessionId.trim() };
+}
+
+/**
+ * A manual key in the target session withdraws consent for a pending send.
+ * Non-matching chips and every other verb are returned untouched by the caller.
+ */
+export function cancelSendOnTakeover(chip: ActionChip, sessionId: string): ActionChip | null {
+  const target = sessionId.trim();
+  if (!target || chip.status !== 'confirmation-required') return null;
+  if (chip.envelope.verb !== 'terminal' || chip.envelope.action !== 'send') return null;
+  const chipTarget =
+    typeof chip.envelope.args.sessionId === 'string'
+      ? chip.envelope.args.sessionId.trim()
+      : '';
+  if (chipTarget !== target) return null;
+  return { ...cancelChip(chip), message: 'You took over this prompt' };
 }
 
 /** Appends the compact surface header so an operator turn is grounded. */

@@ -6,9 +6,12 @@ import type { TerminalOwner } from '../lib/types';
  */
 export type TakeoverListener = (sessionId: string) => void;
 
-/** One claim per mount, and only for an agent-owned session. */
+/** Decides whether one real input event counts as taking over the prompt. */
 export interface TakeoverGate {
-  /** True exactly once, and only when the session belongs to the agent. */
+  /**
+   * True for every real key/paste in an agent session. A send prompt can appear
+   * more than once per mount, so the gate must never burn itself out.
+   */
   claim(): boolean;
 }
 
@@ -17,19 +20,16 @@ export interface TakeoverGate {
  * real key or paste does, so a send chip cannot be cancelled by xterm chatter.
  */
 export function createTakeoverGate(owner: TerminalOwner): TakeoverGate {
-  let claimed = false;
   return {
     claim() {
-      if (owner !== 'agent' || claimed) return false;
-      claimed = true;
-      return true;
+      return owner === 'agent';
     },
   };
 }
 
 const listeners = new Set<TakeoverListener>();
 
-/** Announces the first manual key in one session; blank ids are ignored. */
+/** Announces one manual key in one session; blank ids are ignored. */
 export function reportTakeover(sessionId: string): void {
   const id = sessionId.trim();
   if (!id) return;

@@ -91,3 +91,25 @@
 - **Review:** item 1 source review by `deepseek-v4.1-flash-free#max`, session
   `ses_da42a3a01ffeinQRQ9wFeInSSh`.
 - **Known:** SSE live-only (UI seeds from output tail); Windows teardown compile-only.
+
+## 2026-12-09 — item 3 review (paid DeepSeek): PASS WITH FIXES
+
+- Show Terminal must not focus xterm; the current `active` effect always focuses.
+- Sessions created while the panel is open are absent from `ptySessions`, so Show Terminal selects
+  the wrong tab; refresh/merge on programmatic selection.
+- Handler-level tests for create+poll/exit/timeout/read clamp/send and takeover lifecycle are missing;
+  the current tests are catalog/pure helpers only.
+- Takeover fires once per mount, so later send prompts cannot be cancelled; report on each real key.
+- Chip rendering returns digest **or** tail; contract §27 says digest then tail.
+- Fix queue: wait for item 2 fixes, commit/rebase, then paid DeepSeek fixes item 3 and reruns the gate.
+
+## 2026-12-09 - paid DeepSeek-only subagent mandate
+
+- Operator instruction: every subagent must use `opencode-go/deepseek-v4.1-flash` (the paid model);
+  free DeepSeek is exhausted and no other model is allowed.
+- SubQ, Hy4 Flash, MiniMax M3.1 Flash and flint sessions were stopped; item-3 completion and fixes
+  ran on paid DeepSeek V4 Flash.
+- Explicit operator exception to the orchestrator's "do not inherit the orchestrator model" default;
+  re-confirm for future runs.
+- Free-quota failures are not model grades: DeepSeek Free and MiMo hit the provider usage limit
+  before work and are not marked avoid on task quality.

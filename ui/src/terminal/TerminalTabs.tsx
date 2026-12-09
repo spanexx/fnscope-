@@ -11,7 +11,8 @@ export interface TerminalTabsProps {
   notice: string | null;
   busy?: boolean;
   onSelectCards: () => void;
-  onSelectSession: (sessionId: string) => void;
+  /** `focusOnActivate` is true only for a direct tab click, never keyboard roving. */
+  onSelectSession: (sessionId: string, focusOnActivate: boolean) => void;
   onCreate: () => void;
   onClose: (sessionId: string) => void;
 }
@@ -54,7 +55,8 @@ export default function TerminalTabs({
 
   const selectKey = (key: string) => {
     if (key === CARDS_TAB_KEY) onSelectCards();
-    else onSelectSession(key);
+    // Roving keyboard navigation keeps focus on the tab, not inside xterm.
+    else onSelectSession(key, false);
   };
 
   /** Roving tabindex: arrows move focus and selection, Home/End jump. */
@@ -128,7 +130,7 @@ export default function TerminalTabs({
                 aria-label={`${session.title}, ${session.owner} session, ${statusLabel}`}
                 aria-keyshortcuts="Delete"
                 tabIndex={selected ? 0 : -1}
-                onClick={() => onSelectSession(session.id)}
+                onClick={() => onSelectSession(session.id, true)}
                 onKeyDown={onTabKeyDown}
                 title={`${session.title} · ${statusLabel}`}
                 className="flex min-w-0 items-center gap-1.5 py-0.5 pl-2 pr-1 text-[10.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
