@@ -49,6 +49,27 @@ wire names; `awaiting_input` serialization; loopback guard.
 - `Session::wait_done` is unused until item 3; it carries a dead-code warning.
 - No version bump, tag or installer rebuild.
 
+## Windows verification (0.14.1 hotfix)
+
+The 0.14.0 Windows build listed live PowerShell sessions with zero output, ignored input, and never
+finished agent commands. Root cause: portable-pty 0.9.0 creates ConPTY with
+`PSEUDOCONSOLE_INHERIT_CURSOR`; ConPTY emits `ESC[6n` at startup and stalls the child until the host
+answers. `Session::spawn` now writes `ESC[1;1R` before starting the child.
+
+Real Windows 10/11 build 26300, cross-built binary
+(`cargo build -p fnscope --target x86_64-pc-windows-gnu --release`):
+
+- First user session returned the PowerShell prompt within 4 s; the output route reported
+  `status=idle` with non-empty text.
+- Browser keystrokes `1+1` printed `2`; `echo fix-ok` printed `fix-ok`.
+- Agent command `Write-Output agent-fix-ok`: `status=exited`, `exit=0`, `1462 ms`, digest and
+  `agent-fix-ok` tail.
+- Browser first open created a fresh `powershell` tab and rendered the prompt.
+
+The Windows-only test `windows_shell_produces_output_without_a_cursor_stall` fails if no output
+arrives within ten seconds. It cannot run in the WSL lane; run it on a Windows toolchain when
+touching the ConPTY spawn path.
+
 ## Files
 
 `crates/fnscope-server/src/terminal/{ansi,session,mod}.rs`,

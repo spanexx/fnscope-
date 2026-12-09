@@ -192,6 +192,19 @@ D-27 is the operator's reported blind spot. The views gain a unified selection (
 D-28 changes the control family, not the data: fixed option sets (`kind`, relation kind, preset field types) become real selectors that always list every option, while freeform types keep a custom-entry mode. Both drawers share one form class set and the footer is a pinned 36px action bar.
 
 **D-28 -> Resolved 2026-12-09.** Verified by: UI tests/build, `UI_CHECK_OK`, and a browser pass of both drawers (all KIND options visible, no resize grips, aligned field cards, pinned footer).
+
+    D-29 | 2026-12-09 | docs/features/terminal-streaming and docs/features/terminal-tabs promise the Cards runner in the desktop shell; `apps/desktop/src-tauri/permissions/app.toml` still allowed only `load_ui_state`, `save_ui_state`, `terminal_run`, `terminal_complete` and `pick_folder` | The streaming Cards runner invokes `terminal_start`, `terminal_poll` and `terminal_cancel`, so the Tauri webview rejected them with "not allowed by ACL" and Cards could not start any command | Resolved | terminal-tabs
+
+D-29 was reported from the installed 0.14.0 desktop build. The capability permission now allows `terminal_start`, `terminal_poll` and `terminal_cancel`; `scripts/check-desktop-acl.mjs` cross-checks every `desktopInvoke` name against both the Rust command list and the allowlist, and CI runs it before the Tauri check.
+
+**D-29 -> Resolved 2026-12-09.** Verified by: `node scripts/check-desktop-acl.mjs` -> `DESKTOP_ACL_OK (7 invoked, 8 registered)`, plus a real installed-app Cards run.
+
+    D-30 | 2026-12-09 | docs/features/pty-sessions promises interactive shells and command sessions on every platform; the Windows backend calls portable-pty 0.9.0, which creates ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR` | ConPTY emits `ESC[6n` at startup and stalls the child until the host answers with a cursor-position report; fnscope never answered, so Windows tabs stayed blank, typed input was ignored, and command sessions never exited | Resolved | pty-sessions
+
+D-30 is an upstream 0.9.0 regression (wezterm#6783, turborepo#11816). The session spawn now writes `ESC[1;1R` to the PTY before starting the child, so the inherit-cursor handshake completes before the shell connects. A Windows-only integration test fails if a shell produces no output within ten seconds.
+
+**D-30 -> Resolved 2026-12-09.** Verified by: Windows cross-build and a real `fnscope open` on Windows 10/11 (build 26300), which returned the PowerShell prompt and `echo` output.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

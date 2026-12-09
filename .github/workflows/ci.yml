@@ -93,6 +93,9 @@ jobs:
             build-essential curl file libayatana-appindicator3-dev \
             libssl-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf wget
 
+      - name: Check the desktop command allowlist
+        run: node scripts/check-desktop-acl.mjs
+
       - name: Check the Tauri crate
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 

@@ -30,6 +30,17 @@ Verified on the final stack at the item-3 head (the tree includes this commit):
 - Assistant `terminal.run` stopped at Allow; the done chip carried a digest; Show Terminal selected
   the agent tab without focusing xterm. Zero console errors.
 
+## Desktop ACL fix (0.14.1 hotfix)
+
+Cards reported `command ... not allowed by ACL` in the installed desktop build: the Tauri
+capability only allowed `terminal_run` and `terminal_complete`, while the Cards runner also invokes
+`terminal_start`, `terminal_poll` and `terminal_cancel`.
+
+- `apps/desktop/src-tauri/permissions/app.toml` now allows all three.
+- `scripts/check-desktop-acl.mjs` compares every `desktopInvoke` name with the Rust
+  `#[tauri::command]` list and the allowlist; CI runs it in the Desktop check job.
+- `node scripts/check-desktop-acl.mjs` -> `DESKTOP_ACL_OK (7 invoked, 8 registered)`.
+
 ## Risks
 
 - SSE is live-only; the tail seed can straddle output produced between the fetch and connect.

@@ -113,3 +113,17 @@
   re-confirm for future runs.
 - Free-quota failures are not model grades: DeepSeek Free and MiMo hit the provider usage limit
   before work and are not marked avoid on task quality.
+
+## 2026-12-09 - 0.14.0 Windows terminal hotfix
+
+- Operator, from the installed 0.14.0 desktop build: Cards reports `command ... not allowed by ACL`;
+  PowerShell tabs open but show nothing or ignore input, intermittently.
+- Root cause 1: the Tauri capability allowlist never gained `terminal_start`, `terminal_poll` and
+  `terminal_cancel`, which the streaming Cards runner calls. Fixed in
+  `apps/desktop/src-tauri/permissions/app.toml`; `scripts/check-desktop-acl.mjs` now cross-checks
+  every `desktopInvoke` name with the Rust command list and the allowlist, and CI runs it.
+- Root cause 2: portable-pty 0.9.0 creates ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR`; ConPTY
+  emits `ESC[6n` at startup and blocks the child until the host answers. Fixed by writing
+  `ESC[1;1R` before the spawn. Verified on Windows build 26300 with a real prompt, real keystrokes
+  (`1+1` -> `2`), and an agent command (`exit 0`, 1462 ms).
+- References: wezterm#6783, turborepo#11816. No version bump or tag in this commit.
