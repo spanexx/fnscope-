@@ -13,6 +13,37 @@ version tag; GitHub Actions does the rest.
 - The first public release was **0.1.0**; **0.11.1** (Node view, row JSON explorer, explicit
   input/trace IDs, zoom/pan canvas and near-card hover details) is the current line;
   **0.11.2** is the next patch after it.
+## Release notes are mandatory
+
+Every tag **must** ship with `docs/releases/vX.Y.Z.md`, written from
+`docs/releases/TEMPLATE.md` and committed before the tag. That file is the GitHub Release
+body; auto-generated notes are not used.
+
+Enforcement (all three must pass):
+
+1. `scripts/release.sh` runs `scripts/check-release-notes.sh` and refuses to create the
+   tag when the file is missing, empty, too short, or lacks `## What changed`, `## Why`,
+   `## Verification`, or still contains template placeholders.
+2. CI runs `bash scripts/check-release-notes.sh --all`, so a malformed notes file fails
+   before it can reach a tag.
+3. The `Release` workflow checks out the tag, re-validates the file and publishes it with
+   `body_path`. The Desktop `publish` job runs the same check before attaching installers,
+   so a release cannot exist without notes.
+
+Process:
+
+```bash
+cp docs/releases/TEMPLATE.md docs/releases/vX.Y.Z.md
+# fill What changed / Why / Upgrade notes / Verification, then:
+git add docs/releases/vX.Y.Z.md && git commit -m "docs: release notes for vX.Y.Z"
+bash scripts/release.sh X.Y.Z
+cargo test --workspace
+git push origin main --follow-tags
+```
+
+`v0.13.0` was backfilled to this format; older tags predate the gate and are left as
+published.
+
 ## Published releases
 
 The tag is the release. `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.5.3`, `v0.6.0`,
@@ -31,7 +62,8 @@ git push origin main --follow-tags
 ```
 
 The script updates `Cargo.toml` and the desktop manifest/config/locks, runs `cargo check` to
-refresh the root lock, commits `chore(release): vX.Y.Z`, and creates the tag. Run the tests
+refresh the root lock, commits `chore(release): vX.Y.Z`, and creates the tag. It refuses to
+run without `docs/releases/vX.Y.Z.md` (see the mandatory-notes section above). Run the tests
 before pushing if the release commit is more than a version bump.
 
 ## What the workflows do

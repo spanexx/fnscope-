@@ -128,6 +128,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Check release notes
+        run: bash scripts/check-release-notes.sh "${{ github.ref_name }}"
+
       - uses: actions/download-artifact@v4
         with:
           pattern: fnscope-*
@@ -143,5 +148,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: docs/releases/${{ github.ref_name }}.md
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -116,6 +116,13 @@ jobs:
           echo "release_tag is required when publish is true" >&2
           exit 1
 
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref_name }}
+
+      - name: Check release notes
+        run: bash scripts/check-release-notes.sh "${{ inputs.release_tag || github.ref_name }}"
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts

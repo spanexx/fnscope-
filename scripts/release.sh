@@ -34,6 +34,10 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
   exit 1
 fi
 
+# A release tag without published notes is not allowed. The file must be committed
+# before this runs (the clean-tree check above already enforced that).
+bash "$script_dir/check-release-notes.sh" "v$version"
+
 current="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
 if [[ -z "$current" ]]; then
   printf 'could not read the workspace version from Cargo.toml\n' >&2
@@ -98,5 +102,6 @@ branch="$(git branch --show-current)"
 if [[ -z "$branch" ]]; then branch="HEAD"; fi
 
 printf '\nCreated tag v%s on %s.\n' "$version" "$branch"
+printf 'Release notes: docs/releases/v%s.md\n' "$version"
 printf 'Push it to publish: git push origin %s --follow-tags\n' "$branch"
 printf 'The release workflow builds Windows, macOS and Linux archives, writes SHA256SUMS, and publishes the GitHub Release.\n'

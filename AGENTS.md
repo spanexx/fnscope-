@@ -42,6 +42,9 @@ The original product spec lives in `fnscope_architecture_agent_build_spec.md`; t
 - **Review checklist before every commit:** locked contract names unchanged, JSON schema stable,
   `///` comments on public items, tests for new behavior, no hardcoded absolute paths, LF endings,
   drift log updated if a doc-vs-code gap was found.
+- **Release tags require notes.** A `vX.Y.Z` tag is invalid without a committed
+  `docs/releases/vX.Y.Z.md` written from the template. `scripts/release.sh`, CI and both
+  publish workflows enforce this; never bypass it.
 - **A failed gate is recorded, not hidden.** Append the real command and output to
   `.reports/goal-build-fnscope.md` before changing approach.
 
