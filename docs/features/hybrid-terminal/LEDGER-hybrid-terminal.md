@@ -70,3 +70,13 @@
   CRLF `clean_lines`, newest-line digest cap, loopback guard, `awaiting_input`/command/digest fields,
   process-group teardown, and all terminal tests.
 - No commit until the worker reports and the orchestrator runs the full gate.
+
+## 2026-12-09 — item 1 review (DeepSeek Free): PASS WITH FIXES
+
+- `done.send` → `send_replace` so an early exit is not lost before `wait_done`.
+- Reader EOF must join the exit before `mark_exited`; otherwise the last bytes can miss the digest
+  and SSE can report `exited` before output.
+- SSE needs an initial status snapshot and an explicit `gap` event on broadcast lag.
+- Route tests and a real `cwd` 400 were missing; the user-shell test wrote `\n`, not `\r`.
+- Fix worker `ses_da41fd25bffe144QkU9vKFijQP` (DeepSeek Free) owns these; item 2 continues in its
+  own worktree.

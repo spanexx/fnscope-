@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use session::{CreateRequest, Owner, Session, SessionEvent, SessionStatus, SessionView};
+use session::{CreateRequest, Owner, Session, SessionStatus, SessionView};
 
 /// Most concurrent sessions one server allows.
 pub const MAX_SESSIONS: usize = 32;
@@ -98,11 +98,6 @@ impl SessionRegistry {
             false
         }
     }
-
-    /// Subscribes to one session's raw events.
-    pub fn subscribe(&self, id: &str) -> Option<tokio::sync::broadcast::Receiver<SessionEvent>> {
-        self.get(id).map(|session| session.subscribe())
-    }
 }
 
 /// The lifecycle state of a session as text for tests and previews.
@@ -186,22 +181,25 @@ mod tests {
         let session = registry.get(&view.id).expect("session");
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(5) {
-            if session.tail(25).contains('$') || session.tail(25).contains('#') {
+            let tail = session.tail(25);
+            if tail.contains('$') || tail.contains('#') || tail.contains('>') {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        session.write("echo hello-terminal\n").expect("write");
+        // The typed text keeps `$((1+1))`; only an executed shell can print
+        // `shell-2-ok`, so this asserts command output rather than echo.
+        session.write("echo shell-$((1+1))-ok\r").expect("write");
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
-            if session.tail(25).contains("hello-terminal") {
+            if session.tail(25).contains("shell-2-ok") {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
         let tail = session.tail(25);
         assert!(
-            tail.contains("hello-terminal"),
+            tail.contains("shell-2-ok"),
             "tail: {tail:?} status: {:?} exit: {:?}",
             session.status(),
             session.exit_code()

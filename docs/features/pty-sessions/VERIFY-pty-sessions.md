@@ -3,8 +3,19 @@
 ## Commands and real output
 
 - `cargo fmt --all -- --check` → clean.
-- `cargo test -p fnscope-server --lib terminal` (worker) → **14 passed, 0 failed**.
-- `CARGO_BUILD_JOBS=1 cargo test --workspace` → **525 passed, 0 failed**.
+- `cargo test -p fnscope-server --lib terminal` (final) → **22 passed, 0 failed**.
+- `CARGO_BUILD_JOBS=1 cargo test --workspace` → **533 passed, 0 failed**.
+
+## Review fixes (DeepSeek Free review)
+
+- `done.send_replace(true)` so an exit before `wait_done` subscribes is not lost.
+- The watcher waits for reader EOF (≤1 s) before marking exited, so digest/tail and SSE status do not
+  overtake the last bytes.
+- SSE sends an initial `status`, an explicit `gap {"missed":n}` on broadcast lag, and closes
+  gracefully.
+- Real-router tests for create/list/input/resize/output/delete/stream, unknown-id 404, session cap;
+  the user shell test uses `\r` and asserts executed output.
+- A provided `cwd` that is not a directory returns 400 before spawning.
 - `npm --prefix ui test` → **86 passed**; `UI_CHECK_OK (127 source files)`; `ui/build.sh` unchanged
   assets (`dist/app.js` 770000).
 - `bash scripts/check-culture.sh` → `CULTURE_OK`.

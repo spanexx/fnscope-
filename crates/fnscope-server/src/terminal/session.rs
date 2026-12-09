@@ -4,7 +4,10 @@ use std::{
     env,
     io::{Read, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -125,7 +128,13 @@ pub struct Session {
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
     events: tokio::sync::broadcast::Sender<SessionEvent>,
     done: tokio::sync::watch::Sender<bool>,
+    /// Set by the reader thread once the PTY reaches EOF, so the watcher can
+    /// publish the exit only after the final bytes are in the buffer.
+    reader_eof: AtomicBool,
 }
+
+/// How long the watcher waits for the reader to drain after the child exits.
+const READER_EOF_GRACE: Duration = Duration::from_secs(1);
 
 impl Session {
     /// Spawns one shell or command in a native PTY and starts its readers.
@@ -140,17 +149,24 @@ impl Session {
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         let is_command = command.is_some();
+        // Reject a bad working directory before opening a PTY; silently falling
+        // back to the server cwd would run the shell somewhere the caller never asked for.
+        let cwd = match request.cwd.as_deref() {
+            Some(value) => {
+                let path = Path::new(value);
+                if !path.is_dir() {
+                    return Err(format!("cwd is not a directory: {value}"));
+                }
+                Some(path.to_path_buf())
+            }
+            None => None,
+        };
         let (program, args) = shell_invocation(command.as_deref());
         let mut builder = CommandBuilder::new(&program);
         for arg in &args {
             builder.arg(arg);
         }
-        if let Some(cwd) = request
-            .cwd
-            .as_deref()
-            .map(Path::new)
-            .filter(|path| path.is_dir())
-        {
+        if let Some(cwd) = cwd {
             builder.cwd(cwd);
         }
         builder.env("TERM", "xterm-256color");
@@ -217,6 +233,7 @@ impl Session {
             child: Mutex::new(Some(child)),
             events,
             done,
+            reader_eof: AtomicBool::new(false),
         });
         start_reader(Arc::clone(&session), reader);
         start_watcher(Arc::clone(&session));
@@ -279,7 +296,8 @@ impl Session {
             status: SessionStatus::Exited,
             exit_code: Some(code),
         });
-        let _ = self.done.send(true);
+        // `send_replace` notifies a watcher that subscribes after an early exit.
+        self.done.send_replace(true);
     }
 
     /// Current lifecycle state.
@@ -449,6 +467,10 @@ fn start_reader(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
                 Err(_) => break,
             }
         }
+        // The reader stopping is the only proof that no further bytes can arrive.
+        if let Some(session) = weak.upgrade() {
+            session.reader_eof.store(true, Ordering::SeqCst);
+        }
     });
 }
 
@@ -478,6 +500,12 @@ fn start_watcher(session: Arc<Session>) {
             }
         };
         if let Some(code) = code {
+            // Wait briefly for the reader to drain the last bytes so the exit
+            // digest and SSE status cannot overtake the final output.
+            let deadline = Instant::now() + READER_EOF_GRACE;
+            while !session.reader_eof.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             session.mark_exited(code);
             break;
         }
@@ -545,4 +573,72 @@ fn default_shell() -> String {
 fn clip_title(command: &str) -> String {
     let first = command.lines().next().unwrap_or(command).trim();
     first.chars().take(48).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_name(prefix: &str) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("fnscope-{prefix}-{}-{nanos}", std::process::id())
+    }
+
+    fn request(command: &str, cwd: Option<String>) -> CreateRequest {
+        CreateRequest {
+            owner: "agent".to_owned(),
+            title: None,
+            command: Some(command.to_owned()),
+            cwd,
+            rows: Some(24),
+            cols: Some(80),
+        }
+    }
+
+    #[test]
+    fn spawn_rejects_a_cwd_that_is_a_file() {
+        let dir = std::env::temp_dir().join(unique_name("terminal-cwd-file"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("not-a-directory.txt");
+        std::fs::write(&file, b"plain file").expect("temp file");
+        let error = match Session::spawn(
+            "term-cwd-file".to_owned(),
+            &request("printf ok", Some(file.to_string_lossy().into_owned())),
+        ) {
+            Ok(_) => panic!("a file must not be accepted as cwd"),
+            Err(error) => error,
+        };
+        assert!(error.contains("not a directory"), "error: {error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_rejects_a_cwd_that_does_not_exist() {
+        let missing = std::env::temp_dir().join(unique_name("terminal-cwd-missing"));
+        let error = match Session::spawn(
+            "term-cwd-missing".to_owned(),
+            &request("printf ok", Some(missing.to_string_lossy().into_owned())),
+        ) {
+            Ok(_) => panic!("a missing path must not be accepted as cwd"),
+            Err(error) => error,
+        };
+        assert!(error.contains("not a directory"), "error: {error}");
+    }
+
+    #[test]
+    fn spawn_accepts_a_real_directory_cwd() {
+        let dir = std::env::temp_dir().join(unique_name("terminal-cwd-dir"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let session = Session::spawn(
+            "term-cwd-dir".to_owned(),
+            &request("printf cwd-ok", Some(dir.to_string_lossy().into_owned())),
+        )
+        .expect("a directory is a valid cwd");
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
