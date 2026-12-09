@@ -136,6 +136,10 @@ pub struct Session {
 /// How long the watcher waits for the reader to drain after the child exits.
 const READER_EOF_GRACE: Duration = Duration::from_secs(1);
 
+/// Cursor-position report ConPTY waits for when it inherits the cursor.
+#[cfg(windows)]
+const CURSOR_POSITION_REPORT: &[u8] = b"\x1b[1;1R";
+
 impl Session {
     /// Spawns one shell or command in a native PTY and starts its readers.
     pub fn spawn(id: String, request: &CreateRequest) -> Result<Arc<Self>, String> {
@@ -185,6 +189,20 @@ impl Session {
                 pixel_height: 0,
             })
             .map_err(|error| format!("could not open a PTY: {error}"))?;
+        // portable-pty 0.9 asks ConPTY to inherit the cursor (`INHERIT_CURSOR`),
+        // so the host requests a cursor-position report and holds the child's
+        // console connection until one arrives. Answering before the spawn keeps
+        // that handshake from parking the shell with no output and no input.
+        #[cfg(windows)]
+        let mut writer = pair
+            .master
+            .take_writer()
+            .map_err(|error| format!("could not write to the PTY: {error}"))?;
+        #[cfg(windows)]
+        writer
+            .write_all(CURSOR_POSITION_REPORT)
+            .and_then(|_| writer.flush())
+            .map_err(|error| format!("could not answer the ConPTY cursor query: {error}"))?;
         let child = pair
             .slave
             .spawn_command(builder)
@@ -194,6 +212,7 @@ impl Session {
             .master
             .try_clone_reader()
             .map_err(|error| format!("could not read the PTY: {error}"))?;
+        #[cfg(not(windows))]
         let writer = pair
             .master
             .take_writer()
@@ -640,5 +659,38 @@ mod tests {
         .expect("a directory is a valid cwd");
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ConPTY with `INHERIT_CURSOR` stalls until the host answers `ESC[6n`;
+    /// a blank tab is the visible symptom, so fail loudly if no bytes arrive.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_produces_output_without_a_cursor_stall() {
+        let session = Session::spawn(
+            "term-windows-prompt".to_owned(),
+            &CreateRequest {
+                owner: "user".to_owned(),
+                title: None,
+                command: None,
+                cwd: None,
+                rows: Some(24),
+                cols: Some(80),
+            },
+        )
+        .expect("a Windows shell starts");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut tail = String::new();
+        while Instant::now() < deadline {
+            tail = session.tail(40);
+            if !tail.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        session.kill();
+        assert!(
+            !tail.is_empty(),
+            "the Windows shell produced no output; the ConPTY cursor handshake stalled"
+        );
     }
 }

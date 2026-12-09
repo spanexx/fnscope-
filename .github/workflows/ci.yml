@@ -93,6 +93,9 @@ jobs:
             build-essential curl file libayatana-appindicator3-dev \
             libssl-dev libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf wget
 
+      - name: Check the desktop command allowlist
+        run: node scripts/check-desktop-acl.mjs
+
       - name: Check the Tauri crate
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
 
@@ -125,6 +128,10 @@ jobs:
 
       - name: Build the release binary
         run: cargo build --release -p fnscope --target ${{ matrix.target }}
+
+      - name: Test the Windows PTY spawn path
+        if: runner.os == 'Windows'
+        run: cargo test --release -p fnscope-server --lib terminal --target ${{ matrix.target }}
 
       - name: Report the binary version
         shell: bash
