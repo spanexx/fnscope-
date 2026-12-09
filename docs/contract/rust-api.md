@@ -1187,3 +1187,104 @@ the local store on the same rules as the other read commands.
 
 MCP tool (additive): `check_blueprint`, accepting exactly one of `scopeId` or `path`;
 the result carries the HTTP body as a text content block and failures are `isError:true`.
+
+## 21. Path-safe code generation (2026-12-09, additive to 0.12.0)
+
+The blueprint can be turned into real source files and immediately scanned back. Generation
+is framework-aware, never installs packages, and can only write inside the project root.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct GenerateOptions {
+    pub dry_run: bool, // plan only; no write, no scan
+    pub overwrite: bool, // allow replacing a file without the generated marker
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFile {
+    pub path: String,  // project-relative, forward slashes
+    pub action: String, // created | updated | unchanged | blocked
+    pub bytes: usize,
+    pub diff: String,  // capped preview of the owned lines
+    pub generated: bool, // target already carries the fnscope:generated marker
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedLink {
+    pub fn_id: String, // the draft fnId
+    pub file: String,
+    pub symbol: String, // deterministic function name
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePlan {
+    pub files: Vec<GeneratedFile>,
+    pub links: Vec<GeneratedLink>,
+    pub language: String,
+    pub framework: Option<String>,
+    pub database: Option<String>,
+    pub created: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub blocked: usize,
+    pub applied: bool,
+}
+
+pub struct GenerateInput<'a> {
+    pub root: &'a std::path::Path,
+    pub blueprint: Option<&'a ProjectBlueprint>,
+    pub schemas: &'a [SchemaRecord],
+    pub drafts: &'a [DraftFnRecord],
+    pub overwrite: bool,
+}
+
+/// Plans every file without touching disk; the same plan feeds dry-run and apply.
+pub fn plan_generation(input: &GenerateInput) -> anyhow::Result<GeneratePlan>;
+
+/// Writes `created`/`updated` files atomically inside `input.root`; skips blocked.
+pub fn apply_generation(input: &GenerateInput, plan: &GeneratePlan) -> anyhow::Result<()>;
+```
+
+Path rules (reject before any write):
+
+- A generated path is built only from fixed directories plus slugs `[a-z0-9-]`; no caller
+  path segment is ever used raw.
+- Absolute paths and any `..` component are rejected.
+- The deepest existing ancestor of the target is canonicalized and must start with the
+  canonical project root, so a symlinked directory cannot escape.
+- Writes use a temporary file in the same directory followed by a rename.
+
+Ownership: every generated file begins with a language-appropriate marker
+(`// fnscope:generated`, `# fnscope:generated`) and draft functions add `fnscope:fn=<id>`.
+An existing file without the marker is `blocked` unless `overwrite: true`; `blocked` files
+are never written. `unchanged` files are skipped.
+
+Framework mapping (v1, freeform strings; unknown values fall back to the language default):
+
+| Blueprint | Schema file | Draft file |
+|---|---|---|
+| TypeScript | `src/models.ts` | `src/<module>/<slug>.ts` |
+| TypeScript + prisma database | `prisma/schema.prisma` | `src/<module>/<slug>.ts` |
+| Python | `app/models.py` | `app/<module>/<slug>.py` |
+| Rust | `src/generated/models.rs` | `src/generated/<module>/<slug>.rs` |
+| Go | `internal/models/models.go` | `internal/<module>/<slug>.go` |
+| anything else | `models.<ext>` | `<module>/<slug>.<ext>` |
+
+HTTP (additive): `POST /api/scopes/{id}/generate` with
+`{"dryRun": true|false, "overwrite": false}`. A dry run returns the plan and writes nothing.
+An apply writes, then re-scans the same project (`fnscope_core::scan` + `upsert_graph`) and
+refreshes the scope registry, so new functions appear in the existing views. 400 for a bad
+body, 404 for an unknown scope, 409 when every file is blocked, 503 for an unavailable store.
+
+CLI (additive):
+
+```text
+fnscope generate --path <DIR> [--dry-run] [--overwrite] [--db <FILE>] [--json]
+```
+
+Prints `action path (bytes)` per file, the link count and the applied flag. `--json` prints
+the HTTP shape. Joins a healthy active server first, else runs locally.
+
+MCP tool (additive): `generate_code`, accepting exactly one of `scopeId` or `path`, plus
+optional `dryRun` and `overwrite`; the result carries the JSON body and failures are
+`isError:true`.
