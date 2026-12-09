@@ -25,6 +25,9 @@ export const TERMINAL_MIN = 120;
 /** Leaves the canvas useful on a short window. */
 export const TERMINAL_MAX = 480;
 
+/** Cards is the structured runner; PTY is the persistent interactive shell. */
+export type TerminalTab = 'cards' | 'pty';
+
 /** One freeform schema card position in scene coordinates. */
 export interface SchemaPosition {
   x: number;
@@ -76,6 +79,10 @@ export interface UiState {
   terminalMaximized: boolean;
   /** Recent terminal commands, newest last; survives app restarts. */
   terminalHistory: string[];
+  /** Selected terminal surface; PTY is the default for real interactive use. */
+  terminalTab: TerminalTab;
+  /** Selected PTY session, or null when none is live. */
+  terminalSessionId: string | null;
   theme: ThemeName;
   /** User-placed Schema Blocks; a saved coordinate always beats auto-layout. */
   schemaPositions: SchemaPositions;
@@ -100,6 +107,8 @@ export function defaultUiState(): UiState {
     terminalHeight: 240,
     terminalMaximized: false,
     terminalHistory: [],
+    terminalTab: 'pty',
+    terminalSessionId: null,
     theme: 'paper',
     schemaPositions: {},
     schemaSizes: {},
@@ -128,6 +137,10 @@ function isDirection(value: unknown): value is NodeDirection {
 
 function isTheme(value: unknown): value is ThemeName {
   return value === 'paper' || value === 'graphite';
+}
+
+function isTerminalTab(value: unknown): value is TerminalTab {
+  return value === 'cards' || value === 'pty';
 }
 
 /** Keeps only finite, positive sizes for non-empty scope and schema ids. */
@@ -296,6 +309,11 @@ export function normalizeUiState(raw: unknown): UiState {
           .map((entry) => entry.trim())
           .slice(-50)
       : base.terminalHistory,
+    terminalTab: isTerminalTab(record.terminalTab) ? record.terminalTab : base.terminalTab,
+    terminalSessionId:
+      typeof record.terminalSessionId === 'string' && record.terminalSessionId.trim()
+        ? record.terminalSessionId.trim()
+        : null,
     theme: isTheme(record.theme) ? record.theme : base.theme,
     schemaPositions: normalizeSchemaPositions(record.schemaPositions),
     schemaSizes: normalizeSchemaSizes(record.schemaSizes),
@@ -342,6 +360,8 @@ function sameState(left: UiState, right: UiState): boolean {
     left.terminalMaximized === right.terminalMaximized &&
     left.terminalHistory.length === right.terminalHistory.length &&
     left.terminalHistory.every((entry, index) => entry === right.terminalHistory[index]) &&
+    left.terminalTab === right.terminalTab &&
+    left.terminalSessionId === right.terminalSessionId &&
     left.theme === right.theme &&
     JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions) &&
     JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes) &&

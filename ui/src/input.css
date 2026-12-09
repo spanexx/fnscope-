@@ -424,6 +424,27 @@
   scrollbar-gutter: stable;
 }
 
+/* One xterm host per PTY tab. Hidden tabs keep their DOM but are never fitted. */
+.ws-pty {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: rgb(var(--panel));
+}
+
+.ws-pty .xterm {
+  height: 100%;
+  padding: 4px 6px;
+}
+
+.ws-pty .xterm-viewport {
+  background-color: transparent !important;
+}
+
+.ws-pty .xterm-screen {
+  height: 100%;
+}
+
 .ws-assistant {
   position: fixed;
   right: 1rem;

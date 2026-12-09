@@ -1770,7 +1770,7 @@ function WorkspaceApp() {
     },
     'terminal.run': (args) => {
       const command = String(args.command);
-      setUiState({ terminalOpen: true });
+      setUiState({ terminalOpen: true, terminalTab: 'cards' });
       terminalCommandSeq.current += 1;
       setTerminalCommand({ seq: terminalCommandSeq.current, command });
       return { command };
