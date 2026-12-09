@@ -1,5 +1,4 @@
-import { updateDraft, updateSchema } from '../api';
-import type { DraftFnRecord, SchemaRecord, ScopeDescriptor } from './types';
+import type { DraftFnRecord, SchemaRecord } from './types';
 
 /** One severity shared by the checker, the HTTP body and the card badges. */
 export type BlueprintSeverity = 'error' | 'warning' | 'info';
@@ -186,20 +185,5 @@ export function mergeSeverities(
 }
 
 /**
- * Apply one deterministic patch through the existing write route. The check route
- * is read-only; the UI is the only surface that writes, and only on a user click.
+ * Worst severity per card, so one badge never hides a worse neighbour finding.
  */
-export async function applyPatch(
-  patch: BlueprintPatch,
-  scope: ScopeDescriptor
-): Promise<void> {
-  if (patch.resource === 'schema') {
-    await updateSchema(scope, patch.id, patch.body);
-    return;
-  }
-  if (patch.resource === 'draft') {
-    await updateDraft(scope, patch.id, patch.body);
-    return;
-  }
-  throw new Error(`Unsupported blueprint patch resource: ${String(patch.resource)}`);
-}

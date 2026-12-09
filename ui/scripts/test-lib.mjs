@@ -115,9 +115,11 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle('src/api.ts', 'api');
+const { applyBlueprintPatch, fetchDrafts, fetchSchemas, normalizeScopeList } = await bundle(
+  'src/api.ts',
+  'api'
+);
 const {
-  applyPatch,
   findingCardId,
   mergeSeverities,
   normalizeBlueprintCheck,
@@ -1325,9 +1327,9 @@ test('an empty blueprint check is clean, not missing', () => {
   assert.deepEqual(sortFindings(result.findings), []);
 });
 
-test('applyPatch refuses an unknown resource before any write', async () => {
+test('applyBlueprintPatch refuses an unknown resource before any write', async () => {
   await assert.rejects(
-    () => applyPatch({ resource: 'table', id: 'x', body: {} }, { id: 'scope' }),
+    () => applyBlueprintPatch({ id: 'scope' }, { resource: 'table', id: 'x', body: {} }),
     /Unsupported blueprint patch resource/
   );
 });
