@@ -186,6 +186,12 @@ D-26 was found by the canonical simulation (empty project produced files). The p
 D-27 is the operator's reported blind spot. The views gain a unified selection (`fn | schema | draft | null`), an inline Function/Schema switcher, a `Selected | Full Project` Raw toggle, and scope-mode content built from the blueprint, schemas, drafts and graph. Function inspection is unchanged.
 
 **D-27 -> Resolved 2026-12-09.** Verified by: 7 new selection helper tests (64 UI total), `UI_CHECK_OK (109 source files)`, and a browser walk of Story/Split/1-Hop/Raw from a schema, a function and scope mode with zero console errors.
+
+    D-28 | 2026-12-09 | The Draft Inspector KIND and the field/relation type controls were `<input list>` datalists; on focus the browser filters the suggestion list to the current text, so the control behaves like a search box and never shows all options. The drawer form styles also mixed 28/32px heights and native resize grips | The operator reported the KIND dropdown showing only `controller` when focused and asked for the generated drawer spec: uniform 34–36px controls, thin chevrons, no native resize handles, aligned pills, and a pinned action bar | Resolved | workspace-ui
+
+D-28 changes the control family, not the data: fixed option sets (`kind`, relation kind, preset field types) become real selectors that always list every option, while freeform types keep a custom-entry mode. Both drawers share one form class set and the footer is a pinned 36px action bar.
+
+**D-28 -> Resolved 2026-12-09.** Verified by: UI tests/build, `UI_CHECK_OK`, and a browser pass of both drawers (all KIND options visible, no resize grips, aligned field cards, pinned footer).
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

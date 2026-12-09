@@ -168,3 +168,17 @@ default scope. The no-workspace CLI path keeps the single-scope behaviour.
     points.
   - Selection persisted across Story → Split → 1-Hop → Raw; zero console errors.
 - Screenshots: `.reports/unified-selection/{story-scope,story-schema,raw-full-project}.png`.
+
+## Addendum — drawer form controls and unified styling (D-28, 2026-12-09)
+
+- KIND, relation kind and preset field/input types are real `<select>` controls: every option is
+  listed when the control opens, and an off-list value is preserved as an option. Freeform types
+  keep a Custom mode with the same aria-label. No `<datalist>`/`list=` remains in either drawer.
+- Both drawers share one form class set: 36px inputs/selects with thin chevrons, 8px field
+  cards, bordered field names, 26px constraint pills + dashed `+ Rule`, 36px relation rows,
+  `resize-none` descriptions/errors, dashed empty sections in the draft editor, and a pinned
+  36px footer (primary/danger/neutral).
+- UI helper tests 71/71; `UI_CHECK_OK (113 source files)`; graphite browser pass: KIND lists
+  controller/service/function/handler, Custom type swaps to text and back, empty inputs/steps
+  render dashed helpers, errors keep both placeholder lines without clipping, and the footer
+  stays fixed while the body scrolls. Zero console errors.
