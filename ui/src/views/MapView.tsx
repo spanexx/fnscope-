@@ -2,13 +2,25 @@ import React from 'react';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Crosshair } from 'lucide-react';
 import Badge from '../components/Badge';
 import { indexFunctions, isEntryPointCandidate, languageForPath } from '../lib/graph';
+import { resolveSelection } from '../lib/selection';
 import type { CallerRef, FnRecord, Step } from '../lib/types';
 import { callerTarget, moduleLabel, signature } from './helpers';
+import InspectSwitcher from './InspectSwitcher';
+import { SchemaMapPane, ScopeMapPicker } from './MapSelection';
 import RunStatus from './RunStatus';
 import type { CanvasViewProps } from './props';
 
-/** 1-Hop canvas: real callers on the left, the record in the centre, real callees right. */
-export default function MapView({ graph, fn, onCaller, onCallee, trail, run }: CanvasViewProps) {
+/** 1-Hop canvas: function callers/callees, schema relations/drafts, or a scope picker. */
+export default function MapView(props: CanvasViewProps) {
+  const { graph, fn, onCaller, onCallee, trail, run } = props;
+  const resolved = resolveSelection(
+    { fn, schemas: props.schemas, drafts: props.drafts },
+    props.selection
+  );
+  if (resolved.kind === 'schema' && resolved.schema) {
+    return <SchemaMapPane {...props} schema={resolved.schema} />;
+  }
+  if (resolved.kind === 'scope') return <ScopeMapPicker {...props} />;
   if (!fn) return null;
   const index = indexFunctions(graph);
   const language = languageForPath(fn.filePath);
@@ -43,6 +55,7 @@ export default function MapView({ graph, fn, onCaller, onCallee, trail, run }: C
               1-Hop call neighborhood
             </span>
             <Badge tone="neutral">{language}</Badge>
+            <InspectSwitcher {...props} />
             <RunStatus run={run} fn={fn} />
           </div>
           <div className="mt-1 font-mono text-[18px] text-ink">{fn.name}()</div>

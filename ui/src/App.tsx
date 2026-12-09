@@ -50,6 +50,7 @@ import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, layoutSchemaBlocks, schemaListsEqual } from './lib/schema';
+import type { CanvasSelection } from './lib/selection';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
   DraftFnRecord,
@@ -886,14 +887,38 @@ function WorkspaceApp() {
         ? { message: graphError.message, detail: graphError.detail }
         : null;
 
+  // The primary target is derivable state: a function wins, then a schema, then a draft.
+  const primaryDraftId = draftSelectedIds[0] ?? null;
+  const selection: CanvasSelection = selectedFn
+    ? { kind: 'fn', id: selectedFn.id }
+    : schemaSelectedId
+      ? { kind: 'schema', id: schemaSelectedId }
+      : primaryDraftId
+        ? { kind: 'draft', id: primaryDraftId }
+        : null;
+
+  /** Drop every block selection; used when a function becomes the primary target. */
+  const clearBlockSelection = useCallback(() => {
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
+    setDraftSelectedIds([]);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedId(null);
+    setTrail([]);
+    clearBlockSelection();
+  }, [clearBlockSelection]);
+
   const selectFunction = useCallback(
     (id: string) => {
       const fn = graphIndex?.get(id);
       if (!fn) return;
       setSelectedId(id);
       setTrail(startTrail(crumbFor(fn)));
+      clearBlockSelection();
     },
-    [graphIndex]
+    [graphIndex, clearBlockSelection]
   );
 
   const followCaller = useCallback(
@@ -902,8 +927,9 @@ function WorkspaceApp() {
       if (!fn) return;
       setSelectedId(id);
       setTrail((prev) => prependCrumb(prev, crumbFor(fn)));
+      clearBlockSelection();
     },
-    [graphIndex]
+    [graphIndex, clearBlockSelection]
   );
 
   const followCallee = useCallback(
@@ -912,8 +938,9 @@ function WorkspaceApp() {
       if (!fn) return;
       setSelectedId(id);
       setTrail((prev) => appendCrumb(prev, crumbFor(fn)));
+      clearBlockSelection();
     },
-    [graphIndex]
+    [graphIndex, clearBlockSelection]
   );
 
   const openStory = useCallback(
@@ -930,8 +957,9 @@ function WorkspaceApp() {
       if (trimmed === trail) return;
       setTrail(trimmed);
       setSelectedId(currentCrumb(trimmed)?.id ?? null);
+      clearBlockSelection();
     },
-    [trail]
+    [trail, clearBlockSelection]
   );
 
   const goBack = useCallback(() => {
@@ -939,7 +967,8 @@ function WorkspaceApp() {
     const next = backTrail(trail);
     setTrail(next);
     setSelectedId(currentCrumb(next)?.id ?? null);
-  }, [trail]);
+    clearBlockSelection();
+  }, [trail, clearBlockSelection]);
 
   const openInvoke = useCallback(() => {
     if (!selectedFn) {
@@ -955,6 +984,8 @@ function WorkspaceApp() {
   }, [selectedFn, schemaEditor, draftEditor, push]);
 
   const openSchemaEditor = useCallback((schemaId: string) => {
+    setSelectedId(null);
+    setTrail([]);
     setSchemaSelectedId(schemaId);
     setSchemaSelectedIds([schemaId]);
     setSchemaEditor({ mode: 'edit', schemaId });
@@ -967,8 +998,11 @@ function WorkspaceApp() {
   }, [draftEditor]);
 
   const focusSchema = useCallback((schemaId: string) => {
+    setSelectedId(null);
+    setTrail([]);
     setSchemaSelectedId(schemaId);
     setSchemaSelectedIds([schemaId]);
+    setDraftSelectedIds([]);
     if (draftEditor) {
       setDraftEditor(null);
       setDrawerOpen(false);
@@ -983,9 +1017,12 @@ function WorkspaceApp() {
 
   const selectSchema = useCallback(
     (schemaId: string, additive: boolean) => {
+      setSelectedId(null);
+      setTrail([]);
       if (!additive) {
         setSchemaSelectedId(schemaId);
         setSchemaSelectedIds([schemaId]);
+        setDraftSelectedIds([]);
         return;
       }
       const next = schemaSelectedIds.includes(schemaId)
@@ -995,6 +1032,7 @@ function WorkspaceApp() {
       setSchemaSelectedId((current) =>
         current && next.includes(current) ? current : next[0] ?? null
       );
+      setDraftSelectedIds([]);
     },
     [schemaSelectedIds]
   );
@@ -1029,6 +1067,8 @@ function WorkspaceApp() {
 
   const addSchema = useCallback(() => {
     if (!scope || scope.compatibility) return;
+    setSelectedId(null);
+    setTrail([]);
     setSchemaSelectedId(null);
     setSchemaSelectedIds([]);
     setSchemaEditor({ mode: 'create', schemaId: null });
@@ -1133,8 +1173,11 @@ function WorkspaceApp() {
         ? current.map((entry) => (entry.id === saved.id ? saved : entry))
         : [...current, saved];
     });
+    setSelectedId(null);
+    setTrail([]);
     setSchemaSelectedId(saved.id);
     setSchemaSelectedIds([saved.id]);
+    setDraftSelectedIds([]);
     setSchemaEditor(null);
     setDrawerOpen(false);
     setSchemaRefreshKey((key) => key + 1);
@@ -1161,7 +1204,11 @@ function WorkspaceApp() {
 
   const focusDraft = useCallback(
     (draftId: string) => {
+      setSelectedId(null);
+      setTrail([]);
       setDraftSelectedIds([draftId]);
+      setSchemaSelectedId(null);
+      setSchemaSelectedIds([]);
       if (draftEditor) {
         setDraftEditor(null);
         setDrawerOpen(false);
@@ -1172,6 +1219,10 @@ function WorkspaceApp() {
   );
 
   const selectDraft = useCallback((draftId: string, additive: boolean) => {
+    setSelectedId(null);
+    setTrail([]);
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
     if (!additive) {
       setDraftSelectedIds([draftId]);
       return;
@@ -1185,6 +1236,8 @@ function WorkspaceApp() {
 
   const openDraftEditor = useCallback(
     (draftId: string) => {
+      setSelectedId(null);
+      setTrail([]);
       setDraftSelectedIds([draftId]);
       setDraftEditor({ mode: 'edit', fnId: draftId });
       if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -1228,6 +1281,8 @@ function WorkspaceApp() {
 
   const addDraft = useCallback(() => {
     if (!scope || scope.compatibility) return;
+    setSelectedId(null);
+    setTrail([]);
     setDraftSelectedIds([]);
     setDraftEditor({ mode: 'create', fnId: null });
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -1310,7 +1365,11 @@ function WorkspaceApp() {
         ? current.map((entry) => (entry.id === saved.id ? saved : entry))
         : [...current, saved];
     });
+    setSelectedId(null);
+    setTrail([]);
     setDraftSelectedIds([saved.id]);
+    setSchemaSelectedId(null);
+    setSchemaSelectedIds([]);
     setDraftEditor(null);
     setDrawerOpen(false);
     setDraftRefreshKey((key) => key + 1);
@@ -1539,6 +1598,8 @@ function WorkspaceApp() {
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
             fn={selectedFn}
+            selection={selection}
+            blueprint={scope?.blueprint}
             view={view}
             onCaller={followCaller}
             onCallee={followCallee}
@@ -1583,6 +1644,8 @@ function WorkspaceApp() {
             onAddDraftEdge={addDraftEdge}
             onUpdateDraftEdge={updateDraftEdge}
             onRemoveDraftEdge={removeDraftEdge}
+            onClearSelection={clearSelection}
+            schemaLinks={[]}
             onWarning={warnSchema}
           />
         ) : (

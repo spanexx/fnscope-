@@ -3,13 +3,29 @@ import { FileCode, Route } from 'lucide-react';
 import Badge from '../components/Badge';
 import CodeBlock from '../components/CodeBlock';
 import { indexFunctions, languageForPath } from '../lib/graph';
+import { resolveSelection } from '../lib/selection';
 import { signature } from './helpers';
+import InspectSwitcher from './InspectSwitcher';
 import RunStatus from './RunStatus';
+import { SplitDraftPane, SplitSchemaPane, SplitScopePane } from './SplitSelection';
 import { CompactStepList } from './StepList';
 import type { CanvasViewProps } from './props';
 
-/** Split canvas: the full real source beside the compact execution story. */
-export default function SplitView({ graph, fn, onSelect, run }: CanvasViewProps) {
+/** Split canvas: function source + story, schema/draft detail, or a scope explorer. */
+export default function SplitView(props: CanvasViewProps) {
+  const resolved = resolveSelection(
+    { fn: props.fn, schemas: props.schemas, drafts: props.drafts },
+    props.selection
+  );
+  if (resolved.kind === 'schema' && resolved.schema) {
+    return <SplitSchemaPane {...props} schema={resolved.schema} />;
+  }
+  if (resolved.kind === 'draft' && resolved.draft) {
+    return <SplitDraftPane {...props} draft={resolved.draft} />;
+  }
+  if (resolved.kind === 'scope') return <SplitScopePane {...props} />;
+
+  const { graph, fn, onSelect, run } = props;
   if (!fn) return null;
   const index = indexFunctions(graph);
   const language = languageForPath(fn.filePath);
@@ -23,6 +39,7 @@ export default function SplitView({ graph, fn, onSelect, run }: CanvasViewProps)
               Split &middot; source + story
             </span>
             <Badge tone="neutral">{language}</Badge>
+            <InspectSwitcher {...props} />
             <RunStatus run={run} fn={fn} />
           </div>
           <div className="mt-1 break-words font-mono text-[18px] text-ink">{signature(fn)}</div>

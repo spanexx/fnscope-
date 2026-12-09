@@ -1480,5 +1480,168 @@ test('a compatibility scope never requests schemas', async () => {
   assert.deepEqual(schemas, []);
 });
 
+const {
+  draftSchemaTargets,
+  parseSelectionKey,
+  resolveSelection,
+  schemaNeighbourhood,
+  selectionKey,
+  selectionLabel,
+} = await bundle('src/lib/selection.ts', 'selection');
+
+/** Two schemas that point at one target, plus a draft pair with overlapping edges. */
+const SELECTION_SCHEMAS = [
+  {
+    id: 'sch_account',
+    name: 'Account',
+    description: 'A customer',
+    fields: [
+      { id: 'fld_id', name: 'id', fieldType: 'uuid', required: true, constraints: {} },
+    ],
+    relations: [{ id: 'rel_owner', kind: 'hasMany', targetSchemaId: 'sch_order' }],
+  },
+  { id: 'sch_order', name: 'Order', fields: [], relations: [] },
+  {
+    id: 'sch_line',
+    name: 'Line',
+    fields: [],
+    relations: [{ id: 'rel_order', kind: 'belongsTo', targetSchemaId: 'sch_order' }],
+  },
+  { id: 'sch_lonely', name: 'Lonely', fields: [], relations: [] },
+];
+
+const SELECTION_DRAFTS = [
+  {
+    id: 'dfn_checkout',
+    kind: 'controller',
+    name: 'Checkout',
+    inputs: [],
+    steps: [],
+    errors: [],
+    edges: [
+      { id: 'e1', fnId: 'dfn_checkout', targetSchemaId: 'sch_order', kind: 'mutates' },
+      { id: 'e2', fnId: 'dfn_checkout', targetSchemaId: 'sch_order', kind: 'reads' },
+      { id: 'e3', fnId: 'dfn_checkout', targetSchemaId: 'sch_order', kind: 'mutates' },
+    ],
+  },
+  {
+    id: 'dfn_report',
+    kind: 'query',
+    name: 'Report',
+    inputs: [],
+    steps: [],
+    errors: [],
+    edges: [
+      { id: 'e4', fnId: 'dfn_report', targetSchemaId: 'sch_order', kind: 'reads' },
+      { id: 'e5', fnId: 'dfn_report', targetSchemaId: 'sch_line', kind: 'reads' },
+    ],
+  },
+];
+
+test('selection keys round-trip every kind and survive empty values', () => {
+  for (const kind of ['fn', 'schema', 'draft']) {
+    const selection = { kind, id: `${kind}_1` };
+    assert.equal(selectionKey(selection), `${kind}:${kind}_1`);
+    assert.deepEqual(parseSelectionKey(selectionKey(selection)), selection);
+  }
+  assert.equal(selectionKey(null), '');
+  assert.equal(selectionKey({ kind: 'fn', id: '' }), '');
+  assert.deepEqual(parseSelectionKey('schema:a:b'), { kind: 'schema', id: 'a:b' });
+});
+
+test('selection labels prefer a real record and fall back to the id', () => {
+  const fn = fnRecord({ id: 'fn_a', name: 'alpha' });
+  const context = {
+    fn,
+    schemas: SELECTION_SCHEMAS,
+    drafts: SELECTION_DRAFTS,
+  };
+  assert.equal(selectionLabel(null, context), 'Scope overview');
+  assert.equal(selectionLabel({ kind: 'fn', id: 'fn_a' }, context), 'alpha()');
+  assert.equal(selectionLabel({ kind: 'schema', id: 'sch_order' }, context), 'Order');
+  assert.equal(selectionLabel({ kind: 'draft', id: 'dfn_report' }, context), 'Report');
+  assert.equal(selectionLabel({ kind: 'schema', id: 'sch_missing' }, context), 'sch_missing');
+});
+
+test('resolveSelection returns the four real states without throwing', () => {
+  const fn = fnRecord({ id: 'fn_a', name: 'alpha' });
+  const context = { fn, schemas: SELECTION_SCHEMAS, drafts: SELECTION_DRAFTS };
+  assert.equal(resolveSelection(context, null).kind, 'scope');
+  assert.equal(resolveSelection(context, { kind: 'fn', id: 'fn_a' }).fn, fn);
+  assert.equal(
+    resolveSelection(context, { kind: 'schema', id: 'sch_order' }).schema.name,
+    'Order'
+  );
+  assert.equal(
+    resolveSelection(context, { kind: 'draft', id: 'dfn_checkout' }).draft.name,
+    'Checkout'
+  );
+  assert.equal(resolveSelection(context, { kind: 'schema', id: 'sch_missing' }).kind, 'scope');
+});
+
+test('parseSelectionKey rejects junk before any view sees it', () => {
+  assert.equal(parseSelectionKey(''), null);
+  assert.equal(parseSelectionKey('nonsense'), null);
+  assert.equal(parseSelectionKey('widget:abc'), null);
+  assert.equal(parseSelectionKey('fn:'), null);
+  assert.equal(parseSelectionKey(':abc'), null);
+  assert.deepEqual(parseSelectionKey('fn:fn_a'), { kind: 'fn', id: 'fn_a' });
+});
+
+test('schema neighbourhood bounds inbound and outbound to real targets', () => {
+  const order = SELECTION_SCHEMAS.find((schema) => schema.id === 'sch_order');
+  assert.ok(order);
+  const neighbourhood = schemaNeighbourhood(order, SELECTION_SCHEMAS, SELECTION_DRAFTS);
+
+  assert.deepEqual(
+    neighbourhood.inbound.map((schema) => schema.id),
+    ['sch_account', 'sch_line']
+  );
+  assert.deepEqual(neighbourhood.outbound.map((schema) => schema.id), []);
+  assert.deepEqual(
+    neighbourhood.drafts.map((entry) => entry.draft.id),
+    ['dfn_checkout', 'dfn_report']
+  );
+
+  const account = SELECTION_SCHEMAS.find((schema) => schema.id === 'sch_account');
+  assert.ok(account);
+  const outbound = schemaNeighbourhood(account, SELECTION_SCHEMAS, SELECTION_DRAFTS);
+  assert.deepEqual(outbound.inbound, []);
+  assert.deepEqual(outbound.outbound.map((schema) => schema.id), ['sch_order']);
+  assert.deepEqual(outbound.drafts, []);
+});
+
+test('schema neighbourhood keeps deduped draft edge kinds in edge order', () => {
+  const order = SELECTION_SCHEMAS.find((schema) => schema.id === 'sch_order');
+  assert.ok(order);
+  const neighbourhood = schemaNeighbourhood(order, SELECTION_SCHEMAS, SELECTION_DRAFTS);
+  const checkout = neighbourhood.drafts.find((entry) => entry.draft.id === 'dfn_checkout');
+  const report = neighbourhood.drafts.find((entry) => entry.draft.id === 'dfn_report');
+  assert.deepEqual(checkout?.kinds, ['mutates', 'reads']);
+  assert.deepEqual(report?.kinds, ['reads']);
+});
+
+test('draft schema targets dedupe repeated edges and skip unknown ids', () => {
+  const checkout = SELECTION_DRAFTS.find((draft) => draft.id === 'dfn_checkout');
+  assert.ok(checkout);
+  assert.deepEqual(
+    draftSchemaTargets(checkout, SELECTION_SCHEMAS).map((schema) => schema.id),
+    ['sch_order']
+  );
+
+  const withUnknown = {
+    ...checkout,
+    edges: [
+      ...checkout.edges,
+      { id: 'e6', fnId: checkout.id, targetSchemaId: 'sch_missing', kind: 'reads' },
+      { id: 'e7', fnId: checkout.id, targetSchemaId: 'sch_account', kind: 'reads' },
+    ],
+  };
+  assert.deepEqual(
+    draftSchemaTargets(withUnknown, SELECTION_SCHEMAS).map((schema) => schema.id),
+    ['sch_order', 'sch_account']
+  );
+});
+
 rmSync(outDir, { recursive: true, force: true });
 console.log('UI_TEST_OK');

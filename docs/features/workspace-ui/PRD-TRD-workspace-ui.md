@@ -233,6 +233,34 @@ stylesheet.
 - Cross-scope call resolution and multi-hop graphs.
 - Additional execution runtimes beyond Node.
 
+## Addendum — unified selection and schema-aware views (D-27, 2026-12-09)
+
+The inspection views are no longer function-only. A single `CanvasSelection`
+(`{kind:'fn'|'schema'|'draft'; id}` or `null`) travels across Node, Raw, Split,
+One Hop and Story. Selecting a function, a Schema Block or a draft block clears
+the other primary selections; canvas multi-select stays a Node-only concern.
+A null selection is **scope mode**, not an error.
+
+- **Raw**: function/schema/draft JSON, or the full project object
+  (`blueprint + schemas + drafts + functions`) when nothing is selected. A
+  `Selected | Full Project` toggle switches without changing the selection.
+- **Split**: function → source + story (unchanged); schema → fields, constraints
+  and relations beside the functions/drafts that reference it; draft → inputs,
+  steps, errors and edges beside its schema targets; scope → a grouped list of
+  schemas, drafts and functions with a live preview.
+- **One Hop**: function → callers/callees (unchanged); schema → inbound and
+  outbound relations plus mutating/reading drafts; scope → a centered picker.
+- **Story**: function → execution narrative (unchanged); schema → data lifecycle
+  (creates/reads/mutates/relations); scope → blueprint and entry-point overview.
+- Every non-Node view carries an inline Function/Schema (and draft) switcher and
+  a way back to scope mode. The Node switcher keeps its existing focus button.
+- Function selection remains persisted in `UiState.selectedFnId`; schema/draft
+  selection is in-memory so a restart does not strand the app on a deleted block.
+
+D-27 records the gap this closes. The parsed READS/WRITES touchpoints from the
+schema-scanning feature are rendered as badges in Split and One Hop when present;
+before that feature they are simply absent.
+
 ## References
 
 - `docs/features/workspace-ui/GRILL-workspace-ui.txt`
