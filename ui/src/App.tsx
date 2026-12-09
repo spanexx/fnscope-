@@ -32,6 +32,7 @@ import {
   fetchScopeGraph,
   fetchScopeList,
   fetchSchemas,
+  generateCode,
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
@@ -39,6 +40,7 @@ import {
   updateSchema,
 } from './api';
 import { buildDraftPayload, draftsEqual, layoutDraftBlocks, newDraftEdge } from './lib/drafts';
+import { generatedFnIds as planFnIds, type GeneratePlan } from './lib/codegen';
 import {
   mergeSeverities,
   type BlueprintFinding,
@@ -62,6 +64,7 @@ import type {
   ViewId,
 } from './lib/types';
 import DraftInspector from './drafts/DraftInspector';
+import GenerateDialog from './views/codegen/GenerateDialog';
 import SchemaInspector from './schemas/SchemaInspector';
 import {
   clampSidebarWidth,
@@ -180,6 +183,8 @@ function WorkspaceApp() {
   const draftsLoadedRef = useRef(false);
   draftsLoadedRef.current = draftsLoaded;
   const draftScopeRef = useRef<string | null>(null);
+  const [generatePlan, setGeneratePlan] = useState<GeneratePlan | null>(null);
+  const [generatedFnIds, setGeneratedFnIds] = useState<string[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
@@ -222,6 +227,12 @@ function WorkspaceApp() {
   // An audit belongs to one project snapshot; a scope switch must not leak badges.
   useEffect(() => {
     setBlueprintFindings([]);
+  }, [scopeId]);
+
+  // Generated chips belong to one project's last apply; a scope switch clears both.
+  useEffect(() => {
+    setGeneratePlan(null);
+    setGeneratedFnIds([]);
   }, [scopeId]);
 
   useEffect(() => {
@@ -410,6 +421,21 @@ function WorkspaceApp() {
 
   const focusSearch = useCallback(() => setFocusSearchRequested(true), []);
   const requestReload = useCallback(() => setReloadKey((key) => key + 1), []);
+
+  /**
+   * Re-read the active manifest without a loading state, so an apply that adds
+   * generated functions keeps the Node canvas mounted and its zoom/pan intact.
+   */
+  const refreshGraph = useCallback(async (target: ScopeDescriptor) => {
+    const request = ++graphRequest.current;
+    try {
+      const next = await fetchScopeGraph(target);
+      if (graphRequest.current !== request) return;
+      setGraphLoad({ status: 'ready', scopeId: target.id, graph: next });
+    } catch {
+      // Generation succeeded; keep the last good manifest instead of blanking it.
+    }
+  }, []);
 
   /** Terminal scans write to the shared store; refresh the registry before reloading. */
   const refreshAfterTerminal = useCallback(async () => {
@@ -1315,6 +1341,30 @@ function WorkspaceApp() {
     [push]
   );
 
+  /** Dry-run first: the dialog shows the plan and nothing touches disk. */
+  const openGenerate = useCallback(async () => {
+    if (!scope || scope.compatibility) return;
+    try {
+      const plan = await generateCode(scope, { dryRun: true });
+      setGeneratePlan(plan);
+    } catch (error) {
+      push(errorMessage(error), 'error');
+    }
+  }, [scope, push]);
+
+  /** Confirm applies the same plan, then refreshes drafts, schemas and the graph. */
+  const confirmGenerate = useCallback(async () => {
+    if (!scope) return;
+    const applied = await generateCode(scope, { dryRun: false });
+    setGeneratedFnIds([...planFnIds(applied)]);
+    setGeneratePlan(null);
+    setDraftRefreshKey((key) => key + 1);
+    setSchemaRefreshKey((key) => key + 1);
+    void refreshGraph(scope);
+    const written = applied.created + applied.updated;
+    push(`Generated ${written} file${written === 1 ? '' : 's'}.`, 'info');
+  }, [scope, push, refreshGraph]);
+
   const requestRun = useCallback(() => {
     if (!selectedFn) {
       push('Select a function in the explorer, then run it here.', 'info');
@@ -1512,6 +1562,10 @@ function WorkspaceApp() {
             onMoveDrafts={moveDrafts}
             onResizeDrafts={resizeDrafts}
             onAddDraft={addDraft}
+            generatedFnIds={generatedFnIds}
+            onGenerateCode={
+              scope && !scope.compatibility ? () => void openGenerate() : undefined
+            }
             onAddDraftEdge={addDraftEdge}
             onUpdateDraftEdge={updateDraftEdge}
             onRemoveDraftEdge={removeDraftEdge}
@@ -1636,6 +1690,11 @@ function WorkspaceApp() {
         open={newProjectOpen}
         onClose={() => setNewProjectOpen(false)}
         onCreated={newProjectCreated}
+      />
+      <GenerateDialog
+        plan={generatePlan}
+        onConfirm={confirmGenerate}
+        onCancel={() => setGeneratePlan(null)}
       />
       <ConfirmDialog
         open={Boolean(removeTarget)}

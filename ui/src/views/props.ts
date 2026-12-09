@@ -95,6 +95,10 @@ export interface CanvasViewProps {
   onResizeDrafts: (draftId: string, size: { width: number; height: number }) => void;
   /** Open the inspector with a blank draft. */
   onAddDraft: () => void;
+  /** Draft ids the last apply linked to a generated file; drives the GENERATED chip. */
+  generatedFnIds: string[];
+  /** Present when the server can plan and apply code; hides the header action otherwise. */
+  onGenerateCode?: () => void;
   /** Persist a new draft-to-schema edge. */
   onAddDraftEdge: (
     draftId: string,

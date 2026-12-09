@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BookOpen, Maximize2, Minus, Plus } from 'lucide-react';
+import { BookOpen, FileCode2, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import {
@@ -157,6 +157,8 @@ export default function NodeView({
   onMoveDrafts,
   onResizeDrafts,
   onAddDraft,
+  generatedFnIds = [],
+  onGenerateCode,
   onAddDraftEdge,
   onUpdateDraftEdge,
   onRemoveDraftEdge,
@@ -481,6 +483,17 @@ export default function NodeView({
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Draft
               </Button>
+              {onGenerateCode ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onGenerateCode}
+                  data-generate-button
+                >
+                  <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Generate Code
+                </Button>
+              ) : null}
             </>
           ) : null}
           {fn ? (
@@ -583,6 +596,7 @@ export default function NodeView({
               severities={draftSeverities}
               layout={draftLayout}
               selectedIds={draftSelectedIds}
+              generatedFnIds={generatedFnIds}
               zoom={transform.zoom}
               schemas={schemas}
               schemaLayout={schemaLayout}
