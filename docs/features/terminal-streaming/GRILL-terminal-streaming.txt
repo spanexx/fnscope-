@@ -1,0 +1,37 @@
+GRILL — terminal-streaming
+
+Status: Locked
+Source: user report 2026-12-09 — the terminal showed `Waiting for the command.` until `gh stack merge` finished.
+
+Q: Is the terminal pulling live stdout today?
+A: No. `terminal_run` awaits process exit and returns one buffered result.
+WHY: It is a bounded command runner, not a PTY. The reader threads accumulate stdout/stderr until EOF; the UI awaits the single invoke.
+SOURCE: apps/desktop/src-tauri/src/terminal.rs:89-183; src/main.rs:65-74; ui/src/terminal/Terminal.tsx:367-372, 818-827.
+
+Q: What changes?
+A: The process starts immediately, and the UI polls chunks every 120 ms. Live text renders as a raw block; on exit the existing formatter replaces it.
+WHY: It fixes the reported behavior without turning the runner into an interactive terminal or adding a Tauri event-channel dependency to a static UI bundle.
+SOURCE: user choice "Stream live output (Recommended)".
+
+Q: Is this a PTY?
+A: No. Prompts and interactive stdin are still unsupported.
+WHY: A PTY is a separate, larger platform change (ConPTY/portable-pty) and was not selected.
+SOURCE: user answer to the terminal behavior question.
+
+Q: What are the bounds?
+A: One running command per terminal, 120 s timeout, 256 KiB captured output, 120 ms poll.
+WHY: These preserve the existing safety limits while making progress visible.
+SOURCE: terminal.rs TIMEOUT/MAX_OUTPUT_BYTES; new poll loop.
+
+Q: How does `cd` work?
+A: `terminal_start` resolves it synchronously and returns a finished result with the new cwd.
+WHY: `cd` is session state, not a process; it must never wait on a poll.
+SOURCE: existing `cd_target` path.
+
+[agent decision] Keep `terminal_run` for callers that want one result; add `terminal_start/poll/cancel`.
+WHY: The action bus queues commands through the same panel; removing the old command would break a stable surface.
+SOURCE: ui/src/terminal/Terminal.tsx `run`; item-1 terminal handler.
+
+[agent decision] Show a Stop control while a command runs.
+WHY: A streamed long-running command without a stop is worse than a bounded one-shot command.
+SOURCE: new `terminal_cancel` command.

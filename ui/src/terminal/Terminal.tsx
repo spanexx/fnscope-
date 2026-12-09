@@ -7,7 +7,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { Eye, History, Maximize2, Minimize2, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { Eye, History, Maximize2, Minimize2, Square, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
 import {
   pathCompletionContext,
@@ -23,7 +23,7 @@ import {
 } from '../state/uiState';
 import type { TerminalDocument, TerminalTone } from './document';
 import RenderDocument from './RenderDocument';
-import { formatTerminalOutput } from './registry';
+import { formatTerminalOutput, stripAnsi } from './registry';
 
 /** Shape returned by the Rust `terminal_run` command. */
 interface TerminalResult {
@@ -32,6 +32,34 @@ interface TerminalResult {
   code: number;
   invalidate: boolean;
   truncated?: boolean;
+}
+
+/** Shape returned by `terminal_start`; `immediate` finishes `cd`/errors. */
+interface StartResult {
+  cwd: string;
+  immediate: PollResult | null;
+}
+
+/** One chunk plus final state from `terminal_poll`. */
+interface PollResult {
+  text: string;
+  done: boolean;
+  cwd: string;
+  code: number;
+  invalidate: boolean;
+  truncated: boolean;
+  cancelled: boolean;
+  timedOut: boolean;
+}
+
+/** One in-flight command and its poll bookkeeping. */
+interface ActiveRun {
+  runId: string;
+  entryId: number;
+  timer: number;
+  startedAt: number;
+  command: string;
+  text: string;
 }
 
 interface CommandEntry {
@@ -185,10 +213,28 @@ export default function Terminal({
   const nextId = useRef(1);
   /** Last bus-issued sequence already executed, so a re-render never replays a command. */
   const pendingSeq = useRef(0);
+  /** The one streamed command this panel is polling. */
+  const activeRun = useRef<ActiveRun | null>(null);
 
   useEffect(() => {
     if (cwd) setSessionCwd(cwd);
   }, [cwd]);
+
+  // Never leave a process polling after the panel is torn down.
+  useEffect(
+    () => () => {
+      const active = activeRun.current;
+      if (!active) return;
+      window.clearTimeout(active.timer);
+      if (isDesktopShell()) {
+        void desktopInvoke('terminal_cancel', { runId: active.runId }).catch(() => {
+          // The app is closing; a missing run is harmless.
+        });
+      }
+      activeRun.current = null;
+    },
+    []
+  );
 
   useEffect(() => {
     if (open && !busy) inputRef.current?.focus();
@@ -316,6 +362,114 @@ export default function Terminal({
     ]);
   }, [sessionCwd]);
 
+  /** Appends a live chunk to the running row and its raw document. */
+  const appendLive = useCallback((id: number, text: string) => {
+    const clean = stripAnsi(text);
+    if (!clean) return;
+    setEntries((current) =>
+      current.map((entry) => {
+        if (entry.kind !== 'command' || entry.id !== id) return entry;
+        const raw = `${entry.raw ?? ''}${clean}`;
+        return {
+          ...entry,
+          raw,
+          document: { version: 1, blocks: [{ kind: 'raw', text: raw }] },
+        };
+      })
+    );
+  }, []);
+
+  /** Finalizes one run: format the accumulated text, set status, refresh if asked. */
+  const finishRun = useCallback(
+    async (active: ActiveRun, result: PollResult) => {
+      window.clearTimeout(active.timer);
+      if (activeRun.current?.runId === active.runId) activeRun.current = null;
+      if (result.cwd) setSessionCwd(result.cwd);
+      const cwd = result.cwd || sessionCwd;
+      const durationMs = Math.round(Date.now() - active.startedAt);
+      let document: TerminalDocument;
+      if (result.code === 0 && /^cd(\s|$)/.test(active.command) && cwd) {
+        document = {
+          version: 1,
+          blocks: [
+            {
+              kind: 'keyValue',
+              title: 'Working directory',
+              entries: [{ key: 'Path', value: cwd }],
+            },
+          ],
+        };
+      } else {
+        document = formatTerminalOutput(active.text, {
+          command: active.command,
+          cwd,
+          exitCode: result.code,
+        });
+        if (result.truncated) document = { ...document, truncated: true };
+      }
+      updateEntry(active.entryId, {
+        status: result.code === 0 ? 'ok' : 'error',
+        code: result.code,
+        durationMs,
+        raw: active.text,
+        document,
+      });
+      setBusy(false);
+      onActivity?.(null);
+      if (result.invalidate) {
+        appendNotice('info', 'fnscope changed the store; refreshing the workspace…');
+        await onWorkspaceChanged();
+      }
+    },
+    [appendNotice, onActivity, onWorkspaceChanged, sessionCwd, updateEntry]
+  );
+
+  /** Polls until the command reports done; only new text is appended. */
+  const pollRun = useCallback(
+    async (active: ActiveRun) => {
+      try {
+        const result = await desktopInvoke<PollResult>('terminal_poll', {
+          runId: active.runId,
+        });
+        if (activeRun.current?.runId !== active.runId) return;
+        const clean = stripAnsi(result.text);
+        active.text += clean;
+        if (clean) appendLive(active.entryId, clean);
+        if (result.done) {
+          await finishRun(active, result);
+          return;
+        }
+        active.timer = window.setTimeout(() => void pollRun(active), 120);
+      } catch (error) {
+        if (activeRun.current?.runId !== active.runId) return;
+        const message = error instanceof Error ? error.message : String(error);
+        const note = `\n[terminal stream failed: ${message}]\n`;
+        active.text += note;
+        appendLive(active.entryId, note);
+        await finishRun(active, {
+          text: '',
+          done: true,
+          cwd: sessionCwd ?? '',
+          code: -1,
+          invalidate: false,
+          truncated: false,
+          cancelled: false,
+          timedOut: false,
+        });
+      }
+    },
+    [appendLive, finishRun, sessionCwd]
+  );
+
+  /** Asks the desktop runner to stop the active command. */
+  const stopRun = useCallback(() => {
+    const active = activeRun.current;
+    if (!active) return;
+    void desktopInvoke('terminal_cancel', { runId: active.runId }).catch(() => {
+      // The command may have finished between the click and the call.
+    });
+  }, []);
+
   const run = useCallback(
     async (override?: string) => {
       const command = (override ?? value).trim();
@@ -340,13 +494,25 @@ export default function Terminal({
       const id = nextId.current++;
       const prompt = promptFor(sessionCwd);
       const startedAt = Date.now();
+      const runId =
+        typeof crypto !== 'undefined' && 'randomUUID' in crypto
+          ? crypto.randomUUID()
+          : `run-${startedAt}-${Math.random().toString(36).slice(2)}`;
       onActivity?.({ command, startedAt });
       setEntries((current) => [
         ...current,
         { kind: 'command', id, command, prompt, status: 'running' },
       ]);
       setBusy(true);
-      const started = performance.now();
+      const active: ActiveRun = {
+        runId,
+        entryId: id,
+        timer: 0,
+        startedAt,
+        command,
+        text: '',
+      };
+      activeRun.current = active;
 
       try {
         if (!isDesktopShell()) {
@@ -366,74 +532,48 @@ export default function Terminal({
               ],
             },
           });
+          setBusy(false);
+          onActivity?.(null);
+          activeRun.current = null;
           return;
         }
 
-        const result = await desktopInvoke<TerminalResult>('terminal_run', {
+        const started = await desktopInvoke<StartResult>('terminal_start', {
           command,
           cwd: sessionCwd,
+          runId,
         });
-        if (result.cwd) setSessionCwd(result.cwd);
-        const durationMs = Math.round(performance.now() - started);
-        let document: TerminalDocument;
-        if (result.code === 0 && /^cd(\s|$)/.test(command) && result.cwd) {
-          document = {
-            version: 1,
-            blocks: [
-              {
-                kind: 'keyValue',
-                title: 'Working directory',
-                entries: [{ key: 'Path', value: result.cwd }],
-              },
-            ],
-          };
-        } else {
-          document = formatTerminalOutput(result.output, {
-            command,
-            cwd: result.cwd || sessionCwd,
-            exitCode: result.code,
-          });
-          if (result.truncated) document = { ...document, truncated: true };
+        if (started.cwd) setSessionCwd(started.cwd);
+        if (started.immediate) {
+          active.text = stripAnsi(started.immediate.text);
+          if (active.text) appendLive(id, active.text);
+          await finishRun(active, started.immediate);
+          return;
         }
-        updateEntry(id, {
-          status: result.code === 0 ? 'ok' : 'error',
-          code: result.code,
-          durationMs,
-          raw: result.output,
-          document,
-        });
-        if (result.invalidate) {
-          appendNotice('info', 'fnscope changed the store; refreshing the workspace…');
-          await onWorkspaceChanged();
-        }
+        active.timer = window.setTimeout(() => void pollRun(active), 120);
       } catch (error) {
-        updateEntry(id, {
-          status: 'error',
+        const message = error instanceof Error ? error.message : String(error);
+        active.text += `[could not start the command: ${message}]\n`;
+        appendLive(id, active.text);
+        await finishRun(active, {
+          text: '',
+          done: true,
+          cwd: sessionCwd ?? '',
           code: -1,
-          durationMs: Math.round(performance.now() - started),
-          document: {
-            version: 1,
-            blocks: [
-              {
-                kind: 'callout',
-                tone: 'err',
-                title: 'Command failed',
-                text: error instanceof Error ? error.message : String(error),
-              },
-            ],
-          },
+          invalidate: false,
+          truncated: false,
+          cancelled: false,
+          timedOut: false,
         });
-      } finally {
-        setBusy(false);
-        onActivity?.(null);
       }
     },
     [
       appendHelp,
-      appendNotice,
+      appendLive,
       busy,
+      finishRun,
       onActivity,
-      onWorkspaceChanged,
+      pollRun,
       sessionCwd,
       updateEntry,
       value,
@@ -590,7 +730,20 @@ export default function Terminal({
           <span className="truncate font-mono text-[10.5px] text-faint" title={sessionCwd ?? cwd ?? undefined}>
             {sessionCwd || cwd ? shortCwd(sessionCwd ?? cwd ?? '') : 'workspace'}
           </span>
-          {busy ? <span className="text-[10.5px] text-accent">running…</span> : null}
+          {busy ? (
+            <span className="flex items-center gap-1">
+              <span className="text-[10.5px] text-accent">running…</span>
+              <button
+                type="button"
+                onClick={stopRun}
+                title="Stop the running command"
+                aria-label="Stop command"
+                className="grid h-5 w-5 place-items-center text-muted transition-colors hover:bg-raised hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <Square className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-0.5">
           <button
@@ -831,7 +984,14 @@ export default function Terminal({
                 </div>
                 <div className="mt-1.5">
                   {entry.status === 'running' ? (
-                    <p className="font-mono text-[11px] text-faint">Waiting for the command…</p>
+                    entry.raw ? (
+                      <pre className="max-h-[320px] overflow-auto border border-line/80 bg-bg/60 p-2 font-mono text-[11.5px] leading-5 text-muted">
+                        {entry.raw}
+                        <span className="animate-pulse text-accent">▌</span>
+                      </pre>
+                    ) : (
+                      <p className="font-mono text-[11px] text-faint">Starting the command…</p>
+                    )
                   ) : showRaw && entry.raw ? (
                     <pre className="max-h-[320px] overflow-auto border border-line/80 bg-bg/60 p-2 font-mono text-[11.5px] leading-5 text-muted">
                       {entry.raw}

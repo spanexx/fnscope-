@@ -7,8 +7,9 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Longest command run before the runner kills the process tree.
@@ -205,6 +206,332 @@ fn read_bounded(stream: &mut impl Read, limit: usize) -> (String, bool) {
         }
     }
     (String::from_utf8_lossy(&buffer).into_owned(), truncated)
+}
+
+/// One streaming command's shared state, polled by the UI.
+#[derive(Debug, Default)]
+pub struct RunState {
+    /// Text not yet collected by a poll.
+    pending: String,
+    /// Bytes already accepted into `pending`.
+    captured: usize,
+    /// True when at least one byte was dropped at the cap.
+    truncated: bool,
+    /// True after the process exited, timed out or was cancelled.
+    done: bool,
+    /// Process exit code, or -1.
+    code: i32,
+    /// Session directory shown by the prompt.
+    cwd: String,
+    /// True when a successful fnscope scan/open should refresh the workspace.
+    invalidate: bool,
+    /// True when the user pressed Stop.
+    cancelled: bool,
+    /// True when the 120 s timeout killed the process.
+    timed_out: bool,
+    /// Internal flag set by `cancel`.
+    cancel: bool,
+}
+
+/// Shared handle for one running command.
+pub type RunCell = Arc<Mutex<RunState>>;
+
+/// Result of starting a command; `immediate` means it never needed a process.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartResult {
+    /// Session directory after the start.
+    pub cwd: String,
+    /// A finished result for `cd`, an empty line or a spawn error.
+    pub immediate: Option<PollResult>,
+}
+
+/// One chunk of streamed output plus the final metadata.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollResult {
+    /// New output since the previous poll.
+    pub text: String,
+    /// True once the command has ended.
+    pub done: bool,
+    /// Session directory shown by the prompt.
+    pub cwd: String,
+    /// Process exit code, or -1.
+    pub code: i32,
+    /// True when a successful fnscope scan/open changed the store.
+    pub invalidate: bool,
+    /// True when output was dropped at the cap.
+    pub truncated: bool,
+    /// True when the user pressed Stop.
+    pub cancelled: bool,
+    /// True when the timeout killed the process.
+    pub timed_out: bool,
+}
+
+/// Allocates an empty run cell.
+pub fn new_run() -> RunCell {
+    Arc::new(Mutex::new(RunState::default()))
+}
+
+/// Starts one command and streams its output into `run`.
+pub fn start(command: &str, cwd: Option<&str>, run: RunCell) -> StartResult {
+    let base = cwd
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd_text = display(&base);
+    {
+        let mut state = run.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.cwd = cwd_text.clone();
+    }
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return StartResult {
+            cwd: cwd_text.clone(),
+            immediate: Some(finished(cwd_text, 0, String::new())),
+        };
+    }
+    if let Some(target) = cd_target(trimmed, &base) {
+        return match std::fs::canonicalize(&target) {
+            Ok(next) if next.is_dir() => {
+                let next_text = display(&next);
+                if let Ok(mut state) = run.lock() {
+                    state.cwd = next_text.clone();
+                }
+                StartResult {
+                    cwd: next_text.clone(),
+                    immediate: Some(finished(next_text, 0, String::new())),
+                }
+            }
+            _ => StartResult {
+                cwd: cwd_text.clone(),
+                immediate: Some(finished(
+                    cwd_text,
+                    1,
+                    format!("cd: no such directory: {}", target.display()),
+                )),
+            },
+        };
+    }
+
+    let invalidate = is_workspace_command(trimmed);
+    let mut child = match shell(trimmed)
+        .current_dir(&base)
+        .env("FNSCOPE_NO_OPEN", "1")
+        .env("FNSCOPE_TERMINAL", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return StartResult {
+                cwd: cwd_text.clone(),
+                immediate: Some(finished(
+                    cwd_text,
+                    -1,
+                    format!("could not start the shell: {error}"),
+                )),
+            }
+        }
+    };
+    let (sender, receiver) = mpsc::channel::<(bool, Vec<u8>)>();
+    if let Some(stream) = child.stdout.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || pump(stream, false, sender));
+    }
+    if let Some(stream) = child.stderr.take() {
+        let sender = sender.clone();
+        std::thread::spawn(move || pump(stream, true, sender));
+    }
+    drop(sender);
+    let state = Arc::clone(&run);
+    let monitor_cwd = cwd_text.clone();
+    std::thread::spawn(move || monitor(child, receiver, state, monitor_cwd, invalidate));
+    StartResult {
+        cwd: cwd_text,
+        immediate: None,
+    }
+}
+
+/// Returns the new text and the current completion state.
+pub fn poll(run: &RunCell) -> PollResult {
+    let mut state = run.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    PollResult {
+        text: std::mem::take(&mut state.pending),
+        done: state.done,
+        cwd: state.cwd.clone(),
+        code: state.code,
+        invalidate: state.invalidate,
+        truncated: state.truncated,
+        cancelled: state.cancelled,
+        timed_out: state.timed_out,
+    }
+}
+
+/// Asks the monitor to kill the process.
+pub fn cancel(run: &RunCell) {
+    if let Ok(mut state) = run.lock() {
+        state.cancel = true;
+    }
+}
+
+/// Builds an immediate finished result.
+fn finished(cwd: String, code: i32, text: String) -> PollResult {
+    PollResult {
+        text,
+        done: true,
+        cwd,
+        code,
+        invalidate: false,
+        truncated: false,
+        cancelled: false,
+        timed_out: false,
+    }
+}
+
+/// Reads one piped stream in small chunks and hands them to the monitor.
+fn pump(mut stream: impl Read + Send + 'static, stderr: bool, sender: Sender<(bool, Vec<u8>)>) {
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                if sender.send((stderr, chunk[..read].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Drains currently available chunks into the shared state.
+fn drain(receiver: &Receiver<(bool, Vec<u8>)>, run: &RunCell) {
+    while let Ok((_stderr, bytes)) = receiver.try_recv() {
+        push_text(run, &String::from_utf8_lossy(&bytes));
+    }
+}
+
+/// Waits briefly for the readers to finish after exit.
+fn drain_after_exit(receiver: &Receiver<(bool, Vec<u8>)>, run: &RunCell) {
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok((_stderr, bytes)) => push_text(run, &String::from_utf8_lossy(&bytes)),
+            Err(_) => break,
+        }
+    }
+}
+
+/// Appends text under the output cap, flagging truncation once.
+fn push_text(run: &RunCell, text: &str) {
+    let mut state = run.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut room = MAX_OUTPUT_BYTES.saturating_sub(state.captured);
+    for character in text.chars() {
+        let size = character.len_utf8();
+        if size > room {
+            state.truncated = true;
+            break;
+        }
+        state.pending.push(character);
+        state.captured += size;
+        room -= size;
+    }
+}
+
+/// Marks a run finished with its final metadata.
+fn finish(
+    run: &RunCell,
+    cwd: String,
+    code: i32,
+    invalidate: bool,
+    cancelled: bool,
+    timed_out: bool,
+    note: Option<String>,
+) {
+    let mut state = run.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(note) = note {
+        state.pending.push_str(&note);
+    }
+    state.done = true;
+    state.code = code;
+    state.cwd = cwd;
+    state.invalidate = invalidate;
+    state.cancelled = cancelled;
+    state.timed_out = timed_out;
+}
+
+/// Watches one child, drains its output and enforces timeout/cancel.
+fn monitor(
+    mut child: Child,
+    receiver: Receiver<(bool, Vec<u8>)>,
+    run: RunCell,
+    cwd: String,
+    invalidate: bool,
+) {
+    let started = Instant::now();
+    loop {
+        drain(&receiver, &run);
+        if run.lock().map(|state| state.cancel).unwrap_or(false) {
+            let _ = child.kill();
+            let _ = child.wait();
+            drain_after_exit(&receiver, &run);
+            finish(
+                &run,
+                cwd,
+                -1,
+                false,
+                true,
+                false,
+                Some("\n[cancelled]\n".to_owned()),
+            );
+            return;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                drain_after_exit(&receiver, &run);
+                let code = status.code().unwrap_or(-1);
+                finish(&run, cwd, code, invalidate && code == 0, false, false, None);
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                drain_after_exit(&receiver, &run);
+                finish(
+                    &run,
+                    cwd,
+                    -1,
+                    false,
+                    false,
+                    false,
+                    Some(format!("\n[could not wait for the command: {error}]\n")),
+                );
+                return;
+            }
+        }
+        if started.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            drain_after_exit(&receiver, &run);
+            finish(
+                &run,
+                cwd,
+                -1,
+                false,
+                false,
+                true,
+                Some(format!(
+                    "\n[command timed out after {}s]\n",
+                    TIMEOUT.as_secs()
+                )),
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// One path completion returned to the prompt.
@@ -516,5 +843,81 @@ mod tests {
             .any(|entry| entry.value == "Videos" && entry.is_dir));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_resolves_cd_without_a_process() {
+        let run = new_run();
+        let result = start("cd .", None, Arc::clone(&run));
+        let immediate = result.immediate.expect("cd is immediate");
+        assert!(immediate.done);
+        assert_eq!(immediate.code, 0);
+        let state = run.lock().expect("run state");
+        assert!(!state.cwd.is_empty());
+    }
+
+    #[test]
+    fn a_command_streams_its_output_before_exit() {
+        let command = if cfg!(windows) {
+            "echo streamed & ping -n 3 127.0.0.1 > NUL"
+        } else {
+            "printf streamed; sleep 1"
+        };
+        let run = new_run();
+        let result = start(command, None, Arc::clone(&run));
+        assert!(result.immediate.is_none(), "the command must spawn");
+        let mut text = String::new();
+        let mut saw_live = false;
+        let mut done = false;
+        for _ in 0..200 {
+            let polled = poll(&run);
+            text.push_str(&polled.text);
+            if !polled.text.is_empty() && !polled.done {
+                saw_live = true;
+            }
+            if polled.done {
+                assert_eq!(polled.code, 0);
+                done = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(done, "the command did not finish; output so far: {text:?}");
+        assert!(text.contains("streamed"), "output: {text:?}");
+        assert!(saw_live, "output only appeared after exit");
+    }
+
+    #[test]
+    fn output_cap_flags_truncation_without_panicking() {
+        let run = new_run();
+        push_text(&run, &"a".repeat(MAX_OUTPUT_BYTES + 32));
+        let polled = poll(&run);
+        assert!(polled.truncated);
+        assert_eq!(polled.text.len(), MAX_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn cancel_ends_the_run() {
+        let command = if cfg!(windows) {
+            "ping -n 6 127.0.0.1 > NUL"
+        } else {
+            "sleep 5"
+        };
+        let run = new_run();
+        let result = start(command, None, Arc::clone(&run));
+        assert!(result.immediate.is_none());
+        std::thread::sleep(Duration::from_millis(150));
+        cancel(&run);
+        let mut done = false;
+        for _ in 0..200 {
+            let polled = poll(&run);
+            if polled.done {
+                assert!(polled.cancelled);
+                done = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(done, "cancel did not finish the run");
     }
 }

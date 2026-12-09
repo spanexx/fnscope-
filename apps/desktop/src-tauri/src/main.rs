@@ -6,14 +6,15 @@
 //! the in-process listener lifetime, the native window, persisted UI state and
 //! the command runner behind the integrated terminal.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use fnscope_server::{stored_workspace_config, InvokeMode, WorkspaceServer};
 use fnscope_store::Store;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 mod terminal;
@@ -22,6 +23,8 @@ mod terminal;
 struct DesktopState {
     runtime: tokio::runtime::Runtime,
     server: Mutex<Option<WorkspaceServer>>,
+    /// One cell per running terminal command, polled by the UI.
+    terminal_runs: Mutex<HashMap<String, terminal::RunCell>>,
 }
 
 /// Persisted UI state file name under the app data directory.
@@ -71,6 +74,63 @@ async fn terminal_run(
     tokio::task::spawn_blocking(move || terminal::run(&command, cwd.as_deref()))
         .await
         .map_err(|error| format!("terminal task failed: {error}"))
+}
+
+/// Starts one streamed command; the UI polls its output until done.
+#[tauri::command]
+fn terminal_start(
+    command: String,
+    cwd: Option<String>,
+    run_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<terminal::StartResult, String> {
+    let run = terminal::new_run();
+    let result = terminal::start(&command, cwd.as_deref(), Arc::clone(&run));
+    if result.immediate.is_none() {
+        let mut runs = state
+            .terminal_runs
+            .lock()
+            .map_err(|_| "terminal state is poisoned".to_owned())?;
+        runs.insert(run_id, run);
+    }
+    Ok(result)
+}
+
+/// Returns the next chunk and whether the command finished.
+#[tauri::command]
+fn terminal_poll(
+    run_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<terminal::PollResult, String> {
+    let run = state
+        .terminal_runs
+        .lock()
+        .map_err(|_| "terminal state is poisoned".to_owned())?
+        .get(&run_id)
+        .cloned()
+        .ok_or_else(|| format!("unknown terminal run: {run_id}"))?;
+    let result = terminal::poll(&run);
+    if result.done {
+        if let Ok(mut runs) = state.terminal_runs.lock() {
+            runs.remove(&run_id);
+        }
+    }
+    Ok(result)
+}
+
+/// Asks a running command to stop.
+#[tauri::command]
+fn terminal_cancel(run_id: String, state: State<'_, DesktopState>) -> Result<(), String> {
+    let run = state
+        .terminal_runs
+        .lock()
+        .map_err(|_| "terminal state is poisoned".to_owned())?
+        .get(&run_id)
+        .cloned();
+    if let Some(run) = run {
+        terminal::cancel(&run);
+    }
+    Ok(())
 }
 
 /// Lists directory entries for context-aware prompt completion.
@@ -146,6 +206,7 @@ fn main() {
     let state = DesktopState {
         runtime,
         server: Mutex::new(Some(server)),
+        terminal_runs: Mutex::new(HashMap::new()),
     };
 
     tauri::Builder::default()
@@ -156,6 +217,9 @@ fn main() {
             load_ui_state,
             save_ui_state,
             terminal_run,
+            terminal_start,
+            terminal_poll,
+            terminal_cancel,
             terminal_complete,
             pick_folder
         ])
