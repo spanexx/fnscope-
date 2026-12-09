@@ -1037,6 +1037,8 @@ mod tests {
                 },
             ],
             relations: Vec::new(),
+            origin: "authored".to_owned(),
+            source_file: None,
         }
     }
 

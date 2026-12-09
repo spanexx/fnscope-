@@ -191,19 +191,19 @@ impl EnrichCacheStore for StoreCache {
     }
 }
 
-/// Scans one tree, optionally enriches it, and returns the graph without writing.
+/// Scans one tree, optionally enriches it, and returns the graph plus scan artifacts.
 fn scan_graph(
     options: &ScanOptions,
     enrich: bool,
     cache: ScanCache<'_>,
     model: Option<&str>,
     ai: &AiSettings,
-) -> Result<fnscope_model::FnGraph> {
-    let (mut graph, report) =
+) -> Result<(fnscope_model::FnGraph, fnscope_core::ScanReport)> {
+    let (mut graph, scan_report) =
         fnscope_core::scan(options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
     println!(
         "scanned {} functions in {} files",
-        report.function_count, report.file_count
+        scan_report.function_count, scan_report.file_count
     );
 
     if enrich {
@@ -226,7 +226,7 @@ fn scan_graph(
         );
     }
 
-    Ok(graph)
+    Ok((graph, scan_report))
 }
 
 /// Where a scan keeps its enrichment cache.
@@ -248,13 +248,17 @@ fn scan_into_store(
     model: Option<&str>,
     ai: &AiSettings,
 ) -> Result<()> {
-    let graph = scan_graph(options, enrich, ScanCache::Store(store), model, ai)?;
+    let (graph, report) = scan_graph(options, enrich, ScanCache::Store(store), model, ai)?;
     let summary = store.upsert_graph(&options.target_dir, display_root, label, note, &graph)?;
+    let merge =
+        store.upsert_scanned_schemas(&options.target_dir, &report.schemas, &report.schema_links)?;
     println!(
-        "stored {} functions in {} files in {}",
+        "stored {} functions in {} files in {} ({} schemas, {} links)",
         summary.function_count,
         summary.file_count,
-        store.path().display()
+        store.path().display(),
+        merge.created + merge.updated + merge.protected,
+        merge.links
     );
     Ok(())
 }
@@ -304,7 +308,7 @@ fn scan_graph_file(
     model: Option<&str>,
     ai: &AiSettings,
 ) -> Result<fnscope_model::FnGraph> {
-    scan_graph(options, enrich, ScanCache::File(out_dir), model, ai)
+    scan_graph(options, enrich, ScanCache::File(out_dir), model, ai).map(|(graph, _)| graph)
 }
 
 /// Lists every project in the system store.
@@ -686,6 +690,7 @@ pub fn run_schema(command: SchemaCommands) -> Result<()> {
             db,
             json,
         } => run_schema_delete(&path, &schema_id, db, json),
+        SchemaCommands::Links { path, db, json } => run_schema_links(&path, db, json),
     }
 }
 
@@ -1179,6 +1184,65 @@ fn run_schema_list(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
     let store = open_store(db)?;
     let schemas = store.list_schemas(Path::new(&root))?;
     print_schema_list(&serde_json::json!({ "ok": true, "schemas": schemas }), json)
+}
+
+/// Lists function-to-schema links from the active server, falling back to the local store.
+fn run_schema_links(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let active = active_server::resolve(db.as_deref());
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/schema-links"),
+            None,
+        ) {
+            Ok((200, body)) => return print_schema_links(&body, json),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "schema links returned HTTP {status}: {}",
+                    schema_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let store = open_store(db)?;
+    let links = store.schema_links(Path::new(&root))?;
+    print_schema_links(&serde_json::json!({ "links": links }), json)
+}
+
+/// Prints the link list as JSON or one `fnId -> schemaId (kind)` line per pair.
+fn print_schema_links(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let links = body
+        .get("links")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if links.is_empty() {
+        println!("no schema links");
+        return Ok(());
+    }
+    for link in &links {
+        let fn_id = link
+            .get("fnId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let schema_id = link
+            .get("schemaId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let kind = link
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        println!("{fn_id} -> {schema_id} ({kind})");
+    }
+    Ok(())
 }
 
 /// Creates a schema through the active server, falling back to the local store.

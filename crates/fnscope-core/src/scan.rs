@@ -4,8 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use fnscope_model::{CallerRef, FnGraph, FnRecord, Parameter, Purity, ReturnShape, Step};
-use fnscope_parser::{registry, BodyAnalysis, DiscoveredFn, LanguageAdapter, Registry};
+use fnscope_model::{
+    CallerRef, FnGraph, FnRecord, FunctionSchemaLink, Parameter, Purity, ReturnShape, SchemaField,
+    SchemaRecord, SchemaRelation, Step,
+};
+use fnscope_parser::{
+    registry, BodyAnalysis, DiscoveredFn, LanguageAdapter, Registry, SchemaCandidate,
+};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +48,9 @@ impl Default for ScanOptions {
                 "**/*.php",
                 "**/*.rb",
                 "**/*.swift",
+                // Schema-only formats: read for models, never for functions.
+                "**/*.prisma",
+                "**/*.sql",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -79,6 +87,10 @@ pub struct ScanReport {
     pub file_count: usize,
     /// Human-readable notes for skipped files and directories.
     pub warnings: Vec<String>,
+    /// Schema candidates extracted beside the function graph (additive).
+    pub schemas: Vec<SchemaRecord>,
+    /// Inferred function-to-schema touchpoints (additive).
+    pub schema_links: Vec<FunctionSchemaLink>,
 }
 
 /// One parsed file before ids and body analysis are assigned.
@@ -250,6 +262,7 @@ pub fn scan_with_registry(
 
     let mut scanned = Vec::new();
     let mut types: BTreeMap<String, ReturnShape> = BTreeMap::new();
+    let mut schema_candidates: Vec<SchemaCandidate> = Vec::new();
     for relative in paths {
         let absolute = options.target_dir.join(Path::new(&relative));
         let source = match std::fs::read_to_string(&absolute) {
@@ -263,7 +276,19 @@ pub fn scan_with_registry(
             .rsplit_once('.')
             .map(|(_, ext)| ext)
             .unwrap_or_default();
-        let Some(adapter) = registry.for_extension(extension) else {
+        let adapter = registry.for_extension(extension);
+        let language_id = adapter
+            .map(|adapter| adapter.id())
+            .unwrap_or(extension)
+            .to_ascii_lowercase();
+        // Schema extraction runs for every readable file, including `.prisma` and `.sql`
+        // files that have no function adapter.
+        schema_candidates.extend(fnscope_parser::extract_schemas(
+            &relative,
+            &language_id,
+            &source,
+        ));
+        let Some(adapter) = adapter else {
             continue;
         };
         // Files are visited in sorted path order, so a later file wins when two
@@ -506,6 +531,9 @@ pub fn scan_with_registry(
         .collect();
     functions.sort_by(|left, right| left.id.cmp(&right.id));
 
+    // Schema artifacts travel beside the graph; `FnGraph` itself stays function-only.
+    let (schemas, schema_links) = build_schema_artifacts(&schema_candidates, &functions);
+
     let graph = FnGraph {
         tool: "fnscope".to_owned(),
         schema_version: "1.0.0".to_owned(),
@@ -522,8 +550,217 @@ pub fn scan_with_registry(
         function_count: graph.functions.len(),
         file_count,
         warnings,
+        schemas,
+        schema_links,
     };
     Ok((graph, report))
+}
+
+/// Turns neutral candidates into records with ids and resolves relation targets by name.
+fn build_schema_artifacts(
+    candidates: &[SchemaCandidate],
+    functions: &[FnRecord],
+) -> (Vec<SchemaRecord>, Vec<FunctionSchemaLink>) {
+    let mut schemas: Vec<SchemaRecord> = Vec::new();
+    let mut origins: Vec<&SchemaCandidate> = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    for candidate in candidates {
+        let key = (
+            candidate.source_file.to_ascii_lowercase(),
+            candidate.name.to_ascii_lowercase(),
+        );
+        if candidate.name.trim().is_empty() || !seen.insert(key) {
+            continue;
+        }
+        let fields = candidate
+            .fields
+            .iter()
+            .map(|field| SchemaField {
+                id: String::new(),
+                name: field.name.clone(),
+                field_type: field.field_type.clone(),
+                required: field.required,
+                constraints: field.constraints.clone(),
+            })
+            .collect();
+        let mut record = SchemaRecord {
+            id: String::new(),
+            name: candidate.name.clone(),
+            description: None,
+            fields,
+            relations: Vec::new(),
+            origin: candidate.origin.clone(),
+            source_file: Some(candidate.source_file.clone()),
+        };
+        record.ensure_ids();
+        schemas.push(record);
+        origins.push(candidate);
+    }
+
+    let mut name_to_id: BTreeMap<String, String> = BTreeMap::new();
+    for schema in &schemas {
+        name_to_id.insert(schema.name.to_ascii_lowercase(), schema.id.clone());
+    }
+    for (schema, candidate) in schemas.iter_mut().zip(origins) {
+        let mut relations = Vec::new();
+        for relation in &candidate.relations {
+            let target = resolve_schema_target(&relation.target_name, &name_to_id);
+            let Some(target_schema_id) = target else {
+                continue;
+            };
+            relations.push(SchemaRelation {
+                id: String::new(),
+                kind: relation.kind.clone(),
+                target_schema_id,
+                label: relation.label.clone(),
+            });
+        }
+        schema.relations = relations;
+        schema.ensure_ids();
+    }
+
+    let mut links: BTreeMap<(String, String), (usize, &'static str)> = BTreeMap::new();
+    for function in functions {
+        let haystack = function_touchpoint_text(function);
+        let kind = function_link_kind(function);
+        let rank = kind_rank(kind);
+        for schema in &schemas {
+            if schema.name.len() < 3 {
+                continue;
+            }
+            if !schema_name_matches(&haystack, &schema.name) {
+                continue;
+            }
+            let key = (function.id.clone(), schema.id.clone());
+            match links.get(&key) {
+                Some((current, _)) if *current >= rank => {}
+                _ => {
+                    links.insert(key, (rank, kind));
+                }
+            }
+        }
+    }
+    let schema_links = links
+        .into_iter()
+        .map(|((fn_id, schema_id), (_, kind))| FunctionSchemaLink {
+            fn_id,
+            schema_id,
+            kind: kind.to_owned(),
+        })
+        .collect();
+    (schemas, schema_links)
+}
+
+/// Resolves a relation target name to a collected schema id, tolerating a naive plural.
+fn resolve_schema_target(target: &str, name_to_id: &BTreeMap<String, String>) -> Option<String> {
+    for variant in name_variants(target) {
+        if let Some(id) = name_to_id.get(&variant) {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
+/// Builds the text a schema name must appear in to count as a touchpoint.
+fn function_touchpoint_text(function: &FnRecord) -> String {
+    let mut text = String::new();
+    for part in [
+        function.name.as_str(),
+        function.module.as_str(),
+        function.file_path.as_str(),
+        function.returns.type_.as_str(),
+    ] {
+        text.push_str(part);
+        text.push(' ');
+    }
+    for parameter in &function.parameters {
+        text.push_str(&parameter.name);
+        text.push(' ');
+        text.push_str(&parameter.type_);
+        text.push(' ');
+    }
+    for field in &function.returns.fields {
+        text.push_str(&field.name);
+        text.push(' ');
+        text.push_str(&field.type_);
+        text.push(' ');
+    }
+    text.push_str(&function.source_code);
+    text
+}
+
+/// Picks the strongest verb found in the function name and body.
+fn function_link_kind(function: &FnRecord) -> &'static str {
+    let text = format!("{} {}", function.name, function.source_code).to_ascii_lowercase();
+    if ["delete", "remove"].iter().any(|verb| text.contains(verb)) {
+        "deletes"
+    } else if ["create", "insert"].iter().any(|verb| text.contains(verb)) {
+        "creates"
+    } else if ["update", "save", "write", "mutate"]
+        .iter()
+        .any(|verb| text.contains(verb))
+    {
+        "writes"
+    } else {
+        "reads"
+    }
+}
+
+/// Numeric precedence: deletes > creates > writes > reads.
+fn kind_rank(kind: &str) -> usize {
+    match kind {
+        "deletes" => 4,
+        "creates" => 3,
+        "writes" => 2,
+        _ => 1,
+    }
+}
+
+/// True when any singular/plural form of `name` appears on a word boundary.
+fn schema_name_matches(haystack: &str, name: &str) -> bool {
+    name_variants(name)
+        .iter()
+        .any(|variant| contains_word(haystack, variant))
+}
+
+/// Lower-cased name plus a naive singular/plural pair.
+fn name_variants(name: &str) -> Vec<String> {
+    let lower = name.trim().to_ascii_lowercase();
+    let mut variants = vec![lower.clone()];
+    if lower.ends_with("ies") && lower.len() > 3 {
+        variants.push(format!("{}y", &lower[..lower.len() - 3]));
+    } else if lower.ends_with('s') && lower.len() > 3 {
+        variants.push(lower[..lower.len() - 1].to_owned());
+    } else if lower.ends_with('y') && lower.len() > 2 {
+        variants.push(format!("{}ies", &lower[..lower.len() - 1]));
+    } else {
+        variants.push(format!("{lower}s"));
+    }
+    variants.sort();
+    variants.dedup();
+    variants
+}
+
+/// Case-insensitive substring search where both ends are non-alphanumeric.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 3 {
+        return false;
+    }
+    let haystack = haystack.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(&needle) {
+        let absolute = start + offset;
+        let before = absolute.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(absolute + needle.len());
+        let boundary = |value: Option<&u8>| value.is_none_or(|byte| !byte.is_ascii_alphanumeric());
+        if boundary(before) && boundary(after) {
+            return true;
+        }
+        start = absolute + needle.len().max(1);
+    }
+    false
 }
 
 /// Give every parameter a stable input id and link each step's input names to them.
@@ -630,6 +867,8 @@ mod tests {
                 "**/*.php",
                 "**/*.rb",
                 "**/*.swift",
+                "**/*.prisma",
+                "**/*.sql",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -790,5 +1029,68 @@ mod tests {
         assert_eq!(graph.functions.len(), 1);
         assert_eq!(graph.functions[0].name, "zeta");
         assert_eq!(graph.functions[0].file_path, "main.zig");
+    }
+
+    #[test]
+    fn scan_collects_schemas_and_links_without_changing_the_graph() {
+        let temp = TempScanDir::new("schema-scan");
+        std::fs::create_dir_all(temp.path.join("src")).expect("src dir");
+        std::fs::write(
+            temp.path.join("src/models.ts"),
+            "export interface User { id: string; email: string }\n\
+             export function deleteUser(user: User): void { return; }\n",
+        )
+        .expect("write ts");
+        std::fs::write(
+            temp.path.join("schema.prisma"),
+            "model Account {\n  id String @id\n  email String\n}\n\
+             model Wallet {\n  id String @id\n  balance Int\n  owner Account @relation(\"Owner\")\n}\n",
+        )
+        .expect("write prisma");
+        std::fs::write(
+            temp.path.join("db.sql"),
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id UUID REFERENCES users(id));",
+        )
+        .expect("write sql");
+
+        let options = ScanOptions {
+            target_dir: temp.path.clone(),
+            ..ScanOptions::default()
+        };
+        let (graph, report) = scan(
+            &options,
+            Path::new(".fnscope"),
+            "2026-12-09T00:00:00Z".to_owned(),
+        )
+        .expect("schema scan");
+
+        assert_eq!(graph.schema_version, "1.0.0");
+        let user = report
+            .schemas
+            .iter()
+            .find(|schema| schema.name == "User")
+            .expect("User schema");
+        assert_eq!(user.origin, "scanned");
+        assert_eq!(user.source_file.as_deref(), Some("src/models.ts"));
+        let account = report
+            .schemas
+            .iter()
+            .find(|schema| schema.name == "Account")
+            .expect("Account schema");
+        let wallet = report
+            .schemas
+            .iter()
+            .find(|schema| schema.name == "Wallet")
+            .expect("Wallet schema");
+        assert!(wallet
+            .relations
+            .iter()
+            .any(|relation| relation.target_schema_id == account.id));
+        assert!(report
+            .schema_links
+            .iter()
+            .any(|link| link.fn_id == graph.functions[0].id
+                && link.schema_id == user.id
+                && link.kind == "deletes"));
     }
 }

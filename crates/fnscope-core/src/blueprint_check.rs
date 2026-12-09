@@ -317,6 +317,8 @@ mod tests {
             description: None,
             fields,
             relations: Vec::new(),
+            origin: "authored".to_owned(),
+            source_file: None,
         }
     }
 

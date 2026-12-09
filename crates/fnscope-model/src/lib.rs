@@ -534,6 +534,48 @@ pub struct SchemaRecord {
     /// Ordered relations owned by this schema.
     #[serde(default)]
     pub relations: Vec<SchemaRelation>,
+    /// Who owns this schema: `authored` (default), `scanned` or `synced`.
+    #[serde(default = "default_schema_origin")]
+    pub origin: String,
+    /// Source path a scanner extracted this schema from; absent for authored schemas.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "sourceFile"
+    )]
+    pub source_file: Option<String>,
+}
+
+/// Default origin keeps every pre-origin payload authored.
+pub fn default_schema_origin() -> String {
+    "authored".to_owned()
+}
+
+/// One inferred touchpoint between a scanned function and a schema.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionSchemaLink {
+    /// Scanned function id.
+    #[serde(rename = "fnId")]
+    pub fn_id: String,
+    /// Schema id the function touches.
+    #[serde(rename = "schemaId")]
+    pub schema_id: String,
+    /// Strongest verb inferred for the pair: reads, writes, creates or deletes.
+    pub kind: String,
+}
+
+/// Counts returned by a non-destructive scanned-schema merge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScannedMerge {
+    /// New schemas inserted from the scan.
+    pub created: usize,
+    /// Scanned/synced schemas updated in place.
+    pub updated: usize,
+    /// Authored schemas matched and left byte-identical.
+    pub protected: usize,
+    /// Function-schema links stored from the scan.
+    pub links: usize,
 }
 
 /// One field inside a schema; the type is freeform so no language is implied.
@@ -625,6 +667,20 @@ impl SchemaRecord {
                     label: trimmed_optional(&relation.label),
                 })
                 .collect(),
+            origin: {
+                let origin = self.origin.trim().to_ascii_lowercase();
+                if origin.is_empty() {
+                    default_schema_origin()
+                } else {
+                    origin
+                }
+            },
+            source_file: self
+                .source_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
         }
     }
 
@@ -1605,6 +1661,8 @@ mod tests {
                 target_schema_id: "sch_user".to_owned(),
                 label: Some("owner".to_owned()),
             }],
+            origin: "scanned".to_owned(),
+            source_file: Some("prisma/schema.prisma".to_owned()),
         }
     }
 
@@ -1615,11 +1673,40 @@ mod tests {
         assert_eq!(encoded["fields"][0]["fieldType"], "money");
         assert_eq!(encoded["relations"][0]["targetSchemaId"], "sch_user");
         assert_eq!(encoded["fields"][0]["constraints"]["unique"], true);
+        assert_eq!(encoded["origin"], "scanned");
+        assert_eq!(encoded["sourceFile"], "prisma/schema.prisma");
         assert_no_snake_case_keys(&encoded);
 
         let decoded: SchemaRecord =
             serde_json::from_value(encoded).expect("schema must deserialize");
         assert_eq!(decoded, schema);
+    }
+
+    #[test]
+    fn schema_json_without_origin_reads_as_authored() {
+        let decoded: SchemaRecord = serde_json::from_value(json!({
+            "id": "sch_user",
+            "name": "User",
+            "fields": [{ "id": "fld_email", "name": "email", "fieldType": "string" }],
+            "relations": []
+        }))
+        .expect("old schema JSON must still deserialize");
+        assert_eq!(decoded.origin, "authored");
+        assert_eq!(decoded.source_file, None);
+    }
+
+    #[test]
+    fn function_schema_link_serializes_camel_case_ids() {
+        let link = FunctionSchemaLink {
+            fn_id: "fn-scan".to_owned(),
+            schema_id: "sch_user".to_owned(),
+            kind: "reads".to_owned(),
+        };
+        let encoded = serde_json::to_value(&link).expect("link must serialize");
+        assert_eq!(encoded["fnId"], "fn-scan");
+        assert_eq!(encoded["schemaId"], "sch_user");
+        assert_eq!(encoded["kind"], "reads");
+        assert_no_snake_case_keys(&encoded);
     }
 
     #[test]

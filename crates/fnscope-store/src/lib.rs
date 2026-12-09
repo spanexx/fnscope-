@@ -16,13 +16,14 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
     BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache,
-    EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, Parameter, ProjectBlueprint, Purity,
-    ReturnField, ReturnShape, SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
+    EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink, Parameter,
+    ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
+    SchemaRelation, Step, StepKind,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 6;
+pub const STORE_SCHEMA_VERSION: i64 = 7;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -268,6 +269,8 @@ impl Store {
                 position INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 description TEXT,
+                origin TEXT NOT NULL DEFAULT 'authored',
+                source_file TEXT,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (project_id, id)
             );
@@ -291,6 +294,13 @@ impl Store {
                 target_schema_id TEXT NOT NULL,
                 label TEXT,
                 PRIMARY KEY (project_id, schema_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS function_schema_links (
+                project_id INTEGER NOT NULL,
+                fn_id TEXT NOT NULL,
+                schema_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                PRIMARY KEY (project_id, fn_id, schema_id, kind)
             );
             CREATE TABLE IF NOT EXISTS draft_functions (
                 project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -362,6 +372,16 @@ impl Store {
                 "steps",
                 "input_ids_json",
                 "ALTER TABLE steps ADD COLUMN input_ids_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "schemas",
+                "origin",
+                "ALTER TABLE schemas ADD COLUMN origin TEXT NOT NULL DEFAULT 'authored'",
+            ),
+            (
+                "schemas",
+                "source_file",
+                "ALTER TABLE schemas ADD COLUMN source_file TEXT",
             ),
         ] {
             let exists = connection
@@ -794,14 +814,17 @@ impl Store {
             |row| row.get(0),
         )?;
         transaction.execute(
-            "INSERT INTO schemas (project_id, id, position, name, description, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO schemas
+             (project_id, id, position, name, description, origin, source_file, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project_id,
                 schema.id,
                 position,
                 schema.name,
                 schema.description,
+                schema.origin,
+                schema.source_file,
                 Utc::now().to_rfc3339(),
             ],
         )?;
@@ -839,11 +862,14 @@ impl Store {
             )?,
         };
         transaction.execute(
-            "INSERT INTO schemas (project_id, id, position, name, description, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO schemas
+             (project_id, id, position, name, description, origin, source_file, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(project_id, id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
+                origin = excluded.origin,
+                source_file = excluded.source_file,
                 updated_at = excluded.updated_at",
             params![
                 project_id,
@@ -851,6 +877,8 @@ impl Store {
                 position,
                 schema.name,
                 schema.description,
+                schema.origin,
+                schema.source_file,
                 Utc::now().to_rfc3339(),
             ],
         )?;
@@ -874,76 +902,7 @@ impl Store {
         let Some(project_id) = project_id_for(&connection, &key)? else {
             bail!("project is not registered: {key}");
         };
-        let mut schemas = Vec::new();
-        {
-            let mut statement = connection.prepare(
-                "SELECT id, name, description FROM schemas
-                 WHERE project_id = ?1 ORDER BY position, id",
-            )?;
-            let rows = statement.query_map([project_id], |row| {
-                Ok(SchemaRecord {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    description: row.get(2)?,
-                    fields: Vec::new(),
-                    relations: Vec::new(),
-                })
-            })?;
-            for row in rows {
-                schemas.push(row?);
-            }
-        }
-        let mut fields_by: BTreeMap<String, Vec<SchemaField>> = BTreeMap::new();
-        {
-            let mut statement = connection.prepare(
-                "SELECT schema_id, id, name, field_type, required, constraints_json
-                 FROM schema_fields WHERE project_id = ?1 ORDER BY position",
-            )?;
-            let rows = statement.query_map([project_id], |row| {
-                let constraints_json: String = row.get(5)?;
-                Ok((
-                    row.get::<_, String>(0)?,
-                    SchemaField {
-                        id: row.get(1)?,
-                        name: row.get(2)?,
-                        field_type: row.get(3)?,
-                        required: row.get::<_, i64>(4)? != 0,
-                        constraints: serde_json::from_str(&constraints_json).unwrap_or_default(),
-                    },
-                ))
-            })?;
-            for row in rows {
-                let (schema_id, field) = row?;
-                fields_by.entry(schema_id).or_default().push(field);
-            }
-        }
-        let mut relations_by: BTreeMap<String, Vec<SchemaRelation>> = BTreeMap::new();
-        {
-            let mut statement = connection.prepare(
-                "SELECT schema_id, id, kind, target_schema_id, label
-                 FROM schema_relations WHERE project_id = ?1 ORDER BY position",
-            )?;
-            let rows = statement.query_map([project_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    SchemaRelation {
-                        id: row.get(1)?,
-                        kind: row.get(2)?,
-                        target_schema_id: row.get(3)?,
-                        label: row.get(4)?,
-                    },
-                ))
-            })?;
-            for row in rows {
-                let (schema_id, relation) = row?;
-                relations_by.entry(schema_id).or_default().push(relation);
-            }
-        }
-        for schema in &mut schemas {
-            schema.fields = fields_by.remove(&schema.id).unwrap_or_default();
-            schema.relations = relations_by.remove(&schema.id).unwrap_or_default();
-        }
-        Ok(schemas)
+        load_project_schemas(&connection, project_id)
     }
 
     /// Reads one schema, or `None` when the project has no such id.
@@ -954,6 +913,173 @@ impl Store {
             .find(|schema| schema.id == schema_id))
     }
 
+    /// Merges scanned candidates beside authored schemas; authored rows are never modified.
+    pub fn upsert_scanned_schemas(
+        &self,
+        root: &Path,
+        schemas: &[SchemaRecord],
+        links: &[FunctionSchemaLink],
+    ) -> Result<ScannedMerge> {
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let existing = load_project_schemas(&transaction, project_id)?;
+        let mut by_source_name: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+        for (index, schema) in existing.iter().enumerate() {
+            if let Some(source_file) = &schema.source_file {
+                by_source_name.insert(
+                    (
+                        source_file.to_ascii_lowercase(),
+                        schema.name.to_ascii_lowercase(),
+                    ),
+                    index,
+                );
+            }
+            by_name
+                .entry(schema.name.to_ascii_lowercase())
+                .or_insert(index);
+        }
+
+        let mut merge = ScannedMerge::default();
+        let mut id_remap: BTreeMap<String, String> = BTreeMap::new();
+        let now = Utc::now().to_rfc3339();
+        for candidate in schemas {
+            let mut candidate = candidate.clone();
+            if candidate.origin.trim().is_empty() {
+                candidate.origin = "scanned".to_owned();
+            }
+            let mut candidate = candidate.normalized();
+            candidate.ensure_ids();
+            candidate.validate().map_err(anyhow::Error::msg)?;
+            let candidate_id = candidate.id.clone();
+
+            let source_key = candidate.source_file.as_ref().map(|source_file| {
+                (
+                    source_file.to_ascii_lowercase(),
+                    candidate.name.to_ascii_lowercase(),
+                )
+            });
+            let matched = source_key
+                .as_ref()
+                .and_then(|key| by_source_name.get(key).copied())
+                .or_else(|| by_name.get(&candidate.name.to_ascii_lowercase()).copied());
+
+            match matched {
+                Some(index) => {
+                    let existing_schema = &existing[index];
+                    id_remap.insert(candidate_id, existing_schema.id.clone());
+                    if existing_schema.origin.eq_ignore_ascii_case("authored") {
+                        merge.protected += 1;
+                        continue;
+                    }
+                    let merged = merge_scanned_schema(existing_schema, &candidate);
+                    transaction.execute(
+                        "UPDATE schemas
+                         SET name = ?1, description = ?2, origin = ?3, source_file = ?4,
+                             updated_at = ?5
+                         WHERE project_id = ?6 AND id = ?7",
+                        params![
+                            merged.name,
+                            merged.description,
+                            merged.origin,
+                            merged.source_file,
+                            now,
+                            project_id,
+                            merged.id,
+                        ],
+                    )?;
+                    transaction.execute(
+                        "DELETE FROM schema_fields WHERE project_id = ?1 AND schema_id = ?2",
+                        params![project_id, merged.id],
+                    )?;
+                    transaction.execute(
+                        "DELETE FROM schema_relations WHERE project_id = ?1 AND schema_id = ?2",
+                        params![project_id, merged.id],
+                    )?;
+                    insert_schema_children(&transaction, project_id, &merged)?;
+                    merge.updated += 1;
+                }
+                None => {
+                    id_remap.insert(candidate_id.clone(), candidate_id.clone());
+                    let position: i64 = transaction.query_row(
+                        "SELECT COALESCE(MAX(position), -1) + 1 FROM schemas WHERE project_id = ?1",
+                        [project_id],
+                        |row| row.get(0),
+                    )?;
+                    transaction.execute(
+                        "INSERT INTO schemas
+                         (project_id, id, position, name, description, origin, source_file,
+                          updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            project_id,
+                            candidate.id,
+                            position,
+                            candidate.name,
+                            candidate.description,
+                            candidate.origin,
+                            candidate.source_file,
+                            now,
+                        ],
+                    )?;
+                    insert_schema_children(&transaction, project_id, &candidate)?;
+                    merge.created += 1;
+                }
+            }
+        }
+
+        transaction.execute(
+            "DELETE FROM function_schema_links WHERE project_id = ?1",
+            [project_id],
+        )?;
+        let known = known_schema_ids(&transaction, project_id)?;
+        for link in links {
+            let schema_id = id_remap
+                .get(&link.schema_id)
+                .cloned()
+                .unwrap_or_else(|| link.schema_id.clone());
+            if !known.contains(&schema_id) {
+                continue;
+            }
+            merge.links += transaction.execute(
+                "INSERT OR IGNORE INTO function_schema_links (project_id, fn_id, schema_id, kind)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![project_id, link.fn_id, schema_id, link.kind],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(merge)
+    }
+
+    /// Touchpoints inferred by the last scan, for One Hop / Split / Node badges.
+    pub fn schema_links(&self, root: &Path) -> Result<Vec<FunctionSchemaLink>> {
+        let key = canonical_root(root)?;
+        let connection = self.lock();
+        let Some(project_id) = project_id_for(&connection, &key)? else {
+            bail!("project is not registered: {key}");
+        };
+        let mut statement = connection.prepare(
+            "SELECT fn_id, schema_id, kind FROM function_schema_links
+             WHERE project_id = ?1 ORDER BY fn_id, schema_id, kind",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok(FunctionSchemaLink {
+                fn_id: row.get(0)?,
+                schema_id: row.get(1)?,
+                kind: row.get(2)?,
+            })
+        })?;
+        let mut links = Vec::new();
+        for row in rows {
+            links.push(row?);
+        }
+        Ok(links)
+    }
+
     /// Deletes a schema unless another schema still points at it.
     pub fn delete_schema(&self, root: &Path, schema_id: &str) -> Result<DeleteSchemaOutcome> {
         let key = canonical_root(root)?;
@@ -962,14 +1088,15 @@ impl Store {
         let Some(project_id) = project_id_for(&transaction, &key)? else {
             return Ok(DeleteSchemaOutcome::NotFound);
         };
-        let existing: Option<(String, Option<String>)> = transaction
+        let existing: Option<(String, Option<String>, String, Option<String>)> = transaction
             .query_row(
-                "SELECT name, description FROM schemas WHERE project_id = ?1 AND id = ?2",
+                "SELECT name, description, origin, source_file FROM schemas
+                 WHERE project_id = ?1 AND id = ?2",
                 params![project_id, schema_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((name, description)) = existing else {
+        let Some((name, description, origin, source_file)) = existing else {
             return Ok(DeleteSchemaOutcome::NotFound);
         };
         let fields = load_schema_fields(&transaction, project_id, schema_id)?;
@@ -1058,6 +1185,10 @@ impl Store {
             "DELETE FROM schemas WHERE project_id = ?1 AND id = ?2",
             params![project_id, schema_id],
         )?;
+        transaction.execute(
+            "DELETE FROM function_schema_links WHERE project_id = ?1 AND schema_id = ?2",
+            params![project_id, schema_id],
+        )?;
         transaction.commit()?;
         Ok(DeleteSchemaOutcome::Deleted(SchemaRecord {
             id: schema_id.to_owned(),
@@ -1065,6 +1196,8 @@ impl Store {
             description,
             fields,
             relations,
+            origin,
+            source_file,
         }))
     }
 
@@ -1696,6 +1829,7 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "function_schema_links",
             "fn_schema_edges",
             "draft_fn_steps",
             "draft_fn_inputs",
@@ -2052,6 +2186,140 @@ fn insert_schema_children(
         )?;
     }
     Ok(())
+}
+
+/// Merges one scanned candidate into an existing scanned/synced schema.
+///
+/// Matching fields keep their id and constraint map while taking the new type/required;
+/// matching relations keep their id. New members receive generated ids.
+fn merge_scanned_schema(existing: &SchemaRecord, candidate: &SchemaRecord) -> SchemaRecord {
+    let fields = candidate
+        .fields
+        .iter()
+        .map(|field| {
+            let previous = existing
+                .fields
+                .iter()
+                .find(|existing| existing.name.eq_ignore_ascii_case(&field.name));
+            SchemaField {
+                id: previous
+                    .map(|previous| previous.id.clone())
+                    .unwrap_or_default(),
+                name: field.name.clone(),
+                field_type: field.field_type.clone(),
+                required: field.required,
+                constraints: previous
+                    .map(|previous| previous.constraints.clone())
+                    .unwrap_or_else(|| field.constraints.clone()),
+            }
+        })
+        .collect();
+    let relations = candidate
+        .relations
+        .iter()
+        .map(|relation| {
+            let previous = existing.relations.iter().find(|existing| {
+                existing.target_schema_id == relation.target_schema_id
+                    && existing.kind == relation.kind
+                    && existing.label == relation.label
+            });
+            SchemaRelation {
+                id: previous
+                    .map(|previous| previous.id.clone())
+                    .unwrap_or_default(),
+                kind: relation.kind.clone(),
+                target_schema_id: relation.target_schema_id.clone(),
+                label: relation.label.clone(),
+            }
+        })
+        .collect();
+    let mut merged = SchemaRecord {
+        id: existing.id.clone(),
+        name: existing.name.clone(),
+        description: existing.description.clone(),
+        fields,
+        relations,
+        origin: candidate.origin.clone(),
+        source_file: candidate.source_file.clone(),
+    };
+    merged.ensure_ids();
+    merged
+}
+
+/// Reads every schema, field and relation row for one project in creation order.
+fn load_project_schemas(connection: &Connection, project_id: i64) -> Result<Vec<SchemaRecord>> {
+    let mut schemas = Vec::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT id, name, description, origin, source_file FROM schemas
+             WHERE project_id = ?1 ORDER BY position, id",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok(SchemaRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                fields: Vec::new(),
+                relations: Vec::new(),
+                origin: row.get(3)?,
+                source_file: row.get(4)?,
+            })
+        })?;
+        for row in rows {
+            schemas.push(row?);
+        }
+    }
+    let mut fields_by: BTreeMap<String, Vec<SchemaField>> = BTreeMap::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT schema_id, id, name, field_type, required, constraints_json
+             FROM schema_fields WHERE project_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            let constraints_json: String = row.get(5)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                SchemaField {
+                    id: row.get(1)?,
+                    name: row.get(2)?,
+                    field_type: row.get(3)?,
+                    required: row.get::<_, i64>(4)? != 0,
+                    constraints: serde_json::from_str(&constraints_json).unwrap_or_default(),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (schema_id, field) = row?;
+            fields_by.entry(schema_id).or_default().push(field);
+        }
+    }
+    let mut relations_by: BTreeMap<String, Vec<SchemaRelation>> = BTreeMap::new();
+    {
+        let mut statement = connection.prepare(
+            "SELECT schema_id, id, kind, target_schema_id, label
+             FROM schema_relations WHERE project_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                SchemaRelation {
+                    id: row.get(1)?,
+                    kind: row.get(2)?,
+                    target_schema_id: row.get(3)?,
+                    label: row.get(4)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (schema_id, relation) = row?;
+            relations_by.entry(schema_id).or_default().push(relation);
+        }
+    }
+    for schema in &mut schemas {
+        schema.fields = fields_by.remove(&schema.id).unwrap_or_default();
+        schema.relations = relations_by.remove(&schema.id).unwrap_or_default();
+    }
+    Ok(schemas)
 }
 
 /// Reads one schema's ordered fields.
@@ -2538,6 +2806,8 @@ mod tests {
                 },
             ],
             relations: Vec::new(),
+            origin: "authored".to_owned(),
+            source_file: None,
         }
     }
 
@@ -2733,7 +3003,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "6", "the schema version must bump to 6");
+        assert_eq!(version, "7", "the schema version must bump to 7");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -2809,6 +3079,8 @@ mod tests {
                 target_schema_id: user.id.clone(),
                 label: Some("owner".to_owned()),
             }],
+            origin: "authored".to_owned(),
+            source_file: None,
         };
         wallet.ensure_ids();
         assert!(matches!(
@@ -2888,6 +3160,8 @@ mod tests {
                 target_schema_id: user.id.clone(),
                 label: None,
             }],
+            origin: "authored".to_owned(),
+            source_file: None,
         };
         store
             .create_schema(&target, &wallet)
@@ -2962,6 +3236,8 @@ mod tests {
                 target_schema_id: user.id.clone(),
                 label: None,
             }],
+            origin: "authored".to_owned(),
+            source_file: None,
         };
         store
             .create_schema(&target, &wallet)
@@ -3091,7 +3367,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "6", "the schema version must bump to 6");
+        assert_eq!(version, "7", "the schema version must bump to 7");
         drop(connection);
 
         let blueprint = store
@@ -3472,7 +3748,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "6", "the schema version must bump to 6");
+        assert_eq!(version, "7", "the schema version must bump to 7");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -3624,5 +3900,236 @@ mod tests {
         assert_eq!(snapshot.blueprint, Some(sample_blueprint()));
         assert!(snapshot.schemas.is_empty());
         assert!(snapshot.drafts.is_empty());
+    }
+
+    /// Builds one scanned schema with a source file and the supplied fields.
+    fn scanned_schema(name: &str, source_file: &str, fields: Vec<SchemaField>) -> SchemaRecord {
+        SchemaRecord {
+            id: String::new(),
+            name: name.to_owned(),
+            description: None,
+            fields,
+            relations: Vec::new(),
+            origin: "scanned".to_owned(),
+            source_file: Some(source_file.to_owned()),
+        }
+    }
+
+    /// Builds one scanned field with its optional unique constraint.
+    fn scanned_field(name: &str, field_type: &str, unique: bool) -> SchemaField {
+        let mut constraints = BTreeMap::new();
+        if unique {
+            constraints.insert("unique".to_owned(), serde_json::json!(true));
+        }
+        SchemaField {
+            id: String::new(),
+            name: name.to_owned(),
+            field_type: field_type.to_owned(),
+            required: true,
+            constraints,
+        }
+    }
+
+    #[test]
+    fn scanned_merge_protects_authored_schemas_byte_for_byte() {
+        let (_dir, store, target) = project_with_store("merge-authored");
+        let authored = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create authored")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not duplicate"),
+        };
+        let before = serde_json::to_value(&authored).expect("serialize");
+
+        let mut candidate = scanned_schema(
+            "User",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "string", false),
+                scanned_field("email", "text", true),
+            ],
+        );
+        candidate.id = "sch_scanned_user".to_owned();
+        let merge = store
+            .upsert_scanned_schemas(
+                &target,
+                &[candidate],
+                &[FunctionSchemaLink {
+                    fn_id: "src-api-findUser".to_owned(),
+                    schema_id: "sch_scanned_user".to_owned(),
+                    kind: "reads".to_owned(),
+                }],
+            )
+            .expect("merge");
+        assert_eq!(merge.protected, 1);
+        assert_eq!(merge.created, 0);
+        assert_eq!(merge.updated, 0);
+        assert_eq!(merge.links, 1);
+        let links = store.schema_links(&target).expect("links");
+        assert_eq!(
+            links[0].schema_id, authored.id,
+            "links remap onto authored ids"
+        );
+
+        let after = store.get_schema(&target, &authored.id).expect("read");
+        assert_eq!(
+            serde_json::to_value(after).expect("serialize"),
+            before,
+            "authored schemas must stay byte-identical"
+        );
+        assert_eq!(
+            store.list_schemas(&target).expect("list")[0].origin,
+            "authored"
+        );
+    }
+
+    #[test]
+    fn scanned_rescan_keeps_ids_and_constraints_then_drops_missing_fields() {
+        let (_dir, store, target) = project_with_store("merge-scanned");
+        let first = scanned_schema(
+            "User",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "string", false),
+                scanned_field("email", "string", true),
+            ],
+        );
+        let merge = store
+            .upsert_scanned_schemas(&target, &[first], &[])
+            .expect("insert scanned");
+        assert_eq!(merge.created, 1);
+
+        let stored = store.list_schemas(&target).expect("list")[0].clone();
+        let schema_id = stored.id.clone();
+        let email_id = stored.fields[1].id.clone();
+        assert_eq!(stored.origin, "scanned");
+        assert_eq!(stored.source_file.as_deref(), Some("src/models.ts"));
+
+        let rescan = scanned_schema(
+            "User",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "uuid", false),
+                scanned_field("email", "string", true),
+                scanned_field("createdAt", "datetime", false),
+            ],
+        );
+        let merge = store
+            .upsert_scanned_schemas(&target, &[rescan], &[])
+            .expect("rescan");
+        assert_eq!(merge.updated, 1);
+        assert_eq!(merge.created, 0);
+
+        let stored = store.get_schema(&target, &schema_id).expect("get").unwrap();
+        assert_eq!(stored.fields.len(), 3);
+        assert_eq!(stored.fields[0].field_type, "uuid");
+        assert_eq!(stored.fields[1].id, email_id, "matching field keeps its id");
+        assert_eq!(
+            stored.fields[1].constraints["unique"],
+            serde_json::json!(true)
+        );
+
+        let rescan = scanned_schema(
+            "User",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "uuid", false),
+                scanned_field("createdAt", "datetime", false),
+            ],
+        );
+        store
+            .upsert_scanned_schemas(&target, &[rescan], &[])
+            .expect("drop field");
+        let stored = store.get_schema(&target, &schema_id).expect("get").unwrap();
+        assert_eq!(stored.fields.len(), 2);
+        assert!(stored.fields.iter().all(|field| field.name != "email"));
+    }
+
+    #[test]
+    fn scanned_relations_keep_ids_and_links_are_replaced_then_forgotten() {
+        let (_dir, store, target) = project_with_store("merge-relations");
+        let user = scanned_schema(
+            "User",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "string", false),
+                scanned_field("email", "string", true),
+            ],
+        );
+        let mut wallet = scanned_schema(
+            "Wallet",
+            "src/models.ts",
+            vec![
+                scanned_field("id", "string", false),
+                scanned_field("balance", "integer", false),
+            ],
+        );
+        wallet.relations = vec![SchemaRelation {
+            id: String::new(),
+            kind: "belongsTo".to_owned(),
+            target_schema_id: "sch_user".to_owned(),
+            label: Some("owner".to_owned()),
+        }];
+        // Seed the target id explicitly so the relation resolves on the first merge.
+        let mut user = user;
+        user.id = "sch_user".to_owned();
+        let merge = store
+            .upsert_scanned_schemas(&target, &[user, wallet.clone()], &[])
+            .expect("insert relations");
+        assert_eq!(merge.created, 2);
+
+        let stored = store
+            .list_schemas(&target)
+            .expect("list")
+            .into_iter()
+            .find(|schema| schema.name == "Wallet")
+            .expect("wallet");
+        let relation_id = stored.relations[0].id.clone();
+
+        store
+            .upsert_scanned_schemas(&target, &[wallet], &[])
+            .expect("rescan relations");
+        let stored = store
+            .list_schemas(&target)
+            .expect("list")
+            .into_iter()
+            .find(|schema| schema.name == "Wallet")
+            .expect("wallet");
+        assert_eq!(stored.relations[0].id, relation_id);
+        assert_eq!(stored.relations[0].target_schema_id, "sch_user");
+
+        let links = vec![
+            FunctionSchemaLink {
+                fn_id: "fn-find".to_owned(),
+                schema_id: "sch_user".to_owned(),
+                kind: "reads".to_owned(),
+            },
+            FunctionSchemaLink {
+                fn_id: "fn-delete".to_owned(),
+                schema_id: "sch_user".to_owned(),
+                kind: "deletes".to_owned(),
+            },
+        ];
+        let merge = store
+            .upsert_scanned_schemas(&target, &[], &links)
+            .expect("replace links");
+        assert_eq!(merge.links, 2);
+        assert_eq!(store.schema_links(&target).expect("links").len(), 2);
+
+        let replaced = vec![FunctionSchemaLink {
+            fn_id: "fn-find".to_owned(),
+            schema_id: "sch_user".to_owned(),
+            kind: "writes".to_owned(),
+        }];
+        store
+            .upsert_scanned_schemas(&target, &[], &replaced)
+            .expect("replace again");
+        let links = store.schema_links(&target).expect("links");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].kind, "writes");
+
+        assert!(store.forget(&target).expect("forget"));
+        assert!(store.schema_links(&target).is_err(), "project is gone");
     }
 }

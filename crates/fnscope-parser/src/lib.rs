@@ -14,6 +14,7 @@ pub mod php;
 pub mod python;
 pub mod ruby;
 pub mod rust;
+pub mod schema;
 pub mod swift;
 pub mod types;
 pub mod typescript;
@@ -22,4 +23,5 @@ mod resolve;
 
 pub use adapter::{registry, LanguageAdapter, Registry};
 pub use discover::{collect_types, resolve_return_fields};
+pub use schema::{extract_schemas, SchemaCandidate, SchemaFieldCandidate, SchemaRelationCandidate};
 pub use types::{BodyAnalysis, DiscoveredFn, FnKind, Lang};

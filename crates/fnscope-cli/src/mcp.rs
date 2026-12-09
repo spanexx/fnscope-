@@ -127,6 +127,7 @@ fn call_tool(
             None => local_probe(),
         },
         "list_schemas" => schema_list(store, remote, &arguments),
+        "list_schema_links" => schema_links(store, remote, &arguments),
         "create_schema" => schema_create(store, remote, &arguments),
         "update_schema" => schema_update(store, remote, &arguments),
         "delete_schema" => schema_delete(store, remote, &arguments),
@@ -410,6 +411,28 @@ fn schema_list(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) 
     };
     let schemas = store.list_schemas(&root)?;
     Ok(json!({ "ok": true, "schemas": schemas }))
+}
+
+/// Lists function-to-schema links through the active server or the local store.
+fn schema_links(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    if let Some(server) = remote {
+        let (status, body) = active_server::scoped_request(
+            server.port,
+            "GET",
+            &format!("/api/scopes/{scope_id}/schema-links"),
+            None,
+        )?;
+        if status == 200 {
+            return Ok(body);
+        }
+        anyhow::bail!("schema links failed (HTTP {status}): {}", tool_error(&body));
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    let links = store.schema_links(&root)?;
+    Ok(json!({ "links": links }))
 }
 
 /// Creates a schema through the active server or the local store.
@@ -876,6 +899,18 @@ fn tools_list() -> Value {
                 }
             },
             {
+                "name": "list_schema_links",
+                "description": "List function-to-schema touchpoints inferred by the last scan.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string", "description": "Scope id from list_projects." },
+                        "path": { "type": "string", "description": "Project folder." }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
+                }
+            },
+            {
                 "name": "create_schema",
                 "description": "Create a schema with fields and relations in one project.",
                 "inputSchema": {
@@ -1127,6 +1162,7 @@ mod tests {
                 "list_projects",
                 "probe_environment",
                 "list_schemas",
+                "list_schema_links",
                 "create_schema",
                 "update_schema",
                 "delete_schema",
@@ -1433,6 +1469,26 @@ mod tests {
         let listed = text(&call(3, "list_schemas", json!({ "scopeId": scope_id })));
         assert_eq!(listed["schemas"].as_array().expect("array").len(), 2);
 
+        store
+            .upsert_scanned_schemas(
+                &target,
+                &[],
+                &[fnscope_model::FunctionSchemaLink {
+                    fn_id: "src-api-findUser".to_owned(),
+                    schema_id: user_id.clone(),
+                    kind: "reads".to_owned(),
+                }],
+            )
+            .expect("seed links");
+        let links = text(&call(
+            99,
+            "list_schema_links",
+            json!({ "path": path.clone() }),
+        ));
+        assert_eq!(links["links"].as_array().expect("array").len(), 1);
+        assert_eq!(links["links"][0]["fnId"], "src-api-findUser");
+        assert_eq!(links["links"][0]["schemaId"], user_id.as_str());
+
         let updated = text(&call(
             4,
             "update_schema",
@@ -1612,6 +1668,8 @@ mod tests {
                 constraints: std::collections::BTreeMap::new(),
             }],
             relations: Vec::new(),
+            origin: "authored".to_owned(),
+            source_file: None,
         };
         store.create_schema(&target, &schema).expect("seed schema");
         let root = fnscope_store::canonical_root(&target).expect("canonical root");
