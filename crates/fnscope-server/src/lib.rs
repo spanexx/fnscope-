@@ -20,9 +20,11 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
 use fnscope_model::{
     DraftFnRecord, FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint,
     SchemaRecord, TraceEntry,
@@ -30,14 +32,17 @@ use fnscope_model::{
 use fnscope_store::{
     CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
+use tokio_stream::StreamExt as _;
 
 pub mod ai_settings;
 pub mod assistant;
 pub mod env_probe;
 mod runner;
+mod terminal;
 mod voice;
 mod workspace;
 
@@ -101,6 +106,8 @@ pub(crate) struct AppState {
     ai: RwLock<AiRuntime>,
     /// Local `ai.json` path shared with the CLI.
     ai_config_path: PathBuf,
+    /// Detached PTY sessions shared by the browser and desktop shells.
+    terminal: Arc<terminal::SessionRegistry>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -125,6 +132,7 @@ impl AppState {
             runner_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_RUNNER_RUNS)),
             ai: RwLock::new(ai),
             ai_config_path,
+            terminal: Arc::new(terminal::SessionRegistry::new()),
         }
     }
 }
@@ -205,6 +213,30 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/voice/status", get(voice_status))
         .route("/api/voice/tts", post(voice_tts))
         .route("/api/voice/stt", post(voice_stt))
+        .route(
+            "/api/terminal/sessions",
+            get(terminal_sessions_list).post(terminal_sessions_create),
+        )
+        .route(
+            "/api/terminal/sessions/{id}",
+            delete(terminal_session_delete),
+        )
+        .route(
+            "/api/terminal/sessions/{id}/input",
+            post(terminal_session_input),
+        )
+        .route(
+            "/api/terminal/sessions/{id}/resize",
+            post(terminal_session_resize),
+        )
+        .route(
+            "/api/terminal/sessions/{id}/output",
+            get(terminal_session_output),
+        )
+        .route(
+            "/api/terminal/sessions/{id}/stream",
+            get(terminal_session_stream),
+        )
         .route(
             "/api/ai/settings",
             get(ai_settings_get)
@@ -1964,6 +1996,196 @@ async fn voice_stt(
 /// One small error shape; it never includes the provider token.
 fn voice_error(status: StatusCode, message: String) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// Terminal routes spawn shells, so they exist only for a loopback listener.
+fn terminal_loopback_only(state: &AppState) -> Result<(), Response> {
+    if state.bind.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err(error_response(
+            StatusCode::FORBIDDEN,
+            "terminal routes require a loopback listener".to_owned(),
+        ))
+    }
+}
+
+/// Body of `POST /api/terminal/sessions/{id}/input`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalInput {
+    input: String,
+}
+
+/// Body of `POST /api/terminal/sessions/{id}/resize`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalResize {
+    rows: u16,
+    cols: u16,
+}
+
+/// Query of `GET /api/terminal/sessions/{id}/output`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalReadQuery {
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+/// Lists every live PTY session.
+async fn terminal_sessions_list(State(state): State<Arc<AppState>>) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    Json(json!({ "sessions": state.terminal.list() })).into_response()
+}
+
+/// Spawns one user shell or agent command session.
+async fn terminal_sessions_create(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<terminal::session::CreateRequest>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    match state.terminal.create(request) {
+        Ok(view) => Json(view).into_response(),
+        Err(message) => error_response(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+/// Writes raw input, including Ctrl+C.
+async fn terminal_session_input(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<TerminalInput>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    let Some(session) = state.terminal.get(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown terminal session: {id}"),
+        );
+    };
+    match session.write(&request.input) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(message) => error_response(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+/// Resizes one PTY.
+async fn terminal_session_resize(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<TerminalResize>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    let Some(session) = state.terminal.get(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown terminal session: {id}"),
+        );
+    };
+    match session.resize(request.rows, request.cols) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(message) => error_response(StatusCode::BAD_REQUEST, message),
+    }
+}
+
+/// Returns the ANSI-stripped tail plus the post-exit digest.
+async fn terminal_session_output(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<TerminalReadQuery>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    let Some(session) = state.terminal.get(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown terminal session: {id}"),
+        );
+    };
+    let lines = query.lines.unwrap_or(25).clamp(1, 100);
+    let exit_code = session.exit_code();
+    let duration_ms = session.duration_ms();
+    let digest = exit_code.map(|code| {
+        session.digest(
+            session.command.as_deref().unwrap_or_default(),
+            code,
+            duration_ms.unwrap_or_default(),
+        )
+    });
+    Json(json!({
+        "sessionId": session.id,
+        "status": session.status(),
+        "exitCode": exit_code,
+        "command": session.command,
+        "digest": digest,
+        "durationMs": duration_ms,
+        "text": session.tail(lines),
+    }))
+    .into_response()
+}
+
+/// Kills and removes one session.
+async fn terminal_session_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    if state.terminal.remove(&id) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown terminal session: {id}"),
+        )
+    }
+}
+
+/// Streams raw PTY bytes as base64 SSE events plus status changes.
+async fn terminal_session_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(response) = terminal_loopback_only(&state) {
+        return response;
+    }
+    let Some(receiver) = state.terminal.subscribe(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown terminal session: {id}"),
+        );
+    };
+    let stream = BroadcastStream::new(receiver).filter_map(|item| match item {
+        Ok(terminal::session::SessionEvent::Output(bytes)) => {
+            Some(Ok::<Event, std::convert::Infallible>(
+                Event::default()
+                    .event("output")
+                    .data(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            ))
+        }
+        Ok(terminal::session::SessionEvent::Status { status, exit_code }) => {
+            Some(Ok::<Event, std::convert::Infallible>(
+                Event::default()
+                    .event("status")
+                    .data(json!({ "status": status, "exitCode": exit_code }).to_string()),
+            ))
+        }
+        Err(_) => None,
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Builds a deterministic trace from the manifest's steps without executing code.
@@ -4606,5 +4828,60 @@ mod tests {
         assert_eq!(body["links"][0]["kind"], "reads");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn terminal_routes_are_forbidden_on_a_non_loopback_listener() {
+        let config = workspace::WorkspaceConfig {
+            scopes: Vec::new(),
+            default_scope: DEFAULT_SCOPE.to_owned(),
+            bind: "0.0.0.0:0".parse().expect("valid socket address"),
+            invoke_mode: InvokeMode::Simulate,
+            db_path: Some(std::env::temp_dir().join(format!(
+                "fnscope-terminal-loopback-{}-{}",
+                std::process::id(),
+                stamp()
+            ))),
+        };
+        let app = build_router(Arc::new(AppState::new(config)));
+
+        let cases = [
+            ("GET", "/api/terminal/sessions", None),
+            (
+                "POST",
+                "/api/terminal/sessions",
+                Some(json!({ "owner": "user" })),
+            ),
+            (
+                "POST",
+                "/api/terminal/sessions/term-1/input",
+                Some(json!({ "input": "x" })),
+            ),
+            (
+                "POST",
+                "/api/terminal/sessions/term-1/resize",
+                Some(json!({ "rows": 24, "cols": 80 })),
+            ),
+            ("GET", "/api/terminal/sessions/term-1/output", None),
+            ("GET", "/api/terminal/sessions/term-1/stream", None),
+            ("DELETE", "/api/terminal/sessions/term-1", None),
+        ];
+        for (method, uri, body) in cases {
+            let request = match body {
+                Some(value) => Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(value.to_string()))
+                    .expect("valid terminal request"),
+                None => Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .expect("valid terminal request"),
+            };
+            let response = call(app.clone(), request).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
     }
 }

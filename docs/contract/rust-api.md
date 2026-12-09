@@ -1474,3 +1474,38 @@ Configuration environment: `FNSCOPE_SPEECHSPARK_URL` (default `http://127.0.0.1:
 The UI plugin contract is `isAvailable / startListening / stopListening / speak`; Speech Spark is
 preferred when both directions answer, otherwise the browser's own recognition is the fallback, and
 otherwise no mic is rendered.
+
+## 26. Hybrid PTY terminal sessions (2026-12-09, additive to 0.13.1)
+
+A server-owned PTY registry lets the browser and desktop share persistent interactive sessions.
+This section is additive; the desktop Cards runner and every existing route remain valid.
+
+```rust
+pub struct CreateRequest { pub owner: String, pub title: Option<String>,
+    pub command: Option<String>, pub cwd: Option<String>,
+    pub rows: Option<u16>, pub cols: Option<u16> }
+pub struct SessionView { pub id: String, pub title: String, pub owner: Owner,
+    pub status: SessionStatus, pub exit_code: Option<i32>, pub command: Option<String> }
+pub enum SessionStatus { Idle, Running, AwaitingInput, Exited } // "awaiting_input" on the wire
+```
+
+Routes (all return 403 unless the listener is bound to a loopback address):
+
+- `POST /api/terminal/sessions` → `SessionView`. `owner` is `user` or `agent`; `command` absent opens
+  an interactive shell. Rows/columns are clamped (2–200, 10–400). At most 32 sessions.
+- `GET /api/terminal/sessions` → `{"sessions":[SessionView]}` oldest first.
+- `POST /api/terminal/sessions/{id}/input` `{"input"}` → 204. Raw bytes, including `\r` and `\x03`.
+- `POST /api/terminal/sessions/{id}/resize` `{"rows","cols"}` → 204.
+- `GET /api/terminal/sessions/{id}/output?lines=25` →
+  `{"sessionId","status","exitCode","command","digest","durationMs","text"}`. `text` is
+  ANSI-stripped and capped at 1,200 characters; `digest`/`durationMs` are null until exit.
+- `DELETE /api/terminal/sessions/{id}` → 204; kills the child and removes the session.
+- `GET /api/terminal/sessions/{id}/stream` → SSE. `event: output`, `data:` base64 raw PTY bytes;
+  `event: status`, `data: {"status","exitCode"}`; 15 s keep-alive.
+
+Digest: `"{command} · exit {code} · {durationMs} ms"` plus the newest 5 lines on exit 0 or newest 25
+on non-zero, hard-capped at 1,200 characters. Raw PTY output is never sent to the assistant.
+
+The shell is `FNSCOPE_TERMINAL_SHELL`, else `powershell.exe` on Windows, else `$SHELL` or `/bin/sh`.
+Command sessions run `-lc <command>` (POSIX), `-Command <command>` (PowerShell) or `/C <command>`
+(cmd). The PTY sets `TERM=xterm-256color` and `FNSCOPE_TERMINAL=1`.
