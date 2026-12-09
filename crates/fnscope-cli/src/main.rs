@@ -516,7 +516,7 @@ fn local_blueprint_check(root: &str, db: Option<PathBuf>) -> Result<serde_json::
     ))?)
 }
 
-/// Prints findings as JSON or one `severity kind:id message` line each plus a total.
+/// Prints findings as JSON or one `severity rule kind:id message` line plus a total.
 fn print_check(body: &serde_json::Value, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string(body)?);
@@ -535,8 +535,9 @@ fn print_check(body: &serde_json::Value, json: bool) -> Result<()> {
                 .unwrap_or("")
         };
         println!(
-            "{}  {}:{}  {}",
+            "{}  {}  {}:{}  {}",
             text("severity"),
+            text("rule"),
             text("targetKind"),
             text("targetId"),
             text("message")
