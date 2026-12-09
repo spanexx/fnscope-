@@ -1723,7 +1723,7 @@ mod tests {
         assert_eq!(dry["result"]["isError"], false);
         let plan = text(&dry);
         assert_eq!(plan["applied"], false);
-        assert!(plan["created"].as_u64().unwrap_or(0) >= 2);
+        assert!(plan["created"].as_u64().unwrap_or(0) >= 1);
         assert!(!file.exists(), "dry run writes nothing");
 
         let applied = call(2, json!({ "scopeId": scope_id }));

@@ -753,11 +753,14 @@ fn render_files(input: &GenerateInput<'_>) -> Result<Vec<RenderedFile>> {
     } else {
         render_schema(stack, input.schemas)
     };
-    out.push(RenderedFile {
-        path: schema_rel,
-        content: schema_content,
-        link: None,
-    });
+    // An empty blueprint generates nothing: no schema file without schemas.
+    if !input.schemas.is_empty() {
+        out.push(RenderedFile {
+            path: schema_rel,
+            content: schema_content,
+            link: None,
+        });
+    }
 
     let mut used: HashSet<String> = out.iter().map(|file| file.path.clone()).collect();
     for draft in input.drafts {
@@ -1304,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_blueprint_produces_the_neutral_fallback() {
+    fn empty_blueprint_produces_no_files() {
         let dir = TempDir::new("fallback");
         let schemas: [SchemaRecord; 0] = [];
         let drafts: [DraftFnRecord; 0] = [];
@@ -1317,9 +1320,9 @@ mod tests {
         };
         let plan = plan_generation(&input).expect("plan");
         assert_eq!(plan.language, "text");
-        assert_eq!(plan.files.len(), 1);
-        assert_eq!(plan.files[0].path, "models.txt");
-        assert_eq!(plan.files[0].action, "created");
+        // Nothing authored yet means nothing to write, not an empty schema file.
+        assert!(plan.files.is_empty());
+        assert_eq!(plan.created, 0);
         assert!(plan.links.is_empty());
     }
 
