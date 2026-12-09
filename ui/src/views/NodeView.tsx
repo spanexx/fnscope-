@@ -131,6 +131,7 @@ export default function NodeView({
   onNodeDirectionChange,
   schemas,
   schemaEnabled,
+  schemaSeverities = {},
   schemaPositions,
   schemaSizes,
   schemaSelectedIds,
@@ -146,6 +147,7 @@ export default function NodeView({
   onRemoveRelation,
   onWarning,
   drafts,
+  draftSeverities = {},
   draftPositions,
   draftSizes,
   draftSelectedIds,
@@ -556,6 +558,7 @@ export default function NodeView({
             <>
               <SchemaLayer
                 schemas={schemas}
+                severities={schemaSeverities}
                 layout={schemaLayout}
                 selectedIds={schemaSelectedIds}
                 zoom={transform.zoom}
@@ -577,6 +580,7 @@ export default function NodeView({
           {hasDrafts ? (
             <DraftLayer
               drafts={drafts}
+              severities={draftSeverities}
               layout={draftLayout}
               selectedIds={draftSelectedIds}
               zoom={transform.zoom}

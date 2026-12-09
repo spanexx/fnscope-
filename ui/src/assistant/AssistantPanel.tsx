@@ -8,11 +8,20 @@ import {
   Loader2,
   Send,
   Settings2,
+  ShieldAlert,
   Sparkles,
+  Wrench,
   X,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
-import { askAssistant, fetchHealth } from '../api';
+import { askAssistant, fetchBlueprintCheck, fetchHealth } from '../api';
+import {
+  applyPatch,
+  sortFindings,
+  type BlueprintCheckResult,
+  type BlueprintFinding,
+  type BlueprintSeverity,
+} from '../lib/blueprintCheck';
 import type {
   AssistantContextSummary,
   AssistantMessage,
@@ -37,6 +46,8 @@ export interface AssistantPanelProps {
   aiRevision?: number;
   /** Opens the shared browser AI setup dialog. */
   onOpenSettings?: () => void;
+  /** Hands the latest workspace findings to App so the canvas can badge cards. */
+  onFindingsChange?: (findings: BlueprintFinding[]) => void;
 }
 
 interface Turn {
@@ -47,6 +58,13 @@ interface Turn {
 }
 
 const MAX_INCLUDED = 3;
+
+/** One chip tone per severity, shared by the summary list and each row. */
+const SEVERITY_CHIP: Record<BlueprintSeverity, string> = {
+  error: 'border-err/40 bg-err/10 text-err',
+  warning: 'border-warn/40 bg-warn/10 text-warn',
+  info: 'border-accent/40 bg-accent/10 text-accent',
+};
 
 /**
  * Floating, non-modal assistant. It never holds a second copy of the project:
@@ -61,6 +79,7 @@ export default function AssistantPanel({
   mention,
   aiRevision = 0,
   onOpenSettings,
+  onFindingsChange,
 }: AssistantPanelProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -69,9 +88,24 @@ export default function AssistantPanel({
   const [include, setInclude] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blueprint, setBlueprint] = useState<BlueprintCheckResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [applyingFix, setApplyingFix] = useState<string | null>(null);
+  const [blueprintError, setBlueprintError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const checkRef = useRef<AbortController | null>(null);
+
+  const findings = useMemo(
+    () => (blueprint ? sortFindings(blueprint.findings) : []),
+    [blueprint]
+  );
+  const severityCounts = useMemo(() => {
+    const counts: Record<BlueprintSeverity, number> = { error: 0, warning: 0, info: 0 };
+    for (const finding of blueprint?.findings ?? []) counts[finding.severity] += 1;
+    return counts;
+  }, [blueprint]);
 
   const neighbours = useMemo(() => assistantNeighbours(graph, fn), [graph, fn]);
 
@@ -183,6 +217,46 @@ export default function AssistantPanel({
     });
   }, []);
 
+  useEffect(() => () => checkRef.current?.abort(), []);
+
+  /** Read-only audit of the whole blueprint; App receives the findings for badges. */
+  const runBlueprintCheck = useCallback(async () => {
+    checkRef.current?.abort();
+    const controller = new AbortController();
+    checkRef.current = controller;
+    setChecking(true);
+    setBlueprintError(null);
+    try {
+      const result = await fetchBlueprintCheck(scope, controller.signal);
+      if (controller.signal.aborted) return;
+      setBlueprint(result);
+      onFindingsChange?.(result.findings);
+    } catch (caught) {
+      if (controller.signal.aborted) return;
+      setBlueprintError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }, [onFindingsChange, scope]);
+
+  /** Apply a deterministic patch through the normal PUT, then re-audit. */
+  const applyFinding = useCallback(
+    async (finding: BlueprintFinding) => {
+      if (!finding.patch || applyingFix) return;
+      setApplyingFix(finding.id);
+      setBlueprintError(null);
+      try {
+        await applyPatch(finding.patch, scope);
+        await runBlueprintCheck();
+      } catch (caught) {
+        setBlueprintError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        setApplyingFix(null);
+      }
+    },
+    [applyingFix, runBlueprintCheck, scope]
+  );
+
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
 
   if (!open) return null;
@@ -227,6 +301,101 @@ export default function AssistantPanel({
             </IconButton>
           </div>
         </header>
+
+        <section
+          data-blueprint-panel
+          aria-label="Blueprint check"
+          className="shrink-0 border-b border-line bg-wash/30 px-3 py-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">
+              <ShieldAlert className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              Blueprint
+            </span>
+            <button
+              type="button"
+              onClick={() => void runBlueprintCheck()}
+              disabled={checking}
+              className="inline-flex items-center gap-1.5 rounded-md border border-accent bg-accent px-2 py-1 text-[11.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {checking ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+              )}
+              Inspect Blueprint
+            </button>
+          </div>
+
+          {blueprintError ? (
+            <p
+              role="alert"
+              className="mt-1.5 rounded border border-err/35 bg-err/10 px-2 py-1 text-[11.5px] leading-4 text-ink"
+            >
+              {blueprintError}
+            </p>
+          ) : null}
+
+          {blueprint ? (
+            <>
+              <p className="mt-1.5 font-mono text-[10.5px] tabular-nums text-muted">
+                {severityCounts.error} errors {'\u00b7'} {severityCounts.warning} warnings{' '}
+                {'\u00b7'} {severityCounts.info} info
+              </p>
+              {findings.length ? (
+                <ul className="mt-1.5 max-h-[190px] space-y-1 overflow-y-auto overscroll-contain pr-0.5">
+                  {findings.map((finding) => (
+                    <li
+                      key={finding.id}
+                      data-blueprint-finding={finding.id}
+                      className="border border-line bg-panel px-2 py-1.5"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`shrink-0 border px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em] ${SEVERITY_CHIP[finding.severity]}`}
+                        >
+                          {finding.severity}
+                        </span>
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-[10px] text-faint"
+                          title={`${finding.rule} \u00b7 ${finding.targetKind}:${finding.targetId}`}
+                        >
+                          {finding.rule} {'\u00b7'} {finding.targetKind}:{finding.targetId}
+                        </span>
+                        {finding.patch ? (
+                          <button
+                            type="button"
+                            onClick={() => void applyFinding(finding)}
+                            disabled={Boolean(applyingFix)}
+                            title="Apply this deterministic fix and re-check"
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {applyingFix === finding.id ? (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            Apply Fix
+                          </button>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-4 text-muted">{finding.message}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1.5 text-[11.5px] text-muted">
+                  No blueprint findings. Schemas, drafts and wires agree.
+                </p>
+              )}
+              <p className="mt-1 font-mono text-[9.5px] text-faint">
+                Checked {blueprint.checked.schemas} schemas {'\u00b7'} {blueprint.checked.drafts}{' '}
+                drafts {'\u00b7'} {blueprint.checked.edges} edges {'\u00b7'}{' '}
+                {blueprint.checked.rules} rules
+              </p>
+            </>
+          ) : null}
+        </section>
 
         <div
           ref={listRef}

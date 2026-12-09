@@ -13,11 +13,14 @@ import {
   type SchemaLayout,
 } from '../../lib/schema';
 import { placePopover, type Rect } from '../../lib/nodeView';
+import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import { isTypingTarget } from '../../lib/shortcuts';
 import type { SchemaRecord, SchemaRelation } from '../../lib/types';
 
 interface SchemaLayerProps {
   schemas: SchemaRecord[];
+  /** Worst blueprint finding severity per schema id; absent means clean. */
+  severities?: Record<string, BlueprintSeverity>;
   layout: SchemaLayout;
   selectedIds: string[];
   zoom: number;
@@ -94,6 +97,13 @@ interface SchemaHover {
 const KIND_OPTIONS = ['hasOne', 'hasMany', 'belongsTo', 'manyToMany'];
 const MOVE_THRESHOLD = 3;
 
+/** Corner dot tone per severity: the canvas never invents a fourth colour. */
+const SEVERITY_BADGE: Record<BlueprintSeverity, string> = {
+  error: 'bg-err',
+  warning: 'bg-warn',
+  info: 'bg-accent',
+};
+
 /** `1 field` / `2 fields` keeps the compact card counts reading naturally. */
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -102,6 +112,7 @@ function plural(count: number, word: string): string {
 /** Cards, ports, wires, freeform dragging and live target validation. */
 export default function SchemaLayer({
   schemas,
+  severities = {},
   layout,
   selectedIds,
   zoom,
@@ -737,6 +748,7 @@ export default function SchemaLayer({
         const visibleFields = preview.slice(0, rowBudget);
         const hiddenFields = schema.fields.length - visibleFields.length;
         const selected = selectedSet.has(schema.id);
+        const severity = severities[schema.id];
         const hovered = wireDrag?.hoverId === schema.id;
         const verdict = hovered ? wireDrag?.check?.verdict ?? 'valid' : null;
         const border = hovered
@@ -811,6 +823,15 @@ export default function SchemaLayer({
               }
             }}
           >
+            {severity ? (
+              <span
+                data-blueprint-badge
+                role="status"
+                aria-label={`${severity} blueprint finding`}
+                title={`Blueprint finding: ${severity}`}
+                className={`pointer-events-none absolute left-1 top-1 h-2 w-2 rounded-full ${SEVERITY_BADGE[severity]}`}
+              />
+            ) : null}
             <div className="flex min-w-0 items-center gap-2">
               <span className="shrink-0 border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
                 SCHEMA
