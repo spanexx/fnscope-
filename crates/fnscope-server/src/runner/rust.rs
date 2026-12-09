@@ -585,9 +585,12 @@ fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 }
 
 /// Build the harness manifest with a path dependency on the target crate.
+///
+/// `serde` is pinned because an un-yanked serde_json can otherwise resolve the
+/// yanked 1.0.229 release and make every Rust runner test fail at build time.
 fn harness_manifest(analysis: &RustAnalysis, package: &str, crate_path: &str) -> String {
     format!(
-        "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ path = \"{}\" }}\nserde_json = \"1\"\nlibc = \"0.2\"\n\n[workspace]\n",
+        "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ path = \"{}\" }}\nserde = \"=1.0.228\"\nserde_core = \"=1.0.228\"\nserde_json = \"1\"\nlibc = \"0.2\"\n\n[workspace]\n",
         analysis.package_name,
         crate_path.replace('\\', "/")
     )
