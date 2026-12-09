@@ -3,10 +3,12 @@ import { Boxes, FileCode, GitBranch, ListTree, Route } from 'lucide-react';
 import Badge from '../components/Badge';
 import { draftSchemaTargets, schemaNeighbourhood } from '../lib/selection';
 import type { CanvasSelection } from '../lib/selection';
+import { linksForSchema } from '../lib/schemaLinks';
 import type { DraftFnRecord, FnRecord, SchemaRecord } from '../lib/types';
 import { signature } from './helpers';
 import InspectSwitcher from './InspectSwitcher';
 import { InlineEmpty } from './Panels';
+import { LinkedFunctions } from './SchemaLinkList';
 import type { CanvasViewProps } from './props';
 
 /** Split canvas panes for a Schema Block, a draft block and scope mode. */
@@ -49,6 +51,7 @@ function PaneHeading({
 export function SplitSchemaPane(props: CanvasViewProps & { schema: SchemaRecord }) {
   const { schema, schemas, drafts } = props;
   const neighbourhood = schemaNeighbourhood(schema, schemas, drafts);
+  const scannedLinks = linksForSchema(props.schemaLinks, schema.id);
   const sourceFile = (schema as SchemaRecord & { sourceFile?: string }).sourceFile;
 
   return (
@@ -133,7 +136,7 @@ export function SplitSchemaPane(props: CanvasViewProps & { schema: SchemaRecord 
             <Route className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
             <span className="text-[13px] text-ink">Referenced by</span>
             <span className="ml-auto font-mono text-[11px] text-faint">
-              {neighbourhood.inbound.length + neighbourhood.drafts.length}
+              {neighbourhood.inbound.length + neighbourhood.drafts.length + scannedLinks.length}
             </span>
           </div>
           <div className="space-y-1.5 p-3">
@@ -176,6 +179,15 @@ export function SplitSchemaPane(props: CanvasViewProps & { schema: SchemaRecord 
                 detail="No schema relation or draft edge points here yet."
               />
             ) : null}
+
+            <div className="mt-3 border-t border-line pt-2.5">
+              <LinkedFunctions
+                links={props.schemaLinks}
+                schemaId={schema.id}
+                functions={props.graph.functions}
+                onSelect={props.onSelect}
+              />
+            </div>
 
             {sourceFile ? (
               <div className="mt-2 flex items-center gap-2 rounded-md border border-dashed border-line-strong px-2.5 py-1.5 font-mono text-[11.5px] text-muted">

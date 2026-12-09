@@ -8,6 +8,7 @@ import { callerTarget, moduleLabel, signature } from './helpers';
 import InspectSwitcher from './InspectSwitcher';
 import { SchemaMapPane, ScopeMapPicker } from './MapSelection';
 import RunStatus from './RunStatus';
+import { SchemasTouched } from './SchemaLinkList';
 import type { CanvasViewProps } from './props';
 
 /** 1-Hop canvas: function callers/callees, schema relations/drafts, or a scope picker. */
@@ -127,6 +128,14 @@ export default function MapView(props: CanvasViewProps) {
           <div className="mt-2 rounded-lg border border-dashed border-line-strong px-3 py-2 text-[12px] leading-4 text-muted">
             <span className="text-muted">Story tip:</span> the breadcrumb records the path you take;
             use <span className="font-mono text-muted">&larr;</span> to step back.
+          </div>
+          <div className="mt-2 rounded-lg border border-line bg-panel p-2.5">
+            <SchemasTouched
+              links={props.schemaLinks}
+              fnId={fn.id}
+              schemas={props.schemas}
+              onSelect={props.onSelectSchema}
+            />
           </div>
         </div>
 

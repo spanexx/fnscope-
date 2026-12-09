@@ -6,6 +6,7 @@ import type { DraftNeighbour } from '../lib/selection';
 import type { FnRecord, SchemaRecord } from '../lib/types';
 import InspectSwitcher from './InspectSwitcher';
 import { InlineEmpty } from './Panels';
+import { LinkedFunctions } from './SchemaLinkList';
 import type { CanvasViewProps } from './props';
 
 /** Writes are the edges that change a row; reads leave it alone. */
@@ -216,6 +217,15 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
             ) : null}
           </div>
         </div>
+      </div>
+
+      <div className="mt-3 rounded-xl border border-line bg-panel p-3">
+        <LinkedFunctions
+          links={props.schemaLinks}
+          schemaId={schema.id}
+          functions={props.graph.functions}
+          onSelect={props.onSelect}
+        />
       </div>
     </div>
   );
