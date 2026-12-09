@@ -9,28 +9,18 @@ import StoryView from './StoryView';
 import type { CanvasViewProps } from './props';
 
 /**
- * Single canvas entry point: the orchestrator passes the loaded graph, the
- * selected record, the active view and the selection/path/invoke callbacks.
+ * Single canvas entry point: every view is rendered for any primary selection,
+ * or for scope mode when nothing is selected. Node owns the block canvas.
  */
 export default function CanvasViews(props: CanvasViewProps) {
-  if (!props.fn) {
-    if (props.view === 'node' && (props.schemas.length > 0 || props.drafts.length > 0)) {
-      return <NodeView {...props} />;
-    }
-    if (props.schemas.length > 0 || props.drafts.length > 0) {
-      return (
-        <EmptyState
-          icon={<CircleSlash className="h-4 w-4" aria-hidden="true" />}
-          title="The data model is on the Node view"
-          description="Switch to Node to see the Schema Blocks, their fields and relations."
-        />
-      );
-    }
+  if (props.view === 'node') return <NodeView {...props} />;
+
+  if (!props.fn && props.schemas.length === 0 && props.drafts.length === 0) {
     return (
       <EmptyState
         icon={<CircleSlash className="h-4 w-4" aria-hidden="true" />}
-        title="No function selected"
-        description="Choose a function in the explorer to see its story, callers, source and raw record."
+        title="Nothing to inspect yet"
+        description="Scan a folder for functions, or add a schema or draft block to design the data model."
       />
     );
   }
@@ -42,8 +32,6 @@ export default function CanvasViews(props: CanvasViewProps) {
       return <SplitView {...props} />;
     case 'raw':
       return <RawView {...props} />;
-    case 'node':
-      return <NodeView {...props} />;
     case 'story':
     default:
       return <StoryView {...props} />;

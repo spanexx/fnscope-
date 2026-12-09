@@ -2,11 +2,13 @@ import type { Crumb } from '../components/BreadcrumbBar';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
+import type { CanvasSelection } from '../lib/selection';
 import type {
   DraftFnRecord,
   FnGraph,
   FnRecord,
   FnSchemaEdge,
+  ProjectBlueprint,
   SchemaRecord,
   SchemaRelation,
   ViewId,
@@ -19,8 +21,12 @@ import type {
 export interface CanvasViewProps {
   /** Served manifest, used only to resolve real caller/callee records. */
   graph: FnGraph;
-  /** Selected record; null renders the shared no-selection empty state. */
+  /** Selected record; null means no function is the primary target. */
   fn: FnRecord | null;
+  /** Primary inspection target shared by every non-Node view. */
+  selection: CanvasSelection;
+  /** Intended stack saved at creation; drives the scope-mode overview. */
+  blueprint?: ProjectBlueprint;
   /** Which of the five canvases to render. */
   view: ViewId;
   /** Follow an incoming caller (prepend to the call path). */
@@ -54,8 +60,7 @@ export interface CanvasViewProps {
   /** Selected schema ids; more than one is allowed for a future multi-drag. */
   schemaSelectedIds: string[];
   /** Select a schema on the canvas without opening the inspector. */
-  onSelectSchema: (schemaId: string, additive: boolean) => void;
-  /** Open the schema inspector for one id (double-click or toolbar). */
+  onSelectSchema: (schemaId: string, additive: boolean) => void;  /** Open the schema inspector for one id (double-click or toolbar). */
   onOpenSchema: (schemaId: string) => void;
   /** Focus a schema for dragging without opening the inspector. */
   onFocusSchema: (schemaId: string) => void;
@@ -110,6 +115,10 @@ export interface CanvasViewProps {
   onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;
   /** Remove a draft edge by id. */
   onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
+  /** Return every view to scope mode with no primary target. */
+  onClearSelection: () => void;
+  /** Optional parsed READ/WRITE touchpoints from a future schema scan. */
+  schemaLinks?: Array<{ fnId: string; schemaId: string; kind: string }>;
   /** Surface a blocked-drop reason. */
   onWarning: (message: string) => void;
 }

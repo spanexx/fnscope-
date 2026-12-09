@@ -1,24 +1,32 @@
 import React from 'react';
 import { indexFunctions } from '../lib/graph';
+import { resolveSelection } from '../lib/selection';
 import HeaderCard from './HeaderCard';
+import InspectSwitcher from './InspectSwitcher';
 import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';
 import { StepList } from './StepList';
+import { SchemaStory, ScopeStory } from './StorySelection';
 import type { CanvasViewProps } from './props';
 
-/** Story canvas: header, real callers, inputs, steps, returns and declared errors. */
-export default function StoryView({
-  graph,
-  fn,
-  onCaller,
-  onCallee,
-  onInvoke,
-  run,
-}: CanvasViewProps) {
+/** Story canvas: function narrative, schema lifecycle, or the scope overview. */
+export default function StoryView(props: CanvasViewProps) {
+  const { graph, fn, onCaller, onCallee, onInvoke, run } = props;
+  const resolved = resolveSelection(
+    { fn, schemas: props.schemas, drafts: props.drafts },
+    props.selection
+  );
+  if (resolved.kind === 'schema' && resolved.schema) {
+    return <SchemaStory {...props} schema={resolved.schema} />;
+  }
+  if (resolved.kind === 'scope') return <ScopeStory {...props} />;
   if (!fn) return null;
   const index = indexFunctions(graph);
 
   return (
     <div className="ws-canvas-frame">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <InspectSwitcher {...props} />
+      </div>
       <div className="ws-story">
         <div className="ws-story-main">
           <HeaderCard fn={fn} onInvoke={onInvoke} run={run} />
