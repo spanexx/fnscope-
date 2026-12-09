@@ -176,3 +176,23 @@ The pre-impl preview was reconciled into `simulate.sh` and removed.
 PR #2 squash-merged as `1bb83ae` on 2026-12-08; the feature worktree was removed.
 Exception recorded: the orchestrator implemented serially instead of a worker wave because the
 crate dependency chain is linear; the fast-mode worktree exception was used for isolation only.
+
+## Feature 3 — schema-blocks (2026-12-09)
+
+Worktree: `fnscope-worktrees/fnscope/feature-schema-blocks`, branch
+`feature/schema-blocks`, base `360a84f`. Serial UI lane; Rust is unchanged from Feature 2.
+
+| Job | Work | Status |
+|---|---|---|
+| U1 | Types, schema API client, helpers + 7 UI tests | complete |
+| U2 | App schema poll/status, empty-project readiness, Explorer action | complete |
+| U3 | Schema region on Node view, cards/ports/wires, shared Fit | complete |
+| U4 | Schema inspector: fields, constraints, relations, 409 delete | complete |
+| U5 | Drag wiring, wire edit/remove, live sync, optimistic writes | complete |
+| U5b | Freeform per-scope positions, multi-select, detach/re-route, verdicts, rollback | complete |
+| U6 | Sim, browser audit, drift, gate, commit | complete; merged `0dc2258`, PR #3 |
+
+Gate: 422 Rust tests, 34 UI tests, `UI_CHECK_OK (92 source files)`, `CULTURE_OK`,
+`SCHEMA_BLOCKS_SIM_OK`. Addendum folded in before commit; browser evidence covers
+freeform drag persistence, multi-drag, duplicate/warning verdicts, rollback, and the
+409 panel. No Rust, store, route or MCP change.
