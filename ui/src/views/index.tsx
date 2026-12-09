@@ -14,10 +14,10 @@ import type { CanvasViewProps } from './props';
  */
 export default function CanvasViews(props: CanvasViewProps) {
   if (!props.fn) {
-    if (props.view === 'node' && props.schemas.length > 0) {
+    if (props.view === 'node' && (props.schemas.length > 0 || props.drafts.length > 0)) {
       return <NodeView {...props} />;
     }
-    if (props.schemas.length > 0) {
+    if (props.schemas.length > 0 || props.drafts.length > 0) {
       return (
         <EmptyState
           icon={<CircleSlash className="h-4 w-4" aria-hidden="true" />}

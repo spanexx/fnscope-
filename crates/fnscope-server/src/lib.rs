@@ -23,9 +23,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use fnscope_model::{
-    FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint, SchemaRecord, TraceEntry,
+    DraftFnRecord, FnGraph, FnRecord, InvokeRequest, InvokeResponse, ProjectBlueprint,
+    SchemaRecord, TraceEntry,
 };
-use fnscope_store::{CreateSchemaOutcome, DeleteSchemaOutcome};
+use fnscope_store::{
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
+};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -179,6 +182,14 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/schemas/{schema_id}",
             put(update_scoped_schema).delete(delete_scoped_schema),
+        )
+        .route(
+            "/api/scopes/{id}/drafts",
+            get(scoped_drafts).post(create_scoped_draft),
+        )
+        .route(
+            "/api/scopes/{id}/drafts/{fn_id}",
+            put(update_scoped_draft).delete(delete_scoped_draft),
         )
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
@@ -898,8 +909,8 @@ async fn delete_scoped_schema(
         Ok(Ok(DeleteSchemaOutcome::NotFound)) => {
             error_response(StatusCode::NOT_FOUND, "schema not found".to_owned())
         }
-        Ok(Ok(DeleteSchemaOutcome::Referenced(referrers))) => {
-            let referrers: Vec<Value> = referrers
+        Ok(Ok(DeleteSchemaOutcome::Referenced { schemas, drafts })) => {
+            let referrers: Vec<Value> = schemas
                 .into_iter()
                 .map(|referrer| {
                     json!({
@@ -909,9 +920,23 @@ async fn delete_scoped_schema(
                     })
                 })
                 .collect();
+            let draft_referrers: Vec<Value> = drafts
+                .into_iter()
+                .map(|referrer| {
+                    json!({
+                        "fnId": referrer.fn_id,
+                        "name": referrer.name,
+                        "edgeIds": referrer.edge_ids,
+                    })
+                })
+                .collect();
             (
                 StatusCode::CONFLICT,
-                Json(json!({ "error": "schema is referenced", "referrers": referrers })),
+                Json(json!({
+                    "error": "schema is still referenced",
+                    "referrers": referrers,
+                    "draftReferrers": draft_referrers,
+                })),
             )
                 .into_response()
         }
@@ -922,6 +947,195 @@ async fn delete_scoped_schema(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("schema task failed: {error}"),
+        ),
+    }
+}
+
+/// Rejects a draft edge that names an unknown schema before the write.
+fn validate_draft_targets(draft: &DraftFnRecord, known: &[String]) -> Result<(), String> {
+    for edge in &draft.edges {
+        if !known.iter().any(|id| id == &edge.target_schema_id) {
+            return Err(format!(
+                "edge {:?} targets unknown schema {:?}",
+                edge.id, edge.target_schema_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lists every draft in one store-backed scope, in creation order.
+async fn scoped_drafts(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let listed = tokio::task::spawn_blocking(move || store.list_drafts(Path::new(&root))).await;
+    match listed {
+        Ok(Ok(drafts)) => Json(json!({ "drafts": drafts })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list drafts: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Creates one draft, assigning missing ids and rejecting an unknown schema target.
+async fn create_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut draft): Json<DraftFnRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    draft = draft.normalized();
+    draft.ensure_ids();
+    if let Err(message) = draft.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let known = match known_schema_ids(Arc::clone(&store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = draft;
+    let created =
+        tokio::task::spawn_blocking(move || store.create_draft(Path::new(&root), &write)).await;
+    match created {
+        Ok(Ok(CreateDraftOutcome::Created(draft))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            (StatusCode::CREATED, Json(json!({ "draft": draft }))).into_response()
+        }
+        Ok(Ok(CreateDraftOutcome::Duplicate)) => {
+            error_response(StatusCode::CONFLICT, "draft id already exists".to_owned())
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Replaces one draft's inputs, steps and edges while keeping its id and position.
+async fn update_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, fn_id)): AxumPath<(String, String)>,
+    Json(mut draft): Json<DraftFnRecord>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if !draft.id.trim().is_empty() && draft.id.trim() != fn_id {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "draft id in the body must match the path".to_owned(),
+        );
+    }
+    draft.id = fn_id.clone();
+    draft = draft.normalized();
+    draft.ensure_ids();
+    if let Err(message) = draft.validate() {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+
+    let lookup_store = Arc::clone(&store);
+    let lookup_root = root.clone();
+    let lookup_id = fn_id.clone();
+    let existing =
+        tokio::task::spawn_blocking(move || store.get_draft(Path::new(&lookup_root), &lookup_id))
+            .await;
+    match existing {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "draft not found".to_owned()),
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not read draft: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("draft task failed: {error}"),
+            )
+        }
+    }
+
+    let known = match known_schema_ids(Arc::clone(&lookup_store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    let write = draft;
+    let updated =
+        tokio::task::spawn_blocking(move || lookup_store.upsert_draft(Path::new(&root), &write))
+            .await;
+    match updated {
+        Ok(Ok(draft)) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "draft": draft })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::BAD_REQUEST,
+            format!("could not update draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        ),
+    }
+}
+
+/// Deletes one draft and its child rows.
+async fn delete_scoped_draft(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, fn_id)): AxumPath<(String, String)>,
+) -> Response {
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let removed =
+        tokio::task::spawn_blocking(move || store.delete_draft(Path::new(&root), &fn_id)).await;
+    match removed {
+        Ok(Ok(DeleteDraftOutcome::Deleted(draft))) => {
+            if let Some(response) = refresh_after_schema_write(&state) {
+                return response;
+            }
+            Json(json!({ "ok": true, "deleted": draft.id })).into_response()
+        }
+        Ok(Ok(DeleteDraftOutcome::NotFound)) => {
+            error_response(StatusCode::NOT_FOUND, "draft not found".to_owned())
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not delete draft: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
         ),
     }
 }
@@ -3184,7 +3398,7 @@ mod tests {
         .await;
         assert_eq!(blocked.status(), StatusCode::CONFLICT);
         let blocked = body_json(blocked).await;
-        assert_eq!(blocked["error"], "schema is referenced");
+        assert_eq!(blocked["error"], "schema is still referenced");
         assert_eq!(blocked["referrers"][0]["schemaId"], wallet_id.as_str());
 
         let deleted_wallet = call(
@@ -3291,6 +3505,242 @@ mod tests {
         )
         .await;
         assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn draft_routes_wrap_records_and_round_trip_crud() {
+        let dir =
+            std::env::temp_dir().join(format!("fnscope-draft-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let schemas = format!("/api/scopes/{scope_id}/schemas");
+        let drafts = format!("/api/scopes/{scope_id}/drafts");
+
+        let user = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "POST",
+                    &schemas,
+                    Some(json!({"name": "Order", "fields": []})),
+                ),
+            )
+            .await,
+        )
+        .await["schema"]
+            .clone();
+        let schema_id = user["id"].as_str().expect("schema id").to_owned();
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &drafts,
+                Some(json!({
+                    "kind": "controller",
+                    "name": "POST /checkout",
+                    "inputs": [{"name": "amount", "fieldType": "money", "required": true}],
+                    "steps": [{"title": "Charge the card"}],
+                    "edges": [{"targetSchemaId": schema_id, "kind": "mutates"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = body_json(created).await;
+        let draft = created["draft"].clone();
+        let fn_id = draft["id"].as_str().expect("draft id").to_owned();
+        let input_id = draft["inputs"][0]["id"]
+            .as_str()
+            .expect("input id")
+            .to_owned();
+        assert!(fn_id.starts_with("dfn_"));
+        assert_eq!(draft["edges"][0]["fnId"], fn_id.as_str());
+        assert!(
+            created.get("ok").is_none(),
+            "create body is the draft wrapper"
+        );
+
+        let listed = body_json(call(app.clone(), schema_request("GET", &drafts, None)).await).await;
+        assert_eq!(listed["drafts"].as_array().expect("array").len(), 1);
+        assert!(
+            listed.get("ok").is_none(),
+            "list body is the drafts wrapper"
+        );
+
+        let updated = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{drafts}/{fn_id}"),
+                Some(json!({
+                    "id": fn_id.clone(),
+                    "kind": "controller",
+                    "name": "POST /checkout v2",
+                    "inputs": [
+                        {"id": input_id.clone(), "name": "amount", "fieldType": "money"},
+                        {"name": "currency", "fieldType": "string"}
+                    ],
+                    "steps": [],
+                    "edges": [{"targetSchemaId": schema_id, "kind": "reads"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = body_json(updated).await["draft"].clone();
+        assert_eq!(updated["id"], fn_id.as_str());
+        assert_eq!(updated["inputs"][0]["id"], input_id.as_str());
+        assert_eq!(updated["inputs"].as_array().expect("inputs").len(), 2);
+        assert!(updated["steps"].as_array().expect("steps").is_empty());
+
+        let deleted = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{drafts}/{fn_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+        assert_eq!(body_json(deleted).await["deleted"], fn_id.as_str());
+
+        let empty = body_json(call(app, schema_request("GET", &drafts, None)).await).await;
+        assert_eq!(empty["drafts"].as_array().expect("array").len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn draft_routes_report_status_codes_for_bad_input() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-draft-status-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}/drafts");
+
+        let fixed = json!({"id": "dfn_fixed", "kind": "service", "name": "Orders"});
+        assert_eq!(
+            call(
+                app.clone(),
+                schema_request("POST", &base, Some(fixed.clone()))
+            )
+            .await
+            .status(),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            call(app.clone(), schema_request("POST", &base, Some(fixed)))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        let missing_update = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/dfn_absent"),
+                Some(json!({"kind": "service", "name": "Ghost"})),
+            ),
+        )
+        .await;
+        assert_eq!(missing_update.status(), StatusCode::NOT_FOUND);
+
+        let invalid = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({"kind": "service", "name": "   "})),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        let mismatched = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/dfn_fixed"),
+                Some(json!({"id": "dfn_other", "kind": "service", "name": "Orders"})),
+            ),
+        )
+        .await;
+        assert_eq!(mismatched.status(), StatusCode::BAD_REQUEST);
+
+        let unknown_scope = call(
+            app.clone(),
+            schema_request("GET", "/api/scopes/not-a-scope/drafts", None),
+        )
+        .await;
+        assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn schema_delete_reports_draft_referrers() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-draft-referrer-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let schemas = format!("/api/scopes/{scope_id}/schemas");
+        let drafts = format!("/api/scopes/{scope_id}/drafts");
+
+        let target = body_json(
+            call(
+                app.clone(),
+                schema_request("POST", &schemas, Some(json!({"name": "Order"}))),
+            )
+            .await,
+        )
+        .await["schema"]
+            .clone();
+        let schema_id = target["id"].as_str().expect("schema id").to_owned();
+
+        let draft = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "POST",
+                    &drafts,
+                    Some(json!({
+                        "kind": "controller",
+                        "name": "POST /checkout",
+                        "edges": [{"targetSchemaId": schema_id.clone(), "kind": "mutates"}]
+                    })),
+                ),
+            )
+            .await,
+        )
+        .await["draft"]
+            .clone();
+        let fn_id = draft["id"].as_str().expect("draft id").to_owned();
+        let edge_id = draft["edges"][0]["id"]
+            .as_str()
+            .expect("edge id")
+            .to_owned();
+
+        let blocked = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{schemas}/{schema_id}"), None),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        let blocked = body_json(blocked).await;
+        assert_eq!(blocked["error"], "schema is still referenced");
+        assert_eq!(blocked["referrers"].as_array().expect("array").len(), 0);
+        let referrers = blocked["draftReferrers"].as_array().expect("array");
+        assert_eq!(referrers.len(), 1);
+        assert_eq!(referrers[0]["fnId"], fn_id.as_str());
+        assert_eq!(referrers[0]["name"], "POST /checkout");
+        assert_eq!(referrers[0]["edgeIds"][0], edge_id.as_str());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
