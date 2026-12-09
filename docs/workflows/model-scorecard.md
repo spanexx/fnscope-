@@ -56,6 +56,10 @@ Initial defaults only. Update this table after calibration; do not append a seco
 | Scout (backend map) | `opencode-go/gpt-6-luna#high` | 4/5 | Exact file:line map with signatures; done before the operator excluded Luna, so not a routing datapoint. |
 | Scout (UI map) | `opencode-go/gpt-6-luna#high` | 4/5 | Useful selector and ownership map; same caveat. |
 | UI helper implementation | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | 8 new tests, 46 total, stayed in owned files, committed. Weakness: response-wrapper assumption; the contract now states it. |
+| Draft backend implementation | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Model/store/server/CLI/MCP in one run, 18 new tests, fmt clean, correct 409 referrers. Weakness: CLI human format drifted from the contract wording. |
+| Draft UI implementation | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Canvas, inspector and App wiring in one run; 15 new files, tests green. Weaknesses: import cycle with `api` and the assistant stayed function-gated (caught in review). |
+| Gap-check backend (B5) | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Nine rules + route + CLI/MCP; 27 new tests; deterministic. Weakness: CLI line omitted the rule. |
+| Gap-check UI (U5) | `opencode-go/deepseek-v4.1-flash#high` | 3/5 | Panel, Apply Fix and badges worked, 6 tests. Weaknesses: runtime import cycle and the audit was unreachable without a function; both fixed by the orchestrator. |
 
 Unlisted free models may be used as **calibration candidates**. Do not route production work to
 them until they appear in this table with evidence.

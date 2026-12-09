@@ -24,6 +24,7 @@ import type {
   SchemaRecord,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
+import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
 
@@ -473,6 +474,33 @@ export async function deleteDraft(
     method: 'DELETE',
     signal,
   });
+}
+
+function generateUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/generate`;
+}
+
+/**
+ * Plan or apply path-safe code generation. A dry run writes nothing; an apply
+ * writes and re-scans server-side. HTTP failures keep their ApiError body.
+ */
+export async function generateCode(
+  scope: ScopeDescriptor,
+  options: { dryRun: boolean; overwrite?: boolean },
+  signal?: AbortSignal
+): Promise<GeneratePlan> {
+  const url = generateUrl(scope);
+  if (!url) throw new Error('code generation is unavailable in compatibility mode');
+  const payload: Record<string, unknown> = { dryRun: options.dryRun === true };
+  if (options.overwrite !== undefined) payload.overwrite = options.overwrite === true;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return normalizeGeneratePlan(raw);
 }
 
 function blueprintCheckUrl(scope: ScopeDescriptor): string | null {

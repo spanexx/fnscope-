@@ -10,6 +10,8 @@ interface DraftCardProps {
   resizing: boolean;
   /** Worst blueprint finding severity for this draft; absent means clean. */
   severity?: BlueprintSeverity;
+  /** True when the last apply linked this draft to a generated file. */
+  generated?: boolean;
   onHoverEnter: (draftId: string, element: HTMLElement) => void;
   onHoverLeave: () => void;
   onOpen: (draftId: string) => void;
@@ -38,6 +40,7 @@ export default function DraftCard({
   selected,
   resizing,
   severity,
+  generated = false,
   onHoverEnter,
   onHoverLeave,
   onOpen,
@@ -131,9 +134,28 @@ export default function DraftCard({
       >
         {draft.name}
       </div>
-      {compact ? null : draft.module ? (
-        <div className="mt-1 inline-flex max-w-full truncate border border-line px-1 py-0.5 font-mono text-[9px] text-muted">
-          {draft.module}
+      {!compact && draft.module ? (
+        <div className="mt-1 flex min-w-0 items-center gap-1">
+          <span className="min-w-0 truncate border border-line px-1 py-0.5 font-mono text-[9px] text-muted">
+            {draft.module}
+          </span>
+          {generated ? (
+            <span
+              data-generated
+              className="shrink-0 border border-ok/40 bg-ok/10 px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-ok"
+            >
+              GENERATED
+            </span>
+          ) : null}
+        </div>
+      ) : generated ? (
+        <div className="mt-1">
+          <span
+            data-generated
+            className="inline-flex border border-ok/40 bg-ok/10 px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-ok"
+          >
+            GENERATED
+          </span>
         </div>
       ) : null}
       <div

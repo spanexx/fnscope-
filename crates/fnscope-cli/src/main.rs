@@ -483,6 +483,117 @@ pub fn run_env(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Plans or applies source generation, forwarding to a healthy active server first.
+///
+/// A forwarded apply is scanned by the server it writes through. A local apply
+/// reuses the CLI scan path so the generated function enters the shared store.
+pub fn run_generate(
+    path: &Path,
+    dry_run: bool,
+    overwrite: bool,
+    db: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let (scope_id, root) = schema_target(path)?;
+    let payload = serde_json::json!({
+        "dryRun": dry_run,
+        "overwrite": overwrite,
+    });
+    let active = active_server::resolve(db.as_deref());
+
+    if let Some(server) = &active {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/generate"),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return print_generate(&body, json),
+            Ok((409, body)) => {
+                anyhow::bail!("generation blocked: {}", schema_error(&body));
+            }
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("generate returned HTTP {status}: {}", schema_error(&body));
+            }
+            _ => {}
+        }
+    }
+
+    let ai = load_ai(db.as_deref());
+    let store = open_store(db)?;
+    let snapshot = store.blueprint_snapshot(Path::new(&root))?;
+    let input = fnscope_core::GenerateInput {
+        root: Path::new(&root),
+        blueprint: snapshot.blueprint.as_ref(),
+        schemas: &snapshot.schemas,
+        drafts: &snapshot.drafts,
+        overwrite,
+    };
+    let mut plan = fnscope_core::plan_generation(&input)?;
+    if !dry_run {
+        let all_blocked = !plan.files.is_empty()
+            && plan.created == 0
+            && plan.updated == 0
+            && plan.blocked == plan.files.len();
+        if all_blocked {
+            anyhow::bail!(
+                "every generated file is blocked; pass --overwrite to replace unowned files"
+            );
+        }
+        fnscope_core::apply_generation(&input, &plan)?;
+        plan.applied = true;
+        let display_root = Path::new(&root)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        let options = ScanOptions {
+            target_dir: PathBuf::from(&root),
+            ..Default::default()
+        };
+        scan_into_store(&store, &options, &display_root, "", "", false, None, &ai)?;
+    }
+    print_generate(&serde_json::to_value(&plan)?, json)
+}
+
+/// Prints a generation plan as JSON or one `action path (bytes)` line plus totals.
+fn print_generate(body: &serde_json::Value, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(body)?);
+        return Ok(());
+    }
+    let files = body
+        .get("files")
+        .and_then(|files| files.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for file in &files {
+        let text = |key: &str| {
+            file.get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let bytes = file
+            .get("bytes")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0);
+        println!("{}  {}  ({} bytes)", text("action"), text("path"), bytes);
+    }
+    let links = body
+        .get("links")
+        .and_then(|links| links.as_array())
+        .map(|links| links.len())
+        .unwrap_or(0);
+    let applied = body
+        .get("applied")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    println!("{links} links  applied={applied}");
+    Ok(())
+}
+
 /// Runs the deterministic blueprint gap-check, forwarding to a healthy active server.
 pub fn run_check(path: &Path, db: Option<PathBuf>, json: bool) -> Result<()> {
     let (scope_id, root) = schema_target(path)?;
@@ -1590,6 +1701,13 @@ async fn main() -> Result<()> {
         } => run_create(path, name, language, framework, database, notes, db, json),
         Commands::Env { json } => run_env(json),
         Commands::Check { path, db, json } => run_check(&path, db, json),
+        Commands::Generate {
+            path,
+            dry_run,
+            overwrite,
+            db,
+            json,
+        } => run_generate(&path, dry_run, overwrite, db, json),
         Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
@@ -2137,6 +2255,49 @@ mod tests {
             .list_schemas(&target)
             .expect("list after");
         assert_eq!(before, after, "check must never write the store");
+    }
+
+    #[test]
+    fn generate_command_plans_locally_then_applies_and_scans() {
+        let out = TestDir::new("generate-cli");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "TypeScript".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        run_draft_create(
+            &target,
+            r#"{"kind":"function","name":"createUser","module":"accounts","inputs":[{"name":"email","fieldType":"string","required":true}],"steps":[{"title":"Normalize the email"}],"returns":"string"}"#,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create draft");
+        let draft_file = target.join("src/accounts/create-user.ts");
+
+        run_generate(&target, true, false, Some(db.clone()), true).expect("dry run");
+        assert!(!draft_file.exists(), "dry run writes nothing");
+
+        run_generate(&target, false, false, Some(db.clone()), true).expect("apply");
+        assert!(draft_file.exists(), "apply writes the draft file");
+        let graph = Store::open(&db)
+            .expect("store opens")
+            .load_graph(&target)
+            .expect("graph reads")
+            .expect("graph exists");
+        assert!(graph
+            .functions
+            .iter()
+            .any(|function| function.name == "createUser"));
+
+        run_generate(&target, false, false, Some(db), true).expect("second apply is idempotent");
     }
 
     #[test]

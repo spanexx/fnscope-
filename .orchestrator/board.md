@@ -59,7 +59,7 @@ accessibility/polish and acceptance.
 | J6 | Story / 1-Hop / Split / Raw views | `~/.config/superpowers/worktrees/fnscope/feature-ui-views` / `feature/ui-views` | Hy4 partial → paid continuation | 4/10 files written; paid continuation running |
 | J7 | Invoke drawer + real trace | `~/.config/superpowers/worktrees/fnscope/feature-ui-invoke` / `feature/ui-invoke` | Hy4 no-op → paid retry | paid retry running |
 
-Baseline: `ea10b09`. Each job owns a disjoint directory; none may edit `App.tsx` or
+Baseline: `ea10b09`. Each job owns a disjoint directory; none may edit `App.tsx` o
 `ui/dist`. The orchestrator wires the modules after review.
 
 Free-tier implementation failed before any edit; the paid fallback is the documented last-resort
@@ -130,7 +130,7 @@ user asked for sequential delivery, so no parallel wave or worktree was used for
 | N13 | Release `0.11.0` + `0.11.1` | complete; runs `47770185822` and `47770990292` green |
 | N14 | Tauri MVP desktop wrapper + installer workflows | complete; merged `fd3cbd4`; CI `47930070703`, Desktop `47930104702` green |
 
-All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runner
+All jobs stayed in the integration worktree because they all touch `runner/mod.rs`, the runne
 registry, or the shared feature pack. No worker committed or pushed. The 0.10.0 branch is merged
 into `main` (`ae62d84`) and the published tag is `v0.10.0`. N10 is additive and unreleased.
 
@@ -293,3 +293,36 @@ Gate: `cargo fmt --check`, 460 Rust tests, 52 UI tests, `UI_CHECK_OK (102)`, `CU
 project, both Apply Fix patches, the re-check summary and the card badges.
 
 Next: PR stacked on #5; then Feature 6.
+
+## Feature 6 — codegen-loop (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-codegen-loop`, branch `feat/codegen-loop`,
+base `feat/blueprint-gap-checker` (PR #6). Contract §21 and the pack docs were written
+before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B6 | plan/apply engine, containment, templates, route+scan, CLI + MCP | DeepSeek Flash | running |
+| U6 | plan helpers, API, Generate dialog, header action, GENERATED chips | DeepSeek Flash | running |
+| O | contract, docs, sim, gates, browser, PR | orchestrator | this run |
+
+Decision: generated files carry a marker and only marked files are overwritten by default;
+the plan is the single source for dry-run and apply.
+
+## Feature 6 — codegen-loop (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-codegen-loop`, branch `feat/codegen-loop`,
+base `feat/blueprint-gap-checker` (PR #6). Contract §21 and the pack docs were written
+before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B6 | planner/apply, containment, templates, route+scan, CLI + MCP | DeepSeek Flash | `b5417e7`; 45+ new Rust tests |
+| U6 | plan helpers, API, Generate dialog, header action, GENERATED chips | DeepSeek Flash | `917b701`; 5 new UI tests |
+| O | contract, docs, sim, empty-plan fix, overwrite re-plan, gates, browser, PR | orchestrator | this run |
+
+Gate: `cargo fmt --check`, 474 Rust tests, 57 UI tests, `UI_CHECK_OK (104)`,
+`CULTURE_OK`, `CODEGEN_SIM_OK`. Browser evidence covers the plan dialog, apply+scan,
+GENERATED chip, blocked file and overwrite re-plan.
+
+Next: PR #7 stacked on #6; the stack is complete and awaits review.

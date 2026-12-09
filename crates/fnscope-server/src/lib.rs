@@ -16,6 +16,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -179,6 +180,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/blueprint/check",
             post(scoped_blueprint_check),
         )
+        .route("/api/scopes/{id}/generate", post(scoped_generate))
         .route(
             "/api/scopes/{id}/schemas",
             get(scoped_schemas).post(create_scoped_schema),
@@ -707,6 +709,122 @@ async fn scoped_blueprint_check(
             format!("blueprint check task failed: {error}"),
         ),
     }
+}
+
+/// Body for a dry-run or apply generation request; both flags default to false.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GenerateRequest {
+    /// Build the plan only and leave the disk and graph untouched.
+    #[serde(default)]
+    dry_run: bool,
+    /// Allow replacing a target that lacks the generated marker.
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Result of one generation pass, including the "everything blocked" conflict flag.
+struct GenerateOutcome {
+    /// Plan shared by the dry-run response and the apply response.
+    plan: fnscope_model::GeneratePlan,
+    /// True when an apply had no writable file because every target is unowned.
+    conflict: bool,
+}
+
+/// Plans, optionally applies, then re-scans so generated functions enter the graph.
+async fn scoped_generate(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    payload: Result<Json<GenerateRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match payload {
+        Ok(payload) => payload,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("invalid generate body: {error}"),
+            )
+        }
+    };
+    let (store, root) = match schema_scope(&state, &id) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let root_path = PathBuf::from(&root);
+    let dry_run = request.dry_run;
+    let overwrite = request.overwrite;
+    let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<GenerateOutcome> {
+        let snapshot = store.blueprint_snapshot(&root_path)?;
+        let input = fnscope_core::GenerateInput {
+            root: &root_path,
+            blueprint: snapshot.blueprint.as_ref(),
+            schemas: &snapshot.schemas,
+            drafts: &snapshot.drafts,
+            overwrite,
+        };
+        let mut plan = fnscope_core::plan_generation(&input)?;
+        let all_blocked = !plan.files.is_empty()
+            && plan.created == 0
+            && plan.updated == 0
+            && plan.blocked == plan.files.len();
+        if dry_run || all_blocked {
+            return Ok(GenerateOutcome {
+                conflict: !dry_run && all_blocked,
+                plan,
+            });
+        }
+        fnscope_core::apply_generation(&input, &plan)?;
+        plan.applied = true;
+
+        // Re-scan with the same canonical root the registry stores so the new
+        // functions appear in the existing graph and every UI view.
+        let options = fnscope_core::ScanOptions {
+            target_dir: root_path.clone(),
+            ..Default::default()
+        };
+        let (graph, _) =
+            fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())?;
+        let display_root = root_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        store.upsert_graph(&root_path, &display_root, "", "", &graph)?;
+        Ok(GenerateOutcome {
+            plan,
+            conflict: false,
+        })
+    })
+    .await;
+    let outcome = match outcome {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("generation failed: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("generation task failed: {error}"),
+            )
+        }
+    };
+    if outcome.conflict {
+        return error_response(
+            StatusCode::CONFLICT,
+            "every generated file is blocked; pass overwrite=true to replace unowned files"
+                .to_owned(),
+        );
+    }
+    if !dry_run {
+        if let Err(message) = state.registry.refresh_from_store() {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+        }
+    }
+    Json(outcome.plan).into_response()
 }
 
 /// Resolves a scope id to its store and canonical project root for schema routes.
@@ -3422,6 +3540,283 @@ mod tests {
         let unavailable = call(
             workspace::workspace_router(config),
             schema_request("POST", "/api/scopes/demo/blueprint/check", None),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Creates an empty TypeScript project so generation paths are the TS defaults.
+    async fn generate_project_app(dir: &Path) -> (Router, String) {
+        let app = workspace::workspace_router(store_workspace_config(dir));
+        let target = dir.join("demo");
+        let response = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                "/api/workspace/create",
+                Some(json!({
+                    "path": target.to_string_lossy(),
+                    "name": "demo",
+                    "language": "TypeScript",
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let scope_id = body["scopeId"]
+            .as_str()
+            .expect("create returns a scope id")
+            .to_owned();
+        (app, scope_id)
+    }
+
+    #[tokio::test]
+    async fn generate_dry_run_is_read_only_and_apply_scans_the_new_function() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-generate-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = generate_project_app(&dir).await;
+        let target = dir.join("demo");
+
+        let schema = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/schemas"),
+                Some(json!({
+                    "name": "User",
+                    "fields": [
+                        {"name": "id", "fieldType": "uuid", "required": true},
+                        {"name": "email", "fieldType": "string", "required": true}
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(schema.status(), StatusCode::OK);
+        let draft = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/drafts"),
+                Some(json!({
+                    "kind": "function",
+                    "name": "createUser",
+                    "module": "accounts",
+                    "inputs": [{"name": "email", "fieldType": "string", "required": true}],
+                    "steps": [{"title": "Normalize the email"}],
+                    "returns": "string"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(draft.status(), StatusCode::CREATED);
+
+        let before = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(before["functions"].as_array().expect("array").len(), 0);
+
+        let dry = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({ "dryRun": true })),
+            ),
+        )
+        .await;
+        assert_eq!(dry.status(), StatusCode::OK);
+        let plan = body_json(dry).await;
+        assert_eq!(plan["applied"], false);
+        assert_eq!(plan["created"], 2);
+        assert_eq!(plan["blocked"], 0);
+        assert!(
+            !target.join("src/models.ts").exists(),
+            "dry run writes nothing"
+        );
+        assert!(!target.join("src/accounts/create-user.ts").exists());
+        let unchanged_graph = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            unchanged_graph["functions"]
+                .as_array()
+                .expect("array")
+                .len(),
+            0,
+            "dry run leaves the graph unchanged"
+        );
+
+        let applied = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(applied.status(), StatusCode::OK);
+        let plan = body_json(applied).await;
+        assert_eq!(plan["applied"], true);
+        assert_eq!(plan["created"], 2);
+        assert_eq!(plan["links"].as_array().expect("links").len(), 1);
+        assert!(target.join("src/models.ts").exists());
+        let draft_body = std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+            .expect("draft file");
+        assert!(draft_body.starts_with("// fnscope:generated"));
+
+        let graph = body_json(
+            call(
+                app.clone(),
+                schema_request(
+                    "GET",
+                    &format!("/api/scopes/{scope_id}/fn-graph.json"),
+                    None,
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert!(
+            graph["functions"]
+                .as_array()
+                .expect("functions")
+                .iter()
+                .any(|function| function["name"] == "createUser"),
+            "the generated function must be scanned into the graph: {graph}"
+        );
+
+        let second = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        let second = body_json(second).await;
+        assert_eq!(second["unchanged"], 2);
+        assert_eq!(second["created"], 0);
+
+        // An unowned target is blocked; a later overwrite replaces it.
+        std::fs::write(target.join("src/models.ts"), "// hand written models\n")
+            .expect("plant schema");
+        std::fs::write(
+            target.join("src/accounts/create-user.ts"),
+            "export function createUser() {}\n",
+        )
+        .expect("plant draft");
+        let blocked = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+                .expect("blocked file"),
+            "export function createUser() {}\n"
+        );
+
+        let overwritten = call(
+            app,
+            schema_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/generate"),
+                Some(json!({ "overwrite": true })),
+            ),
+        )
+        .await;
+        assert_eq!(overwritten.status(), StatusCode::OK);
+        let plan = body_json(overwritten).await;
+        assert_eq!(plan["updated"], 2);
+        assert!(
+            std::fs::read_to_string(target.join("src/accounts/create-user.ts"))
+                .expect("updated")
+                .starts_with("// fnscope:generated")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn generate_route_maps_bad_bodies_and_unknown_scopes() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-generate-errors-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = generate_project_app(&dir).await;
+
+        let malformed = call(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/scopes/{scope_id}/generate"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("not json"))
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+
+        let missing = call(
+            app,
+            schema_request("POST", "/api/scopes/absent/generate", Some(json!({}))),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // A database path that is a directory makes the store unavailable.
+        let mut config = store_workspace_config(&dir);
+        config.db_path = Some(dir.clone());
+        config.scopes = vec![workspace::ScopeConfig {
+            id: "demo".to_owned(),
+            label: "demo".to_owned(),
+            note: String::new(),
+            scan_root: dir.clone(),
+            display_root: ".".to_owned(),
+            manifest_path: PathBuf::new(),
+            project_root: Some(dir.to_string_lossy().into_owned()),
+            default_function_id: None,
+            invoke_mode: Some(InvokeMode::Simulate),
+        }];
+        config.default_scope = "demo".to_owned();
+        let unavailable = call(
+            workspace::workspace_router(config),
+            schema_request("POST", "/api/scopes/demo/generate", Some(json!({}))),
         )
         .await;
         assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
