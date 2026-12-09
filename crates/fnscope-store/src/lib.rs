@@ -15,9 +15,9 @@ use std::{
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec,
-    FnGraph, FnRecord, FnSchemaEdge, Parameter, ProjectBlueprint, Purity, ReturnField, ReturnShape,
-    SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
+    BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache,
+    EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, Parameter, ProjectBlueprint, Purity,
+    ReturnField, ReturnShape, SchemaField, SchemaRecord, SchemaRelation, Step, StepKind,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -753,6 +753,18 @@ impl Store {
             )
             .optional()?;
         Ok(blueprint)
+    }
+
+    /// Loads the blueprint, schemas and drafts for one project in one call.
+    ///
+    /// The three lists are read under separate connections; the snapshot is a
+    /// point-in-time view for a read-only check and never writes.
+    pub fn blueprint_snapshot(&self, root: &Path) -> Result<BlueprintSnapshot> {
+        Ok(BlueprintSnapshot {
+            blueprint: self.blueprint(root)?,
+            schemas: self.list_schemas(root)?,
+            drafts: self.list_drafts(root)?,
+        })
     }
 
     /// Inserts a schema with generated ids; a duplicate id is reported, not overwritten.
@@ -3543,5 +3555,74 @@ mod tests {
             collision.file_name().and_then(|name| name.to_str()),
             Some("server.json.server.json")
         );
+    }
+
+    #[test]
+    fn blueprint_snapshot_returns_blueprint_schemas_and_drafts_in_order() {
+        let (_dir, store, target) = project_with_store("blueprint-snapshot");
+        let user = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create user")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let mut wallet = sample_schema();
+        wallet.name = "Wallet".to_owned();
+        wallet.fields[0].name = "balance".to_owned();
+        wallet.fields[0].field_type = "float".to_owned();
+        wallet.relations.clear();
+        assert!(matches!(
+            store
+                .create_schema(&target, &wallet)
+                .expect("create wallet"),
+            CreateSchemaOutcome::Created(_)
+        ));
+
+        let mut first = sample_draft(&user.id);
+        first.name = "POST /first".to_owned();
+        let first = match store.create_draft(&target, &first).expect("create first") {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("first draft must not be a duplicate"),
+        };
+        let mut second = sample_draft(&user.id);
+        second.name = "POST /second".to_owned();
+        let second = match store.create_draft(&target, &second).expect("create second") {
+            CreateDraftOutcome::Created(draft) => draft,
+            CreateDraftOutcome::Duplicate => panic!("second draft must not be a duplicate"),
+        };
+
+        let snapshot = store.blueprint_snapshot(&target).expect("snapshot");
+        assert_eq!(snapshot.blueprint, Some(sample_blueprint()));
+        assert_eq!(
+            snapshot
+                .schemas
+                .iter()
+                .map(|schema| schema.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["User", "Wallet"],
+            "schemas must keep creation order"
+        );
+        assert_eq!(
+            snapshot
+                .drafts
+                .iter()
+                .map(|draft| draft.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first.id.as_str(), second.id.as_str()],
+            "drafts must keep creation order"
+        );
+        assert_eq!(snapshot.drafts[0].steps.len(), 1);
+        assert_eq!(snapshot.drafts[0].edges[0].fn_id, first.id);
+    }
+
+    #[test]
+    fn blueprint_snapshot_of_an_empty_project_has_no_schemas_or_drafts() {
+        let (_dir, store, target) = project_with_store("blueprint-snapshot-empty");
+
+        let snapshot = store.blueprint_snapshot(&target).expect("snapshot");
+        assert_eq!(snapshot.blueprint, Some(sample_blueprint()));
+        assert!(snapshot.schemas.is_empty());
+        assert!(snapshot.drafts.is_empty());
     }
 }

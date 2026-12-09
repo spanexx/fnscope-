@@ -209,6 +209,21 @@ pub enum Commands {
         json: bool,
     },
 
+    /// Audit a project's blueprint, schemas and drafts for deterministic gaps.
+    Check {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Serve the workspace over MCP on stdio.
     Mcp {
         /// SQLite store path; defaults to the per-user data directory.
@@ -695,6 +710,33 @@ mod tests {
                 assert_eq!(db, Some(PathBuf::from("four.db")));
             }
             other => panic!("expected Forget, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_parses_path_db_and_json() {
+        let cli = Cli::try_parse_from([
+            "fnscope", "check", "--path", "./demo", "--db", "one.db", "--json",
+        ])
+        .expect("check arguments should parse");
+
+        match cli.command.expect("check is a subcommand") {
+            Commands::Check { path, db, json } => {
+                assert_eq!(path, PathBuf::from("./demo"));
+                assert_eq!(db, Some(PathBuf::from("one.db")));
+                assert!(json);
+            }
+            other => panic!("expected Check, got {other:?}"),
+        }
+
+        let human =
+            Cli::try_parse_from(["fnscope", "check", "--path", "./demo"]).expect("check defaults");
+        match human.command.expect("check") {
+            Commands::Check { db, json, .. } => {
+                assert!(db.is_none());
+                assert!(!json);
+            }
+            other => panic!("expected Check, got {other:?}"),
         }
     }
 
