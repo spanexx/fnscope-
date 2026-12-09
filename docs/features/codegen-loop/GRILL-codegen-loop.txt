@@ -1,0 +1,83 @@
+# GRILL — codegen-loop (Feature 6: Path-Safe Code Generation & Auto-Scan)
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + codegen-loop pack
+
+## User request (verbatim)
+
+> Feature 6: Path-Safe Code Generation & Auto-Scan Loop (Run via Feature Pipeline)
+>
+> Close the Software Factory loop: take the verified blueprint (ProjectBlueprint + Schemas +
+> Draft Functions + Wires), generate real framework-specific source files on disk safely, and
+> automatically trigger fnscope to scan them so the Invoke Drawer and Sandboxed Runners can
+> execute the generated code immediately.
+>
+> 1. Core Principles: Path-Safe Containment; No Auto-Installs; Stable ID Continuity.
+> 2. Dry-Run Diff Preview & File Write Engine.
+> 3. Framework-Aware Generation.
+> 4. 3-Surface Parity.
+> 5. UI Integration.
+> 6. Verification.
+
+## Locked answers
+
+Q: What can generation write?
+A: Only inside the project's canonical root, and only paths assembled from fixed directories
+plus `[a-z0-9-]` slugs. Absolute paths, `..` components, and symlinked ancestors that
+canonicalize outside the root are rejected before any write. Files are written through a
+temp file + rename in the same directory.
+WHY: The brief locks path containment as a core principle.
+SOURCE: user brief §1/§2.
+
+Q: How does a dry run differ from an apply?
+A: One planner builds the whole plan; a dry run returns it and touches nothing. An apply writes
+only `created`/`updated` files, skips `unchanged`, never writes `blocked`, and then re-scans
+the project and refreshes the registry so the new functions appear in the existing views.
+WHY: The brief requires a plan/diff before disk and an automatic scan after.
+SOURCE: user brief §2/§3.
+
+Q: When is an existing file protected?
+A: Every generated file starts with `// fnscope:generated` or `# fnscope:generated`. A target
+without the marker is `blocked` unless the request sets `overwrite: true`; the plan still
+shows its diff. `blocked` files are never written.
+WHY: "Never silently overwrite modified user files" needs a mechanical marker.
+SOURCE: user brief §2.
+
+Q: Which stacks are supported in v1?
+A: TypeScript (plain, or Prisma when the database says so), Python, Rust and Go, with a
+language-neutral fallback. The schema file and per-draft function file mapping is fixed in
+contract §21; unknown framework values fall back to the language default. No package
+manager runs; the plan/CLI prints the setup command hint instead.
+WHY: Framework-aware but freeform, matching ProjectBlueprint's neutral fields.
+SOURCE: user brief §3; deep-dive.
+
+Q: How do generated functions map back to drafts?
+A: Every draft file carries `fnscope:fn=<fnId>` and each step a comment with its step id. The
+plan returns `links: [{fnId, file, symbol}]` with deterministic function names, so the UI can
+mark a draft as generated and match the scanned function by file and symbol.
+WHY: The brief requires stable id continuity back into the scanned graph.
+SOURCE: user brief §1 "Stable ID Continuity".
+
+Q: What are the surfaces?
+A: `POST /api/scopes/{id}/generate` (`dryRun`, `overwrite`), `fnscope generate --path
+[--dry-run] [--overwrite] [--json]`, and MCP `generate_code`. CLI/MCP join a healthy server
+first and fall back to the local store.
+WHY: 3-surface parity is a locked invariant.
+SOURCE: user brief §4.
+
+Q: What does the UI do?
+A: A **Generate Code** action opens a plan dialog: summary counts, per-file action/path/bytes
+and a capped diff, a blocked warning, and Confirm. Confirm applies, re-scans and refreshes;
+linked drafts get a `GENERATED` chip and the scanned function appears in the existing views.
+WHY: The brief asks for a dry-run plan, confirmation and the transition to live blocks.
+SOURCE: user brief §5.
+
+Q: Out of scope?
+A: Auto-installing dependencies, editing generated files back into the blueprint, and running
+the generated code without the existing invoke path.
+WHY: Preserves "no auto-installs" and the existing runner contract.
+SOURCE: user brief §1; unified-runners contract.
+
+LOCKED. No open questions. Any change to these answers is a new decision recorded in
+docs/drift.md before code moves.

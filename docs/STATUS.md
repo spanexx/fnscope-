@@ -118,6 +118,17 @@
 > MCP tool `check_blueprint`. The assistant dock now opens on data-only projects so the audit
 > is reachable with zero functions. Evidence: `docs/features/blueprint-gap-checker/`.
 
+> **Path-safe code generation (2026-12-09, unreleased).** Feature 6 closes the loop: a
+> **Generate Code** dialog shows a dry-run plan with per-file diffs, blocked-file warnings and
+> an overwrite consent, then writes only inside the project's canonical root through temp
+> files and renames. Generated files carry a `fnscope:generated` marker and a
+> `fnscope:fn=<id>` line, so drafts link back to the scanned functions and gain a `GENERATED`
+> chip. TypeScript (plain or Prisma), Python, Rust and Go templates cover schema/ORM files
+> and one function file per draft; no package manager runs. The same plan is available as
+> `POST /api/scopes/{id}/generate`, `fnscope generate` and the MCP tool `generate_code`.
+> Evidence: `docs/features/codegen-loop/`. Gates: 474 Rust tests, 57 UI tests,
+> `UI_CHECK_OK (104 source files)`, `CULTURE_OK`, `CODEGEN_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

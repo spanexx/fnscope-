@@ -224,6 +224,29 @@ pub enum Commands {
         json: bool,
     },
 
+    /// Plan or write generated source files from the blueprint.
+    Generate {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+
+        /// Build the plan only and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Replace an existing target that lacks the generated marker.
+        #[arg(long)]
+        overwrite: bool,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Serve the workspace over MCP on stdio.
     Mcp {
         /// SQLite store path; defaults to the per-user data directory.
@@ -989,5 +1012,49 @@ mod tests {
                 command: DraftCommands::List { .. }
             }
         ));
+    }
+
+    #[test]
+    fn generate_accepts_path_dry_run_overwrite_db_and_json() {
+        let cli = Cli::try_parse_from([
+            "fnscope",
+            "generate",
+            "--path",
+            "app",
+            "--dry-run",
+            "--overwrite",
+            "--db",
+            "team.db",
+            "--json",
+        ])
+        .expect("generate parses");
+        match cli.command.expect("generate is a subcommand") {
+            Commands::Generate {
+                path,
+                dry_run,
+                overwrite,
+                db,
+                json,
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert!(dry_run);
+                assert!(overwrite);
+                assert_eq!(db, Some(PathBuf::from("team.db")));
+                assert!(json);
+            }
+            other => panic!("expected generate, got {other:?}"),
+        }
+
+        let plain = Cli::try_parse_from(["fnscope", "generate", "--path", "app"])
+            .expect("plain generate parses");
+        match plain.command.expect("generate is a subcommand") {
+            Commands::Generate {
+                dry_run, overwrite, ..
+            } => {
+                assert!(!dry_run);
+                assert!(!overwrite);
+            }
+            other => panic!("expected generate, got {other:?}"),
+        }
     }
 }

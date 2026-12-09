@@ -120,6 +120,13 @@ const { applyBlueprintPatch, fetchDrafts, fetchSchemas, normalizeScopeList } = a
   'api'
 );
 const {
+  generatedFnIds: codegenFnIds,
+  isBlocked: codegenBlocked,
+  normalizeGeneratePlan,
+  planSummary: codegenSummary,
+} = await bundle('src/lib/codegen.ts', 'codegen');
+
+const {
   findingCardId,
   mergeSeverities,
   normalizeBlueprintCheck,
@@ -1204,6 +1211,128 @@ test('draft lists compare by value and draft positions and sizes are sanitized',
     }),
     { 'project-1': { dfn_checkout: { width: 300, height: 90 } } }
   );
+});
+
+test('generate plan normalization drops junk files and links and defaults the stack', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: ' src/models.ts ', action: 'created', bytes: 12.6, diff: 'line', generated: true },
+      { path: 'prisma/schema.prisma', action: 'updated', bytes: -1 },
+      { path: '', action: 'created' },
+      { path: 'src/bad.ts', action: 'deleted' },
+      { action: 'blocked' },
+      'junk',
+    ],
+    links: [
+      { fnId: ' dfn_a ', file: ' src/a.ts ', symbol: ' a ' },
+      { fnId: '', file: 'src/b.ts', symbol: 'b' },
+      { fnId: 'dfn_c', file: 'src/c.ts' },
+    ],
+    language: '',
+    framework: '  NestJS ',
+    database: '   ',
+    applied: 'yes',
+  });
+
+  assert.deepEqual(
+    plan.files.map((file) => [file.path, file.action, file.bytes, file.generated]),
+    [
+      ['src/models.ts', 'created', 13, true],
+      ['prisma/schema.prisma', 'updated', 0, false],
+    ]
+  );
+  assert.equal(plan.files[1].diff, '');
+  assert.deepEqual(plan.links, [
+    { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+  ]);
+  assert.equal(plan.language, 'typescript');
+  assert.equal(plan.framework, 'NestJS');
+  assert.equal('database' in plan, false);
+  assert.equal(plan.applied, false);
+  assert.deepEqual(normalizeGeneratePlan(null).files, []);
+  assert.equal(normalizeGeneratePlan({ language: 'Python' }).language, 'Python');
+});
+
+test('generate plan counts are recomputed from normalized files, never trusted', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'created' },
+      { path: 'c.ts', action: 'updated' },
+      { path: 'd.ts', action: 'unchanged' },
+      { path: 'e.ts', action: 'blocked' },
+      { path: 'f.ts', action: 'blocked' },
+    ],
+    created: 99,
+    updated: 99,
+    unchanged: 99,
+    blocked: 99,
+  });
+  assert.equal(plan.created, 2);
+  assert.equal(plan.updated, 1);
+  assert.equal(plan.unchanged, 1);
+  assert.equal(plan.blocked, 2);
+});
+
+test('plan summary carries every count plus the link total', () => {
+  const plan = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'updated' },
+    ],
+    links: [{ fnId: 'dfn_a', file: 'a.ts', symbol: 'a' }],
+  });
+  assert.deepEqual(codegenSummary(plan), {
+    created: 1,
+    updated: 1,
+    unchanged: 0,
+    blocked: 0,
+    links: 1,
+  });
+  assert.deepEqual(codegenSummary(normalizeGeneratePlan({})), {
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    blocked: 0,
+    links: 0,
+  });
+});
+
+test('generated fn ids come only from applied links and are empty before an apply', () => {
+  const dry = normalizeGeneratePlan({
+    files: [{ path: 'src/a.ts', action: 'created' }],
+  });
+  assert.deepEqual([...codegenFnIds(dry)], []);
+
+  const applied = normalizeGeneratePlan({
+    applied: true,
+    files: [{ path: 'src/a.ts', action: 'created' }],
+    links: [
+      { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+      { fnId: 'dfn_a', file: 'src/a.ts', symbol: 'a' },
+      { fnId: 'dfn_b', file: 'src/b.ts', symbol: 'b' },
+    ],
+  });
+  assert.deepEqual([...codegenFnIds(applied)].sort(), ['dfn_a', 'dfn_b']);
+  assert.equal(applied.applied, true);
+});
+
+test('blocked detection warns only when a plan has protected targets', () => {
+  const clean = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'unchanged' },
+    ],
+  });
+  assert.equal(codegenBlocked(clean), false);
+  const blocked = normalizeGeneratePlan({
+    files: [
+      { path: 'a.ts', action: 'created' },
+      { path: 'b.ts', action: 'blocked' },
+    ],
+  });
+  assert.equal(codegenBlocked(blocked), true);
+  assert.equal(codegenBlocked(normalizeGeneratePlan({})), false);
 });
 
 const CHECK_SCHEMAS = [

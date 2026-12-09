@@ -16,6 +16,8 @@ interface DraftLayerProps {
   severities?: Record<string, BlueprintSeverity>;
   layout: DraftLayout;
   selectedIds: string[];
+  /** Draft ids the last apply linked to a generated file. */
+  generatedFnIds?: string[];
   zoom: number;
   schemas: SchemaRecord[];
   schemaLayout: SchemaLayout;
@@ -55,6 +57,7 @@ export default function DraftLayer({
   severities = {},
   layout,
   selectedIds,
+  generatedFnIds = [],
   zoom,
   schemas,
   schemaLayout,
@@ -78,6 +81,7 @@ export default function DraftLayer({
   const hoverTimer = useRef<number | null>(null);
 
   const selectedSet = new Set(selectedIds);
+  const generatedSet = new Set(generatedFnIds);
   const { display, resizingId, startCardDrag, startResize } = useDraftBlocks({
     layout,
     selectedIds,
@@ -306,6 +310,7 @@ export default function DraftLayer({
             selected={selectedSet.has(draft.id)}
             resizing={resizingId === draft.id}
             severity={severities[draft.id]}
+            generated={generatedSet.has(draft.id)}
             onHoverEnter={showHover}
             onHoverLeave={scheduleHoverClose}
             onOpen={onOpenDraft}

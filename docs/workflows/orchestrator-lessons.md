@@ -49,6 +49,13 @@ Rules:
   `{"draft": ...}` while contract §19 only specified the list wrapper. Guardrail: the
   contract now states the single-record wrapper for POST/PUT, and worker briefs quote
   it.
+- **2026-12-09 — UI workers assume the happy entry point.** The gap-check UI built the
+  panel but did not check that the assistant dock opens without a selected function, so
+  the feature was unreachable on its own data-only target. Guardrail: UI briefs must name
+  the entry path and the zero-state ("open with no function selected").
+- **2026-12-09 — simulation asserted a rule a previous step had just fixed.** The
+  gap-check sim grepped for `money_as_float` at the MCP step after the schema patch
+  cleared it. Guardrail: every sim assertion names the state at that step, not the seed.
 
 ## Retrospective prompts
 

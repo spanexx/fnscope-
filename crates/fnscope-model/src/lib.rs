@@ -1030,6 +1030,74 @@ pub struct BlueprintCheckCounts {
     pub rules: usize,
 }
 
+/// Caller options for a planned or applied code generation run.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateOptions {
+    /// Build the plan only; never write and never scan.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Allow replacing an existing target that lacks the generated marker.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// One file the planner would write, with its ownership check and a capped preview.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFile {
+    /// Project-relative path with forward slashes; assembled only from slugs.
+    pub path: String,
+    /// `created`, `updated`, `unchanged` or `blocked`.
+    pub action: String,
+    /// Number of bytes in the rendered file.
+    pub bytes: usize,
+    /// Capped preview of the lines that would change.
+    pub diff: String,
+    /// Whether the target on disk already carries the fnscope generated marker.
+    pub generated: bool,
+}
+
+/// Stable mapping from a draft to the function symbol written for it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedLink {
+    /// Draft `fnId` whose behaviour the function represents.
+    pub fn_id: String,
+    /// Generated file that owns the symbol.
+    pub file: String,
+    /// Deterministic function name used inside that file.
+    pub symbol: String,
+}
+
+/// Complete generation plan shared by the dry-run response and the apply step.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratePlan {
+    /// One entry per schema file and per draft file.
+    pub files: Vec<GeneratedFile>,
+    /// Draft continuity links, one per rendered draft.
+    pub links: Vec<GeneratedLink>,
+    /// Intended language from the blueprint.
+    pub language: String,
+    /// Optional framework from the blueprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework: Option<String>,
+    /// Optional database from the blueprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Number of files that do not exist yet.
+    pub created: usize,
+    /// Number of files that would replace a marker-owned target.
+    pub updated: usize,
+    /// Number of marker-owned files that are already identical.
+    pub unchanged: usize,
+    /// Number of unowned existing targets that must not be written.
+    pub blocked: usize,
+    /// Whether [`apply_generation`] already wrote this plan.
+    pub applied: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
