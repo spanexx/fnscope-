@@ -211,6 +211,15 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
+        .route(
+            "/api/scopes/{id}/assistant/session",
+            get(scoped_assistant_session),
+        )
+        .route("/api/assistant/session", get(assistant_session))
+        .route(
+            "/api/assistant/session/reset",
+            post(assistant_session_reset),
+        )
         .route("/api/voice/status", get(voice_status))
         .route("/api/voice/tts", post(voice_tts))
         .route("/api/voice/stt", post(voice_stt))
@@ -1900,6 +1909,40 @@ async fn answer_in_scope(
     };
     let prompt = format!("{context}\nQuestion: {question}\n");
 
+    let store = state.registry.store();
+    let archived = match store.as_ref() {
+        Some(store) => {
+            let store = Arc::clone(store);
+            let session_key = session_scope_key(&scope);
+            let history = request
+                .history
+                .iter()
+                .map(|turn| (turn.role.clone(), turn.content.clone()))
+                .collect::<Vec<_>>();
+            let question = question.clone();
+            match tokio::task::spawn_blocking(move || {
+                persist_ask_start(&store, &session_key, &history, &question)
+            })
+            .await
+            {
+                Ok(Ok(archived)) => Some(archived),
+                Ok(Err(error)) => {
+                    return assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("could not archive this ask: {error}"),
+                    )
+                }
+                Err(error) => {
+                    return assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("assistant archive task failed: {error}"),
+                    )
+                }
+            }
+        }
+        None => None,
+    };
+
     let backend = Arc::clone(&backend);
     let history = request.history.clone();
     let answered = tokio::task::spawn_blocking(move || {
@@ -1912,25 +1955,245 @@ async fn answer_in_scope(
     })
     .await;
 
-    match answered {
+    let (answer, actions, status, failure) = match answered {
         Ok(Ok(answer)) => {
             let (answer, actions) = assistant::parse_action_block(&answer);
-            Json(assistant::AssistantResponse {
-                ok: true,
-                answer: Some(answer),
-                error: None,
-                context: Some(summary),
-                actions,
-            })
-            .into_response()
+            let status = if actions.iter().any(assistant::action_is_destructive) {
+                "awaiting_confirmation"
+            } else {
+                "complete"
+            };
+            (Some(answer), actions, status, None)
         }
-        Ok(Err(message)) => assistant_error(StatusCode::BAD_GATEWAY, message),
-        Err(error) => assistant_error(
+        Ok(Err(message)) => (
+            None,
+            Vec::new(),
+            "interrupted",
+            Some((StatusCode::BAD_GATEWAY, message)),
+        ),
+        Err(error) => (
+            None,
+            Vec::new(),
+            "interrupted",
+            Some((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("assistant task failed: {error}"),
+            )),
+        ),
+    };
+
+    if let (Some(store), Some(archived)) = (store, archived.as_ref()) {
+        let session_id = archived.session_id.clone();
+        let seq = archived.assistant_seq;
+        let status = status.to_owned();
+        let content = answer.clone();
+        let actions_json = if failure.is_none() {
+            Some(serde_json::to_string(&actions).unwrap_or_else(|_| "[]".to_owned()))
+        } else {
+            None
+        };
+        let updated = tokio::task::spawn_blocking(move || {
+            store.update_assistant_message(
+                &session_id,
+                seq,
+                &status,
+                content.as_deref(),
+                actions_json.as_deref(),
+            )
+        })
+        .await;
+        // A failed archive write on a successful answer must be visible, not silent.
+        if failure.is_none() && !matches!(updated, Ok(Ok(()))) {
+            return assistant_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the answer could not be written to the session archive".to_owned(),
+            );
+        }
+    }
+
+    if let Some((status_code, message)) = failure {
+        return assistant_error_archived(status_code, message, archived.as_ref(), status);
+    }
+
+    let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
+        Some(archived) => (
+            Some(archived.session_id.clone()),
+            Some(archived.user_seq),
+            Some(archived.assistant_seq),
+            Some(status.to_owned()),
+        ),
+        None => (None, None, None, None),
+    };
+    Json(assistant::AssistantResponse {
+        ok: true,
+        answer,
+        error: None,
+        context: Some(summary),
+        actions,
+        session_id,
+        user_seq,
+        assistant_seq,
+        assistant_status,
+    })
+    .into_response()
+}
+
+/// One ask's persisted identity so the response can echo its `m<N>` refs.
+struct ArchivedAsk {
+    /// Session that owns both turns.
+    session_id: String,
+    /// Seq of the user turn.
+    user_seq: i64,
+    /// Seq of the streaming assistant placeholder.
+    assistant_seq: i64,
+}
+
+/// Session key for one scope: the canonical project root, or the registry id.
+fn session_scope_key(scope: &ScopeConfig) -> String {
+    scope
+        .project_root
+        .clone()
+        .unwrap_or_else(|| scope.id.clone())
+}
+
+/// Persists the user turn and the streaming placeholder before the model call.
+fn persist_ask_start(
+    store: &fnscope_store::Store,
+    scope_key: &str,
+    history: &[(String, String)],
+    question: &str,
+) -> anyhow::Result<ArchivedAsk> {
+    let session = store.get_or_create_assistant_session(scope_key)?;
+    // Seed the browser's in-memory turns exactly once, when the archive is empty.
+    if store.list_assistant_messages(&session.id, 1)?.is_empty() {
+        for (role, content) in history {
+            if content.trim().is_empty() {
+                continue;
+            }
+            let role = if role == "assistant" {
+                "assistant"
+            } else {
+                "user"
+            };
+            store.append_assistant_message(&session.id, role, content, "complete", None, None)?;
+        }
+    }
+    let user =
+        store.append_assistant_message(&session.id, "user", question, "complete", None, None)?;
+    let assistant = store.append_assistant_message(
+        &session.id,
+        "assistant",
+        "",
+        "streaming",
+        None,
+        Some(&user.id),
+    )?;
+    Ok(ArchivedAsk {
+        session_id: session.id,
+        user_seq: user.seq,
+        assistant_seq: assistant.seq,
+    })
+}
+
+/// Query for the global session route; `scopeId` is the canonical project root.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantSessionQuery {
+    /// Scope selector; required.
+    #[serde(default)]
+    scope_id: String,
+}
+
+/// Resolves the canonical root (or registry id) named by the session query.
+fn find_session_scope(state: &AppState, requested: &str) -> Option<ScopeConfig> {
+    state
+        .registry
+        .scopes()
+        .into_iter()
+        .find(|scope| scope.project_root.as_deref() == Some(requested) || scope.id == requested)
+}
+
+/// GET /api/assistant/session — hydrates the drawer from the archive.
+async fn assistant_session(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AssistantSessionQuery>,
+) -> Response {
+    let requested = query.scope_id.trim();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "scopeId is required".to_owned());
+    }
+    let Some(scope) = find_session_scope(&state, requested) else {
+        return unknown_scope(requested);
+    };
+    session_response(&state, &scope, false).await
+}
+
+/// POST /api/assistant/session/reset — Clear Working Focus for one scope.
+async fn assistant_session_reset(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AssistantSessionQuery>,
+) -> Response {
+    let requested = query.scope_id.trim();
+    if requested.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "scopeId is required".to_owned());
+    }
+    let Some(scope) = find_session_scope(&state, requested) else {
+        return unknown_scope(requested);
+    };
+    session_response(&state, &scope, true).await
+}
+
+/// GET /api/scopes/{id}/assistant/session — alias using the registry id.
+async fn scoped_assistant_session(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    session_response(&state, &scope, false).await
+}
+
+/// Reads one session and its archive, optionally advancing the focus first.
+async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) -> Response {
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&scope.id);
+    };
+    let key = session_scope_key(scope);
+    let loaded = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<assistant::AssistantSessionResponse> {
+            let session = store.get_or_create_assistant_session(&key)?;
+            let session = if reset {
+                store.reset_assistant_focus(&session.id)?
+            } else {
+                session
+            };
+            let messages = store.list_assistant_messages(&session.id, MAX_SESSION_MESSAGES)?;
+            Ok(assistant::AssistantSessionResponse {
+                session: (&session).into(),
+                messages: messages.iter().map(Into::into).collect(),
+            })
+        },
+    )
+    .await;
+    match loaded {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(error)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("assistant task failed: {error}"),
+            format!("cannot read the assistant archive: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("assistant archive task failed: {error}"),
         ),
     }
 }
+
+/// Most archived turns returned by one session route call.
+const MAX_SESSION_MESSAGES: usize = 10_000;
 
 /// Returns an assistant-shaped error body so the panel can render one shape.
 fn assistant_error(status: StatusCode, message: String) -> Response {
@@ -1942,6 +2205,34 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
             error: Some(message),
             context: None,
             actions: Vec::new(),
+            session_id: None,
+            user_seq: None,
+            assistant_seq: None,
+            assistant_status: None,
+        }),
+    )
+        .into_response()
+}
+
+/// Failure response that still names the persisted turns and their final status.
+fn assistant_error_archived(
+    status: StatusCode,
+    message: String,
+    archived: Option<&ArchivedAsk>,
+    assistant_status: &str,
+) -> Response {
+    (
+        status,
+        Json(assistant::AssistantResponse {
+            ok: false,
+            answer: None,
+            error: Some(message),
+            context: None,
+            actions: Vec::new(),
+            session_id: archived.map(|archived| archived.session_id.clone()),
+            user_seq: archived.map(|archived| archived.user_seq),
+            assistant_seq: archived.map(|archived| archived.assistant_seq),
+            assistant_status: archived.map(|_| assistant_status.to_owned()),
         }),
     )
         .into_response()
@@ -2982,6 +3273,37 @@ mod tests {
         }
     }
 
+    /// Returns a destructive instruction so the archive can prove the pending status.
+    struct DestructiveMockAssistant;
+
+    impl assistant::AssistantBackend for DestructiveMockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Ok("Deleting the schema.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"deleteSchema\",\"args\":{\"schemaId\":\"user\"}}]\n```"
+                .to_owned())
+        }
+    }
+
+    /// Fails every call so the archive can prove the interrupted status.
+    struct FailingMockAssistant;
+
+    impl assistant::AssistantBackend for FailingMockAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Err("provider is down".to_owned())
+        }
+    }
+
     /// Records the image that reached the backend, or `None` for a text turn.
     struct ImageMockAssistant {
         seen: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
@@ -3045,6 +3367,66 @@ mod tests {
                 .backend = Some(backend);
         }
         build_router(Arc::new(state))
+    }
+
+    /// Builds a store-backed assistant router plus the canonical root and its temp dir.
+    fn assistant_store_router(
+        backend: Option<Arc<dyn assistant::AssistantBackend>>,
+    ) -> (Router, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-assistant-store-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).expect("temp project");
+        let manifest = write_assistant_manifest();
+        let graph: FnGraph = serde_json::from_slice(
+            &std::fs::read(&manifest).expect("read sample assistant manifest"),
+        )
+        .expect("sample assistant graph");
+        let _ = std::fs::remove_file(&manifest);
+        let store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("open store");
+        let summary = store
+            .upsert_graph(&project, "project", "Demo", "", &graph)
+            .expect("store graph");
+        drop(store);
+
+        let config = workspace::WorkspaceConfig::single_store_labeled(
+            dir.join("fnscope.db"),
+            summary.root.clone(),
+            project,
+            "127.0.0.1:0".parse().expect("valid socket address"),
+            InvokeMode::Simulate,
+            "Demo".to_owned(),
+            "project".to_owned(),
+            String::new(),
+        );
+        let mut state = AppState::new(config);
+        state.ai_config_path = unique_ai_path();
+        state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
+        if let Some(backend) = backend {
+            state
+                .ai
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .backend = Some(backend);
+        }
+        (build_router(Arc::new(state)), summary.root, dir)
+    }
+
+    /// Percent-encodes a query value so a Windows or Linux root both round-trip.
+    fn encode_query(value: &str) -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
     }
 
     /// Writes a small graph with a selected function, one caller and one unrelated function.
@@ -5247,5 +5629,260 @@ mod tests {
             let response = call(app.clone(), request).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn ask_archives_user_and_assistant_turns_with_m_refs() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, root, dir) = assistant_store_router(Some(Arc::new(MockAssistant {
+            prompts: Arc::clone(&prompts),
+        })));
+
+        let response = call(
+            app.clone(),
+            assistant_request("/api/assistant", "target", "What does it do?", Vec::new()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let asked = body_json(response).await;
+        assert_eq!(asked["ok"], true);
+        assert_eq!(asked["userSeq"], 1);
+        assert_eq!(asked["assistantSeq"], 2);
+        assert_eq!(asked["assistantStatus"], "complete");
+        assert!(asked["sessionId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("as_")));
+
+        let session = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(session["session"]["focusSeq"], 0);
+        assert_eq!(session["session"]["cultureNotes"], "");
+        assert_eq!(session["messages"][0]["ref"], "m1");
+        assert_eq!(session["messages"][0]["role"], "user");
+        assert_eq!(session["messages"][0]["content"], "What does it do?");
+        assert_eq!(session["messages"][0]["status"], "complete");
+        assert_eq!(session["messages"][1]["ref"], "m2");
+        assert_eq!(session["messages"][1]["role"], "assistant");
+        assert_eq!(
+            session["messages"][1]["content"],
+            "The selected function reads its input and returns a value."
+        );
+        assert_eq!(session["messages"][1]["status"], "complete");
+
+        let global = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri(format!(
+                        "/api/assistant/session?scopeId={}",
+                        encode_query(&root)
+                    ))
+                    .body(Body::empty())
+                    .expect("valid global session request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(global["messages"].as_array().map(Vec::len), Some(2));
+        assert_eq!(global["session"]["scopeId"], root);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_reset_advances_focus_and_keeps_the_archive() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, root, dir) = assistant_store_router(Some(Arc::new(MockAssistant { prompts })));
+        let _ = call(
+            app.clone(),
+            assistant_request("/api/assistant", "target", "First?", Vec::new()),
+        )
+        .await;
+        let _ = call(
+            app.clone(),
+            assistant_request("/api/assistant", "target", "Second?", Vec::new()),
+        )
+        .await;
+
+        let reset = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/assistant/session/reset?scopeId={}",
+                        encode_query(&root)
+                    ))
+                    .body(Body::empty())
+                    .expect("valid reset request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(reset["session"]["focusSeq"], 4);
+        assert_eq!(reset["session"]["cultureNotes"], "");
+        assert_eq!(reset["messages"].as_array().map(Vec::len), Some(4));
+
+        let missing = call(
+            app.clone(),
+            Request::builder()
+                .uri("/api/assistant/session")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        let unknown = call(
+            app,
+            Request::builder()
+                .uri("/api/assistant/session?scopeId=not-a-scope")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn browser_history_is_seeded_once_on_the_first_archived_ask() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(MockAssistant { prompts })));
+        let with_history = |question: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/assistant")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "fnId": "target",
+                        "question": question,
+                        "history": [
+                            { "role": "user", "content": "earlier question" },
+                            { "role": "assistant", "content": "earlier answer" }
+                        ],
+                    })
+                    .to_string(),
+                ))
+                .expect("valid assistant request")
+        };
+
+        let _ = call(app.clone(), with_history("first new?")).await;
+        let first = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        let messages = first["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0]["content"], "earlier question");
+        assert_eq!(messages[1]["content"], "earlier answer");
+        assert_eq!(messages[2]["ref"], "m3");
+        assert_eq!(messages[2]["content"], "first new?");
+
+        let _ = call(app.clone(), with_history("second new?")).await;
+        let second = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        let messages = second["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 6, "history must not be seeded twice");
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message["content"] == "earlier answer")
+                .count(),
+            1
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn backend_failure_marks_the_placeholder_interrupted() {
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(FailingMockAssistant)));
+        let response = call(
+            app.clone(),
+            assistant_request("/api/assistant", "target", "Will it fail?", Vec::new()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let failed = body_json(response).await;
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["userSeq"], 1);
+        assert_eq!(failed["assistantSeq"], 2);
+        assert_eq!(failed["assistantStatus"], "interrupted");
+
+        let session = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(session["messages"][0]["status"], "complete");
+        assert_eq!(session["messages"][1]["status"], "interrupted");
+        assert_eq!(session["messages"][1]["content"], "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn destructive_actions_are_archived_as_awaiting_confirmation() {
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(DestructiveMockAssistant)));
+        let response = call(
+            app.clone(),
+            assistant_request("/api/assistant", "target", "Delete it", Vec::new()),
+        )
+        .await;
+        let asked = body_json(response).await;
+        assert_eq!(asked["assistantStatus"], "awaiting_confirmation");
+
+        let session = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(session["messages"][1]["status"], "awaiting_confirmation");
+        assert_eq!(
+            session["messages"][1]["actions"][0]["action"],
+            "deleteSchema"
+        );
+        assert_eq!(session["messages"][1]["actions"][0]["verb"], "blueprint");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

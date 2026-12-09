@@ -8,8 +8,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
-    time::Duration,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{bail, Context, Result};
@@ -23,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 7;
+pub const STORE_SCHEMA_VERSION: i64 = 8;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -49,6 +52,68 @@ pub struct ProjectSummary {
     pub revision: i64,
     /// Last write instant for this row.
     pub updated_at: String,
+}
+
+/// One continuous assistant conversation per canonical project root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantSession {
+    /// Stable `as_<hex>` identity.
+    pub id: String,
+    /// Canonical project root; unique so a scope has one thread.
+    pub scope_id: String,
+    /// Deterministic index JSON; cleared by Clear Working Focus.
+    pub culture_notes: String,
+    /// `deterministic` or `llm`.
+    pub compaction_mode: String,
+    /// Prompt budget: 16000, 50000 or 100000 tokens.
+    pub token_ceiling: i64,
+    /// Newest message seq at the last Clear Working Focus.
+    pub focus_seq: i64,
+    /// Creation instant.
+    pub created_at: String,
+    /// Last write instant.
+    pub updated_at: String,
+}
+
+/// One archived assistant turn; `seq` is its monotonic `m<N>` identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantMessage {
+    /// Stable `am_<hex>` identity.
+    pub id: String,
+    /// Owning session.
+    pub session_id: String,
+    /// Monotonic per session, rendered as `m<seq>`.
+    pub seq: i64,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Prose text; actions are kept separately.
+    pub content: String,
+    /// streaming | awaiting_confirmation | complete | interrupted.
+    pub status: String,
+    /// Raw validated action envelopes, never part of prompt text.
+    pub actions_json: Option<String>,
+    /// User message that caused this assistant turn.
+    pub source_msg_id: Option<String>,
+    /// Creation instant.
+    pub created_at: String,
+}
+
+/// Renders a message seq as the archived `m<N>` reference.
+pub fn message_ref(seq: i64) -> String {
+    format!("m{seq}")
+}
+
+/// Monotonic suffix so ids stay unique even within one nanosecond.
+static ASSISTANT_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Builds a locally unique `as_<hex>` / `am_<hex>` id.
+fn new_assistant_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let counter = ASSISTANT_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos:032x}{counter:04x}")
 }
 
 /// SQLite-backed project and enrichment store.
@@ -354,6 +419,30 @@ impl Store {
                 tags_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS assistant_sessions (
+                id TEXT PRIMARY KEY,
+                scope_id TEXT NOT NULL UNIQUE,
+                culture_notes TEXT NOT NULL DEFAULT '',
+                compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                token_ceiling INTEGER NOT NULL DEFAULT 50000,
+                focus_seq INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS assistant_messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT NOT NULL,
+                actions_json TEXT,
+                source_msg_id TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
+                ON assistant_messages(session_id, seq);
             "#,
         )?;
         // Add the ID columns in place so existing project history survives the upgrade.
@@ -1815,6 +1904,172 @@ impl Store {
         Ok(projects)
     }
 
+    /// Returns the scope's one assistant session, creating it on first use.
+    pub fn get_or_create_assistant_session(&self, scope_id: &str) -> Result<AssistantSession> {
+        let mut connection = self.lock();
+        if let Some(session) = read_assistant_session(&connection, scope_id)? {
+            return Ok(session);
+        }
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "INSERT INTO assistant_sessions
+                 (id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
+                  created_at, updated_at)
+             VALUES (?1, ?2, '', 'deterministic', 50000, 0, ?3, ?3)
+             ON CONFLICT(scope_id) DO NOTHING",
+            params![new_assistant_id("as"), scope_id, now],
+        )?;
+        let session = read_assistant_session(&transaction, scope_id)?
+            .context("assistant session disappeared during create")?;
+        transaction.commit()?;
+        Ok(session)
+    }
+
+    /// Appends one turn and allocates the next monotonic seq inside the transaction.
+    pub fn append_assistant_message(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        status: &str,
+        actions_json: Option<&str>,
+        source_msg_id: Option<&str>,
+    ) -> Result<AssistantMessage> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM assistant_messages WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        let id = new_assistant_id("am");
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "INSERT INTO assistant_messages
+                 (id, session_id, seq, role, content, status, actions_json, source_msg_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                &id,
+                session_id,
+                seq,
+                role,
+                content,
+                status,
+                actions_json,
+                source_msg_id,
+                &now
+            ],
+        )?;
+        let touched = transaction.execute(
+            "UPDATE assistant_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![session_id, &now],
+        )?;
+        if touched == 0 {
+            bail!("unknown assistant session: {session_id}");
+        }
+        transaction.commit()?;
+        Ok(AssistantMessage {
+            id,
+            session_id: session_id.to_owned(),
+            seq,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            status: status.to_owned(),
+            actions_json: actions_json.map(str::to_owned),
+            source_msg_id: source_msg_id.map(str::to_owned),
+            created_at: now,
+        })
+    }
+
+    /// Updates one placeholder's content, actions and status; absent fields are kept.
+    pub fn update_assistant_message(
+        &self,
+        session_id: &str,
+        seq: i64,
+        status: &str,
+        content: Option<&str>,
+        actions_json: Option<&str>,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages
+             SET status = ?3,
+                 content = COALESCE(?4, content),
+                 actions_json = COALESCE(?5, actions_json)
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, status, content, actions_json],
+        )?;
+        if changed == 0 {
+            bail!(
+                "unknown assistant message: {} in {session_id}",
+                message_ref(seq)
+            );
+        }
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "UPDATE assistant_sessions SET updated_at = ?2 WHERE id = ?1",
+            params![session_id, &now],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Lists a session oldest-first, so callers can build a chronological window.
+    pub fn list_assistant_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AssistantMessage>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                    created_at
+             FROM assistant_messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![session_id, limit as i64], map_assistant_message)?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
+        }
+        Ok(messages)
+    }
+
+    /// Advances the working-focus boundary and clears culture, keeping every message.
+    pub fn reset_assistant_focus(&self, session_id: &str) -> Result<AssistantSession> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let changed = transaction.execute(
+            "UPDATE assistant_sessions
+             SET focus_seq = COALESCE(
+                     (SELECT MAX(seq) FROM assistant_messages WHERE session_id = ?1), 0),
+                 culture_notes = '',
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![session_id, &now],
+        )?;
+        if changed == 0 {
+            bail!("unknown assistant session: {session_id}");
+        }
+        let session = transaction
+            .query_row(
+                "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
+                        created_at, updated_at
+                 FROM assistant_sessions WHERE id = ?1",
+                [session_id],
+                map_assistant_session,
+            )
+            .optional()?
+            .context("assistant session disappeared during reset")?;
+        transaction.commit()?;
+        Ok(session)
+    }
+
     /// Removes one project and every child row, including tables without a foreign key.
     pub fn forget(&self, root: &Path) -> Result<bool> {
         let key = canonical_root(root)?;
@@ -1850,6 +2105,12 @@ impl Store {
                 [project_id],
             )?;
         }
+        transaction.execute(
+            "DELETE FROM assistant_messages
+             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
+        transaction.execute("DELETE FROM assistant_sessions WHERE scope_id = ?1", [&key])?;
         transaction.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
         transaction.commit()?;
         Ok(true)
@@ -2540,6 +2801,51 @@ fn parse_step_kind(value: &str) -> Result<StepKind> {
     }
 }
 
+/// Reads one session by scope, or `None` when the scope has never asked.
+fn read_assistant_session(
+    connection: &Connection,
+    scope_id: &str,
+) -> Result<Option<AssistantSession>> {
+    Ok(connection
+        .query_row(
+            "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
+                    created_at, updated_at
+             FROM assistant_sessions WHERE scope_id = ?1",
+            [scope_id],
+            map_assistant_session,
+        )
+        .optional()?)
+}
+
+/// Maps one `assistant_sessions` row without hiding column mistakes.
+fn map_assistant_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantSession> {
+    Ok(AssistantSession {
+        id: row.get(0)?,
+        scope_id: row.get(1)?,
+        culture_notes: row.get(2)?,
+        compaction_mode: row.get(3)?,
+        token_ceiling: row.get(4)?,
+        focus_seq: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+/// Maps one `assistant_messages` row in the shared column order.
+fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantMessage> {
+    Ok(AssistantMessage {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        seq: row.get(2)?,
+        role: row.get(3)?,
+        content: row.get(4)?,
+        status: row.get(5)?,
+        actions_json: row.get(6)?,
+        source_msg_id: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3003,7 +3309,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "7", "the schema version must bump to 7");
+        assert_eq!(version, "8", "the schema version must bump to 8");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -3367,7 +3673,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "7", "the schema version must bump to 7");
+        assert_eq!(version, "8", "the schema version must bump to 8");
         drop(connection);
 
         let blueprint = store
@@ -3748,13 +4054,104 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "7", "the schema version must bump to 7");
+        assert_eq!(version, "8", "the schema version must bump to 8");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
         assert_eq!(schemas.len(), 1, "a schema-five schema must survive");
         assert_eq!(schemas[0].id, "sch_user");
         assert!(store.list_drafts(&target).expect("drafts").is_empty());
+    }
+
+    #[test]
+    fn schema_seven_store_gains_the_assistant_tables_and_keeps_projects() {
+        let dir = TestDir::new("migrate-assistant");
+        let path = dir.path().join("fnscope.db");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let root = canonical_root(&target).expect("canonical root");
+        {
+            let connection = Connection::open(&path).expect("open raw connection");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '7');
+                    CREATE TABLE projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        root TEXT NOT NULL UNIQUE,
+                        display_root TEXT NOT NULL,
+                        label TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        tool TEXT NOT NULL,
+                        schema_version TEXT NOT NULL,
+                        generated_at TEXT NOT NULL,
+                        function_count INTEGER NOT NULL,
+                        file_count INTEGER NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
+                    "#,
+                )
+                .expect("create schema-seven tables");
+            connection
+                .execute(
+                    "INSERT INTO projects
+                     (root, display_root, label, note, tool, schema_version, generated_at,
+                      function_count, file_count, revision, updated_at)
+                     VALUES (?1, 'project', 'orders', '', 'fnscope', '1.0.0',
+                             '2026-12-09T00:00:00Z', 0, 0, 1, '2026-12-09T00:00:00Z')",
+                    [&root],
+                )
+                .expect("insert project");
+        }
+
+        let store = Store::open(&path).expect("migrate the store");
+        let connection = store.lock();
+        for table in ["assistant_sessions", "assistant_messages"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count migrated table");
+            assert_eq!(count, 1, "migration must add the {table} table");
+        }
+        let index: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'assistant_messages_session_seq'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count migrated index");
+        assert_eq!(index, 1, "migration must add the session/seq index");
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "8", "the schema version must bump to 8");
+        drop(connection);
+
+        assert_eq!(
+            store.list_projects().expect("projects").len(),
+            1,
+            "an existing project row must survive"
+        );
+        let session = store
+            .get_or_create_assistant_session(&root)
+            .expect("assistant session on a migrated store");
+        assert_eq!(session.token_ceiling, 50_000);
+        assert_eq!(session.compaction_mode, "deterministic");
+        assert!(store
+            .list_assistant_messages(&session.id, 10)
+            .expect("empty archive")
+            .is_empty());
     }
 
     #[test]
@@ -4131,5 +4528,192 @@ mod tests {
 
         assert!(store.forget(&target).expect("forget"));
         assert!(store.schema_links(&target).is_err(), "project is gone");
+    }
+
+    #[test]
+    fn assistant_seq_is_monotonic_and_independent_per_scope() {
+        let dir = TestDir::new("assistant-seq");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = store
+            .get_or_create_assistant_session("/projects/one")
+            .expect("session one");
+        let again = store
+            .get_or_create_assistant_session("/projects/one")
+            .expect("idempotent");
+        assert_eq!(first.id, again.id);
+        let other = store
+            .get_or_create_assistant_session("/projects/two")
+            .expect("session two");
+        assert_ne!(first.id, other.id);
+
+        let user = store
+            .append_assistant_message(&first.id, "user", "first?", "complete", None, None)
+            .expect("user");
+        let reply = store
+            .append_assistant_message(
+                &first.id,
+                "assistant",
+                "",
+                "streaming",
+                None,
+                Some(&user.id),
+            )
+            .expect("placeholder");
+        let next = store
+            .append_assistant_message(&first.id, "user", "second?", "complete", None, None)
+            .expect("second user");
+        assert_eq!((user.seq, reply.seq, next.seq), (1, 2, 3));
+        assert_eq!(message_ref(3), "m3");
+
+        let isolated = store
+            .append_assistant_message(&other.id, "user", "elsewhere?", "complete", None, None)
+            .expect("other user");
+        assert_eq!(isolated.seq, 1, "seq restarts per scope");
+        assert_eq!(isolated.session_id, other.id);
+    }
+
+    #[test]
+    fn assistant_status_update_keeps_content_and_actions() {
+        let dir = TestDir::new("assistant-status");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/status")
+            .expect("session");
+        let placeholder = store
+            .append_assistant_message(&session.id, "assistant", "", "streaming", None, None)
+            .expect("placeholder");
+
+        store
+            .update_assistant_message(
+                &session.id,
+                placeholder.seq,
+                "awaiting_confirmation",
+                Some("Delete the schema."),
+                Some(r#"[{"verb":"blueprint","action":"deleteSchema","args":{}}]"#),
+            )
+            .expect("update");
+
+        let listed = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].status, "awaiting_confirmation");
+        assert_eq!(listed[0].content, "Delete the schema.");
+        assert!(listed[0]
+            .actions_json
+            .as_deref()
+            .is_some_and(|json| json.contains("deleteSchema")));
+    }
+
+    #[test]
+    fn assistant_list_is_oldest_first_and_honours_the_limit() {
+        let dir = TestDir::new("assistant-list");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/list")
+            .expect("session");
+        for (index, role) in ["user", "assistant", "user", "assistant"]
+            .iter()
+            .enumerate()
+        {
+            store
+                .append_assistant_message(
+                    &session.id,
+                    role,
+                    &format!("turn {index}"),
+                    "complete",
+                    None,
+                    None,
+                )
+                .expect("append");
+        }
+
+        let all = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("list all");
+        assert_eq!(
+            all.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+        let first_two = store
+            .list_assistant_messages(&session.id, 2)
+            .expect("list two");
+        assert_eq!(
+            first_two
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>(),
+            vec!["turn 0", "turn 1"]
+        );
+    }
+
+    #[test]
+    fn assistant_reset_advances_focus_clears_culture_and_keeps_messages() {
+        let dir = TestDir::new("assistant-reset");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/reset")
+            .expect("session");
+        store
+            .append_assistant_message(&session.id, "user", "one", "complete", None, None)
+            .expect("user");
+        store
+            .append_assistant_message(&session.id, "assistant", "two", "complete", None, None)
+            .expect("assistant");
+        store
+            .lock()
+            .execute(
+                "UPDATE assistant_sessions SET culture_notes = '{\"directives\":[]}' WHERE id = ?1",
+                [&session.id],
+            )
+            .expect("seed culture");
+
+        let reset = store
+            .reset_assistant_focus(&session.id)
+            .expect("reset focus");
+        assert_eq!(reset.focus_seq, 2);
+        assert_eq!(reset.culture_notes, "");
+        assert_eq!(
+            store
+                .list_assistant_messages(&session.id, 10)
+                .expect("archive")
+                .len(),
+            2,
+            "reset never deletes archived turns"
+        );
+        assert_eq!(
+            store
+                .get_or_create_assistant_session("/projects/reset")
+                .expect("reload")
+                .focus_seq,
+            2
+        );
+    }
+
+    #[test]
+    fn assistant_forget_cascades_to_sessions_and_messages() {
+        let dir = TestDir::new("assistant-forget");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let summary = store
+            .upsert_graph(&target, "project", "orders", "", &sample_graph())
+            .expect("scan");
+        let session = store
+            .get_or_create_assistant_session(&summary.root)
+            .expect("session");
+        store
+            .append_assistant_message(&session.id, "user", "hello", "complete", None, None)
+            .expect("message");
+
+        assert!(store.forget(&target).expect("forget"));
+        let recreated = store
+            .get_or_create_assistant_session(&summary.root)
+            .expect("recreate");
+        assert_ne!(recreated.id, session.id, "the old session must be gone");
+        assert!(store
+            .list_assistant_messages(&recreated.id, 10)
+            .expect("list")
+            .is_empty());
     }
 }
