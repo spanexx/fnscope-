@@ -1391,3 +1391,49 @@ CLI (additive): `fnscope schema links --path <DIR> [--db <FILE>] [--json]`, with
 active-server forwarding and local fallback as the other schema commands.
 
 MCP tool (additive): `list_schema_links`, accepting exactly one of `scopeId` or `path`.
+
+## 23. Assistant operator actions (2026-12-09, additive to 0.13.1)
+
+The assistant may now return a short list of validated workspace instructions alongside its prose.
+This section is additive: every existing route, field and prompt rule remains valid.
+
+```rust
+pub struct AssistantRequest {
+    #[serde(default)] pub fn_id: String, // empty = scope-level operator turn
+    pub question: String,
+    #[serde(default)] pub history: Vec<AssistantMessage>,
+    #[serde(default)] pub include: Vec<String>,
+}
+
+pub struct AssistantActionEnvelope {
+    pub verb: String,   // ui | blueprint | workspace | terminal
+    pub action: String, // closed allowlist below
+    #[serde(default)] pub args: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)] pub reason: Option<String>,
+}
+
+pub struct AssistantResponse {
+    pub ok: bool,
+    pub answer: Option<String>,
+    pub error: Option<String>,
+    pub context: Option<AssistantContextSummary>,
+    #[serde(default)] pub actions: Vec<AssistantActionEnvelope>,
+}
+```
+
+`AssistantContextSummary` gains `scope_only: bool`; it is `true` when `fn_id` is empty. A
+scope-level turn renders the project label, function/file counts and a bounded function index
+instead of one function's source, callers and steps. An unknown non-empty `fn_id` still returns
+`400`.
+
+The model may append exactly one fence named `fnscope-actions` containing a JSON array of at most
+four envelopes. The server strips the fence from `answer`, validates each entry against the closed
+allowlist, drops malformed/unknown entries, and returns only the survivors in `actions`. An answer
+with no fence is byte-identical and `actions` is omitted. The UI re-validates every envelope before
+dispatch. Destructive actions (`deleteSchema`, `deleteDraft`, non-dry-run `generateCode`,
+`terminal.run`) still require explicit user consent in the UI.
+
+Allowlist (additive): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal}`,
+`blueprint.{upsertSchema,deleteSchema,upsertDraft,deleteDraft,wireEdge}`,
+`workspace.{checkBlueprint,applyFix,generateCode,scanProject,invokeFn}`,
+`terminal.{open,run}`.

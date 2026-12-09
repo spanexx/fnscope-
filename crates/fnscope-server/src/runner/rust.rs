@@ -85,6 +85,11 @@ impl Runner for RustRunner {
                 ),
             )
             .map_err(|err| format!("cannot write Cargo.toml: {err}"))?;
+            // Reuse the project's locked graph: `--offline` cannot resolve a
+            // fresh graph, and a yanked-but-locked dependency is still valid.
+            if let Some(lock) = workspace_lock(&analysis.crate_root) {
+                let _ = std::fs::copy(lock, harness_dir.join("Cargo.lock"));
+            }
             std::fs::write(harness_dir.join("main.rs"), harness_main(target, &analysis))
                 .map_err(|err| format!("cannot write main.rs: {err}"))?;
             std::fs::create_dir_all(harness_dir.join("src"))
@@ -585,12 +590,28 @@ fn split_top_level(text: &str, separator: char) -> Vec<&str> {
 }
 
 /// Build the harness manifest with a path dependency on the target crate.
+///
+/// Dependency versions come from the copied project lock, so the harness does
+/// not resolve a fresh graph while building offline.
 fn harness_manifest(analysis: &RustAnalysis, package: &str, crate_path: &str) -> String {
     format!(
         "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{} = {{ path = \"{}\" }}\nserde_json = \"1\"\nlibc = \"0.2\"\n\n[workspace]\n",
         analysis.package_name,
         crate_path.replace('\\', "/")
     )
+}
+
+/// Finds the nearest `Cargo.lock` at or above the target crate.
+fn workspace_lock(crate_root: &Path) -> Option<PathBuf> {
+    let mut current = Some(crate_root);
+    while let Some(dir) = current {
+        let lock = dir.join("Cargo.lock");
+        if lock.is_file() {
+            return Some(lock);
+        }
+        current = dir.parent();
+    }
+    None
 }
 
 /// Generate main.rs with typed decoding, panic capture and bounded stdout capture.
@@ -985,5 +1006,15 @@ mod tests {
             "compile budget plus runtime deadline exceeded, took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn workspace_lock_is_found_above_a_nested_crate() {
+        let root = std::env::temp_dir().join(unique_package());
+        let nested = root.join("crates").join("app");
+        std::fs::create_dir_all(&nested).expect("create nested crate");
+        std::fs::write(root.join("Cargo.lock"), "").expect("write lock");
+        assert_eq!(workspace_lock(&nested), Some(root.join("Cargo.lock")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

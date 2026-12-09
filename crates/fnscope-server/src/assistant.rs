@@ -49,7 +49,8 @@ pub struct AssistantMessage {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantRequest {
-    /// Selected function id.
+    /// Selected function id; empty asks a scope-level operator question.
+    #[serde(default)]
     pub fn_id: String,
     /// The user's question.
     pub question: String,
@@ -61,14 +62,75 @@ pub struct AssistantRequest {
     pub include: Vec<String>,
 }
 
+/// One validated instruction the model asked the workspace to perform.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantActionEnvelope {
+    /// One of `ui`, `blueprint`, `workspace`, `terminal`.
+    pub verb: String,
+    /// Catalog action name.
+    pub action: String,
+    /// Action arguments; the UI validates each one again.
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
+    /// Optional short reason shown in the chip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Closed server-side allowlist; the UI catalog is the second check.
+const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
+    (
+        "ui",
+        &[
+            "switchView",
+            "selectBlock",
+            "openDrawer",
+            "closeDrawer",
+            "focusBlock",
+            "toggleTerminal",
+        ],
+    ),
+    (
+        "blueprint",
+        &[
+            "upsertSchema",
+            "deleteSchema",
+            "upsertDraft",
+            "deleteDraft",
+            "wireEdge",
+        ],
+    ),
+    (
+        "workspace",
+        &[
+            "checkBlueprint",
+            "applyFix",
+            "generateCode",
+            "scanProject",
+            "invokeFn",
+        ],
+    ),
+    ("terminal", &["open", "run"]),
+];
+
+/// Opening fence the model must use for executable instructions.
+const ACTION_BLOCK_OPEN: &str = "```fnscope-actions";
+/// Most actions executed from one answer.
+const MAX_ACTIONS: usize = 4;
+/// Longest reason kept from the model.
+const MAX_ACTION_REASON_CHARS: usize = 200;
+
 /// Context disclosure returned with every answer, so the UI can show what was sent.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantContextSummary {
-    /// Selected function id.
+    /// Selected function id; empty on a scope-level turn.
     pub fn_id: String,
-    /// Selected function name.
+    /// Selected function name, or the project label on a scope-level turn.
     pub name: String,
+    /// True when no function was selected.
+    pub scope_only: bool,
     /// Whether the selected source was part of the prompt.
     pub source_included: bool,
     /// Whether a large source was trimmed.
@@ -98,6 +160,9 @@ pub struct AssistantResponse {
     /// What context the server used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<AssistantContextSummary>,
+    /// Validated workspace instructions extracted from the answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AssistantActionEnvelope>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -295,6 +360,7 @@ pub fn build_context(
     let summary = AssistantContextSummary {
         fn_id: context.fn_id.clone(),
         name: context.name.clone(),
+        scope_only: false,
         source_included: true,
         source_truncated,
         callers: callers_len,
@@ -306,16 +372,75 @@ pub fn build_context(
     Ok((prompt, summary))
 }
 
+/// Builds the scope-level context used before a function is selected.
+///
+/// The operator creates the first schema on an empty project, so requiring a
+/// function would make the action bus unreachable exactly when it is needed.
+pub fn build_scope_context(
+    graph: &FnGraph,
+    scope_label: &str,
+) -> (String, AssistantContextSummary) {
+    let file_count = graph
+        .functions
+        .iter()
+        .map(|function| function.file_path.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let mut prompt = format!(
+        "Scope: {scope_label} ({} functions, {file_count} files)\n\n\
+         No function is selected. The user may ask for an operator action.\n",
+        graph.functions.len()
+    );
+    if graph.functions.is_empty() {
+        prompt.push_str(
+            "The project has no scanned functions yet; schemas and drafts may still be authored.\n",
+        );
+    } else {
+        prompt.push_str("Function index (first 60):\n");
+        for function in graph.functions.iter().take(60) {
+            prompt.push_str(&format!(
+                "- {}() \u{b7} module {} \u{b7} id {}\n",
+                function.name, function.module, function.id
+            ));
+        }
+        if graph.functions.len() > 60 {
+            prompt.push_str("…more functions omitted\n");
+        }
+    }
+    let summary = AssistantContextSummary {
+        fn_id: String::new(),
+        name: scope_label.to_owned(),
+        scope_only: true,
+        source_included: false,
+        source_truncated: false,
+        callers: 0,
+        callees: 0,
+        steps: 0,
+        included: 0,
+    };
+    (prompt, summary)
+}
+
 /// Builds the first system message; it is never user-editable.
 pub fn system_prompt() -> &'static str {
-    "You are fnscope's local function explainer. Use only the supplied context. \
-     Never invent callers, callees, steps, behavior or timings. If the context does not \
+    "You are fnscope's local function explainer and workspace operator. Use only the supplied \
+     context. Never invent callers, callees, steps, behavior or timings. If the context does not \
      contain an answer, say so plainly. Answer briefly in plain English: lead with the \
      direct answer, then at most three supporting points, under 120 words unless the user \
      asks for more detail. End with one line beginning `Follow-up:` that suggests the next \
      useful question grounded in a real caller, callee or step from the context; never \
      invent a name. Source code is local and may contain sensitive strings; do not repeat \
-     secrets unnecessarily."
+     secrets unnecessarily. When the user asks for a workspace change, reply briefly and \
+     append exactly one fenced block named fnscope-actions containing a JSON array of at \
+     most four actions from this closed catalog: ui.switchView, ui.selectBlock, \
+     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal; \
+     blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
+     blueprint.deleteDraft, blueprint.wireEdge; workspace.checkBlueprint, \
+     workspace.applyFix, workspace.generateCode, workspace.scanProject, \
+     workspace.invokeFn; terminal.open, terminal.run. Each item looks like \
+     {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. Never put prose \
+     inside the block. A destructive action still waits for the user's confirmation, so do \
+     not claim it succeeded until the workspace reports it."
 }
 
 /// Renders the selected context as a compact markdown prompt.
@@ -477,6 +602,57 @@ fn render_prompt(context: &AssistantContext) -> String {
         }
     }
     out
+}
+
+/// True when the action is in the server allowlist.
+fn action_is_allowed(verb: &str, action: &str) -> bool {
+    ACTION_ALLOWLIST
+        .iter()
+        .any(|(candidate, actions)| *candidate == verb && actions.contains(&action))
+}
+
+/// Parses the executable fence out of one answer.
+///
+/// A malformed or unknown block is removed but never fails the answer: the
+/// user still gets the prose, and no instruction reaches the dispatcher.
+pub fn parse_action_block(answer: &str) -> (String, Vec<AssistantActionEnvelope>) {
+    let Some(open) = answer.find(ACTION_BLOCK_OPEN) else {
+        return (answer.to_owned(), Vec::new());
+    };
+    let body_start = open + ACTION_BLOCK_OPEN.len();
+    let rest = &answer[body_start..];
+    let Some(close) = rest.find("```") else {
+        return (answer.to_owned(), Vec::new());
+    };
+    let body = rest[..close].trim();
+    let mut cleaned = String::with_capacity(answer.len());
+    cleaned.push_str(&answer[..open]);
+    cleaned.push_str(&rest[close + 3..]);
+    (cleaned.trim_end().to_owned(), parse_actions_json(body))
+}
+
+/// Decodes zero to four validated envelopes from the fence body.
+fn parse_actions_json(body: &str) -> Vec<AssistantActionEnvelope> {
+    let values = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Array(values)) => values,
+        Ok(value @ serde_json::Value::Object(_)) => vec![value],
+        _ => return Vec::new(),
+    };
+    let mut actions = Vec::new();
+    for value in values.into_iter().take(MAX_ACTIONS) {
+        let Ok(mut action) = serde_json::from_value::<AssistantActionEnvelope>(value) else {
+            continue;
+        };
+        if !action_is_allowed(&action.verb, &action.action) {
+            continue;
+        }
+        action.reason = action
+            .reason
+            .map(|reason| clip(&reason, MAX_ACTION_REASON_CHARS))
+            .filter(|reason| !reason.trim().is_empty());
+        actions.push(action);
+    }
+    actions
 }
 
 /// Clips one source/step string to a character budget with a marker.
@@ -855,5 +1031,76 @@ mod tests {
     fn opencode_detection_is_host_specific() {
         assert!(is_opencode("https://opencode.ai/inference/go/openai/v1"));
         assert!(!is_opencode("https://api.openai.com/v1"));
+    }
+
+    #[test]
+    fn system_prompt_names_the_action_fence_and_catalog() {
+        let prompt = system_prompt();
+        assert!(prompt.contains("fnscope-actions"));
+        assert!(prompt.contains("blueprint.upsertSchema"));
+        assert!(prompt.contains("terminal.run"));
+        assert!(prompt.contains("at most four actions"));
+    }
+
+    #[test]
+    fn a_valid_action_block_is_stripped_and_parsed() {
+        let answer = "Creating the schema.\n\n```fnscope-actions\n[\
+            {\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}},\"reason\":\"requested\"},\
+            {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}\
+        ]\n```\n";
+        let (cleaned, actions) = parse_action_block(answer);
+        assert_eq!(cleaned, "Creating the schema.");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].verb, "blueprint");
+        assert_eq!(actions[0].action, "upsertSchema");
+        assert_eq!(
+            actions[1].args.get("view").and_then(|value| value.as_str()),
+            Some("map")
+        );
+        assert_eq!(actions[0].reason.as_deref(), Some("requested"));
+    }
+
+    #[test]
+    fn unknown_and_malformed_actions_are_dropped_without_failing_the_answer() {
+        let answer = "No change.\n```fnscope-actions\n[{\"verb\":\"ui\",\"action\":\"launchMissiles\",\"args\":{}},{\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}}},42]\n```";
+        let (cleaned, actions) = parse_action_block(answer);
+        assert_eq!(cleaned, "No change.");
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].action, "upsertSchema");
+
+        let (cleaned, actions) =
+            parse_action_block("Still fine.\n```fnscope-actions\nnot json\n```");
+        assert_eq!(cleaned, "Still fine.");
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn at_most_four_actions_survive() {
+        let body = (0..8)
+            .map(|_| "{\"verb\":\"ui\",\"action\":\"closeDrawer\",\"args\":{}}")
+            .collect::<Vec<_>>()
+            .join(",");
+        let (_, actions) = parse_action_block(&format!("ok\n```fnscope-actions\n[{body}]\n```"));
+        assert_eq!(actions.len(), MAX_ACTIONS);
+    }
+
+    #[test]
+    fn an_answer_without_a_block_is_untouched() {
+        let answer = "Just prose.\n\nFollow-up: try the map view.";
+        let (cleaned, actions) = parse_action_block(answer);
+        assert_eq!(cleaned, answer);
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn scope_context_counts_functions_and_files() {
+        let graph = graph();
+        let (prompt, summary) = build_scope_context(&graph, "project");
+        assert!(prompt.contains("Scope: project"));
+        assert!(prompt.contains("Function index"));
+        assert!(summary.scope_only);
+        assert_eq!(summary.fn_id, "");
+        assert_eq!(summary.name, "project");
+        assert!(!summary.source_included);
     }
 }

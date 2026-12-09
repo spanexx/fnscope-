@@ -71,3 +71,14 @@
 Version `0.3.0`, additive to the 0.2.0 store and 0.1.0 workspace UI. No schema or existing route
 changes. `0.5.2` only changes assistant presentation and stored-scope naming; the bounded context
 and API are unchanged.
+
+## Operator actions (2026-12-09, additive)
+
+- `AssistantRequest.fnId` is optional; an empty id builds a scope-level context.
+- One `fnscope-actions` fence is stripped, validated and capped at four; `AssistantResponse.actions`
+  carries the survivors. Contract §23 records the additive shape.
+- `ui/src/assistant/actions.ts` hydrates chips; the panel executes through the item-1 action bus,
+  stops at destructive consent, and keeps failures on the chip.
+- The chat now resets on a project switch only. An executed action that changes the selection no
+  longer erases its own chips; the next request still carries the current `fnId` and context header.
+- Evidence: `docs/features/assistant-actions/`.

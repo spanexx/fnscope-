@@ -1,0 +1,33 @@
+GRILL — assistant-actions
+
+Status: Locked
+Source: docs/features/live-operator/PLAN-live-operator.md prompt 2; live_operator_assistant_voice_plugin_roadmap.md Step 2
+
+Q: How does an assistant answer become an executable action?
+A: The model appends one fenced `fnscope-actions` JSON array; the server strips, validates and caps
+it, and the UI validates again before dispatch.
+WHY: Free-form prose cannot be executed safely, and a second unvalidated parser would drift. One
+fence is easy for the model and easy to remove from the visible answer.
+SOURCE: roadmap Step 2 "structured Action Envelopes"; existing assistant route returns only text.
+
+Q: What happens when no function is selected?
+A: `fnName` becomes optional: an empty `fnId` produces a scope-level context with the project
+label, counts and a bounded function index.
+WHY: The operator must be able to create the first schema on an empty project; requiring a function
+makes the headline workflow unreachable.
+SOURCE: roadmap Step 2 example "Add a User schema"; current build_context rejects an unknown id.
+
+Q: How is a gated action shown?
+A: As an inline chip that stops at `confirmation-required`, with Allow and Cancel.
+WHY: A chat message asking "are you sure?" is advisory. Consent must be a UI control with the
+consequence named.
+SOURCE: roadmap Safety Gates; action-bus outcome contract.
+
+Q: Where does execution happen?
+A: Only through the action bus from item 1, which calls the existing REST routes.
+WHY: A second write path would bypass the 409/path protections and the optimistic list refresh.
+SOURCE: ui/src/actions/bus.ts; ui/src/api.ts.
+
+[agent decision] Invalid actions are dropped silently from the chip list, not surfaced as chat errors.
+WHY: A hallucinated action should not read as a workspace failure; the prose answer is still useful.
+SOURCE: item 2 brief; server parser tests.

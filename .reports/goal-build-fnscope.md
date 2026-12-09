@@ -819,3 +819,16 @@ Verification: `cargo fmt --all -- --check` clean; **490 Rust tests** (parser 185
 Review note: the store merge needed two iterations to remap existing links to the preserved schema ids; final tests cover it. The UI worker briefly ran with a partially copied `node_modules` and completed with `npm install`; nothing from that was committed. Builds use `CARGO_BUILD_JOBS=1` because parallel tree-sitter C archives exhaust the 3.7 GB box.
 Verdict: pass; feature complete, not tagged or released.
 Next: PRs #9/#10 in stack #11 (https://github.com/spanexx/fnscope-/stack/11); awaiting review and merge.
+
+### 102 — 2026-12-09 (assistant operator actions gate)
+
+Action: Item 2 of the live-operator stack (`feat/assistant-actions`) added scope-level assistant turns, the `fnscope-actions` fence, inline action chips and the consent path. The full workspace gate was run before the commit.
+Failure: `CARGO_BUILD_JOBS=1 cargo test --workspace` → `CARGO_EXIT=101`; `121 passed; 6 failed` in `crates/fnscope-server/src/lib.rs`; all six are `runner::rust::tests::*` failing in the generated harness with:
+`cargo 'cargo' build failed with exit status: 101 (error: failed to select a version for the requirement 'serde = "^1.0.220"' | version 1.0.229 is yanked | ... required by package 'serde_json v1.0.154')`.
+Cause: an upstream yank of serde 1.0.229. The harness manifest in `runner/rust.rs::harness_manifest` asks for `serde_json = "1"` with no lockfile, so the resolver can select the yanked release. This is not caused by the assistant change.
+Decision: pin the generated harness to the un-yanked `serde = "=1.0.228"` (verified with `cargo info serde@1.0.228`), then rerun the runner tests and the full suite. The assistant item does not ship on a red gate.
+
+### 103 — 2026-12-09 (CI caught the pin's offline assumption)
+
+Action: PR #12's CI Verify job failed on the six Rust runner tests again, this time on the yanked `serde` after the pin. Log: `cargo 'cargo' build failed ... (error: failed to select a version for 'serde'. ... versions that meet the requirements '^1.0.220' are: 1.0.229)`. The runner builds the generated harness with `--offline`. CI's registry cache has the workspace's locked `serde 1.0.229` but not the pinned `1.0.228` that was only fetched on the development machine.
+Decision: stop resolving a fresh graph. The harness copies the nearest `Cargo.lock` from the target crate's tree and uses the project's locked versions; a yanked version already present in the lock is valid. The pins are removed. New unit test: `workspace_lock_is_found_above_a_nested_crate`.
