@@ -197,7 +197,7 @@ D-28 changes the control family, not the data: fixed option sets (`kind`, relati
 
 D-29 was reported from the installed 0.14.0 desktop build. The capability permission now allows `terminal_start`, `terminal_poll` and `terminal_cancel`; `scripts/check-desktop-acl.mjs` cross-checks every `desktopInvoke` name against both the Rust command list and the allowlist, and CI runs it before the Tauri check.
 
-**D-29 -> Resolved 2026-12-09.** Verified by: `node scripts/check-desktop-acl.mjs` -> `DESKTOP_ACL_OK (7 invoked, 8 registered)`, plus a real installed-app Cards run.
+**D-29 -> Resolved 2026-12-09.** Verified by: `node scripts/check-desktop-acl.mjs` -> `DESKTOP_ACL_OK (7 invoked, 8 registered)`; the installed-app Cards run is confirmed with the v0.14.1 installer.
 
     D-30 | 2026-12-09 | docs/features/pty-sessions promises interactive shells and command sessions on every platform; the Windows backend calls portable-pty 0.9.0, which creates ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR` | ConPTY emits `ESC[6n` at startup and stalls the child until the host answers with a cursor-position report; fnscope never answered, so Windows tabs stayed blank, typed input was ignored, and command sessions never exited | Resolved | pty-sessions
 
