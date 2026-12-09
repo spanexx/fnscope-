@@ -1,10 +1,11 @@
 # IMPL — schema-scanning (Feature: code-level schema extraction)
 
-Status: In progress
+Status: Complete (2026-12-09)
 Date: 2026-12-09
 Pack: schema-scanning
 GRILL: `GRILL-schema-scanning.txt`
 PRD-TRD: `PRD-TRD-schema-scanning.md`
+VERIFY: `VERIFY-schema-scanning.md`
 
 ## Delivery lanes
 

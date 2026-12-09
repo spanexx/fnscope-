@@ -60,6 +60,9 @@ Initial defaults only. Update this table after calibration; do not append a seco
 | Draft UI implementation | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Canvas, inspector and App wiring in one run; 15 new files, tests green. Weaknesses: import cycle with `api` and the assistant stayed function-gated (caught in review). |
 | Gap-check backend (B5) | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Nine rules + route + CLI/MCP; 27 new tests; deterministic. Weakness: CLI line omitted the rule. |
 | Gap-check UI (U5) | `opencode-go/deepseek-v4.1-flash#high` | 3/5 | Panel, Apply Fix and badges worked, 6 tests. Weaknesses: runtime import cycle and the audit was unreachable without a function; both fixed by the orchestrator. |
+| Unified-selection UI | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Selection helpers, four schema-aware views, switcher; 64 tests, browser walk. Weakness: chose a `ViewSwitcher` filename that collided with an existing component; corrected before commit. |
+| Schema-scanning backend | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Six extractors, store schema 7 merge, route/CLI/MCP, fixture; scoped tests green. Weaknesses: two test iterations on link remapping; `.prisma` only by filename (documented). |
+| Schema-links UI | `opencode-go/deepseek-v4.1-flash#high` | 4/5 | Link helpers, poll wiring, READ/WRITE chips, 7 tests. Weakness: a partial node_modules copy needed an install before the build; nothing committed. |
 
 Unlisted free models may be used as **calibration candidates**. Do not route production work to
 them until they appear in this table with evidence.
