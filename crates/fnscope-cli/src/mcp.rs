@@ -135,6 +135,7 @@ fn call_tool(
         "update_draft" => draft_update(store, remote, &arguments),
         "delete_draft" => draft_delete(store, remote, &arguments),
         "check_blueprint" => blueprint_check(store, remote, &arguments),
+        "generate_code" => generate_code(store, remote, &arguments),
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -688,6 +689,77 @@ fn blueprint_check(
     ))?)
 }
 
+/// Plans or applies code generation through the active server or the local store.
+fn generate_code(store: &Store, remote: Option<&ActiveServer>, arguments: &Value) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    let dry_run = arguments
+        .get("dryRun")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let overwrite = arguments
+        .get("overwrite")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let payload = json!({ "dryRun": dry_run, "overwrite": overwrite });
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/generate"),
+            Some(&payload),
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((409, body)) => {
+                anyhow::bail!("generate blocked (HTTP 409): {}", tool_error(&body))
+            }
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!("generate failed (HTTP {status}): {}", tool_error(&body))
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    let snapshot = store.blueprint_snapshot(&root)?;
+    let input = fnscope_core::GenerateInput {
+        root: &root,
+        blueprint: snapshot.blueprint.as_ref(),
+        schemas: &snapshot.schemas,
+        drafts: &snapshot.drafts,
+        overwrite,
+    };
+    let mut plan = fnscope_core::plan_generation(&input)?;
+    if !dry_run {
+        let all_blocked = !plan.files.is_empty()
+            && plan.created == 0
+            && plan.updated == 0
+            && plan.blocked == plan.files.len();
+        if all_blocked {
+            anyhow::bail!("every generated file is blocked; pass overwrite=true");
+        }
+        fnscope_core::apply_generation(&input, &plan)?;
+        plan.applied = true;
+        let options = fnscope_core::ScanOptions {
+            target_dir: root.clone(),
+            ..Default::default()
+        };
+        let (graph, _) = fnscope_core::scan(
+            &options,
+            std::path::Path::new("."),
+            chrono::Utc::now().to_rfc3339(),
+        )?;
+        let display_root = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(".")
+            .to_owned();
+        store.upsert_graph(&root, &display_root, "", "", &graph)?;
+    }
+    Ok(serde_json::to_value(&plan)?)
+}
+
 /// Reads a required, non-empty string argument.
 fn required_string(arguments: &Value, key: &str) -> Result<String> {
     arguments
@@ -910,6 +982,20 @@ fn tools_list() -> Value {
                     },
                     "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
                 }
+            },
+            {
+                "name": "generate_code",
+                "description": "Plan or write framework source files from the blueprint; dryRun writes nothing and overwrite replaces unowned files.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string", "description": "Scope id from list_projects." },
+                        "path": { "type": "string", "description": "Project folder." },
+                        "dryRun": { "type": "boolean" },
+                        "overwrite": { "type": "boolean" }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
+                }
             }
         ]
     })
@@ -1048,7 +1134,8 @@ mod tests {
                 "create_draft",
                 "update_draft",
                 "delete_draft",
-                "check_blueprint"
+                "check_blueprint",
+                "generate_code"
             ]
         );
     }
@@ -1575,5 +1662,87 @@ mod tests {
             .as_str()
             .expect("text")
             .contains("exactly one"));
+    }
+
+    #[test]
+    fn mcp_generate_code_honours_dry_run_and_apply() {
+        let dir = TestDir::new("generate");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        let target = dir.path().join("orders");
+        store
+            .create_project(&target, &blueprint())
+            .expect("seed project");
+        let draft = DraftFnRecord {
+            id: "fn_create_order".to_owned(),
+            kind: "function".to_owned(),
+            name: "createOrder".to_owned(),
+            module: Some("orders".to_owned()),
+            description: Some("Create one order".to_owned()),
+            inputs: vec![fnscope_model::DraftFnInput {
+                id: "in_id".to_owned(),
+                name: "id".to_owned(),
+                field_type: "uuid".to_owned(),
+                required: true,
+                default: None,
+            }],
+            steps: vec![fnscope_model::DraftFnStep {
+                id: "step_1".to_owned(),
+                title: "Validate the id".to_owned(),
+                detail: String::new(),
+            }],
+            returns: "string".to_owned(),
+            errors: Vec::new(),
+            edges: Vec::new(),
+        };
+        store.create_draft(&target, &draft).expect("seed draft");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let scope_id = fnscope_server::scope_id_for_root(&root);
+        let path = target.display().to_string();
+        let call = |id: i64, arguments: Value| -> Value {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "generate_code", "arguments": arguments }
+            })
+            .to_string();
+            let response = handle_line(&store, None, &line).expect("tool response");
+            serde_json::from_str(&response).expect("valid JSON-RPC")
+        };
+        let text = |value: &Value| -> Value {
+            serde_json::from_str(
+                value["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("tool text"),
+            )
+            .expect("tool text is JSON")
+        };
+        let file = target.join("src/generated/orders/create-order.rs");
+
+        let dry = call(1, json!({ "path": path, "dryRun": true }));
+        assert_eq!(dry["result"]["isError"], false);
+        let plan = text(&dry);
+        assert_eq!(plan["applied"], false);
+        assert!(plan["created"].as_u64().unwrap_or(0) >= 2);
+        assert!(!file.exists(), "dry run writes nothing");
+
+        let applied = call(2, json!({ "scopeId": scope_id }));
+        assert_eq!(applied["result"]["isError"], false);
+        let plan = text(&applied);
+        assert_eq!(plan["applied"], true);
+        assert_eq!(plan["links"][0]["fnId"], "fn_create_order");
+        assert_eq!(plan["links"][0]["symbol"], "create_order");
+        assert!(file.exists(), "expected {}", file.display());
+        let graph = store
+            .load_graph(&target)
+            .expect("graph reads")
+            .expect("graph exists");
+        assert!(graph
+            .functions
+            .iter()
+            .any(|function| function.name == "create_order"));
+
+        let invalid = call(3, json!({}));
+        assert_eq!(invalid["result"]["isError"], true);
     }
 }
