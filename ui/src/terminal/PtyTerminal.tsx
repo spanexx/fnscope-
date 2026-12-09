@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as Xterm, type ITheme } from '@xterm/xterm';
 import {
@@ -8,8 +8,8 @@ import {
   subscribeTerminalSession,
   writeTerminalInput,
 } from '../api';
-import type { TerminalSessionView, TerminalStatus, ThemeName } from '../lib/types';
-import { reportTakeover } from './takeover';
+import type { TerminalOutput, TerminalSessionView, TerminalStatus, ThemeName } from '../lib/types';
+import { createTakeoverGate, reportTakeover } from './takeover';
 
 export interface PtyTerminalProps {
   session: TerminalSessionView;
@@ -19,6 +19,8 @@ export interface PtyTerminalProps {
   onStatus?: (sessionId: string, status: TerminalStatus, exitCode: number | null) => void;
   /** Removes the tab when the server no longer knows the session. */
   onGone?: (sessionId: string) => void;
+  /** Visible notice for the tab strip; null clears it after a recovery. */
+  onNotice?: (sessionId: string, notice: string | null) => void;
 }
 
 /** Concrete xterm palettes; canvas cannot resolve the CSS custom properties. */
@@ -54,18 +56,21 @@ export default function PtyTerminal({
   theme,
   onStatus,
   onGone,
+  onNotice,
 }: PtyTerminalProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Xterm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const activeRef = useRef(active);
-  const callbacksRef = useRef({ onStatus, onGone });
+  const callbacksRef = useRef({ onStatus, onGone, onNotice });
   const lastSizeRef = useRef<{ rows: number; cols: number } | null>(null);
-  const takeoverSentRef = useRef(false);
   const goneRef = useRef(false);
+  const retryRef = useRef<(() => void) | null>(null);
+  const [connectionLost, setConnectionLost] = useState<string | null>(null);
+  const [retryable, setRetryable] = useState(false);
 
   activeRef.current = active;
-  callbacksRef.current = { onStatus, onGone };
+  callbacksRef.current = { onStatus, onGone, onNotice };
 
   /** Fits only a visible host; a hidden tab must never collapse to zero rows. */
   const fitVisible = useCallback(() => {
@@ -88,6 +93,7 @@ export default function PtyTerminal({
     const term = new Xterm({
       convertEol: false,
       cursorBlink: true,
+      screenReaderMode: true,
       fontFamily:
         "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: 12,
@@ -101,28 +107,182 @@ export default function PtyTerminal({
     termRef.current = term;
     fitRef.current = fit;
     lastSizeRef.current = null;
-    takeoverSentRef.current = false;
     goneRef.current = false;
+    setConnectionLost(null);
+    setRetryable(false);
 
+    const takeover = createTakeoverGate(session.owner);
     let disposed = false;
     let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let retries = 0;
+    let recovering = false;
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const closeStream = () => {
+      source?.close();
+      source = null;
+    };
+
+    const notify = (text: string | null, canRetry = false) => {
+      if (disposed) return;
+      setConnectionLost(text);
+      setRetryable(text !== null && canRetry);
+      callbacksRef.current.onNotice?.(session.id, text);
+    };
 
     const markGone = () => {
       if (goneRef.current) return;
       goneRef.current = true;
+      clearReconnect();
+      closeStream();
       callbacksRef.current.onGone?.(session.id);
     };
 
+    /** Replaces the screen with the stored tail; used for seeding and recovery. */
+    const writeOutputTail = (output: TerminalOutput) => {
+      term.reset();
+      if (output.text) term.write(seedTerminalText(output.text));
+      callbacksRef.current.onStatus?.(session.id, output.status, output.exitCode);
+    };
+
+    /** Fetches the tail; a 404 proves the session is gone and removes the tab. */
+    const reseed = async (): Promise<boolean> => {
+      try {
+        const output = await fetchTerminalOutput(session.id, 200);
+        if (disposed || goneRef.current) return false;
+        writeOutputTail(output);
+        return true;
+      } catch (error) {
+        if (disposed) return false;
+        if (error instanceof ApiError && error.status === 404) {
+          markGone();
+          return false;
+        }
+        notify('Could not reload the terminal output after a stream gap.');
+        return false;
+      }
+    };
+
+    const openStream = () => {
+      if (disposed || goneRef.current) return;
+      closeStream();
+      const next = subscribeTerminalSession(session.id, {
+        onOutput: (bytes) => {
+          if (!disposed) term.write(bytes);
+        },
+        onStatus: (status, exitCode) => {
+          if (!disposed) callbacksRef.current.onStatus?.(session.id, status, exitCode);
+        },
+        onGap: (missed) => {
+          if (disposed || goneRef.current) return;
+          notify(`Output stream lagged (${missed} events); reloading the latest screen.`);
+          void reseed().then((ok) => {
+            if (ok && !disposed) notify(null);
+          });
+        },
+      });
+      next.onopen = () => {
+        if (disposed) return;
+        retries = 0;
+        notify(null);
+      };
+      next.onerror = () => {
+        if (disposed || goneRef.current) return;
+        if (source === next) {
+          next.close();
+          source = null;
+        }
+        void recover();
+      };
+      source = next;
+    };
+
+    /**
+     * One bounded reconnect after a stream error. A 404 on the liveness read
+     * means the server forgot or deleted the session, so the tab must go.
+     */
+    const recover = async () => {
+      if (disposed || goneRef.current || recovering) return;
+      recovering = true;
+      try {
+        try {
+          await fetchTerminalOutput(session.id, 200);
+        } catch (error) {
+          if (disposed) return;
+          if (error instanceof ApiError && error.status === 404) {
+            markGone();
+            return;
+          }
+          // The server is unreachable; one stream attempt still runs below.
+        }
+        if (disposed || goneRef.current) return;
+        retries += 1;
+        if (retries > 1) {
+          notify('Terminal disconnected. Reconnect when the server is back.', true);
+          return;
+        }
+        notify('Terminal stream reconnecting…');
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          void (async () => {
+            if (disposed || goneRef.current) return;
+            // Re-read just before reconnecting so the backoff window is not lost.
+            try {
+              const output = await fetchTerminalOutput(session.id, 200);
+              if (disposed || goneRef.current) return;
+              writeOutputTail(output);
+            } catch (error) {
+              if (disposed) return;
+              if (error instanceof ApiError && error.status === 404) {
+                markGone();
+                return;
+              }
+              // A failed refresh keeps the notice; still try the stream once.
+            }
+            if (disposed || goneRef.current) return;
+            openStream();
+          })();
+        }, 1000);
+      } finally {
+        recovering = false;
+      }
+    };
+
+    /** Manual retry from the disconnected banner; resets the one-retry budget. */
+    const retry = () => {
+      if (disposed || goneRef.current) return;
+      clearReconnect();
+      retries = 0;
+      notify('Terminal reconnecting…');
+      void recover();
+    };
+    retryRef.current = retry;
+
+    const claimTakeover = () => {
+      if (disposed) return;
+      if (takeover.claim()) reportTakeover(session.id);
+    };
+
+    // Every byte goes to the server, including xterm's protocol replies, but
+    // only real key presses count as the user taking over the prompt.
     const inputSubscription = term.onData((data) => {
       if (disposed) return;
-      if (session.owner === 'agent' && !takeoverSentRef.current) {
-        takeoverSentRef.current = true;
-        reportTakeover(session.id);
-      }
       void writeTerminalInput(session.id, data).catch((error: unknown) => {
         if (error instanceof ApiError && error.status === 404) markGone();
       });
     });
+
+    const keySubscription = term.onKey(() => claimTakeover());
+
+    const pasteListener = () => claimTakeover();
+    host.addEventListener('paste', pasteListener, true);
 
     const resizeSubscription = term.onResize(({ rows, cols }) => {
       if (disposed || !activeRef.current || rows < 2 || cols < 10) return;
@@ -155,22 +315,19 @@ export default function PtyTerminal({
       })
       .finally(() => {
         if (disposed || goneRef.current) return;
-        source = subscribeTerminalSession(session.id, {
-          onOutput: (bytes) => {
-            if (!disposed) term.write(bytes);
-          },
-          onStatus: (status, exitCode) => {
-            if (!disposed) callbacksRef.current.onStatus?.(session.id, status, exitCode);
-          },
-        });
+        openStream();
       });
 
     return () => {
       disposed = true;
       window.cancelAnimationFrame(frame);
+      clearReconnect();
       observer?.disconnect();
-      source?.close();
+      closeStream();
+      retryRef.current = null;
+      host.removeEventListener('paste', pasteListener, true);
       inputSubscription.dispose();
+      keySubscription.dispose();
       resizeSubscription.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -194,5 +351,29 @@ export default function PtyTerminal({
     if (termRef.current) termRef.current.options.theme = XTERM_THEMES[theme];
   }, [theme]);
 
-  return <div ref={hostRef} className="ws-pty" data-active={active ? 'true' : 'false'} />;
+  return (
+    <div className="relative h-full w-full">
+      <div ref={hostRef} className="ws-pty" data-active={active ? 'true' : 'false'} />
+      {connectionLost ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-2 border-b border-warn/40 bg-panel/95 px-2 py-1 font-mono text-[10.5px] text-warn"
+        >
+          <span className="min-w-0 truncate">{connectionLost}</span>
+          {retryable ? (
+            <button
+              type="button"
+              onClick={() => {
+                setRetryable(false);
+                retryRef.current?.();
+              }}
+              className="pointer-events-auto shrink-0 border border-warn/50 px-1.5 py-0.5 text-[10px] text-warn transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              Reconnect
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }

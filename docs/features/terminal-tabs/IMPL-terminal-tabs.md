@@ -25,11 +25,22 @@
 - `ui/src/terminal/TerminalTabs.tsx`
   - pinned Cards tab, PTY tabs, `+`, close; selection writes uiState.
 - `ui/src/terminal/takeover.ts`
-  - `reportTakeover(id)` / `subscribeTakeover(fn)`.
+  - `createTakeoverGate(owner)` / `reportTakeover(id)` / `subscribeTakeover(fn)`; only real xterm
+    `onKey`/paste claims takeover, protocol replies do not.
+- `ui/src/terminal/tabs.ts`
+  - roving tab id/order helpers for keyboard navigation.
 - `ui/src/terminal/Terminal.tsx`
   - header tab strip; Cards body kept mounted; PTY body maps sessions to hidden `PtyTerminal`s;
   - first open creates a user shell; failure selects Cards and shows a plain message.
-- `ui/src/App.tsx`/`AssistantPanel.tsx`: pass terminal session selection only; agent verbs are item 3.
+- `ui/src/terminal/PtyTerminal.tsx`
+  - gap event re-seeds from the output tail and shows a notice; EventSource error does a liveness
+    read (404 -> onGone), one bounded reconnect, then a manual Reconnect banner.
+  - `screenReaderMode`, serialized input writes, fit gated on visibility.
+- `ui/src/terminal/TerminalTabs.tsx`
+  - tablist holds only tab stops; `+` and notice live outside; `aria-controls`/tabpanels, roving
+    Left/Right/Home/End, Delete closes, status is in the aria-label.
+- `ui/src/App.tsx`
+  - the existing Cards `terminal.run` queue selects Cards so its output is visible.
 
 ## Decisions
 

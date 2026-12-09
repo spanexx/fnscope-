@@ -898,7 +898,11 @@ export function normalizeTerminalSession(raw: unknown): TerminalSessionView | nu
   };
 }
 
-function normalizeTerminalOutput(raw: unknown, url: string): TerminalOutput {
+/** Validates the output-tail envelope; a malformed frame never seeds a tab. */
+export function normalizeTerminalOutput(
+  raw: unknown,
+  url = '/api/terminal/output'
+): TerminalOutput {
   if (!isRecord(raw) || typeof raw.sessionId !== 'string' || typeof raw.text !== 'string') {
     throw new SyntaxError(`${url} did not return a terminal output tail`);
   }
@@ -959,21 +963,36 @@ export async function createTerminalSession(
   return session;
 }
 
-/** Writes raw bytes, including `\x03` for Ctrl+C. */
+/**
+ * Per-session write chain: keystrokes are POSTed one at a time so a slow first
+ * request cannot let a later key overtake it. A failed write does not wedge the
+ * queue; the caller still sees that write's rejection.
+ */
+const terminalInputQueues = new Map<string, Promise<void>>();
+
+/** Writes raw bytes, including `\x03` for Ctrl+C, in the order keys arrived. */
 export async function writeTerminalInput(
   sessionId: string,
   input: string,
   signal?: AbortSignal
 ): Promise<void> {
-  await requestNoContent(
-    `${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}/input`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input }),
-      signal,
-    }
-  );
+  const previous = terminalInputQueues.get(sessionId) ?? Promise.resolve();
+  const write = previous
+    .catch(() => undefined)
+    .then(() =>
+      requestNoContent(`${TERMINAL_SESSIONS_URL}/${encodeURIComponent(sessionId)}/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input }),
+        signal,
+      })
+    );
+  terminalInputQueues.set(sessionId, write);
+  const settle = () => {
+    if (terminalInputQueues.get(sessionId) === write) terminalInputQueues.delete(sessionId);
+  };
+  write.then(settle, settle);
+  await write;
 }
 
 /** Keeps the PTY size in step with the visible xterm. */
@@ -1035,6 +1054,24 @@ export function decodeTerminalBytes(encoded: string): Uint8Array {
 export interface TerminalStreamHandlers {
   onOutput: (bytes: Uint8Array) => void;
   onStatus: (status: TerminalStatus, exitCode: number | null) => void;
+  /** The server dropped frames; the caller must re-seed instead of ignoring it. */
+  onGap?: (missed: number) => void;
+}
+
+/**
+ * Parses the server's `gap` frame. A malformed frame returns null so a bad
+ * payload can never make the caller throw inside an EventSource listener.
+ */
+export function parseTerminalGap(data: string): number | null {
+  try {
+    const payload: unknown = JSON.parse(data);
+    if (!isRecord(payload)) return null;
+    const missed = payload.missed;
+    if (typeof missed !== 'number' || !Number.isFinite(missed) || missed < 0) return null;
+    return Math.floor(missed);
+  } catch {
+    return null;
+  }
 }
 
 /** Opens the live SSE stream; the caller owns and closes the EventSource. */
@@ -1065,6 +1102,11 @@ export function subscribeTerminalSession(
     } catch {
       // Ignore a malformed status frame; the next one may be valid.
     }
+  });
+  source.addEventListener('gap', (event) => {
+    const missed = parseTerminalGap((event as MessageEvent<string>).data);
+    if (missed === null) return;
+    handlers.onGap?.(missed);
   });
   return source;
 }

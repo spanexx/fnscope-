@@ -33,6 +33,7 @@ import RenderDocument from './RenderDocument';
 import { formatTerminalOutput, stripAnsi } from './registry';
 import PtyTerminal from './PtyTerminal';
 import TerminalTabs from './TerminalTabs';
+import { CARDS_TAB_KEY, panelDomId, planFirstTerminalOpen, tabDomId } from './tabs';
 
 /** Shape returned by the Rust `terminal_run` command. */
 interface TerminalResult {
@@ -283,11 +284,10 @@ export default function Terminal({
       .then(async (sessions) => {
         if (cancelled) return;
         setPtySessions(sessions);
-        const saved = getUiState().terminalSessionId;
-        const known = saved ? sessions.some((session) => session.id === saved) : false;
-        if (known) return;
-        if (sessions.length) {
-          setUiState({ terminalSessionId: sessions[0].id });
+        const plan = planFirstTerminalOpen(sessions, getUiState().terminalSessionId);
+        if (plan.kind === 'keep') return;
+        if (plan.kind === 'select') {
+          setUiState({ terminalSessionId: plan.sessionId });
           return;
         }
         await createShell();
@@ -342,11 +342,18 @@ export default function Terminal({
     [ptySessions, terminalSessionId]
   );
 
+  /** Stream notices only belong in the strip while their tab is selected. */
+  const handleSessionNotice = useCallback((sessionId: string, notice: string | null) => {
+    if (sessionId === getUiState().terminalSessionId) setPtyNotice(notice);
+  }, []);
+
   const selectSession = useCallback((sessionId: string) => {
+    setPtyNotice(null);
     setUiState({ terminalTab: 'pty', terminalSessionId: sessionId });
   }, []);
 
   const selectCards = useCallback(() => {
+    setPtyNotice(null);
     setUiState({ terminalTab: 'cards' });
   }, []);
 
@@ -397,6 +404,7 @@ export default function Terminal({
 
   // Always return to the newest command after an entry changes, even when the
   // user had scrolled into older output. A second frame covers taller documents.
+  // Switching back to Cards also re-snaps, so the latest run is visible.
   useLayoutEffect(() => {
     if (historyOpen) return;
     if (suppressAutoScroll.current) {
@@ -411,7 +419,7 @@ export default function Terminal({
     snap();
     const frame = window.requestAnimationFrame(snap);
     return () => window.cancelAnimationFrame(frame);
-  }, [entries, showRaw, historyOpen, open, maximized]);
+  }, [entries, showRaw, historyOpen, open, maximized, terminalTab]);
 
   useEffect(() => {
     if (jumpTarget === null) return;
@@ -978,6 +986,9 @@ export default function Terminal({
       </div>
 
       <div
+        id={panelDomId(CARDS_TAB_KEY)}
+        role="tabpanel"
+        aria-labelledby={tabDomId(CARDS_TAB_KEY)}
         className={`flex min-h-0 flex-1 flex-col ${
           terminalTab === 'cards' ? '' : 'hidden'
         }`}
@@ -1204,6 +1215,9 @@ export default function Terminal({
             return (
               <div
                 key={session.id}
+                id={panelDomId(session.id)}
+                role="tabpanel"
+                aria-labelledby={tabDomId(session.id)}
                 className={selected ? 'absolute inset-0' : 'hidden'}
                 data-active={selected ? 'true' : 'false'}
               >
@@ -1213,6 +1227,7 @@ export default function Terminal({
                   theme={uiState.theme}
                   onStatus={handleSessionStatus}
                   onGone={handleSessionGone}
+                  onNotice={handleSessionNotice}
                 />
               </div>
             );

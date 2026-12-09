@@ -74,10 +74,22 @@ const { formatTerminalOutput, stripAnsi } = await bundle(
   'src/terminal/registry.ts',
   'terminal-registry'
 );
-const { reportTakeover, subscribeTakeover } = await bundle(
+const { createTakeoverGate, reportTakeover, subscribeTakeover } = await bundle(
   'src/terminal/takeover.ts',
   'terminal-takeover'
 );
+const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId } = await bundle(
+  'src/terminal/tabs.ts',
+  'terminal-tabs'
+);
+const {
+  decodeTerminalBytes,
+  normalizeTerminalOutput,
+  normalizeTerminalSession,
+  parseTerminalGap,
+  subscribeTerminalSession,
+  writeTerminalInput,
+} = await bundle('src/api.ts', 'terminal-api');
 const {
   ACTION_CATALOG,
   isDestructiveEnvelope,
@@ -613,6 +625,166 @@ test('takeover pub/sub reports the session once per event and unsubscribes', () 
   broken();
   healthy();
   assert.deepEqual(survived, ['term-4']);
+});
+
+test('takeover gate only claims the first real key in an agent session', () => {
+  const agent = createTakeoverGate('agent');
+  assert.equal(agent.claim(), true);
+  assert.equal(agent.claim(), false);
+
+  const user = createTakeoverGate('user');
+  assert.equal(user.claim(), false);
+  assert.equal(user.claim(), false);
+});
+
+test('terminal session and output normalizers keep valid rows and reject junk', () => {
+  assert.deepEqual(
+    normalizeTerminalSession({
+      id: ' term-1 ',
+      title: '  ',
+      owner: 'agent',
+      status: 'running',
+      exitCode: 3,
+      command: 'ls',
+    }),
+    {
+      id: 'term-1',
+      title: 'term-1',
+      owner: 'agent',
+      status: 'running',
+      exitCode: 3,
+      command: 'ls',
+    }
+  );
+  assert.equal(normalizeTerminalSession({ id: 'x', owner: 'robot', status: 'idle' }), null);
+  assert.equal(normalizeTerminalSession({ id: 'x', owner: 'user', status: 'sleeping' }), null);
+  assert.equal(normalizeTerminalSession({ owner: 'user', status: 'idle' }), null);
+
+  const output = normalizeTerminalOutput(
+    {
+      sessionId: 'term-1',
+      status: 'exited',
+      exitCode: 0,
+      command: 'ls',
+      durationMs: 12,
+      text: 'done\r\n',
+    },
+    'test-output'
+  );
+  assert.equal(output.status, 'exited');
+  assert.equal(output.exitCode, 0);
+  assert.equal(output.digest, null);
+  assert.equal(output.durationMs, 12);
+  assert.equal(output.text, 'done\r\n');
+  assert.throws(
+    () => normalizeTerminalOutput({ sessionId: 's', status: 'bogus', text: '' }, 'test-output'),
+    SyntaxError
+  );
+  assert.throws(
+    () => normalizeTerminalOutput({ sessionId: 's', status: 'idle' }, 'test-output'),
+    SyntaxError
+  );
+
+  const bytes = decodeTerminalBytes(Buffer.from('A\x1b[31m', 'binary').toString('base64'));
+  assert.deepEqual(Array.from(bytes), [65, 27, 91, 51, 49, 109]);
+});
+
+test('terminal gap frames expose the missed count and ignore junk', () => {
+  assert.equal(parseTerminalGap('{"missed":7}'), 7);
+  assert.equal(parseTerminalGap('{"missed":0}'), 0);
+  assert.equal(parseTerminalGap('{"missed":2.9}'), 2);
+  assert.equal(parseTerminalGap('{"missed":-1}'), null);
+  assert.equal(parseTerminalGap('{"missed":"seven"}'), null);
+  assert.equal(parseTerminalGap('not json'), null);
+  assert.equal(parseTerminalGap('null'), null);
+});
+
+test('terminal stream forwards gap events to the gap handler', () => {
+  const original = globalThis.EventSource;
+  const sources = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      sources.push(this);
+    }
+    addEventListener(name, listener) {
+      const list = this.listeners.get(name) ?? [];
+      list.push(listener);
+      this.listeners.set(name, list);
+    }
+    emit(name, data) {
+      for (const listener of this.listeners.get(name) ?? []) listener({ data });
+    }
+    close() {}
+  }
+  globalThis.EventSource = FakeEventSource;
+  try {
+    const gaps = [];
+    subscribeTerminalSession('term-1', {
+      onOutput: () => {},
+      onStatus: () => {},
+      onGap: (missed) => gaps.push(missed),
+    });
+    assert.equal(sources[0].url, '/api/terminal/sessions/term-1/stream');
+    sources[0].emit('gap', '{"missed":5}');
+    sources[0].emit('gap', '{"missed":2}');
+    sources[0].emit('gap', 'not json');
+    assert.deepEqual(gaps, [5, 2]);
+  } finally {
+    globalThis.EventSource = original;
+  }
+});
+
+test('terminal first open keeps a live saved tab, falls back, or creates', () => {
+  const sessions = [{ id: 'term-a' }, { id: 'term-b' }];
+  assert.deepEqual(planFirstTerminalOpen(sessions, ' term-b '), {
+    kind: 'keep',
+    sessionId: 'term-b',
+  });
+  assert.deepEqual(planFirstTerminalOpen(sessions, 'term-gone'), {
+    kind: 'select',
+    sessionId: 'term-a',
+  });
+  assert.deepEqual(planFirstTerminalOpen([], 'term-gone'), { kind: 'create' });
+  assert.deepEqual(planFirstTerminalOpen([], null), { kind: 'create' });
+});
+
+test('terminal tab helpers build stable ids and roving navigation indexes', () => {
+  assert.equal(tabDomId('cards'), 'terminal-tab-cards');
+  assert.equal(panelDomId('term-1'), 'terminal-panel-term-1');
+  assert.equal(nextTabIndex(0, 3, 'ArrowLeft'), 2);
+  assert.equal(nextTabIndex(2, 3, 'ArrowRight'), 0);
+  assert.equal(nextTabIndex(1, 3, 'Home'), 0);
+  assert.equal(nextTabIndex(1, 3, 'End'), 2);
+  assert.equal(nextTabIndex(1, 0, 'Home'), null);
+  assert.equal(nextTabIndex(1, 3, 'Tab'), null);
+});
+
+test('terminal input posts serialize per session', async () => {
+  const calls = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const input = JSON.parse(init.body).input;
+    calls.push(input);
+    if (input === 'a') await firstGate;
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const first = writeTerminalInput('term-queue', 'a');
+    const second = writeTerminalInput('term-queue', 'b');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls, ['a']);
+    releaseFirst();
+    await Promise.all([first, second]);
+    assert.deepEqual(calls, ['a', 'b']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('terminal detects path completion context and quotes spaces', () => {

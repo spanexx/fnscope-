@@ -2,9 +2,10 @@
 
 ## Commands and real output
 
-- `npm --prefix ui test` → **87 passed, 0 failed** (new uiState keys + takeover pub/sub).
-- `node ui/scripts/check-ui.mjs` → `UI_CHECK_OK (130 source files)`.
-- `bash ui/build.sh` → `dist/app.js 1128980`, `dist/app.css 55425`; xterm CSS appended after
+- `npm --prefix ui test` → **94 passed, 0 failed** (uiState, takeover gate, gap frame, first-open
+  fallback, roving ids, per-session input order).
+- `node ui/scripts/check-ui.mjs` → `UI_CHECK_OK (131 source files)`.
+- `bash ui/build.sh` → `dist/app.js 1133095`, `dist/app.css 55451`; xterm CSS appended after
   Tailwind; no bundle rewriting.
 - `bash scripts/check-culture.sh` → `CULTURE_OK`.
 
