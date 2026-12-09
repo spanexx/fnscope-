@@ -129,6 +129,10 @@ jobs:
       - name: Build the release binary
         run: cargo build --release -p fnscope --target ${{ matrix.target }}
 
+      - name: Test the Windows PTY spawn path
+        if: runner.os == 'Windows'
+        run: cargo test --release -p fnscope-server --lib terminal --target ${{ matrix.target }}
+
       - name: Report the binary version
         shell: bash
         run: |
