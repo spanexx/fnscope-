@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { checkDraftEdge, type DraftLayout } from '../../lib/drafts';
+import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import { placePopover, type Rect } from '../../lib/nodeView';
 import type { SchemaLayout } from '../../lib/schema';
 import type { DraftFnRecord, FnSchemaEdge, SchemaRecord } from '../../lib/types';
@@ -11,6 +12,8 @@ import useDraftBlocks from './useDraftBlocks';
 
 interface DraftLayerProps {
   drafts: DraftFnRecord[];
+  /** Worst blueprint finding severity per draft id; absent means clean. */
+  severities?: Record<string, BlueprintSeverity>;
   layout: DraftLayout;
   selectedIds: string[];
   zoom: number;
@@ -49,6 +52,7 @@ const MOVE_THRESHOLD = 3;
 /** Module containers, dashed wires, cards, hover preview and the edge dialog. */
 export default function DraftLayer({
   drafts,
+  severities = {},
   layout,
   selectedIds,
   zoom,
@@ -301,6 +305,7 @@ export default function DraftLayer({
             position={position}
             selected={selectedSet.has(draft.id)}
             resizing={resizingId === draft.id}
+            severity={severities[draft.id]}
             onHoverEnter={showHover}
             onHoverLeave={scheduleHoverClose}
             onOpen={onOpenDraft}

@@ -168,6 +168,12 @@ D-23 records the exception: the pre-impl preview was skipped for Features 4–6.
 D-24 was found in browser verification. `formatSchemaReferrers` now reads `draftReferrers` and renders `draft POST /checkout (fse_…)` beside the relation referrers; a helper test covers the shape.
 
 **D-24 -> Resolved 2026-12-09.** Verified by: new `formatSchemaReferrers` assertions, 47 UI tests, and the browser 409 panel listing the draft name and edge id.
+
+    D-25 | 2026-12-09 | docs/features/blueprint-gap-checker/PRD-TRD says Inspect Blueprint audits the whole blueprint from the Assistant panel, but the panel only rendered when a scanned function was selected | A schema/draft-only project (the target of the feature) could not open the assistant at all | Resolved | blueprint-gap-checker
+
+D-25 was found in browser verification. `AssistantPanel` now accepts a null selected function, keeps the audit available, and disables the chat composer with a "select a function" hint; App renders the dock whenever a scope is open.
+
+**D-25 -> Resolved 2026-12-09.** Verified by: `npm --prefix ui test`, the rebuilt UI, and the browser Inspect Blueprint run on a zero-function project.
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

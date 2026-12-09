@@ -1092,3 +1092,98 @@ MCP tools (additive): `list_drafts`, `create_draft`, `update_draft`, `delete_dra
 Each accepts exactly one of `scopeId` or `path`; create/update take `draft` (the same
 JSON object), delete takes `fnId`. Results carry the HTTP body as a text content block;
 failures are `isError:true`.
+
+## 20. Blueprint gap-check (2026-12-09, additive to 0.12.0)
+
+A project can audit its whole blueprint (blueprint + schemas + draft functions + edges)
+before code exists. The checker is deterministic: the same snapshot yields the same
+findings and the same optional patches, so external agents and tests can rely on it.
+`FnGraph` and `schemaVersion` stay untouched.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ProjectBlueprint>,
+    #[serde(default)]
+    pub schemas: Vec<SchemaRecord>,
+    #[serde(default)]
+    pub drafts: Vec<DraftFnRecord>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintFinding {
+    pub id: String,       // fnd_<rule>_<target>; stable for the same target
+    pub severity: String, // error | warning | info
+    pub rule: String,     // snake_case rule id
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    #[serde(rename = "targetKind")]
+    pub target_kind: String, // schema | field | draft | step | blueprint
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintPatch {
+    pub resource: String, // schema | draft
+    pub id: String,       // schemaId or fnId
+    pub body: serde_json::Value, // a complete PUT body for the existing route
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheck {
+    pub findings: Vec<BlueprintFinding>,
+    pub checked: BlueprintCheckCounts,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheckCounts {
+    pub schemas: usize,
+    pub drafts: usize,
+    pub edges: usize,
+    pub rules: usize,
+}
+
+impl Store {
+    /// Loads the blueprint, schemas and drafts for one project in one call.
+    pub fn blueprint_snapshot(&self, root: &Path)
+        -> anyhow::Result<BlueprintSnapshot>;
+}
+
+/// Deterministic rules over one snapshot, ordered by severity then target.
+pub fn check_blueprint(snapshot: &BlueprintSnapshot) -> BlueprintCheck;
+```
+
+Rules (v1, `BlueprintSnapshot` in, findings out):
+
+| Rule | Severity | Trigger | Patch |
+|---|---|---|---|
+| `money_as_float` | warning | money-named field with a float/decimal type | change the type to `integer` |
+| `missing_primary_id` | info | schema with no `id`-named and no `unique` field | none |
+| `empty_schema` | warning | schema with zero fields | none |
+| `draft_without_steps` | warning | draft with zero steps | none |
+| `mutation_without_error_branch` | warning | draft with a mutates/creates/deletes edge or write step and no errors | add `UnexpectedError` |
+| `multi_mutation_transaction` | warning | two or more write steps and no transaction wording | none |
+| `draft_not_wired` | info | draft with zero edges | none |
+| `unknown_edge_target` | error | edge target is not a schema in the snapshot | none |
+| `duplicate_edge` | warning | same draft+target+kind+label twice | none |
+
+HTTP route (additive): `POST /api/scopes/{id}/blueprint/check` returns
+`{"findings":[...], "checked":{schemas,drafts,edges,rules}}`. It is read-only and never
+applies a patch; clients apply a patch through the existing schema/draft `PUT` routes.
+An unavailable store is `503`; an unknown scope is `404`.
+
+CLI (additive):
+
+```text
+fnscope check --path <DIR> [--db <FILE>] [--json]
+```
+
+Human output prints one line per finding (`severity rule target message`) and a total;
+`--json` prints the HTTP shape. It joins a healthy active server first and falls back to
+the local store on the same rules as the other read commands.
+
+MCP tool (additive): `check_blueprint`, accepting exactly one of `scopeId` or `path`;
+the result carries the HTTP body as a text content block and failures are `isError:true`.

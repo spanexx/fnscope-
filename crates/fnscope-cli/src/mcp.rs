@@ -134,6 +134,7 @@ fn call_tool(
         "create_draft" => draft_create(store, remote, &arguments),
         "update_draft" => draft_update(store, remote, &arguments),
         "delete_draft" => draft_delete(store, remote, &arguments),
+        "check_blueprint" => blueprint_check(store, remote, &arguments),
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -654,6 +655,39 @@ fn draft_delete(store: &Store, remote: Option<&ActiveServer>, arguments: &Value)
     }
 }
 
+/// Runs the deterministic gap-check through the active server or the local store.
+fn blueprint_check(
+    store: &Store,
+    remote: Option<&ActiveServer>,
+    arguments: &Value,
+) -> Result<Value> {
+    let (scope_id, root) = schema_target(store, arguments)?;
+    if let Some(server) = remote {
+        match active_server::scoped_request(
+            server.port,
+            "POST",
+            &format!("/api/scopes/{scope_id}/blueprint/check"),
+            None,
+        ) {
+            Ok((200, body)) => return Ok(body),
+            Ok((status, body)) if !route_missing(server, &scope_id, status) => {
+                anyhow::bail!(
+                    "blueprint check failed (HTTP {status}): {}",
+                    tool_error(&body)
+                );
+            }
+            _ => {}
+        }
+    }
+    let Some(root) = root else {
+        anyhow::bail!("no local project for scope {scope_id}")
+    };
+    let snapshot = store.blueprint_snapshot(&root)?;
+    Ok(serde_json::to_value(fnscope_core::check_blueprint(
+        &snapshot,
+    ))?)
+}
+
 /// Reads a required, non-empty string argument.
 fn required_string(arguments: &Value, key: &str) -> Result<String> {
     arguments
@@ -864,6 +898,18 @@ fn tools_list() -> Value {
                     "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }],
                     "required": ["fnId"]
                 }
+            },
+            {
+                "name": "check_blueprint",
+                "description": "Audit a project's blueprint, schemas and drafts for deterministic gaps.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scopeId": { "type": "string", "description": "Scope id from list_projects." },
+                        "path": { "type": "string", "description": "Project folder." }
+                    },
+                    "anyOf": [{ "required": ["scopeId"] }, { "required": ["path"] }]
+                }
             }
         ]
     })
@@ -1001,7 +1047,8 @@ mod tests {
                 "list_drafts",
                 "create_draft",
                 "update_draft",
-                "delete_draft"
+                "delete_draft",
+                "check_blueprint"
             ]
         );
     }
@@ -1451,6 +1498,78 @@ mod tests {
         assert_eq!(empty["drafts"].as_array().expect("array").len(), 0);
 
         let invalid = call(6, "list_drafts", json!({}));
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("exactly one"));
+    }
+
+    #[test]
+    fn mcp_check_blueprint_accepts_path_or_scope_id_and_returns_the_http_shape() {
+        let dir = TestDir::new("check-tool");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("store opens");
+        let target = dir.path().join("demo");
+        store
+            .create_project(&target, &blueprint())
+            .expect("seed project");
+        let schema = SchemaRecord {
+            id: "sch_wallet".to_owned(),
+            name: "Wallet".to_owned(),
+            description: None,
+            fields: vec![fnscope_model::SchemaField {
+                id: "fld_balance".to_owned(),
+                name: "balance".to_owned(),
+                field_type: "float".to_owned(),
+                required: true,
+                constraints: std::collections::BTreeMap::new(),
+            }],
+            relations: Vec::new(),
+        };
+        store.create_schema(&target, &schema).expect("seed schema");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let scope_id = fnscope_server::scope_id_for_root(&root);
+        let path = target.display().to_string();
+        let call = |id: i64, arguments: Value| -> Value {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": "check_blueprint", "arguments": arguments }
+            })
+            .to_string();
+            let response = handle_line(&store, None, &line).expect("tool response");
+            serde_json::from_str(&response).expect("valid JSON-RPC")
+        };
+        let text = |value: &Value| -> Value {
+            serde_json::from_str(
+                value["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("tool text"),
+            )
+            .expect("tool text is JSON")
+        };
+
+        let by_path = call(1, json!({ "path": path }));
+        assert_eq!(by_path["result"]["isError"], false);
+        let body = text(&by_path);
+        assert!(body["findings"]
+            .as_array()
+            .expect("findings array")
+            .iter()
+            .any(|finding| finding["rule"] == "money_as_float"));
+        assert_eq!(body["checked"]["schemas"], 1);
+        assert_eq!(body["checked"]["rules"], 9);
+
+        let by_scope = call(2, json!({ "scopeId": scope_id }));
+        assert_eq!(by_scope["result"]["isError"], false);
+        assert_eq!(
+            text(&by_path),
+            text(&by_scope),
+            "path and scopeId must yield the same check body"
+        );
+
+        let invalid = call(3, json!({}));
         assert_eq!(invalid["result"]["isError"], true);
         assert!(invalid["result"]["content"][0]["text"]
             .as_str()

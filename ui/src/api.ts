@@ -25,6 +25,7 @@ import type {
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
 import { normalizeSchemaRecord } from './lib/schema';
+import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -472,6 +473,44 @@ export async function deleteDraft(
     method: 'DELETE',
     signal,
   });
+}
+
+function blueprintCheckUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/blueprint/check`;
+}
+
+/**
+ * Run the read-only blueprint audit. A legacy scope has no blueprint route, so it
+ * reads as an empty check; every real HTTP failure keeps its ApiError and status.
+ */
+export async function fetchBlueprintCheck(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<BlueprintCheckResult> {
+  const url = blueprintCheckUrl(scope);
+  if (!url) return normalizeBlueprintCheck(null);
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return normalizeBlueprintCheck(raw);
+}
+
+/**
+ * Apply one deterministic finding patch through the existing write route. The check
+ * route is read-only; this is the only write path and only runs on a user click.
+ */
+export async function applyBlueprintPatch(
+  scope: ScopeDescriptor,
+  patch: BlueprintPatch
+): Promise<void> {
+  if (patch.resource === 'schema') {
+    await updateSchema(scope, patch.id, patch.body);
+    return;
+  }
+  if (patch.resource === 'draft') {
+    await updateDraft(scope, patch.id, patch.body);
+    return;
+  }
+  throw new Error(`Unsupported blueprint patch resource: ${String(patch.resource)}`);
 }
 
 /** Post to the selected scope's invoke route with the real response type. */

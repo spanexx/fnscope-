@@ -956,6 +956,80 @@ impl DraftFnRecord {
     }
 }
 
+/// Everything the gap-checker reads for one project, assembled by the store.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintSnapshot {
+    /// Intended stack; omitted when the project has no blueprint row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blueprint: Option<ProjectBlueprint>,
+    /// Every schema in creation order.
+    #[serde(default)]
+    pub schemas: Vec<SchemaRecord>,
+    /// Every draft in creation order, with inputs, steps and edges.
+    #[serde(default)]
+    pub drafts: Vec<DraftFnRecord>,
+}
+
+/// One deterministic gap found in a snapshot, with an optional fix.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintFinding {
+    /// Stable id (`fnd_<rule>_<target>`) so a repeated check returns the same finding.
+    pub id: String,
+    /// `error`, `warning` or `info`.
+    pub severity: String,
+    /// Snake_case rule id such as `money_as_float`.
+    pub rule: String,
+    /// Id the finding points at: a schema, field, draft or step.
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    /// Kind of target: `schema`, `field`, `draft`, `step` or `blueprint`.
+    #[serde(rename = "targetKind")]
+    pub target_kind: String,
+    /// Human-readable explanation shown in the CLI and the inspector.
+    pub message: String,
+    /// Complete PUT body that clears the finding; omitted when no safe fix exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+
+/// A complete replacement body for the existing schema or draft `PUT` route.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintPatch {
+    /// Resource the patch updates: `schema` or `draft`.
+    pub resource: String,
+    /// Schema id or draft fnId that the PUT path uses.
+    pub id: String,
+    /// Full record JSON; a partial body would erase untouched fields.
+    pub body: serde_json::Value,
+}
+
+/// Findings plus the counts of what the checker inspected.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheck {
+    /// Deterministic findings, ordered by severity then target.
+    pub findings: Vec<BlueprintFinding>,
+    /// Size of the snapshot the findings came from.
+    pub checked: BlueprintCheckCounts,
+}
+
+/// How much the checker looked at, so callers can show coverage.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintCheckCounts {
+    /// Number of schemas inspected.
+    pub schemas: usize,
+    /// Number of drafts inspected.
+    pub drafts: usize,
+    /// Total draft-to-schema edges inspected.
+    pub edges: usize,
+    /// Number of rules the checker ran.
+    pub rules: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1714,5 +1788,68 @@ mod tests {
         assert_eq!(normalized.inputs[0].default, None);
         assert_eq!(normalized.errors, vec!["card declined".to_owned()]);
         assert!(normalized.validate().is_ok());
+    }
+
+    #[test]
+    fn blueprint_snapshot_round_trips_with_exact_camel_case_keys() {
+        let snapshot = BlueprintSnapshot {
+            blueprint: Some(ProjectBlueprint {
+                name: "orders".to_owned(),
+                language: "Rust".to_owned(),
+                framework: Some("Axum".to_owned()),
+                database: None,
+                notes: None,
+            }),
+            schemas: vec![sample_schema()],
+            drafts: vec![sample_draft()],
+        };
+        let encoded = serde_json::to_value(&snapshot).expect("snapshot must serialize");
+        assert_eq!(encoded["schemas"][0]["fields"][0]["fieldType"], "money");
+        assert_eq!(encoded["drafts"][0]["edges"][0]["fnId"], "dfn_checkout");
+        assert!(
+            encoded.get("findings").is_none(),
+            "a snapshot has no findings"
+        );
+        assert_no_snake_case_keys(&encoded);
+
+        let decoded: BlueprintSnapshot =
+            serde_json::from_value(encoded).expect("snapshot must deserialize");
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn blueprint_finding_round_trips_with_and_without_a_patch() {
+        let finding = BlueprintFinding {
+            id: "fnd_money_as_float_fld_balance".to_owned(),
+            severity: "warning".to_owned(),
+            rule: "money_as_float".to_owned(),
+            target_id: "fld_balance".to_owned(),
+            target_kind: "field".to_owned(),
+            message: "balance uses a float type".to_owned(),
+            patch: Some(BlueprintPatch {
+                resource: "schema".to_owned(),
+                id: "sch_wallet".to_owned(),
+                body: serde_json::json!({ "id": "sch_wallet", "name": "Wallet" }),
+            }),
+        };
+        let encoded = serde_json::to_value(&finding).expect("finding must serialize");
+        assert_eq!(encoded["targetId"], "fld_balance");
+        assert_eq!(encoded["targetKind"], "field");
+        assert_eq!(encoded["patch"]["id"], "sch_wallet");
+        assert_no_snake_case_keys(&encoded);
+        let decoded: BlueprintFinding =
+            serde_json::from_value(encoded).expect("finding must deserialize");
+        assert_eq!(decoded, finding);
+
+        let bare = serde_json::json!({
+            "id": "fnd_draft_not_wired_dfn_x",
+            "severity": "info",
+            "rule": "draft_not_wired",
+            "targetId": "dfn_x",
+            "targetKind": "draft",
+            "message": "draft has no edges"
+        });
+        let decoded: BlueprintFinding = serde_json::from_value(bare).expect("patch is optional");
+        assert_eq!(decoded.patch, None);
     }
 }
