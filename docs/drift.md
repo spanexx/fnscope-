@@ -180,6 +180,12 @@ D-25 was found in browser verification. `AssistantPanel` now accepts a null sele
 D-26 was found by the canonical simulation (empty project produced files). The planner now emits nothing when the blueprint has no schemas and no drafts; a schema file appears only when at least one schema exists. Contract §21 and the core test state the rule.
 
 **D-26 -> Resolved 2026-12-09.** Verified by: core test `empty_blueprint_produces_no_files`, sim step 8, and the rebuilt binary.
+
+    D-27 | 2026-12-09 | docs/features/workspace-ui/ and docs/features/node-view/ describe Raw, Split, One Hop and Story as views of a selected function; the UI gates every non-Node view on `props.fn` | A selected Schema Block, a draft block, or a zero-function project has no inspection path outside Node; the view falls back to an empty state or errors | Resolved | workspace-ui
+
+D-27 is the operator's reported blind spot. The views gain a unified selection (`fn | schema | draft | null`), an inline Function/Schema switcher, a `Selected | Full Project` Raw toggle, and scope-mode content built from the blueprint, schemas, drafts and graph. Function inspection is unchanged.
+
+**D-27 -> Resolved 2026-12-09.** Verified by: unified-selection helper tests, the full UI suite, `UI_CHECK_OK`, and a browser walk of all five views from a function, a schema and no selection.
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

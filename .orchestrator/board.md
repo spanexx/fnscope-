@@ -326,3 +326,18 @@ Gate: `cargo fmt --check`, 474 Rust tests, 57 UI tests, `UI_CHECK_OK (104)`,
 GENERATED chip, blocked file and overwrite re-plan.
 
 Next: PR #7 stacked on #6; the stack is complete and awaits review.
+
+## Goal run — unified views + schema scanning (2026-12-09)
+
+Source spec: `shared/fnscope/unified_inspection_views_schema_scanning.md`.
+Base: `main` @ `58ca504` (Features 4–7 merged). Goal contract:
+`.reports/goal-unified-views-schema-scan.md`.
+
+Stack (native `gh stack`): `feat/unified-selection-views` (surgical, bottom) →
+`feat/schema-scanning` (feature, top). Models: DeepSeek Flash implementation; SubQ free
+scout/review.
+
+| Item | Route | Worktree | Status |
+|---|---|---|---|
+| 1 | surgical (D-27) | `fnscope-worktrees/fnscope/unified-selection-views` | starting |
+| 2 | feature-pipeline | `fnscope-worktrees/fnscope/schema-scanning` | queued |
