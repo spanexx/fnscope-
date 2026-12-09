@@ -222,17 +222,40 @@ Bases:
 4. `feat/codegen-loop` → `feat/blueprint-gap-checker`
 
 Roster for this run (environment verified 2026-12-09; the profile's free DeepSeek
-IDs are not in the catalog):
+IDs are not in the catalog; the operator restricted the run to DeepSeek Flash and SubQ):
 
 | Role | Model |
 |---|---|
 | Orchestrator | current session |
-| Implementation | `opencode-go/claude-haiku-5-5#high` |
-| Scout | `opencode-go/gpt-6-luna#high` |
-| Reviewer | `opencode-go/hy4#high` |
-| Critic | `opencode-go/minimax-m3.1-flash#high` |
+| Implementation | `opencode-go/deepseek-v4.1-flash#high` |
+| Scout | `opencode-go/subq-savant-1.4-free#max` |
+| Reviewer | `opencode-go/subq-savant-1.4-free#high` |
+| Critic | `opencode-go/deepseek-v4.1-flash#max` |
 | Free bulk fallback | `opencode-go/subq-savant-1.4-free#high` |
+
+DeepSeek Pro, GPT/Luna, Gemini and paid fallbacks are excluded by the operator for this
+run. Haiku is allowed only with an explicit review of its diff.
 
 Job board for Feature 4 is opened in the `feat/draft-functions` worktree; workers
 own disjoint crates and `ui/src` subtrees, and the orchestrator owns the contract,
 drift, status, feature docs and final gate.
+
+## Feature 4 — draft-functions (2026-12-09)
+
+Worktree `fnscope-worktrees/fnscope/feat-draft-functions`, branch
+`feat/draft-functions`, base `fix/schema-constraint-rules` (PR #4). Contract §19 and the
+pack docs were written before dispatch.
+
+| Job | Work | Model | Result |
+|---|---|---|---|
+| B | model, store schema 6, server routes, CLI + MCP | DeepSeek Flash | `286888e`; 18 new tests |
+| U | types, API, `uiState`, `lib/drafts.ts`, 8 tests | DeepSeek Flash | `c0d4755` |
+| C | draft layer/card/wires/hover/dialog, inspector, App/NodeView | DeepSeek Flash | `3d5be81` |
+| O | contract, docs, sim, SDK review, 409 referrers, plural/preview polish, gate | orchestrator | this run |
+
+Gate on the integrated tree: `cargo fmt --check`, 440 Rust tests, 47 UI tests,
+`UI_CHECK_OK (101)`, `CULTURE_OK`, `DRAFT_FUNCTIONS_SIM_OK`. Browser evidence covers
+Add Draft, module containers, resize/minimize + reload, hover, edge drag/duplicate,
+edge edit/delete, 409 draft referrers and a live external rename.
+
+Next: PR #5 stacked on #4; then Feature 5.

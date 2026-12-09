@@ -87,6 +87,26 @@
 > `docs/features/schema-blocks/`. Gates: 422 Rust tests, 36 UI tests,
 > `UI_CHECK_OK (92 source files)`, `CULTURE_OK`, `SCHEMA_BLOCKS_SIM_OK`.
 
+> **Constraint pills and window blocks (2026-12-09, unreleased).** The Schema Inspector now
+> shows only active constraints as removable pills with a `+ Rule` menu (`unique`, `min`, `max`,
+> `default`, `pattern`, `enum`, Custom; enum/custom use the JSON explorer) and slim field cards
+> with drag reorder. Schema Blocks select on one click, open on double-click, resize with a
+> persisted per-scope footprint, turn compact below 168×84, reflow their text, and show a
+> scrollable collision-aware hover popover. The canvas gained a dot grid and a `→ kind` wire
+> pill. Evidence: `docs/features/schema-blocks/` phase 7, D-20/D-21. Gates: 422 Rust tests,
+> 38 UI tests, `UI_CHECK_OK`, `CULTURE_OK`, `SCHEMA_BLOCKS_SIM_OK`.
+
+> **Draft functions and schema wires (2026-12-09, unreleased).** Feature 4 of the visual
+> system-architect direction: authors can create draft controllers/services/functions with typed
+> inputs, ordered steps, returns and error branches, group them in module containers, and wire
+> them to Schema Blocks with `reads`/`mutates`/`creates`/`deletes` edges. Drafts persist in
+> additive SQLite tables (store schema 6) with stable `dfn_`/`inp_`/`stp_`/`fse_` ids, survive
+> re-scans, and a draft edge blocks a schema delete with a `409` listing the draft and edge ids.
+> HTTP, CLI (`fnscope draft …`) and MCP (`list_drafts`, `create_draft`, `update_draft`,
+> `delete_draft`) share the same store. The canvas mirrors the schema physics and polls external
+> writes every 3 seconds. Evidence: `docs/features/draft-functions/`. Gates: 440 Rust tests,
+> 47 UI tests, `UI_CHECK_OK (101 source files)`, `CULTURE_OK`, `DRAFT_FUNCTIONS_SIM_OK`.
+
 > **Contextual assistant update (2026-12-06).** The assistant is a closed-by-default right dock.
 > Function, input, caller and step actions add removable context chips instead of writing a
 > question; the user types the question once. Only one right panel is open at a time. The workspace

@@ -1,10 +1,11 @@
 # IMPL — draft-functions (Feature 4)
 
-Status: In progress
+Status: Complete (2026-12-09)
 Date: 2026-12-09
 Pack: draft-functions
 GRILL: `GRILL-draft-functions.txt`
 PRD-TRD: `PRD-TRD-draft-functions.md`
+VERIFY: `VERIFY-draft-functions.md`
 
 ## Delivery lanes
 
@@ -13,72 +14,58 @@ The UI helper lane is independent and runs in parallel; the UI canvas lane start
 both land. The orchestrator owns the contract, drift, status, pack docs, full gate,
 commit and PR.
 
-| Lane | Owner | Owned files | Depends on |
+| Lane | Owner | Owned files | Result |
 |---|---|---|---|
-| B | backend worker | `crates/fnscope-model/**`, `crates/fnscope-store/**`, `crates/fnscope-server/**`, `crates/fnscope-cli/**` | contract §19 |
-| U | UI helper worker | `ui/src/lib/types.ts`, `ui/src/lib/drafts.ts`, `ui/src/api.ts`, `ui/src/state/uiState.ts`, `ui/scripts/test-lib.mjs` | contract §19 |
-| C | UI canvas worker | `ui/src/views/**`, `ui/src/drafts/**`, `ui/src/App.tsx`, `ui/src/schemas/**` | B + U integrated |
-| O | orchestrator | `docs/contract/rust-api.md`, `docs/features/draft-functions/**`, `docs/drift.md`, `docs/STATUS.md`, README, `ui/dist`, `.reports/**` | — |
+| B | backend worker (DeepSeek Flash) | model, store, server, CLI/MCP | `286888e`; 18 new tests |
+| U | UI helper worker (DeepSeek Flash) | types, drafts helpers, api, uiState, tests | `c0d4755`; 8 new tests |
+| C | UI canvas worker (DeepSeek Flash) | DraftLayer/Card/Wires/Hover/Dialog, Inspector, NodeView, App | `3d5be81` |
+| O | orchestrator | contract, pack docs, README/STATUS, drift, sim, gates | this run |
 
 ## Phases
 
-### Phase 1 — Model
-- [ ] `DraftFnRecord`/`DraftFnInput`/`DraftFnStep`/`FnSchemaEdge` with camelCase serde.
-- [ ] `normalized`, `ensure_ids` (`dfn_/inp_/stp_/fse_`), `validate`.
-- [ ] Tests: round-trip keys, generated-once ids, freeform kinds/labels, blank/duplicate
-  rejection, unsafe ids.
-- Gate: `cargo test -p fnscope-model`.
+### Phase 1 — Model — Complete
+`DraftFnRecord`/`DraftFnInput`/`DraftFnStep`/`FnSchemaEdge` with camelCase serde;
+`normalized`, `ensure_ids` (`dfn_/inp_/stp_/fse_`), `validate`; five tests.
 
-### Phase 2 — Store
-- [ ] Bump `STORE_SCHEMA_VERSION` to 6; additive DDL.
-- [ ] CRUD + atomic child replacement; sort order preserved.
-- [ ] `delete_schema` returns `Referenced { schemas, drafts }`; `forget` cleanup.
-- [ ] Tests: create/list/get order, duplicate, id preservation, edge target checks,
-  blocked delete with `edgeIds`, drafts survive `upsert_graph`, schema-5 migration,
-  forget.
-- Gate: `cargo test -p fnscope-store`.
+### Phase 2 — Store — Complete
+Store schema 6 with four additive tables; CRUD and atomic child replacement;
+`DeleteSchemaOutcome::Referenced { schemas, drafts }`; `forget` cleanup; six tests
+including schema-5 migration, id preservation, blocked delete with edge ids, re-scan
+survival and forget.
 
-### Phase 3 — Server
-- [ ] Four scoped routes with `spawn_blocking` + registry refresh.
-- [ ] Status mapping and `draftReferrers` on the schema-delete `409`.
-- [ ] Tests: CRUD route round-trip, 400/404/409, blocked delete body.
-- Gate: `cargo test -p fnscope-server`.
+### Phase 3 — Server — Complete
+Four scoped routes with `spawn_blocking` and registry refresh; `{"draft":…}` on
+create/update, `{"drafts":[…]}` on list; `draftReferrers` on the schema-delete `409`;
+three route tests.
 
-### Phase 4 — CLI + MCP
-- [ ] `DraftCommands` group with forwarding and local fallback; JSON body parsing.
-- [ ] MCP tools and forwarding.
-- [ ] Tests: parse, local CRUD, active-server forwarding, MCP round-trip.
-- Gate: `cargo test -p fnscope-cli`.
+### Phase 4 — CLI + MCP — Complete
+`fnscope draft list|create|get|update|delete` with `@file`/stdin bodies, active-server
+forwarding and local fallback; four MCP tools; four tests.
 
-### Phase 5 — UI helpers
-- [ ] Types, API client, `uiState` maps/normalizers, `lib/drafts.ts` helpers.
-- [ ] Tests for normalization, id-preserving payloads, edge rules, layout + module
-  grouping, position/size normalizers.
-- Gate: `npm --prefix ui test`.
+### Phase 5 — UI helpers — Complete
+Types, `lib/drafts.ts` (normalization, payloads, edge checks, layout, module groups),
+API client, `draftPositions`/`draftSizes` normalizers, eight tests.
 
-### Phase 6 — UI canvas + editor
-- [ ] Draft layer with module containers, cards, resize/minimize, select/open, hover.
-- [ ] Edge wire + dialog to schema blocks; duplicate/missing target warnings.
-- [ ] Draft Inspector drawer and App poll/wiring/save/delete.
-- [ ] Fit includes drafts; external writes do not reset the transform.
-- Gate: `npm --prefix ui test`, `bash ui/build.sh`, `node ui/scripts/check-ui.mjs`.
+### Phase 6 — UI canvas + editor — Complete
+Draft layer with module containers, cards, resize/minimize, hover, wire drag and edge
+dialog; Draft Inspector; App poll/selection/positions/sizes; Fit includes the draft band.
+The orchestrator added the draft-referrer 409 lines (D-24) and pluralised the header.
 
-### Phase 7 — Evidence and gate
-- [ ] `simulate.sh` canonical sim; `SCHEMA`/`DRAFT` markers.
-- [ ] Drift review, README/STATUS, ledger, browser evidence.
-- [ ] `cargo fmt --all -- --check`, `cargo test --workspace`, UI tests, `check-ui`,
-  `check-culture`, sim.
-- [ ] Commit, push, PR against `fix/schema-constraint-rules`.
+### Phase 7 — Evidence and gate — Complete
+Canonical `simulate.sh`; browser checklist; README/STATUS; drift D-22…D-24; full gate.
 
-## Phase dependencies
+## Gate evidence
 
-`1 -> 2 -> 3 -> 4` (backend) and `5 -> 6` (UI). Backend and Phase 5 run in parallel;
-Phase 6 starts after both are integrated. The final sim needs the built UI.
+- `cargo fmt --all -- --check` clean
+- `cargo test --workspace`: 440 passed
+- `npm --prefix ui test`: 47 passed
+- `node ui/scripts/check-ui.mjs`: `UI_CHECK_OK (101 source files)`
+- `bash scripts/check-culture.sh`: `CULTURE_OK`
+- `bash docs/features/draft-functions/simulate.sh`: `DRAFT_FUNCTIONS_SIM_OK`
 
-## Risks
+## Deviations
 
-- `DeleteSchemaOutcome::Referenced` changes shape; the server and store tests must move
-  together.
-- Draft blocks and schema blocks share the scene; gesture hit-testing must not let a
-  draft consume a schema drag.
-- Store schema-6 migration must preserve schema-5 data; the migration test is mandatory.
+- Edges are embedded in the draft payload instead of separate wiring routes (D-22).
+- The pre-impl simulation was skipped under the operator's autonomous-delivery request
+  (D-23); the canonical simulation and browser evidence carry the proof.
+- The inspector's first 409 rendering omitted draft referrers; fixed and tested (D-24).
