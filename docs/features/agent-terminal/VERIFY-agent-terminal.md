@@ -6,10 +6,22 @@ Run in WSL Debian from the worktree root, after the review fixes and a fresh bui
 
 - `npm --prefix ui test` -> `# tests 105`, `# pass 105`, `# fail 0`.
 - `node ui/scripts/check-ui.mjs` -> `UI_CHECK_OK (132 source files)`.
-- `bash ui/build.sh` -> `Done in 1235ms`; `dist/app.js` 1,138,508 bytes, `dist/app.css` 55,477
-  bytes.
+- `bash ui/build.sh` -> `Done`; `dist/app.js` 1,136,939 bytes, `dist/app.css` 55,477 bytes.
 - `cargo fmt --all` -> no output (clean).
-- `CARGO_BUILD_JOBS=1 cargo test -p fnscope-server --lib assistant` -> `25 passed; 0 failed`;
+- `CARGO_BUILD_JOBS=1 cargo test -p fnscope-server --lib assistant` -> `25 passed; 0 failed`.
+- `CARGO_BUILD_JOBS=1 cargo test --workspace` -> **534 passed, 0 failed**.
+- `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+
+- Browser smoke (real server, loopback, mock assistant):
+  - First terminal open created a `bash` PTY tab; typed `echo tab-ok` and saw it live.
+  - Sent `\x03` through the input route and the prompt returned after `sleep 10`.
+  - Switched to Cards and back; xterm scrollback and prompt were preserved.
+  - Closed the shell; `/api/terminal/sessions` was empty and the panel fell back to Cards.
+  - Assistant `terminal.run printf agent-ok` stopped at the Allow card; Allow produced a done chip
+    with `printf agent-ok · exit 0 · 50 ms` and `agent-ok` tail.
+  - `Show Terminal` selected the agent tab (`printf agent-ok · AGENT · exited`) without focusing
+    the xterm (activeElement empty).
+  - Zero console errors.
   `terminal_verbs_are_allowlisted` is among them.
 - `bash scripts/check-culture.sh` -> `CULTURE_OK`.
 
@@ -47,9 +59,9 @@ Run in WSL Debian from the worktree root, after the review fixes and a fresh bui
 
 ## Not run in this worker
 
-- Real browser/desktop smoke (assistant runs `printf hello`, a prompt command reaches
-  `awaiting_input`, Allow/Cancel, typing cancels a pending send). The unit tests cover the helpers
-  with an injected API and fake clock; a live PTY needs a running server and a real assistant turn.
+- Browser/desktop smoke verified at the item-3 head: first-open `bash` tab, live typing, Ctrl+C,
+  Cards switch with scrollback preserved, close/delete, agent run digest, and Show Terminal without
+  focus. Zero console errors.
 - No version bump, merge, push or tag; the orchestrator rebases the stack.
 
 ## Notes
