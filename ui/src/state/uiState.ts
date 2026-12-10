@@ -5,6 +5,7 @@
  * is a per-launch cache there. The Tauri shell owns the durable copy; the browser
  * lane keeps the same object in localStorage. One normalized snapshot drives both.
  */
+import type { HudPoint } from '../assistant/hud';
 import { desktopInvoke, isDesktopShell } from '../lib/desktop';
 import type { NodeDirection } from '../lib/nodeView';
 import type { ThemeName, ViewId } from '../lib/types';
@@ -92,6 +93,12 @@ export interface UiState {
   draftPositions: DraftPositions;
   /** User-resized draft blocks; the saved footprint beats the default card. */
   draftSizes: DraftSizes;
+  /** Whether the floating Live Operator surface is on. */
+  liveOperatorEnabled: boolean;
+  /** Last pointer-up position of the floating icon; null means bottom-right. */
+  liveOperatorPos: HudPoint | null;
+  /** Shared auto-speak preference; the drawer and HUD read the same value. */
+  liveOperatorSpeakReplies: boolean;
 }
 
 /** Defaults used until hydration completes (or when storage is blocked). */
@@ -114,6 +121,9 @@ export function defaultUiState(): UiState {
     schemaSizes: {},
     draftPositions: {},
     draftSizes: {},
+    liveOperatorEnabled: false,
+    liveOperatorPos: null,
+    liveOperatorSpeakReplies: true,
   };
 }
 
@@ -270,6 +280,24 @@ export function normalizeDraftPositions(value: unknown): DraftPositions {
 }
 
 /**
+ * A saved floating position is only useful when both coordinates are finite;
+ * anything else falls back to the default corner instead of a NaN transform.
+ */
+export function normalizeLiveOperatorPos(value: unknown): HudPoint | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.x !== 'number' ||
+    !Number.isFinite(record.x) ||
+    typeof record.y !== 'number' ||
+    !Number.isFinite(record.y)
+  ) {
+    return null;
+  }
+  return { x: Math.round(record.x), y: Math.round(record.y) };
+}
+
+/**
  * Validate an arbitrary stored object field by field. Unknown or stale values
  * fall back instead of poisoning the shell with an invalid view or NaN width.
  */
@@ -319,6 +347,12 @@ export function normalizeUiState(raw: unknown): UiState {
     schemaSizes: normalizeSchemaSizes(record.schemaSizes),
     draftPositions: normalizeDraftPositions(record.draftPositions),
     draftSizes: normalizeDraftSizes(record.draftSizes),
+    liveOperatorEnabled: record.liveOperatorEnabled === true,
+    liveOperatorPos: normalizeLiveOperatorPos(record.liveOperatorPos),
+    liveOperatorSpeakReplies:
+      typeof record.liveOperatorSpeakReplies === 'boolean'
+        ? record.liveOperatorSpeakReplies
+        : base.liveOperatorSpeakReplies,
   };
 }
 
@@ -366,7 +400,10 @@ function sameState(left: UiState, right: UiState): boolean {
     JSON.stringify(left.schemaPositions) === JSON.stringify(right.schemaPositions) &&
     JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes) &&
     JSON.stringify(left.draftPositions) === JSON.stringify(right.draftPositions) &&
-    JSON.stringify(left.draftSizes) === JSON.stringify(right.draftSizes)
+    JSON.stringify(left.draftSizes) === JSON.stringify(right.draftSizes) &&
+    left.liveOperatorEnabled === right.liveOperatorEnabled &&
+    JSON.stringify(left.liveOperatorPos) === JSON.stringify(right.liveOperatorPos) &&
+    left.liveOperatorSpeakReplies === right.liveOperatorSpeakReplies
   );
 }
 

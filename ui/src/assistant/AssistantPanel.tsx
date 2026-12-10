@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -23,79 +23,21 @@ import {
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
-import {
-  applyBlueprintPatch,
-  askAssistant,
-  fetchAiSettings,
-  fetchBlueprintCheck,
-  fetchHealth,
-} from '../api';
-import { useActionBus } from '../actions';
-import { captureViewport, shouldAttachViewport } from '../vision';
-import {
-  applyChipOutcome,
-  cancelChip,
-  cancelSendOnTakeover,
-  contextNote,
-  hydrateActionChips,
-  markChipRunning,
-  spokenSummary,
-  terminalChipData,
-  type ActionChip,
-} from './actions';
-import {
-  createVoicePlugin,
-  probeVoiceStatus,
-  type VoicePlugin,
-} from '../voice';
-import {
-  sortFindings,
-  type BlueprintCheckResult,
-  type BlueprintFinding,
-  type BlueprintSeverity,
-} from '../lib/blueprintCheck';
-import type {
-  AssistantContextSummary,
-  AssistantMessage,
-  FnGraph,
-  FnRecord,
-  ScopeDescriptor,
-} from '../lib/types';
-import { assistantContextLine, assistantNeighbours } from './context';
+import { useAssistant, type Turn } from './AssistantProvider';
+import { terminalChipData } from './actions';
+import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
-import { subscribeTakeover } from '../terminal/takeover';
+import { assistantContextLine } from './context';
 
 export interface AssistantPanelProps {
-  scope: ScopeDescriptor;
-  /** The focused function; null on a data-only project where only the audit runs. */
-  fn: FnRecord | null;
-  graph: FnGraph;
   /** Whether the persistent right dock is visible. */
   open: boolean;
   /** Closes the dock. */
   onClose: () => void;
   /** Contextual mention from a function, input, caller or step. */
   mention?: AssistantMention | null;
-  /** Bumped when AI settings are saved, so capability is re-checked. */
-  aiRevision?: number;
   /** Opens the shared browser AI setup dialog. */
   onOpenSettings?: () => void;
-  /** Hands the latest workspace findings to App so the canvas can badge cards. */
-  onFindingsChange?: (findings: BlueprintFinding[]) => void;
-  /** Opens the terminal panel on one session; explicit user click only. */
-  onShowTerminal?: (sessionId: string) => void;
-}
-
-interface Turn {
-  /** Monotonic id; action chips update by turn id, not list position. */
-  id: number;
-  role: 'user' | 'assistant';
-  content: string;
-  context?: AssistantContextSummary;
-  mentions?: AssistantMention[];
-  actions?: ActionChip[];
-  /** True when a viewport image was attached to this user turn. */
-  viewport?: boolean;
 }
 
 const MAX_INCLUDED = 3;
@@ -109,106 +51,53 @@ const SEVERITY_CHIP: Record<BlueprintSeverity, string> = {
 
 /**
  * Floating, non-modal assistant. It never holds a second copy of the project:
- * the server receives the selected function, its source and immediate neighbours.
+ * the shared provider sends the selected function, its source and immediate neighbours.
  */
 export default function AssistantPanel({
-  scope,
-  fn,
-  graph,
   open,
   onClose,
   mention,
-  aiRevision = 0,
   onOpenSettings,
-  onFindingsChange,
-  onShowTerminal,
 }: AssistantPanelProps) {
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [question, setQuestion] = useState('');
-  const [mentions, setMentions] = useState<AssistantMention[]>([]);
-  const [include, setInclude] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [blueprint, setBlueprint] = useState<BlueprintCheckResult | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [applyingFix, setApplyingFix] = useState<string | null>(null);
-  const [blueprintError, setBlueprintError] = useState<string | null>(null);
+  const {
+    scope,
+    fn,
+    neighbours,
+    configured,
+    turns,
+    question,
+    setQuestion,
+    mentions,
+    addMention,
+    removeMention,
+    include,
+    toggleNeighbour,
+    busy,
+    error,
+    vision,
+    attachViewport,
+    setAttachViewport,
+    voicePlugin,
+    listening,
+    toggleVoice,
+    autoSpeak,
+    setAutoSpeak,
+    blueprint,
+    checking,
+    blueprintError,
+    applyingFix,
+    findings,
+    severityCounts,
+    ask,
+    allowChip,
+    cancelPending,
+    runBlueprintCheck,
+    applyFinding,
+    showTerminal,
+  } = useAssistant();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const requestRef = useRef<AbortController | null>(null);
-  const checkRef = useRef<AbortController | null>(null);
-  const turnSeq = useRef(0);
-  const actionBus = useActionBus();
-  const [vision, setVision] = useState(false);
-  const [attachViewport, setAttachViewport] = useState(false);
-  const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
-  const [listening, setListening] = useState(false);
-  const [autoSpeak, setAutoSpeak] = useState(false);
-
-  const findings = useMemo(
-    () => (blueprint ? sortFindings(blueprint.findings) : []),
-    [blueprint]
-  );
-  const severityCounts = useMemo(() => {
-    const counts: Record<BlueprintSeverity, number> = { error: 0, warning: 0, info: 0 };
-    for (const finding of blueprint?.findings ?? []) counts[finding.severity] += 1;
-    return counts;
-  }, [blueprint]);
-
-  const neighbours = useMemo(() => (fn ? assistantNeighbours(graph, fn) : []), [graph, fn]);
-
-  // A different project is a different conversation. A selection change caused
-  // by an executed action must not erase the chips that reported it.
-  useEffect(() => {
-    requestRef.current?.abort();
-    setTurns([]);
-    setQuestion('');
-    setMentions([]);
-    setInclude([]);
-    setError(null);
-    setBusy(false);
-  }, [scope.id]);
-
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    fetchHealth(controller.signal)
-      .then((health) => setConfigured(health.assistant?.configured ?? null))
-      .catch(() => {
-        // An older server may not report assistant capability; the first ask decides.
-      });
-    return () => controller.abort();
-  }, [open, aiRevision]);
-
-  // Vision is a server capability; an older server without the flag stays text-only.
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    fetchAiSettings(controller.signal)
-      .then((settings) => setVision(settings.vision === true))
-      .catch(() => setVision(false));
-    return () => controller.abort();
-  }, [open, aiRevision]);
-
-  // Voice is optional: a missing provider resolves to null and renders nothing.
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    let cancelled = false;
-    void probeVoiceStatus(controller.signal)
-      .then((status) => {
-        if (cancelled) return;
-        setVoicePlugin(createVoicePlugin(status));
-      })
-      .catch(() => {
-        if (!cancelled) setVoicePlugin(null);
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [open]);
+  const wasListening = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -218,265 +107,26 @@ export default function AssistantPanel({
 
   useEffect(() => {
     if (!open || !mention) return;
-    setMentions((previous) => {
-      if (previous.some((entry) => entry.id === mention.id)) return previous;
-      return [...previous, mention];
-    });
+    addMention(mention);
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [open, mention?.seq]);
+  }, [open, mention?.seq, addMention]);
+
+  // Dictation ends by filling the composer; returning focus keeps typing natural.
+  useEffect(() => {
+    if (wasListening.current && !listening && open) {
+      const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+      wasListening.current = listening;
+      return () => window.cancelAnimationFrame(frame);
+    }
+    wasListening.current = listening;
+    return undefined;
+  }, [listening, open]);
 
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
   }, [turns, busy]);
-
-  const updateChip = useCallback(
-    (turnId: number, chipId: string, update: (chip: ActionChip) => ActionChip) => {
-      setTurns((previous) =>
-        previous.map((turn) =>
-          turn.id === turnId && turn.actions
-            ? {
-                ...turn,
-                actions: turn.actions.map((chip) =>
-                  chip.id === chipId ? update(chip) : chip
-                ),
-              }
-            : turn
-        )
-      );
-    },
-    []
-  );
-
-  /** Runs chips in order and stops at a confirmation or the first failure. */
-  const runChips = useCallback(
-    async (turnId: number, chips: ActionChip[], start = 0, allowFirst = false) => {
-      const bus = actionBus?.bus;
-      if (!bus) return;
-      let allow = allowFirst;
-      for (let index = start; index < chips.length; index += 1) {
-        const chip = chips[index];
-        if (chip.status === 'done' || chip.status === 'cancelled') {
-          allow = false;
-          continue;
-        }
-        updateChip(turnId, chip.id, markChipRunning);
-        const outcome = await bus.dispatch(chip.envelope, { allow });
-        allow = false;
-        updateChip(turnId, chip.id, (current) => applyChipOutcome(current, outcome));
-        if (outcome.status !== 'done') return;
-      }
-    },
-    [actionBus, updateChip]
-  );
-
-  const cancelChips = useCallback(
-    (turnId: number, chips: ActionChip[], start = 0) => {
-      for (const chip of chips.slice(start)) updateChip(turnId, chip.id, cancelChip);
-    },
-    [updateChip]
-  );
-
-  // Typing in the target session is consent withdrawal: the pending send chip
-  // is cancelled before its Allow click can race the user's own keystrokes.
-  useEffect(
-    () =>
-      subscribeTakeover((sessionId) => {
-        setTurns((previous) => {
-          let anyChanged = false;
-          const turns = previous.map((turn) => {
-            if (!turn.actions?.length) return turn;
-            let changed = false;
-            const actions = turn.actions.map((chip) => {
-              const cancelled = cancelSendOnTakeover(chip, sessionId);
-              if (!cancelled) return chip;
-              changed = true;
-              return cancelled;
-            });
-            if (!changed) return turn;
-            anyChanged = true;
-            return { ...turn, actions };
-          });
-          return anyChanged ? turns : previous;
-        });
-      }),
-    []
-  );
-
-  /** Starts one dictation window, or stops the active one. */
-  const toggleVoice = useCallback(async () => {
-    if (!voicePlugin) return;
-    if (listening) {
-      voicePlugin.stopListening();
-      setListening(false);
-      return;
-    }
-    setListening(true);
-    setError(null);
-    try {
-      await voicePlugin.startListening(
-        (text) => {
-          const next = text.trim();
-          if (next) setQuestion((previous) => (previous ? `${previous} ${next}` : next));
-          inputRef.current?.focus();
-          setListening(false);
-        },
-        (message) => {
-          setError(message);
-          setListening(false);
-        }
-      );
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-      setListening(false);
-    }
-  }, [listening, voicePlugin]);
-
-  const toggleAutoSpeak = useCallback(() => setAutoSpeak((value) => !value), []);
-
-  const ask = useCallback(
-    async (text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed || busy || configured === false) return;
-      const activeMentions = mentions;
-      const focus = activeMentions.length
-        ? `The user explicitly mentioned: ${activeMentions
-            .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
-            .join('; ')}. Treat these as the focus of the question.`
-        : '';
-      const note = contextNote(actionBus?.contextHeader ?? null);
-      const serverQuestion = [focus, note, trimmed].filter(Boolean).join('\n\n');
-      let image: string | undefined;
-      if (shouldAttachViewport({ vision, requested: attachViewport, question: trimmed })) {
-        try {
-          image = (await captureViewport('auto')).data;
-        } catch (caught) {
-          setError(caught instanceof Error ? caught.message : String(caught));
-          return;
-        }
-      }
-      setAttachViewport(false);
-      const history: AssistantMessage[] = turns
-        .slice(-12)
-        .map((turn) => ({ role: turn.role, content: turn.content }));
-      requestRef.current?.abort();
-      const controller = new AbortController();
-      requestRef.current = controller;
-
-      const userTurnId = ++turnSeq.current;
-      setTurns((previous) => [
-        ...previous,
-        {
-          id: userTurnId,
-          role: 'user',
-          content: trimmed,
-          mentions: activeMentions,
-          ...(image ? { viewport: true } : {}),
-        },
-      ]);
-      setQuestion('');
-      setMentions([]);
-      setBusy(true);
-      setError(null);
-      try {
-        const response = await askAssistant(
-          scope,
-          {
-            fnId: fn?.id ?? '',
-            question: serverQuestion,
-            history,
-            include,
-            ...(image ? { image } : {}),
-          },
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-        if (response.ok && response.answer) {
-          const chips = hydrateActionChips(response.actions);
-          const assistantTurnId = ++turnSeq.current;
-          setTurns((previous) => [
-            ...previous,
-            {
-              id: assistantTurnId,
-              role: 'assistant',
-              content: response.answer as string,
-              context: response.context,
-              ...(chips.length ? { actions: chips } : {}),
-            },
-          ]);
-          if (chips.length) void runChips(assistantTurnId, chips);
-          if (autoSpeak && voicePlugin) {
-            void voicePlugin
-              .speak(spokenSummary(response.answer as string))
-              .catch(() => setAutoSpeak(false));
-          }
-          return;
-        }
-        const message = response.error || 'The assistant returned no answer.';
-        if (/not configured/i.test(message)) {
-          setConfigured(false);
-          setError(null);
-        } else {
-          setError(message);
-        }
-      } catch (caught) {
-        if (controller.signal.aborted) return;
-        setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        if (!controller.signal.aborted) setBusy(false);
-      }
-    },
-    [busy, configured, fn, include, mentions, scope, turns, actionBus, runChips, vision, attachViewport, autoSpeak, voicePlugin]
-  );
-
-  const toggleNeighbour = useCallback((id: string) => {
-    setInclude((previous) => {
-      if (previous.includes(id)) return previous.filter((entry) => entry !== id);
-      if (previous.length >= MAX_INCLUDED) return previous;
-      return [...previous, id];
-    });
-  }, []);
-
-  useEffect(() => () => checkRef.current?.abort(), []);
-
-  /** Read-only audit of the whole blueprint; App receives the findings for badges. */
-  const runBlueprintCheck = useCallback(async () => {
-    checkRef.current?.abort();
-    const controller = new AbortController();
-    checkRef.current = controller;
-    setChecking(true);
-    setBlueprintError(null);
-    try {
-      const result = await fetchBlueprintCheck(scope, controller.signal);
-      if (controller.signal.aborted) return;
-      setBlueprint(result);
-      onFindingsChange?.(result.findings);
-    } catch (caught) {
-      if (controller.signal.aborted) return;
-      setBlueprintError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      if (!controller.signal.aborted) setChecking(false);
-    }
-  }, [onFindingsChange, scope]);
-
-  /** Apply a deterministic patch through the normal PUT, then re-audit. */
-  const applyFinding = useCallback(
-    async (finding: BlueprintFinding) => {
-      if (!finding.patch || applyingFix) return;
-      setApplyingFix(finding.id);
-      setBlueprintError(null);
-      try {
-        await applyBlueprintPatch(scope, finding.patch);
-        await runBlueprintCheck();
-      } catch (caught) {
-        setBlueprintError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        setApplyingFix(null);
-      }
-    },
-    [applyingFix, runBlueprintCheck, scope]
-  );
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
 
@@ -486,7 +136,7 @@ export default function AssistantPanel({
     if (!actions?.length) return null;
     return (
       <ul className="mt-2 space-y-1.5" aria-label="Workspace actions">
-        {actions.map((chip, index) => {
+        {actions.map((chip) => {
           const terminalResult =
             chip.status === 'done' && chip.envelope.verb === 'terminal'
               ? terminalChipData(chip.data)
@@ -528,14 +178,14 @@ export default function AssistantPanel({
                   <div className="mt-1.5 flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => void runChips(turn.id, actions, index, true)}
+                      onClick={() => allowChip(turn.id, chip.id)}
                       className="rounded border border-accent bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       Allow
                     </button>
                     <button
                       type="button"
-                      onClick={() => cancelChips(turn.id, actions, index)}
+                      onClick={() => cancelPending(turn.id, chip.id)}
                       className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       Cancel
@@ -580,10 +230,10 @@ export default function AssistantPanel({
                       {terminalResult.tail}
                     </pre>
                   ) : null}
-                  {terminalSession && onShowTerminal ? (
+                  {terminalSession ? (
                     <button
                       type="button"
-                      onClick={() => onShowTerminal(terminalSession)}
+                      onClick={() => showTerminal(terminalSession)}
                       className="mt-1.5 inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       <Terminal className="h-2.5 w-2.5" aria-hidden="true" />
@@ -599,7 +249,7 @@ export default function AssistantPanel({
     );
   };
 
-  if (!open) return null;
+  if (!open || !scope) return null;
 
   return (
     <section
@@ -632,7 +282,7 @@ export default function AssistantPanel({
                 size="sm"
                 active={attachViewport}
                 aria-pressed={attachViewport}
-                onClick={() => setAttachViewport((current) => !current)}
+                onClick={() => setAttachViewport(!attachViewport)}
                 title="Attach a compact screenshot to the next question"
               >
                 <Camera className="h-3.5 w-3.5" aria-hidden="true" />
@@ -903,9 +553,7 @@ export default function AssistantPanel({
                 <button
                   type="button"
                   aria-label={`Remove ${entry.label} from context`}
-                  onClick={() =>
-                    setMentions((previous) => previous.filter((item) => item.id !== entry.id))
-                  }
+                  onClick={() => removeMention(entry.id)}
                   className="rounded p-0.5 hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                 >
                   <X className="h-2.5 w-2.5" aria-hidden="true" />
@@ -944,7 +592,7 @@ export default function AssistantPanel({
                   size="sm"
                   active={autoSpeak}
                   aria-pressed={autoSpeak}
-                  onClick={toggleAutoSpeak}
+                  onClick={() => setAutoSpeak(!autoSpeak)}
                   title={autoSpeak ? 'Stop reading replies aloud' : 'Read replies aloud'}
                 >
                   {autoSpeak ? (
