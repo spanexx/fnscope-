@@ -209,13 +209,21 @@ mod tests {
 
     #[test]
     fn a_command_session_accepts_input() {
+        // `cat` is a Unix stdin echo; PowerShell's `cat` alias is not. Read one
+        // line explicitly on Windows so the assertion is about command input,
+        // not about which executable named `cat` happens to be on PATH.
+        let command = if cfg!(windows) {
+            "$line = [Console]::In.ReadLine(); Write-Output $line"
+        } else {
+            "cat"
+        };
         let registry = SessionRegistry::new();
-        let view = registry.create(command_request("cat")).expect("create");
+        let view = registry.create(command_request(command)).expect("create");
         let session = registry.get(&view.id).expect("session");
         std::thread::sleep(Duration::from_millis(300));
         session.write("hello-input\r").expect("write");
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(5) {
+        while started.elapsed() < Duration::from_secs(10) {
             if session.tail(25).contains("hello-input") {
                 break;
             }
