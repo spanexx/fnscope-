@@ -56,3 +56,57 @@ the full suite is green. This is a test-environment fix, not a code change.
 - Recall and per-session settings helpers are intentionally not stubbed in this layer; layers 3–4
   add them with real behavior.
 - The full-suite count is 546 test functions; UI gates are layer 5's responsibility.
+
+## Layer 3 — deterministic index, Memory Hints, cache-ordered builder
+
+Worktree `feat-session-prompt-builder`, base `feat/session-archive`. No UI change; no new route
+beyond the scoped session settings route already documented in contract §28.
+
+### Commands (real output)
+
+- Scoped: `cargo test -p fnscope-store -p fnscope-server` -> **189 server + 39 store passed, 0
+  failed**.
+- Full: `cargo test --workspace` -> exit 0; `cargo test --workspace -- --list` reports the count
+  recorded in the run log (the gate script prints `RUST_TEST_COUNT`).
+- `cargo fmt --all -- --check` -> clean.
+- `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+- Tests run with `TMPDIR` on C: because WSL `/tmp` is a 1.9 GB tmpfs.
+
+### Builder evidence
+
+- Constant order: `STATIC_TOKEN_CAP=2000` + `CULTURE_TOKEN_CAP=3000` in the system prefix,
+  `HOT_WINDOW_TOKEN_CAP=20000`, `RECALL_TOKEN_CAP=15000`; the session ceiling is 16K/50K/100K and
+  the builder enforces the total by trimming hints, context, digest, question, recall, then oldest
+  hot turns.
+- `select_hot_window` starts after `focus_seq`, excludes the current user turn, streaming and
+  interrupted placeholders; `actions_json` is never serialized (explicit test).
+- `scan_memory_hints` scans only `seq <= hot_window_start`, dedupes and caps at five; one line
+  with `mN` and the recall call.
+- `update_culture` extracts identifiers, errors and directives into JSON capped at 80 entries and
+  8K chars; `turn_map` keeps the newest turns and renders the newest 12.
+- `compact_culture` only calls the model in `llm` mode above the culture cap; failure returns the
+  deterministic notes.
+
+### Settings and integration evidence
+
+- `AiSettingsUpdate` fields are optional: an older client omitting them preserves the saved values
+  (tests).
+- A global `PUT /api/ai/settings` no longer mutates any project session.
+- A new session inherits the effective AI ceiling/mode; an existing session keeps its own values.
+- `POST /api/assistant/session/settings?scopeId=…` and the scoped alias update only that scope and
+  reject blank/invalid input.
+- `answer_in_scope` builds `(system, history, prompt)` from the archive and passes it to the
+  backend; the route test asks twice and proves the second model history comes from the archive,
+  not `request.history`.
+- `AssistantRequest.terminalDigest` is accepted and placed in the dynamic tail; the UI starts
+  sending it in layer 5.
+
+### Risks stated honestly
+
+- Culture is rebuilt from all archived messages on each successful ask, so a very long thread costs
+  linear scanning within the 8K cap; it is deterministic and bounded.
+- LLM compaction is detached and best-effort; it can be overwritten by a later deterministic
+  rebuild. The deterministic index remains authoritative.
+- The settings dialog must call the scoped settings route after saving the global AI settings; layer
+  5 wires that. Until then the global values only seed new sessions.
+- Token counts use `chars/4`, not a provider tokenizer, as documented.

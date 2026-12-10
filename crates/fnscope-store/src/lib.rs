@@ -1904,8 +1904,24 @@ impl Store {
         Ok(projects)
     }
 
-    /// Returns the scope's one assistant session, creating it on first use.
+    /// Returns the scope's one assistant session, creating it with contract defaults.
     pub fn get_or_create_assistant_session(&self, scope_id: &str) -> Result<AssistantSession> {
+        self.get_or_create_assistant_session_with_defaults(scope_id, 50_000, "deterministic")
+    }
+
+    /// Creates a session with the supplied defaults, but never rewrites an existing row.
+    pub fn get_or_create_assistant_session_with_defaults(
+        &self,
+        scope_id: &str,
+        token_ceiling: i64,
+        compaction_mode: &str,
+    ) -> Result<AssistantSession> {
+        if !matches!(token_ceiling, 16_000 | 50_000 | 100_000) {
+            bail!("token ceiling must be 16000, 50000 or 100000");
+        }
+        if !matches!(compaction_mode, "deterministic" | "llm") {
+            bail!("compaction mode must be deterministic or llm");
+        }
         let mut connection = self.lock();
         if let Some(session) = read_assistant_session(&connection, scope_id)? {
             return Ok(session);
@@ -1916,9 +1932,15 @@ impl Store {
             "INSERT INTO assistant_sessions
                  (id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
                   created_at, updated_at)
-             VALUES (?1, ?2, '', 'deterministic', 50000, 0, ?3, ?3)
+             VALUES (?1, ?2, '', ?3, ?4, 0, ?5, ?5)
              ON CONFLICT(scope_id) DO NOTHING",
-            params![new_assistant_id("as"), scope_id, now],
+            params![
+                new_assistant_id("as"),
+                scope_id,
+                compaction_mode,
+                token_ceiling,
+                now
+            ],
         )?;
         let session = read_assistant_session(&transaction, scope_id)?
             .context("assistant session disappeared during create")?;
@@ -2068,6 +2090,56 @@ impl Store {
             .context("assistant session disappeared during reset")?;
         transaction.commit()?;
         Ok(session)
+    }
+
+    /// Replaces the deterministic culture index; Clear Working Focus clears it separately.
+    pub fn set_assistant_culture(&self, session_id: &str, culture_notes: &str) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let changed = transaction.execute(
+            "UPDATE assistant_sessions
+             SET culture_notes = ?2,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![session_id, culture_notes, &now],
+        )?;
+        if changed == 0 {
+            bail!("unknown assistant session: {session_id}");
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Updates the prompt budget and compaction mode, rejecting values outside the contract.
+    pub fn set_assistant_settings(
+        &self,
+        session_id: &str,
+        token_ceiling: i64,
+        compaction_mode: &str,
+    ) -> Result<()> {
+        if !matches!(token_ceiling, 16_000 | 50_000 | 100_000) {
+            bail!("token ceiling must be 16000, 50000 or 100000");
+        }
+        if !matches!(compaction_mode, "deterministic" | "llm") {
+            bail!("compaction mode must be deterministic or llm");
+        }
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let changed = transaction.execute(
+            "UPDATE assistant_sessions
+             SET token_ceiling = ?2,
+                 compaction_mode = ?3,
+                 updated_at = ?4
+             WHERE id = ?1",
+            params![session_id, token_ceiling, compaction_mode, &now],
+        )?;
+        if changed == 0 {
+            bail!("unknown assistant session: {session_id}");
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Removes one project and every child row, including tables without a foreign key.
@@ -4688,6 +4760,102 @@ mod tests {
                 .focus_seq,
             2
         );
+    }
+
+    #[test]
+    fn assistant_settings_update_and_validate_the_documented_values() {
+        let dir = TestDir::new("assistant-settings");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/settings")
+            .expect("session");
+
+        store
+            .set_assistant_settings(&session.id, 100_000, "llm")
+            .expect("valid settings");
+        let updated = store
+            .get_or_create_assistant_session("/projects/settings")
+            .expect("reload");
+        assert_eq!(updated.token_ceiling, 100_000);
+        assert_eq!(updated.compaction_mode, "llm");
+
+        assert!(store
+            .set_assistant_settings(&session.id, 12_345, "llm")
+            .is_err());
+        assert!(store
+            .set_assistant_settings(&session.id, 50_000, "automatic")
+            .is_err());
+        let unchanged = store
+            .get_or_create_assistant_session("/projects/settings")
+            .expect("reload after reject");
+        assert_eq!(unchanged.token_ceiling, 100_000);
+        assert_eq!(unchanged.compaction_mode, "llm");
+        assert!(store
+            .set_assistant_settings("as_missing", 50_000, "deterministic")
+            .is_err());
+    }
+
+    #[test]
+    fn assistant_session_defaults_apply_only_when_creating() {
+        let dir = TestDir::new("assistant-defaults");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let created = store
+            .get_or_create_assistant_session_with_defaults("/projects/defaults", 100_000, "llm")
+            .expect("create with defaults");
+        assert_eq!(created.token_ceiling, 100_000);
+        assert_eq!(created.compaction_mode, "llm");
+
+        let existing = store
+            .get_or_create_assistant_session_with_defaults(
+                "/projects/defaults",
+                16_000,
+                "deterministic",
+            )
+            .expect("existing row");
+        assert_eq!(existing.id, created.id);
+        assert_eq!(existing.token_ceiling, 100_000);
+        assert_eq!(existing.compaction_mode, "llm");
+        assert_eq!(
+            store
+                .get_or_create_assistant_session("/projects/defaults")
+                .expect("legacy helper")
+                .token_ceiling,
+            100_000
+        );
+        assert!(store
+            .get_or_create_assistant_session_with_defaults("/projects/bad", 12_345, "llm")
+            .is_err());
+        assert!(store
+            .get_or_create_assistant_session_with_defaults("/projects/bad", 50_000, "magic")
+            .is_err());
+    }
+
+    #[test]
+    fn assistant_culture_can_be_replaced_without_deleting_messages() {
+        let dir = TestDir::new("assistant-culture");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/culture")
+            .expect("session");
+        store
+            .append_assistant_message(&session.id, "user", "keep me", "complete", None, None)
+            .expect("message");
+
+        store
+            .set_assistant_culture(&session.id, r#"{"entities":["FnGraph"]}"#)
+            .expect("set culture");
+        let updated = store
+            .get_or_create_assistant_session("/projects/culture")
+            .expect("reload");
+        assert_eq!(updated.culture_notes, r#"{"entities":["FnGraph"]}"#);
+        assert_eq!(
+            store
+                .list_assistant_messages(&session.id, 10)
+                .expect("archive")
+                .len(),
+            1
+        );
+        assert!(store.set_assistant_culture("as_missing", "{}").is_err());
     }
 
     #[test]

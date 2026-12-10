@@ -18,7 +18,24 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Default fast model used when the user has not chosen one.
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
-/// File name kept beside the SQLite database.
+/// Default prompt budget in tokens.
+pub const DEFAULT_TOKEN_CEILING: i64 = 50_000;
+/// Default culture compaction strategy.
+pub const DEFAULT_COMPACTION_MODE: &str = "deterministic";
+/// Prompt budgets the session builder understands.
+pub const TOKEN_CEILINGS: [i64; 3] = [16_000, 50_000, 100_000];
+/// Culture compaction modes the session builder understands.
+pub const COMPACTION_MODES: [&str; 2] = ["deterministic", "llm"];
+
+fn default_token_ceiling() -> i64 {
+    DEFAULT_TOKEN_CEILING
+}
+
+fn default_compaction_mode() -> String {
+    DEFAULT_COMPACTION_MODE.to_owned()
+}
+
+/// File name beside the SQLite database.
 const CONFIG_FILE: &str = "ai.json";
 /// Optional override for tests and unusual installs.
 const CONFIG_ENV: &str = "FNSCOPE_AI_CONFIG";
@@ -44,7 +61,7 @@ pub enum AiSource {
 }
 
 /// Settings serialized to `ai.json`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedAiSettings {
     /// OpenAI-compatible base URL, without `/chat/completions`.
@@ -59,6 +76,25 @@ pub struct SavedAiSettings {
     /// Whether CLI scans should enrich automatically when `--enrich` is absent.
     #[serde(default)]
     pub enrich_scans: bool,
+    /// Prompt budget persisted for the active session.
+    #[serde(default = "default_token_ceiling")]
+    pub token_ceiling: i64,
+    /// Culture compaction strategy persisted for the active session.
+    #[serde(default = "default_compaction_mode")]
+    pub compaction_mode: String,
+}
+
+impl Default for SavedAiSettings {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            model: String::new(),
+            api_key: None,
+            enrich_scans: false,
+            token_ceiling: DEFAULT_TOKEN_CEILING,
+            compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
+        }
+    }
 }
 
 /// Effective provider settings after applying saved/environment/default precedence.
@@ -72,6 +108,10 @@ pub struct AiSettings {
     pub api_key: Option<String>,
     /// Whether future CLI scans enrich automatically.
     pub enrich_scans: bool,
+    /// Prompt budget in tokens.
+    pub token_ceiling: i64,
+    /// `deterministic` or `llm`.
+    pub compaction_mode: String,
     /// Which layer supplied the values.
     pub source: AiSource,
 }
@@ -106,6 +146,8 @@ impl AiSettings {
                 .is_some_and(|key| !key.trim().is_empty()),
             api_key_hint: self.api_key.as_deref().map(key_hint),
             enrich_scans: self.enrich_scans,
+            token_ceiling: self.token_ceiling,
+            compaction_mode: self.compaction_mode.clone(),
             source: self.source,
             error,
         }
@@ -130,6 +172,10 @@ pub struct AiSettingsView {
     pub api_key_hint: Option<String>,
     /// Whether future scans enrich automatically.
     pub enrich_scans: bool,
+    /// Prompt budget in tokens.
+    pub token_ceiling: i64,
+    /// `deterministic` or `llm`.
+    pub compaction_mode: String,
     /// Saved, environment or defaults.
     pub source: AiSource,
     /// A malformed config file, when one could not be read.
@@ -154,6 +200,12 @@ pub struct AiSettingsUpdate {
     /// Persist automatic enrichment for future CLI scans.
     #[serde(default)]
     pub enrich_scans: bool,
+    /// New prompt budget; an older client omits it and preserves the saved value.
+    #[serde(default)]
+    pub token_ceiling: Option<i64>,
+    /// New culture compaction mode; omitted preserves the saved value.
+    #[serde(default)]
+    pub compaction_mode: Option<String>,
 }
 
 /// Path of the local AI config; sits beside the selected SQLite database.
@@ -185,7 +237,28 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
         .api_key
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
+    settings.compaction_mode = normalize_compaction_mode(&settings.compaction_mode);
+    settings.token_ceiling = normalize_token_ceiling(settings.token_ceiling);
     Ok(Some(settings))
+}
+
+/// Treats an unknown budget as the documented default so old or hand-edited files load.
+pub fn normalize_token_ceiling(token_ceiling: i64) -> i64 {
+    if TOKEN_CEILINGS.contains(&token_ceiling) {
+        token_ceiling
+    } else {
+        DEFAULT_TOKEN_CEILING
+    }
+}
+
+/// Treats an unknown mode as deterministic, matching the old file default.
+pub fn normalize_compaction_mode(compaction_mode: &str) -> String {
+    let mode = compaction_mode.trim();
+    if COMPACTION_MODES.contains(&mode) {
+        mode.to_owned()
+    } else {
+        DEFAULT_COMPACTION_MODE.to_owned()
+    }
 }
 
 /// Resolves saved settings first, then environment variables, then defaults.
@@ -204,6 +277,8 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
             },
             api_key: saved.api_key,
             enrich_scans: saved.enrich_scans,
+            token_ceiling: saved.token_ceiling,
+            compaction_mode: saved.compaction_mode,
             source: AiSource::Saved,
         });
     }
@@ -230,6 +305,8 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
         model: env_model.unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
         api_key: env_key,
         enrich_scans: false,
+        token_ceiling: DEFAULT_TOKEN_CEILING,
+        compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         source,
     })
 }
@@ -241,6 +318,8 @@ pub fn defaults() -> AiSettings {
         model: DEFAULT_MODEL.to_owned(),
         api_key: None,
         enrich_scans: false,
+        token_ceiling: DEFAULT_TOKEN_CEILING,
+        compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         source: AiSource::Defaults,
     }
 }
@@ -265,6 +344,16 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
     if update.model.trim().is_empty() {
         return Err("model is required".to_owned());
     }
+    if let Some(token_ceiling) = update.token_ceiling {
+        if !TOKEN_CEILINGS.contains(&token_ceiling) {
+            return Err("token ceiling must be 16000, 50000 or 100000".to_owned());
+        }
+    }
+    if let Some(compaction_mode) = update.compaction_mode.as_deref() {
+        if !COMPACTION_MODES.contains(&compaction_mode.trim()) {
+            return Err("compaction mode must be deterministic or llm".to_owned());
+        }
+    }
     Ok(())
 }
 
@@ -272,6 +361,14 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
 pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String> {
     validate_update(&update)?;
     let existing = load_saved(path)?;
+    let saved_token_ceiling = existing
+        .as_ref()
+        .map(|settings| settings.token_ceiling)
+        .unwrap_or(DEFAULT_TOKEN_CEILING);
+    let saved_compaction_mode = existing
+        .as_ref()
+        .map(|settings| settings.compaction_mode.clone())
+        .unwrap_or_else(|| DEFAULT_COMPACTION_MODE.to_owned());
     let api_key = if update.clear_api_key {
         None
     } else {
@@ -281,13 +378,24 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
-            .or_else(|| existing.and_then(|settings| settings.api_key))
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|settings| settings.api_key.clone())
+            })
     };
     let saved = SavedAiSettings {
         base_url: update.base_url.trim().to_owned(),
         model: update.model.trim().to_owned(),
         api_key,
         enrich_scans: update.enrich_scans,
+        token_ceiling: update.token_ceiling.unwrap_or(saved_token_ceiling),
+        compaction_mode: update
+            .compaction_mode
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_owned)
+            .unwrap_or(saved_compaction_mode),
     };
     let bytes = serde_json::to_vec_pretty(&saved)
         .map_err(|error| format!("could not encode AI settings: {error}"))?;
@@ -445,7 +553,89 @@ mod tests {
             api_key: key.map(str::to_owned),
             clear_api_key: false,
             enrich_scans: false,
+            token_ceiling: Some(DEFAULT_TOKEN_CEILING),
+            compaction_mode: Some(DEFAULT_COMPACTION_MODE.to_owned()),
         }
+    }
+
+    #[test]
+    fn omitted_ceiling_and_mode_preserve_the_saved_values() {
+        let path = temp_path();
+        let mut first = update("https://api.example.com/v1", "m", None);
+        first.token_ceiling = Some(100_000);
+        first.compaction_mode = Some("llm".to_owned());
+        save(&path, first).expect("seed settings");
+
+        let mut omitted = update("https://api.example.com/v1", "m2", None);
+        omitted.token_ceiling = None;
+        omitted.compaction_mode = None;
+        let saved = save(&path, omitted).expect("save without budget fields");
+        assert_eq!(saved.model, "m2");
+        assert_eq!(saved.token_ceiling, 100_000);
+        assert_eq!(saved.compaction_mode, "llm");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn old_settings_files_load_with_the_documented_defaults() {
+        let path = temp_path();
+        fs::write(
+            &path,
+            r#"{"baseUrl":"https://api.example.com/v1","model":"m","apiKey":"sk-old"}"#,
+        )
+        .expect("old ai.json");
+        let saved = load_saved(&path).expect("load").expect("saved");
+        assert_eq!(saved.token_ceiling, 50_000);
+        assert_eq!(saved.compaction_mode, "deterministic");
+        let settings = effective(&path).expect("effective");
+        assert_eq!(settings.token_ceiling, 50_000);
+        assert_eq!(settings.compaction_mode, "deterministic");
+        let view = settings.view(None);
+        assert_eq!(view.token_ceiling, 50_000);
+        assert_eq!(view.compaction_mode, "deterministic");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_unknown_persisted_budget_or_mode_falls_back_to_defaults() {
+        let path = temp_path();
+        fs::write(
+            &path,
+            r#"{"baseUrl":"https://api.example.com/v1","model":"m","tokenCeiling":12345,"compactionMode":"magic"}"#,
+        )
+        .expect("hand-edited ai.json");
+        let settings = effective(&path).expect("effective");
+        assert_eq!(settings.token_ceiling, 50_000);
+        assert_eq!(settings.compaction_mode, "deterministic");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn token_ceiling_and_mode_are_validated_and_persisted() {
+        let path = temp_path();
+        let mut bad_ceiling = update("https://api.example.com/v1", "m", None);
+        bad_ceiling.token_ceiling = Some(12_000);
+        assert!(save(&path, bad_ceiling).is_err());
+        assert!(!path.exists());
+
+        let mut bad_mode = update("https://api.example.com/v1", "m", None);
+        bad_mode.compaction_mode = Some("magic".to_owned());
+        assert!(save(&path, bad_mode).is_err());
+
+        for ceiling in TOKEN_CEILINGS {
+            for mode in COMPACTION_MODES {
+                let mut valid = update("https://api.example.com/v1", "m", None);
+                valid.token_ceiling = Some(ceiling);
+                valid.compaction_mode = Some(mode.to_owned());
+                let saved = save(&path, valid).expect("valid settings");
+                assert_eq!(saved.token_ceiling, ceiling);
+                assert_eq!(saved.compaction_mode, mode);
+                let view = saved.view(None);
+                assert_eq!(view.token_ceiling, ceiling);
+                assert_eq!(view.compaction_mode, mode);
+            }
+        }
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
