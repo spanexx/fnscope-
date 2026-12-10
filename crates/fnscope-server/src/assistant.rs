@@ -782,6 +782,90 @@ fn parse_actions_json(body: &str) -> Vec<AssistantActionEnvelope> {
     actions
 }
 
+/// Extracts internal `session.recall` envelopes from one answer.
+///
+/// `session` is deliberately absent from the UI allowlist: the server resolves these
+/// lookups itself and re-invokes the model. A malformed envelope is ignored, never fatal.
+pub fn parse_session_recalls(answer: &str) -> Vec<fnscope_store::RecallQuery> {
+    let Some(open) = answer.find(ACTION_BLOCK_OPEN) else {
+        return Vec::new();
+    };
+    let rest = &answer[open + ACTION_BLOCK_OPEN.len()..];
+    let Some(close) = rest.find("```") else {
+        return Vec::new();
+    };
+    let body = rest[..close].trim();
+    let values = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Array(values)) => values,
+        Ok(value @ serde_json::Value::Object(_)) => vec![value],
+        _ => return Vec::new(),
+    };
+    values.iter().filter_map(recall_query).collect()
+}
+
+/// Decodes one `{verb:"session",action:"recall",args:{…}}` object; unknown shapes are dropped.
+fn recall_query(value: &serde_json::Value) -> Option<fnscope_store::RecallQuery> {
+    let object = value.as_object()?;
+    if object.get("verb")?.as_str()? != "session" {
+        return None;
+    }
+    if object.get("action")?.as_str()? != "recall" {
+        return None;
+    }
+    let args = object.get("args")?.as_object()?;
+    let ids = args
+        .get("ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    // The store clamps the radius again; keeping it raw here preserves the request.
+    let radius = args
+        .get("radius")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(0);
+    let from = args
+        .get("from")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let to = args
+        .get("to")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let query = args
+        .get("query")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    let limit = args
+        .get("limit")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok());
+    let include_actions = args
+        .get("includeActions")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if ids.is_empty() && from.is_none() && to.is_none() && query.is_none() {
+        return None;
+    }
+    Some(fnscope_store::RecallQuery {
+        ids,
+        radius,
+        from,
+        to,
+        query,
+        limit,
+        include_actions,
+    })
+}
+
 /// Clips one source/step string to a character budget with a marker.
 fn trim_source(source: &str, limit: usize) -> (String, bool) {
     let chars: Vec<char> = source.chars().collect();
@@ -1263,6 +1347,49 @@ mod tests {
             .join(",");
         let (_, actions) = parse_action_block(&format!("ok\n```fnscope-actions\n[{body}]\n```"));
         assert_eq!(actions.len(), MAX_ACTIONS);
+    }
+
+    #[test]
+    fn session_recall_envelopes_parse_without_entering_the_ui_catalog() {
+        let answer = "Checking.\n```fnscope-actions\n[\
+            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"m14\"],\"radius\":1,\"includeActions\":true}},\
+            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"from\":\"m12\",\"to\":\"m18\"}},\
+            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"query\":\"DictationSession\",\"limit\":6}}\
+        ]\n```";
+        let recalls = parse_session_recalls(answer);
+        assert_eq!(recalls.len(), 3);
+        assert_eq!(recalls[0].ids, vec!["m14"]);
+        assert_eq!(recalls[0].radius, 1);
+        assert!(recalls[0].include_actions);
+        assert_eq!(recalls[1].from.as_deref(), Some("m12"));
+        assert_eq!(recalls[1].to.as_deref(), Some("m18"));
+        assert_eq!(recalls[2].query.as_deref(), Some("DictationSession"));
+        assert_eq!(recalls[2].limit, Some(6));
+        assert!(!recalls[2].include_actions);
+
+        // The UI path must keep ignoring the envelope so it never reaches the ActionBus.
+        assert!(!action_is_allowed("session", "recall"));
+        let (cleaned, actions) = parse_action_block(answer);
+        assert_eq!(cleaned, "Checking.");
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn malformed_session_recalls_are_ignored_not_fatal() {
+        let answer = "Mixed.\n```fnscope-actions\n[\
+            {\"verb\":\"session\",\"action\":\"recall\"},\
+            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{}},\
+            {\"verb\":\"session\",\"action\":\"forget\",\"args\":{\"ids\":[\"m1\"]}},\
+            {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}},\
+            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"m2\"]}}\
+        ]\n```";
+        let recalls = parse_session_recalls(answer);
+        assert_eq!(recalls.len(), 1);
+        assert_eq!(recalls[0].ids, vec!["m2"]);
+
+        assert!(parse_session_recalls("no fence here").is_empty());
+        assert!(parse_session_recalls("x\n```fnscope-actions\nnot json\n```").is_empty());
+        assert!(parse_session_recalls("x\n```fnscope-actions\n[42]\n```").is_empty());
     }
 
     #[test]

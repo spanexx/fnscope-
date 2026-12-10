@@ -119,3 +119,8 @@ No merge, push of `main`, release, or tag in this run.
 - 2026-12-10: layer 3 dispatched to `opencode-go/deepseek-v4.1-flash#high`: AI settings, deterministic
   culture index, hints, 50K cache-ordered builder, archive-driven history, optional terminal digest.
   Worktree `feat-session-prompt-builder`, target `target-session-prompt`.
+- 2026-12-10: layer 3 committed `b62297a`, PR #25. Full Rust gate 568 tests, `CULTURE_OK`. Scoped
+  session settings routes; global AI save no longer mutates a project; builder uses 2K static +
+  3K culture / 20K hot / 15K recall with 16K/50K/100K ceilings.
+- 2026-12-10: layer 4 dispatched: `session.recall` store lookup, parser, two-round invisible loop.
+  Worktree `feat-session-recall`, target `target-session-recall`.

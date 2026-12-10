@@ -110,3 +110,34 @@ beyond the scoped session settings route already documented in contract §28.
 - The settings dialog must call the scoped settings route after saving the global AI settings; layer
   5 wires that. Until then the global values only seed new sessions.
 - Token counts use `chars/4`, not a provider tokenizer, as documented.
+
+## Layer 4 — `session.recall` and the invisible loop
+
+Worktree `feat-session-recall`, base `feat/session-prompt-builder`. No UI change.
+
+### Commands (real output)
+
+- Scoped: `cargo test -p fnscope-store -p fnscope-server` -> **195 server + 43 store passed, 0
+  failed**.
+- Full: `cargo test --workspace` -> exit 0; **578** test functions listed.
+- `cargo fmt --all -- --check` clean; `CULTURE_OK`.
+
+### Evidence
+
+- Store `recall_assistant_messages` supports ids+radius (radius clamped 0..10), inclusive
+  `mN` ranges, and case-insensitive query+limit (1..50, oldest-first); `includeActions` decides
+  whether `actions_json` survives; the payload is capped at ~15K tokens; invalid refs are skipped.
+- `parse_session_recalls` reads only `session.recall` envelopes from the action fence. Malformed
+  envelopes are ignored, and the UI allowlist/catalog still has no `session` verb.
+- The loop re-invokes the model at most twice, accumulating distinct recalled turns in the recall
+  slot while system and tail stay byte-identical. A third request is dropped; only the final
+  answer's UI actions are returned. A recall/store failure marks the turn `interrupted` with ids.
+- Tests cover ids+radius, range, query, includeActions, missing ids, parser mixed/malformed,
+  one/two/third round, no UI action leak, and interruption.
+
+### Risks stated honestly
+
+- Without a store (stateless compatibility path) recall envelopes are dropped; there is no archive
+  to query.
+- Text recall is ASCII-case-insensitive SQLite `LIKE`; Unicode folding is not applied.
+- `inHotWindow` is tagged by the builder from the computed hot seqs, not by the store.
