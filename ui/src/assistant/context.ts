@@ -29,6 +29,15 @@ export function assistantNeighbours(graph: FnGraph, fn: FnRecord): AssistantNeig
   return neighbours;
 }
 
+/** Compact drawer header badge; the full breakdown stays in its title. */
+export function assistantContextBadge(
+  context: Pick<AssistantContextSummary, 'callers' | 'steps'>
+): string {
+  const callers = `${context.callers} caller${context.callers === 1 ? '' : 's'}`;
+  const steps = `${context.steps} step${context.steps === 1 ? '' : 's'}`;
+  return `${callers} \u00b7 ${steps}`;
+}
+
 /** Discloses the exact context the server reported sending with one answer. */
 export function assistantContextLine(context: AssistantContextSummary): string {
   const parts = [

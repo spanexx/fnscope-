@@ -132,3 +132,11 @@ the bounded assistant context are unchanged. New routes and the `ai.json` file a
   `fnscope 0.4.0`.
 - The installed Linux binary served `GET/PUT/DELETE /api/ai/settings`: defaults -> saved with
   `apiKeySet:true` -> defaults, and the raw response contained no test key.
+
+## 0.16.0 - compact AI settings modal
+
+- One header row with a computed status pill (`Ready · …last4`, `Ready · local`, `Browser only`, or `Needs setup`) replaces the old subtitle plus three badges. The key placeholder is masked and the field stays empty so a blank save preserves the saved key.
+- API URL is full width with an inline `?`; Model and API Key share one two-column row. Provider and Memory & Scan are separated by a hairline instead of nested bordered boxes.
+- Scan enrichment is a `role=switch` borderless row; context ceiling and compaction are segmented tracks with only the active option highlighted.
+- The footer has a quiet Reset and the only primary CTA, Save & Test. All fetch/save/reset/test, key-preservation, `scope` and scoped `/assistant/session/settings` behavior is unchanged.
+- Gate: 117 UI tests, `UI_CHECK_OK (138 source files)`, `CULTURE_OK`. Browser graphite: `Ready · local`, 50K/Deterministic active, switch off, zero console errors. Pure tests cover the status pill, loopback detection and masked key.

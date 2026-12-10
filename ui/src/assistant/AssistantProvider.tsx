@@ -102,6 +102,8 @@ export interface AssistantRuntime {
   findings: BlueprintFinding[];
   severityCounts: Record<BlueprintSeverity, number>;
   ask(text: string): Promise<void>;
+  /** Aborts the in-flight answer and returns the composer to idle. */
+  stop(): void;
   allowChip(turnId: number, chipId: string): void;
   cancelPending(turnId: number, chipId: string): void;
   runBlueprintCheck(): Promise<void>;
@@ -542,6 +544,14 @@ export function AssistantProvider({
     ]
   );
 
+  /** Stop is a user gesture, not an error: abort quietly and free the composer. */
+  const stop = useCallback(() => {
+    requestRef.current?.abort();
+    requestRef.current = null;
+    askGeneration.current += 1;
+    setBusy(false);
+  }, []);
+
   const toggleNeighbour = useCallback((id: string) => {
     setInclude((previous) => {
       if (previous.includes(id)) return previous.filter((entry) => entry !== id);
@@ -672,6 +682,7 @@ export function AssistantProvider({
       findings,
       severityCounts,
       ask,
+      stop,
       allowChip,
       cancelPending,
       runBlueprintCheck,
@@ -709,6 +720,7 @@ export function AssistantProvider({
       findings,
       severityCounts,
       ask,
+      stop,
       allowChip,
       cancelPending,
       runBlueprintCheck,

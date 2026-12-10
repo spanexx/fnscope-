@@ -93,3 +93,12 @@ changed.
 - Release run `47028692955`: four archives plus `SHA256SUMS` published.
 - Linux archive: `sha256sum -c` -> OK; installed binary reports `fnscope 0.3.0`.
 - Windows archive: `Get-FileHash` matched `SHA256SUMS`; installed binary reports `fnscope 0.3.0`.
+
+## 0.16.0 - unified composer and editorial drawer
+
+- Header: one row with robot, title, scope/function pill and 28px Clear Working Focus / AI setup / Close buttons; aria labels preserved.
+- Blueprint: slim status bar with a compact outlined Inspect action; findings still expand below it.
+- Thread: user turns are right-aligned dark pills; assistant turns are flat with a compact header carrying `#m<N>` and a context badge. `data-seq` and the HUD highlight ring are unchanged.
+- Actions: completed/cancelled actions are single-line rows; only `confirmation-required` expands into the amber approval card with preview and Allow/Cancel. Neighbour pills replace the boxed Go deeper section.
+- Composer: one rounded card with an auto-growing borderless textarea (`resize-none`, 140px cap), context pill, `@` latest-message reference, vision camera, conditional mic and Send/Stop. Enter sends, Shift+Enter adds a line; the old footer hints are gone. `AssistantProvider.stop()` aborts and clears busy.
+- Browser graphite: 4 hydrated turns, #m1-#m4, a done `ui.switchView` row and a pending `terminal.run` approval card; composer context `clamp() · selected`; no footer hints; zero console errors. UI gate: 117 tests, `UI_CHECK_OK (138)`, `CULTURE_OK`.

@@ -30,7 +30,7 @@ const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
 );
 const { appendCrumb, backTrail, crumbFor, currentCrumb, prependCrumb, startTrail, truncateTrail } =
   await bundle('src/explorer/trail.ts', 'trail');
-const { assistantContextLine, assistantNeighbours } = await bundle(
+const { assistantContextBadge, assistantContextLine, assistantNeighbours } = await bundle(
   'src/assistant/context.ts',
   'assistant-context'
 );
@@ -150,6 +150,14 @@ const {
   sessionSettingsFromAi,
   sessionSettingsPayload,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
+const { composerContextLabel, latestArchivedSeq } = await bundle(
+  'src/assistant/composer.ts',
+  'assistant-composer'
+);
+const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
+  'src/ai/status.ts',
+  'ai-status'
+);
 const {
   PROJECT_PRESETS,
   applyPreset,
@@ -586,6 +594,88 @@ test('session settings normalize the ceiling and compaction mode payload', () =>
   assert.deepEqual(
     sessionSettingsPayload('bad', 'bad'),
     { tokenCeiling: 50000, compactionMode: 'deterministic' }
+  );
+});
+
+test('the composer pill names only the selected context and tracks the newest archive turn', () => {
+  assert.equal(composerContextLabel({ name: 'checkout' }), 'checkout() \u00b7 selected');
+  assert.equal(composerContextLabel(null), 'Scope \u00b7 project');
+
+  assert.equal(latestArchivedSeq([]), null);
+  assert.equal(latestArchivedSeq([{ seq: undefined }, { seq: 0 }]), null);
+  assert.equal(latestArchivedSeq([{ seq: 2 }, { seq: 5 }, { seq: 3 }]), 3);
+  assert.equal(latestArchivedSeq([{ seq: 4 }, { seq: Number.NaN }]), 4);
+  assert.equal(latestArchivedSeq([{ seq: 7 }, { seq: -1 }]), 7);
+});
+
+test('the AI header pill collapses the old badges into one honest state', () => {
+  const base = {
+    configured: true,
+    apiKeySet: true,
+    apiKeyHint: '\u20261234',
+    baseUrl: 'https://api.openai.com/v1',
+    source: 'saved',
+  };
+  assert.deepEqual(aiStatusPill(base), { label: 'Ready \u00b7 \u20261234', tone: 'ok' });
+  assert.deepEqual(
+    aiStatusPill({
+      ...base,
+      apiKeySet: false,
+      apiKeyHint: null,
+      baseUrl: 'http://127.0.0.1:11434/v1',
+    }),
+    { label: 'Ready \u00b7 local', tone: 'ok' }
+  );
+  assert.deepEqual(
+    aiStatusPill({ ...base, configured: false, apiKeySet: false, apiKeyHint: null }),
+    { label: 'Browser only', tone: 'info' }
+  );
+  assert.deepEqual(
+    aiStatusPill({
+      ...base,
+      configured: false,
+      apiKeySet: false,
+      apiKeyHint: null,
+      source: 'defaults',
+    }),
+    { label: 'Needs setup', tone: 'warn' }
+  );
+  assert.equal(aiStatusPill(null), null);
+
+  assert.equal(isLoopbackBaseUrl('http://localhost:1234/v1'), true);
+  assert.equal(isLoopbackBaseUrl('http://127.0.0.1:11434/v1'), true);
+  assert.equal(isLoopbackBaseUrl('https://api.openai.com/v1'), false);
+  assert.equal(isLoopbackBaseUrl('not a url'), false);
+
+  assert.equal(
+    maskedKeyPlaceholder({ apiKeySet: true, apiKeyHint: '\u20261234' }),
+    '\u2022\u2022\u2022\u2022\u2022\u20221234'
+  );
+  assert.equal(
+    maskedKeyPlaceholder({ apiKeySet: true, apiKeyHint: null }),
+    '\u2022\u2022\u2022\u2022\u2022\u2022'
+  );
+  assert.match(maskedKeyPlaceholder({ apiKeySet: false, apiKeyHint: null }), /sk-/);
+});
+
+test('the assistant context badge is compact while the full line stays available', () => {
+  assert.equal(
+    assistantContextBadge({ callers: 2, steps: 6 }),
+    '2 callers \u00b7 6 steps'
+  );
+  assert.equal(assistantContextBadge({ callers: 1, steps: 1 }), '1 caller \u00b7 1 step');
+  assert.match(
+    assistantContextLine({
+      fnId: 'target',
+      name: 'target',
+      sourceIncluded: true,
+      sourceTruncated: false,
+      callers: 2,
+      callees: 0,
+      steps: 6,
+      included: 1,
+    }),
+    /^Context sent: selected source/
   );
 });
 

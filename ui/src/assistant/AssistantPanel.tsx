@@ -2,34 +2,33 @@ import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  ArrowUp,
   Bot,
   Camera,
   Check,
   Circle,
-  CornerDownLeft,
   Eraser,
   KeyRound,
   Loader2,
   Mic,
   MicOff,
-  Send,
   Settings2,
   ShieldAlert,
   Sparkles,
+  Square,
   Terminal,
-  Volume2,
-  VolumeX,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import { useAssistant, type Turn } from './AssistantProvider';
-import { terminalChipData } from './actions';
+import { terminalChipData, type ActionChipStatus } from './actions';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
-import { assistantContextLine } from './context';
+import { assistantContextBadge, assistantContextLine } from './context';
+import { composerContextLabel, latestArchivedSeq } from './composer';
 
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -45,12 +44,24 @@ export interface AssistantPanelProps {
 }
 
 const MAX_INCLUDED = 3;
+/** The composer grows to this height, then scrolls internally. */
+const COMPOSER_MAX_HEIGHT = 140;
 
 /** One chip tone per severity, shared by the summary list and each row. */
 const SEVERITY_CHIP: Record<BlueprintSeverity, string> = {
   error: 'border-err/40 bg-err/10 text-err',
   warning: 'border-warn/40 bg-warn/10 text-warn',
   info: 'border-accent/40 bg-accent/10 text-accent',
+};
+
+/** Slim one-line chip copy; only the consent gate expands into a card. */
+const ACTION_STATUS: Record<ActionChipStatus, string> = {
+  queued: 'Queued',
+  running: 'Running',
+  done: 'Done',
+  failed: 'Failed',
+  'confirmation-required': 'Needs approval',
+  cancelled: 'Cancelled',
 };
 
 /**
@@ -85,8 +96,6 @@ export default function AssistantPanel({
     voicePlugin,
     listening,
     toggleVoice,
-    autoSpeak,
-    setAutoSpeak,
     blueprint,
     checking,
     blueprintError,
@@ -94,6 +103,7 @@ export default function AssistantPanel({
     findings,
     severityCounts,
     ask,
+    stop,
     allowChip,
     cancelPending,
     runBlueprintCheck,
@@ -131,6 +141,15 @@ export default function AssistantPanel({
     return undefined;
   }, [listening, open]);
 
+  // The textarea grows with its draft and collapses back after a send clears it.
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
+    field.style.overflowY = field.scrollHeight > COMPOSER_MAX_HEIGHT ? 'auto' : 'hidden';
+  }, [question, open]);
+
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
@@ -158,6 +177,19 @@ export default function AssistantPanel({
   }, [open, highlightSeq, turns]);
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
+  const composerLabel = composerContextLabel(fn);
+  const latestSeq = latestArchivedSeq(turns);
+  const canSend = configured !== false && question.trim().length > 0;
+  const scopeText = fn ? `${fn.name}() \u00b7 ${scope?.label ?? ''}` : scope?.label ?? '';
+  const blueprintStatus = checking
+    ? 'Checking\u2026'
+    : blueprintError
+      ? 'Error'
+      : blueprint
+        ? findings.length
+          ? `Issues \u00b7 ${findings.length}`
+          : 'Ready'
+        : 'Not run';
 
   /** Subtle archive reference: clicking appends the `@m<N>` mention to the composer. */
   const renderSeqRef = (turn: Turn) => {
@@ -179,24 +211,25 @@ export default function AssistantPanel({
     );
   };
 
-  /** Inline chips: what ran, what failed, and the consent card for a gate. */
+  /** Inline chips: one slim row, except the consent gate that must expand. */
   const renderTurnActions = (turn: Turn) => {
     const actions = turn.actions;
     if (!actions?.length) return null;
     return (
-      <ul className="mt-2 space-y-1.5" aria-label="Workspace actions">
+      <ul className="mt-2 space-y-1" aria-label="Workspace actions">
         {actions.map((chip) => {
           const terminalResult =
             chip.status === 'done' && chip.envelope.verb === 'terminal'
               ? terminalChipData(chip.data)
               : null;
           const terminalSession = terminalResult?.sessionId ?? null;
+          const gated = chip.status === 'confirmation-required';
           const icon =
             chip.status === 'done' ? (
               <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
             ) : chip.status === 'failed' || chip.status === 'cancelled' ? (
               <XCircle className="h-3 w-3 shrink-0 text-err" aria-hidden="true" />
-            ) : chip.status === 'confirmation-required' ? (
+            ) : gated ? (
               <ShieldAlert className="h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
             ) : chip.status === 'running' ? (
               <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
@@ -207,23 +240,40 @@ export default function AssistantPanel({
             <li
               key={chip.id}
               data-action-chip={chip.status}
-              className="rounded-md border border-line bg-panel px-2 py-1.5"
+              className={
+                gated
+                  ? 'rounded-md border border-warn/40 bg-warn/10 px-2 py-1.5'
+                  : 'px-1 py-0.5'
+              }
             >
-              <div className="flex items-center gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
                 {icon}
-                <span className="min-w-0 flex-1 text-[11.5px] leading-4 text-ink">
-                  {chip.message}
+                <span className="shrink-0 text-[11px] font-medium text-ink">
+                  {ACTION_STATUS[chip.status]}
                 </span>
-                <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.1em] text-faint">
+                <span className="shrink-0 text-[10px] text-faint">{'\u00b7'}</span>
+                <span className="shrink-0 font-mono text-[10px] text-muted">
                   {chip.envelope.verb}.{chip.envelope.action}
                 </span>
+                {gated ? null : (
+                  <span
+                    className="min-w-0 flex-1 truncate text-[10.5px] text-faint"
+                    title={[chip.error, chip.envelope.reason, chip.message]
+                      .filter(Boolean)
+                      .join(' \u00b7 ')}
+                  >
+                    {chip.message}
+                  </span>
+                )}
               </div>
-              {chip.envelope.reason ? (
-                <p className="mt-1 text-[10.5px] leading-4 text-muted">{chip.envelope.reason}</p>
-              ) : null}
-              {chip.status === 'confirmation-required' ? (
-                <div className="mt-1.5 rounded border border-warn/35 bg-warn/10 px-2 py-1.5">
-                  <p className="text-[11px] leading-4 text-ink">{chip.preview ?? chip.message}</p>
+              {gated ? (
+                <div className="mt-1.5">
+                  {chip.envelope.reason ? (
+                    <p className="mb-1 text-[10.5px] leading-4 text-muted">{chip.envelope.reason}</p>
+                  ) : null}
+                  <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[10.5px] leading-4 text-ink">
+                    {chip.preview ?? chip.message}
+                  </p>
                   <div className="mt-1.5 flex gap-1.5">
                     <button
                       type="button"
@@ -241,11 +291,6 @@ export default function AssistantPanel({
                     </button>
                   </div>
                 </div>
-              ) : null}
-              {chip.status === 'failed' && chip.error ? (
-                <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
-                  {chip.error}
-                </p>
               ) : null}
               {terminalResult ? (
                 <div
@@ -312,31 +357,27 @@ export default function AssistantPanel({
         }
       }}
     >
-        <header className="flex shrink-0 items-start justify-between gap-2 border-b border-line px-3 py-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="grid h-6 w-6 place-items-center rounded-full bg-accent/15 text-accent">
-                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-              <span className="text-[13.5px] font-medium text-ink">fnscope assistant</span>
-            </div>
-            <p className="mt-1 truncate font-mono text-[11.5px] text-muted" title={`${scope.label}${fn ? ` \u00b7 ${fn.filePath}:${fn.line}` : ''}`}>
-              {fn ? `${fn.name}() \u00b7 ` : ''}{scope.label}
-            </p>
-          </div>
+        <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <span className="shrink-0 text-[13.5px] font-medium text-ink">fnscope assistant</span>
+          <span
+            className="min-w-0 flex-1 truncate rounded-full border border-line bg-panel/70 px-2 py-0.5 font-mono text-[10px] text-muted"
+            title={`${scope.label}${fn ? ` \u00b7 ${fn.filePath}:${fn.line}` : ''}`}
+          >
+            {scopeText}
+          </span>
           <div className="flex shrink-0 items-center gap-0.5">
-            {vision ? (
-              <IconButton
-                label="Attach viewport"
-                size="sm"
-                active={attachViewport}
-                aria-pressed={attachViewport}
-                onClick={() => setAttachViewport(!attachViewport)}
-                title="Attach a compact screenshot to the next question"
-              >
-                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-              </IconButton>
-            ) : null}
+            <IconButton
+              label="Clear Working Focus"
+              size="sm"
+              disabled={busy || turns.length === 0}
+              onClick={() => void clearWorkingFocus()}
+              title="Start a new working focus; every message stays archived in SQLite"
+            >
+              <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
             {onOpenSettings ? (
               <IconButton
                 label="AI setup"
@@ -347,15 +388,6 @@ export default function AssistantPanel({
                 <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
               </IconButton>
             ) : null}
-            <IconButton
-              label="Clear Working Focus"
-              size="sm"
-              disabled={busy || turns.length === 0}
-              onClick={() => void clearWorkingFocus()}
-              title="Start a new working focus; every message stays archived in SQLite"
-            >
-              <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-            </IconButton>
             <IconButton label="Close assistant" size="sm" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
@@ -365,25 +397,29 @@ export default function AssistantPanel({
         <section
           data-blueprint-panel
           aria-label="Blueprint check"
-          className="shrink-0 border-b border-line bg-wash/30 px-3 py-2"
+          className="shrink-0 border-b border-line px-3 py-2"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">
-              <ShieldAlert className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              Blueprint
+          <div className="flex items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-[11px] text-muted">
+              <span className="font-medium text-ink">Blueprint</span>
+              <span className="text-faint"> {'\u00b7'} </span>
+              {blueprintStatus}
             </span>
             <button
               type="button"
               onClick={() => void runBlueprintCheck()}
               disabled={checking}
-              className="inline-flex items-center gap-1.5 rounded-md border border-accent bg-accent px-2 py-1 text-[11.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label="Inspect Blueprint"
+              title="Inspect Blueprint"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {checking ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
               ) : (
                 <ShieldAlert className="h-3 w-3" aria-hidden="true" />
               )}
-              Inspect Blueprint
+              Inspect
             </button>
           </div>
 
@@ -398,12 +434,14 @@ export default function AssistantPanel({
 
           {blueprint ? (
             <>
-              <p className="mt-1.5 font-mono text-[10.5px] tabular-nums text-muted">
+              <p className="mt-1.5 font-mono text-[10px] tabular-nums text-faint">
                 {severityCounts.error} errors {'\u00b7'} {severityCounts.warning} warnings{' '}
-                {'\u00b7'} {severityCounts.info} info
+                {'\u00b7'} {severityCounts.info} info {'\u00b7'} checked{' '}
+                {blueprint.checked.schemas} schemas {'\u00b7'} {blueprint.checked.drafts} drafts{' '}
+                {'\u00b7'} {blueprint.checked.edges} edges {'\u00b7'} {blueprint.checked.rules} rules
               </p>
               {findings.length ? (
-                <ul className="mt-1.5 max-h-[190px] space-y-1 overflow-y-auto overscroll-contain pr-0.5">
+                <ul className="mt-1 max-h-[190px] space-y-1 overflow-y-auto overscroll-contain pr-0.5">
                   {findings.map((finding) => (
                     <li
                       key={finding.id}
@@ -444,15 +482,10 @@ export default function AssistantPanel({
                   ))}
                 </ul>
               ) : (
-                <p className="mt-1.5 text-[11.5px] text-muted">
+                <p className="mt-1 text-[11px] text-muted">
                   No blueprint findings. Schemas, drafts and wires agree.
                 </p>
               )}
-              <p className="mt-1 font-mono text-[9.5px] text-faint">
-                Checked {blueprint.checked.schemas} schemas {'\u00b7'} {blueprint.checked.drafts}{' '}
-                drafts {'\u00b7'} {blueprint.checked.edges} edges {'\u00b7'}{' '}
-                {blueprint.checked.rules} rules
-              </p>
             </>
           ) : null}
         </section>
@@ -500,18 +533,23 @@ export default function AssistantPanel({
               <div
                 key={turn.id}
                 data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink${
+                className={`ml-auto max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[12.5px] leading-5 text-ink${
                   flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
                 }`}
               >
                 <span className="sr-only">You asked</span>
-                <p className="whitespace-pre-wrap">{turn.content}</p>
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 whitespace-pre-wrap">{turn.content}</p>
+                  {typeof turn.seq === 'number' ? (
+                    <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
+                  ) : null}
+                </div>
                 {turn.mentions?.length ? (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {turn.mentions.map((entry) => (
                       <span
                         key={`${entry.id}-${entry.seq}`}
-                        className="rounded border border-accent/25 bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-accent"
+                        className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted"
                       >
                         {entry.label}
                       </span>
@@ -519,13 +557,10 @@ export default function AssistantPanel({
                   </div>
                 ) : null}
                 {turn.viewport ? (
-                  <span className="mt-1 inline-flex items-center gap-1 rounded border border-accent/25 bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                  <span className="mt-1 inline-flex items-center gap-1 rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted">
                     <Camera className="h-2.5 w-2.5" aria-hidden="true" />
                     Viewport attached
                   </span>
-                ) : null}
-                {typeof turn.seq === 'number' ? (
-                  <div className="mt-1 flex justify-end">{renderSeqRef(turn)}</div>
                 ) : null}
               </div>
             ) : (
@@ -534,22 +569,25 @@ export default function AssistantPanel({
                 data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
                 className={`mr-2 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
               >
-                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
-                  <Bot className="h-3 w-3 text-accent" aria-hidden="true" />
-                  Assistant
+                <div className="mb-1 flex items-center gap-1.5">
+                  <Bot className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="text-[11px] font-medium text-muted">Assistant</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {renderSeqRef(turn)}
+                    {turn.context ? (
+                      <span
+                        className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[9.5px] text-faint"
+                        title={assistantContextLine(turn.context)}
+                      >
+                        {assistantContextBadge(turn.context)}
+                      </span>
+                    ) : null}
+                  </span>
                 </div>
                 <div className="assistant-markdown">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
                 </div>
                 {renderTurnActions(turn)}
-                {turn.context ? (
-                  <p className="mt-2 border-t border-line/60 pt-1.5 font-mono text-[10.5px] leading-4 text-faint">
-                    {assistantContextLine(turn.context)}
-                  </p>
-                ) : null}
-                {typeof turn.seq === 'number' ? (
-                  <div className="mt-1 flex justify-end">{renderSeqRef(turn)}</div>
-                ) : null}
               </div>
             )
           )}
@@ -579,13 +617,8 @@ export default function AssistantPanel({
 
         {neighbours.length > 0 && configured !== false && turns.length > 0 ? (
           <div className="shrink-0 border-t border-line/70 px-3 py-2">
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-medium uppercase tracking-[0.12em] text-muted">
-                Go one hop deeper
-              </span>
-              <span className="font-mono text-[10px] text-faint">
-                {include.length}/{MAX_INCLUDED} neighbour sources
-              </span>
+            <div className="mb-1 font-mono text-[9.5px] font-medium uppercase tracking-[0.12em] text-faint">
+              Go deeper {'\u00b7'} {include.length}/{MAX_INCLUDED}
             </div>
             <div className="flex flex-wrap gap-1">
               {neighbours.slice(0, 8).map((neighbour) => {
@@ -644,39 +677,7 @@ export default function AssistantPanel({
             void ask(question);
           }}
         >
-          <div className="flex items-end gap-1.5">
-            {voicePlugin ? (
-              <div className="flex shrink-0 flex-col items-center gap-0.5">
-                <IconButton
-                  label={listening ? 'Stop voice input' : 'Start voice input'}
-                  size="sm"
-                  active={listening}
-                  aria-pressed={listening}
-                  onClick={() => void toggleVoice()}
-                  title={listening ? 'Stop dictation' : 'Dictate with your voice'}
-                >
-                  {listening ? (
-                    <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </IconButton>
-                <IconButton
-                  label="Auto-speak replies"
-                  size="sm"
-                  active={autoSpeak}
-                  aria-pressed={autoSpeak}
-                  onClick={() => setAutoSpeak(!autoSpeak)}
-                  title={autoSpeak ? 'Stop reading replies aloud' : 'Read replies aloud'}
-                >
-                  {autoSpeak ? (
-                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </IconButton>
-              </div>
-            ) : null}
+          <div className="rounded-xl border border-line bg-panel/80 px-3 pb-2 pt-2.5 focus-within:border-accent/60">
             <textarea
               ref={inputRef}
               value={question}
@@ -687,7 +688,7 @@ export default function AssistantPanel({
                   void ask(question);
                 }
               }}
-              rows={2}
+              rows={1}
               maxLength={2000}
               disabled={busy || configured === false}
               placeholder={
@@ -698,31 +699,99 @@ export default function AssistantPanel({
                     : 'Tell fnscope what to change\u2026'
               }
               aria-label={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
-              className="max-h-28 min-h-[46px] flex-1 resize-y rounded-md border border-line bg-bg px-2 py-1.5 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:border-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:opacity-60"
+              className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
             />
-            <button
-              type="submit"
-              disabled={busy || configured === false || !question.trim()}
-              aria-label="Send question"
-              title="Send (Enter)"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-accent bg-accent text-accent-ink transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {busy ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Send className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
+            <div className="mt-1 flex items-center gap-1.5">
+              <span
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-raised/60 px-2 py-0.5 text-[10.5px] text-muted"
+                title="Only the selected context is sent"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                <span className="truncate">{composerLabel}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Insert message reference"
+                title={
+                  latestSeq
+                    ? `Insert @m${latestSeq} from the archive`
+                    : 'No archived message to reference yet'
+                }
+                disabled={latestSeq == null}
+                onClick={() => {
+                  if (latestSeq == null) return;
+                  setQuestion(insertMessageRef(question, latestSeq));
+                  window.requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-transparent font-mono text-[12px] text-muted transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                @
+              </button>
+              {vision ? (
+                <button
+                  type="button"
+                  aria-label="Attach viewport"
+                  aria-pressed={attachViewport}
+                  title="Attach a compact screenshot to the next question"
+                  onClick={() => setAttachViewport(!attachViewport)}
+                  className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    attachViewport
+                      ? 'border-accent/30 bg-accent/15 text-accent'
+                      : 'border-transparent text-muted hover:border-line hover:bg-raised hover:text-ink'
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                {voicePlugin ? (
+                  <button
+                    type="button"
+                    aria-label={listening ? 'Stop voice input' : 'Start voice input'}
+                    aria-pressed={listening}
+                    title={listening ? 'Stop dictation' : 'Dictate with your voice'}
+                    onClick={() => void toggleVoice()}
+                    className={`grid h-6 w-6 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                      listening
+                        ? 'animate-pulse border-accent/30 bg-accent/15 text-accent'
+                        : 'border-transparent text-muted hover:border-line hover:bg-raised hover:text-ink'
+                    }`}
+                  >
+                    {listening ? (
+                      <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+                {busy ? (
+                  <button
+                    type="button"
+                    onClick={stop}
+                    aria-label="Stop assistant"
+                    title="Stop the current answer"
+                    className="grid h-7 w-7 place-items-center rounded-md border border-line bg-raised text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={configured === false || !question.trim()}
+                    aria-label="Send question"
+                    title={'Enter to send \u00b7 Shift+Enter for newline'}
+                    className={`grid h-7 w-7 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed ${
+                      canSend
+                        ? 'border-accent bg-accent text-accent-ink hover:bg-accent/90'
+                        : 'border-line bg-raised text-faint disabled:opacity-40'
+                    }`}
+                  >
+                    <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-          <p className="mt-1 flex items-center justify-between gap-2 text-[10px] text-faint">
-            <span className="inline-flex items-center gap-1">
-              <CornerDownLeft className="h-2.5 w-2.5" aria-hidden="true" />
-              Enter sends {'\u00b7'} Shift+Enter adds a line
-            </span>
-            <span>
-              {listening ? 'Listening\u2026 click the mic to stop' : 'only the selected context is sent'}
-            </span>
-          </p>
         </form>
     </section>
   );
