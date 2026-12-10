@@ -103,6 +103,37 @@ pub fn message_ref(seq: i64) -> String {
     format!("m{seq}")
 }
 
+/// One `session.recall` lookup: exactly one of ids, a range, or a text query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecallQuery {
+    /// `m<N>` refs to fetch with `radius` turns either side.
+    pub ids: Vec<String>,
+    /// Extra turns either side of each id; clamped to 0..=10.
+    pub radius: usize,
+    /// Inclusive range start as `m<N>`.
+    pub from: Option<String>,
+    /// Inclusive range end as `m<N>`.
+    pub to: Option<String>,
+    /// Case-insensitive content substring.
+    pub query: Option<String>,
+    /// Row cap for a text query; clamped to 1..=50.
+    pub limit: Option<usize>,
+    /// Include `actions_json` in the returned payload.
+    pub include_actions: bool,
+}
+
+/// Parses an archived `m<N>` ref; anything else is ignored instead of failing the turn.
+pub fn parse_message_ref(value: &str) -> Option<i64> {
+    let digits = value.strip_prefix('m')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<i64>().ok().filter(|seq| *seq > 0)
+}
+
+/// Prompt-share cap for one recall payload, matching the builder's recall slot.
+const RECALL_TOKEN_CAP: usize = 15_000;
+
 /// Monotonic suffix so ids stay unique even within one nanosecond.
 static ASSISTANT_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -2061,6 +2092,85 @@ impl Store {
         Ok(messages)
     }
 
+    /// Resolves one `session.recall` lookup against the archive.
+    ///
+    /// Ids win over a range, and a range wins over a text query. Every shape returns
+    /// rows oldest-first; a text query keeps the earliest `limit` matches (default 10)
+    /// so repeated identical asks see the same slice. The payload is capped at ~15K
+    /// tokens, invalid refs are skipped, and wrong input never fails the turn.
+    pub fn recall_assistant_messages(
+        &self,
+        session_id: &str,
+        query: &RecallQuery,
+    ) -> Result<Vec<AssistantMessage>> {
+        let connection = self.lock();
+        let mut selected = if !query.ids.is_empty() {
+            let radius = query.radius.min(10) as i64;
+            let mut by_seq = BTreeMap::new();
+            for reference in &query.ids {
+                let Some(seq) = parse_message_ref(reference) else {
+                    continue;
+                };
+                let from = seq.saturating_sub(radius);
+                let to = seq.saturating_add(radius);
+                for message in select_assistant_range(&connection, session_id, from, to)? {
+                    by_seq.entry(message.seq).or_insert(message);
+                }
+            }
+            by_seq.into_values().collect()
+        } else if query.from.is_some() || query.to.is_some() {
+            let from = query
+                .from
+                .as_deref()
+                .and_then(parse_message_ref)
+                .unwrap_or(1);
+            let to = query
+                .to
+                .as_deref()
+                .and_then(parse_message_ref)
+                .unwrap_or(from);
+            if to < from {
+                Vec::new()
+            } else {
+                select_assistant_range(&connection, session_id, from, to)?
+            }
+        } else if let Some(text) = query
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let limit = query.limit.unwrap_or(10).clamp(1, 50) as i64;
+            let pattern = format!("%{}%", escape_like(&text.to_lowercase()));
+            let mut statement = connection.prepare(
+                "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                        created_at
+                 FROM assistant_messages
+                 WHERE session_id = ?1 AND LOWER(content) LIKE ?2 ESCAPE '\\'
+                 ORDER BY seq ASC
+                 LIMIT ?3",
+            )?;
+            let rows =
+                statement.query_map(params![session_id, pattern, limit], map_assistant_message)?;
+            let mut messages = Vec::new();
+            for row in rows {
+                messages.push(row?);
+            }
+            messages
+        } else {
+            Vec::new()
+        };
+
+        selected.sort_by_key(|message| message.seq);
+        let mut selected = cap_recall(selected);
+        if !query.include_actions {
+            for message in &mut selected {
+                message.actions_json = None;
+            }
+        }
+        Ok(selected)
+    }
+
     /// Advances the working-focus boundary and clears culture, keeping every message.
     pub fn reset_assistant_focus(&self, session_id: &str) -> Result<AssistantSession> {
         let mut connection = self.lock();
@@ -2916,6 +3026,55 @@ fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantM
         source_msg_id: row.get(7)?,
         created_at: row.get(8)?,
     })
+}
+
+/// Selects one inclusive seq window oldest-first for a recall lookup.
+fn select_assistant_range(
+    connection: &Connection,
+    session_id: &str,
+    from: i64,
+    to: i64,
+) -> Result<Vec<AssistantMessage>> {
+    let mut statement = connection.prepare(
+        "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                created_at
+         FROM assistant_messages
+         WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3
+         ORDER BY seq ASC",
+    )?;
+    let rows = statement.query_map(params![session_id, from, to], map_assistant_message)?;
+    let mut messages = Vec::new();
+    for row in rows {
+        messages.push(row?);
+    }
+    Ok(messages)
+}
+
+/// Keeps chronological rows until the recall budget, always keeping the first.
+fn cap_recall(messages: Vec<AssistantMessage>) -> Vec<AssistantMessage> {
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for message in messages {
+        let cost = (message.content.chars().count() + 3) / 4;
+        if !kept.is_empty() && used + cost > RECALL_TOKEN_CAP {
+            break;
+        }
+        used += cost;
+        kept.push(message);
+    }
+    kept
+}
+
+/// Escapes LIKE wildcards so a user query only matches its literal text.
+fn escape_like(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -4717,6 +4876,251 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["turn 0", "turn 1"]
         );
+    }
+
+    #[test]
+    fn assistant_recall_by_ids_and_radius_is_chronological_and_clamps_the_radius() {
+        let dir = TestDir::new("assistant-recall-ids");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/recall")
+            .expect("session");
+        for seq in 1..=12 {
+            let role = if seq % 2 == 0 { "assistant" } else { "user" };
+            store
+                .append_assistant_message(
+                    &session.id,
+                    role,
+                    &format!("turn {seq}"),
+                    "complete",
+                    None,
+                    None,
+                )
+                .expect("append");
+        }
+
+        assert_eq!(parse_message_ref("m14"), Some(14));
+        assert_eq!(parse_message_ref("14"), None);
+        assert_eq!(parse_message_ref("m0"), None);
+        assert_eq!(parse_message_ref("m_x"), None);
+
+        let around = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    ids: vec!["m5".to_owned()],
+                    radius: 1,
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("radius recall");
+        assert_eq!(
+            around.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            vec![4, 5, 6]
+        );
+
+        // 20 - 100 would reach seq 1; the clamp to 10 leaves the archive's tail.
+        let clamped = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    ids: vec!["m20".to_owned()],
+                    radius: 100,
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("clamped recall");
+        assert_eq!(
+            clamped
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            vec![10, 11, 12]
+        );
+
+        let missing = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    ids: vec!["m99".to_owned(), "nope".to_owned()],
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("missing ids");
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn assistant_recall_by_range_is_inclusive_and_ordered() {
+        let dir = TestDir::new("assistant-recall-range");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/range")
+            .expect("session");
+        for seq in 1..=6 {
+            store
+                .append_assistant_message(
+                    &session.id,
+                    "user",
+                    &format!("turn {seq}"),
+                    "complete",
+                    None,
+                    None,
+                )
+                .expect("append");
+        }
+
+        let window = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    from: Some("m3".to_owned()),
+                    to: Some("m5".to_owned()),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("range");
+        assert_eq!(
+            window.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+
+        let reversed = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    from: Some("m5".to_owned()),
+                    to: Some("m2".to_owned()),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("reversed range");
+        assert!(reversed.is_empty());
+    }
+
+    #[test]
+    fn assistant_recall_by_query_is_case_insensitive_and_honours_the_limit() {
+        let dir = TestDir::new("assistant-recall-query");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/query")
+            .expect("session");
+        for seq in 1..=60 {
+            let content = if seq == 7 || seq == 21 {
+                format!("turn {seq}: DictationSession handles this")
+            } else {
+                format!("turn {seq}: unrelated")
+            };
+            store
+                .append_assistant_message(&session.id, "user", &content, "complete", None, None)
+                .expect("append");
+        }
+
+        let hits = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    query: Some("dictationsession".to_owned()),
+                    limit: Some(6),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("query");
+        assert_eq!(
+            hits.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            vec![7, 21],
+            "case-insensitive, oldest-first"
+        );
+
+        let capped = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    query: Some("unrelated".to_owned()),
+                    limit: Some(500),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("capped query");
+        assert_eq!(capped.len(), 50, "limit clamps to 50");
+        assert_eq!(capped[0].seq, 1, "the earliest matches are kept");
+    }
+
+    #[test]
+    fn assistant_recall_includes_actions_only_when_asked_and_stays_under_the_cap() {
+        let dir = TestDir::new("assistant-recall-actions");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/actions")
+            .expect("session");
+        store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "wrote the schema",
+                "awaiting_confirmation",
+                Some(r#"[{"verb":"blueprint","action":"deleteSchema","args":{}}]"#),
+                None,
+            )
+            .expect("with actions");
+        for _ in 0..40 {
+            store
+                .append_assistant_message(
+                    &session.id,
+                    "assistant",
+                    &"z".repeat(4_000),
+                    "complete",
+                    None,
+                    None,
+                )
+                .expect("bulk");
+        }
+
+        let bare = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    from: Some("m1".to_owned()),
+                    to: Some("m1".to_owned()),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("bare");
+        assert_eq!(bare.len(), 1);
+        assert!(bare[0].actions_json.is_none());
+
+        let with_actions = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    from: Some("m1".to_owned()),
+                    to: Some("m1".to_owned()),
+                    include_actions: true,
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("with actions");
+        assert!(with_actions[0]
+            .actions_json
+            .as_deref()
+            .is_some_and(|json| json.contains("deleteSchema")));
+
+        let capped = store
+            .recall_assistant_messages(
+                &session.id,
+                &RecallQuery {
+                    from: Some("m2".to_owned()),
+                    to: Some("m41".to_owned()),
+                    ..RecallQuery::default()
+                },
+            )
+            .expect("capped");
+        let tokens: usize = capped
+            .iter()
+            .map(|message| (message.content.chars().count() + 3) / 4)
+            .sum();
+        assert!(tokens <= RECALL_TOKEN_CAP);
+        assert_eq!(capped.len(), 15, "1000-token rows stop at the 15K cap");
     }
 
     #[test]

@@ -188,11 +188,21 @@ pub fn build_layers(
         .collect();
     let hot_count = history.len();
 
-    let selected_recall = select_recall(recall, &hot_seqs, budget.recall);
+    let selected_recall = select_recall(recall, budget.recall);
     for message in &selected_recall {
+        // An explicit recall of a hot-window turn is kept but tagged, so the model
+        // knows the text already appeared verbatim above.
+        let marker = if hot_seqs.contains(&message.seq) {
+            " [inHotWindow]"
+        } else {
+            ""
+        };
         history.push(AssistantMessage {
             role: message.role.clone(),
-            content: format!("[m{}] {}", message.seq, message.content),
+            content: format!(
+                "[m{}]{} {}: {}",
+                message.seq, marker, message.role, message.content
+            ),
         });
     }
 
@@ -382,15 +392,14 @@ fn select_hot_window<'a>(
     (selected, boundary)
 }
 
-/// Selects recalled turns oldest-first, skipping anything already in the hot window.
-fn select_recall<'a>(
-    recall: &'a [StoredMessage],
-    hot_seqs: &HashSet<i64>,
-    cap: usize,
-) -> Vec<&'a StoredMessage> {
+/// Selects explicitly recalled turns oldest-first up to the recall budget.
+///
+/// Hot-window duplicates are kept: a recall is an explicit request, and the caller
+/// tags the copy so the model can tell why the same text appears twice.
+fn select_recall<'a>(recall: &'a [StoredMessage], cap: usize) -> Vec<&'a StoredMessage> {
     let mut ordered: Vec<&StoredMessage> = recall
         .iter()
-        .filter(|message| !message.content.trim().is_empty() && !hot_seqs.contains(&message.seq))
+        .filter(|message| !message.content.trim().is_empty())
         .collect();
     ordered.sort_by_key(|message| message.seq);
     let mut selected = Vec::new();
@@ -949,6 +958,40 @@ mod tests {
         );
         assert!(!all.contains("ACTIONS_SENTINEL"));
         assert!(!all.contains("actions_json"));
+    }
+
+    #[test]
+    fn recall_slot_appends_tagged_turns_after_the_hot_window() {
+        let session = session(1, 50_000);
+        let messages = [
+            stored(1, "user", "ancient"),
+            stored(2, "assistant", "recent"),
+        ];
+        let again = [
+            stored(1, "user", "ancient"),
+            stored(2, "assistant", "recent"),
+        ];
+        let layers = build_layers(
+            &session,
+            &messages,
+            "",
+            &again,
+            "anchor",
+            &[],
+            None,
+            "question",
+            3,
+            50_000,
+        );
+        assert_eq!(layers.history.len(), 3);
+        assert_eq!(layers.history[0].content, "recent", "hot window first");
+        assert_eq!(layers.history[1].content, "[m1] user: ancient");
+        assert_eq!(
+            layers.history[2].content, "[m2] [inHotWindow] assistant: recent",
+            "an explicitly recalled hot turn is kept and tagged"
+        );
+        assert_eq!(layers.stats.recall_messages, 2);
+        assert_eq!(layers.stats.hot_window_messages, 1);
     }
 
     #[test]

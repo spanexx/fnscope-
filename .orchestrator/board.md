@@ -356,8 +356,8 @@ session-recall -> session-ui.
 |---|---|---|---|
 | 1 HUD | `feat-live-operator-hud` | `feat/live-operator-hud` | implementation running |
 | 2 archive | `feat-session-archive` | `feat/session-archive` | complete `e382f47`; PR #24; 546 Rust tests |
-| 3 prompt | `feat-session-prompt-builder` | `feat/session-prompt-builder` | implementation running |
-| 4 recall | `feat-session-recall` | `feat/session-recall` | planned |
+| 3 prompt | `feat-session-prompt-builder` | `feat/session-prompt-builder` | complete `b62297a`; PR #25; 568 Rust tests |
+| 4 recall | `feat-session-recall` | `feat/session-recall` | implementation running |
 | 5 UI | `feat-session-ui` | `feat/session-ui` | planned |
 
 Shared locks: contract §28, `docs/drift.md`, `docs/STATUS.md`, `docs/features/session-memory/`,
