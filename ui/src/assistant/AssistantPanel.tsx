@@ -3,7 +3,6 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowUp,
-  Bot,
   Camera,
   Check,
   Circle,
@@ -22,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
+import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { insertMessageRef } from './session';
@@ -359,7 +359,7 @@ export default function AssistantPanel({
     >
         <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
           <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
-            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            <OperatorMark size={14} />
           </span>
           <span className="shrink-0 text-[13.5px] font-medium text-ink">fnscope assistant</span>
           <span
@@ -570,7 +570,7 @@ export default function AssistantPanel({
                 className={`mr-2 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
               >
                 <div className="mb-1 flex items-center gap-1.5">
-                  <Bot className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                  <OperatorMark size={12} className="shrink-0 text-accent" />
                   <span className="text-[11px] font-medium text-muted">Assistant</span>
                   <span className="ml-auto flex shrink-0 items-center gap-1.5">
                     {renderSeqRef(turn)}

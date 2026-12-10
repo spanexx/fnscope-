@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   FolderOpen,
   FolderPlus,
-  MessageSquare,
   Moon,
   PanelLeft,
   Sun,
@@ -13,6 +12,7 @@ import BreadcrumbBar from './BreadcrumbBar';
 import type { Crumb } from './BreadcrumbBar';
 import BrandMark from './BrandMark';
 import IconButton from './IconButton';
+import OperatorMark from './OperatorMark';
 import ScopeSwitcher from './ScopeSwitcher';
 import ViewSwitcher from './ViewSwitcher';
 import WindowControls from './WindowControls';
@@ -176,7 +176,7 @@ export default function TopBar({
         onClick={onToggleAssistant}
         title="Ask about the function, input or step you are looking at"
       >
-        <MessageSquare className="h-4 w-4" aria-hidden="true" />
+        <OperatorMark size={16} className="text-accent" />
       </IconButton>
 
       <IconButton

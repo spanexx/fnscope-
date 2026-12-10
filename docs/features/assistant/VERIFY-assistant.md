@@ -102,3 +102,9 @@ changed.
 - Actions: completed/cancelled actions are single-line rows; only `confirmation-required` expands into the amber approval card with preview and Allow/Cancel. Neighbour pills replace the boxed Go deeper section.
 - Composer: one rounded card with an auto-growing borderless textarea (`resize-none`, 140px cap), context pill, `@` latest-message reference, vision camera, conditional mic and Send/Stop. Enter sends, Shift+Enter adds a line; the old footer hints are gone. `AssistantProvider.stop()` aborts and clears busy.
 - Browser graphite: 4 hydrated turns, #m1-#m4, a done `ui.switchView` row and a pending `terminal.run` approval card; composer context `clamp() · selected`; no footer hints; zero console errors. UI gate: 117 tests, `UI_CHECK_OK (138)`, `CULTURE_OK`.
+
+## 0.16.1 - supplied assistant / Live Operator mark
+
+- Replaced the generic bot glyphs with the supplied route-and-node mark in the top-bar Assistant button, the drawer header and every assistant message header, the AI Settings header, and the floating Live Operator button.
+- The mark is the uploaded raster, not a lookalike SVG. Its black background was keyed out to a transparent PNG (corner alpha 0); the orange shape is preserved.
+- Browser: visible at 16px (top bar), 14px (drawer), 12px (message), 15px (settings) and 18px (HUD) on graphite and paper with no background square; zero console errors. Gate: 117 UI tests, `UI_CHECK_OK (139 source files)`, `CULTURE_OK`.

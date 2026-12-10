@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  Bot,
   Loader2,
   Mic,
   MicOff,
@@ -22,6 +21,7 @@ import {
   type HudPoint,
 } from './hud';
 import { useAssistant } from './AssistantProvider';
+import OperatorMark from '../components/OperatorMark';
 
 export interface LiveOperatorHudProps {
   /** App owns the toggle; false renders nothing at all. */
@@ -431,7 +431,7 @@ export default function LiveOperatorHud({
         {assistant.busy ? (
           <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         ) : (
-          <Bot className="h-4 w-4" aria-hidden="true" />
+          <OperatorMark size={18} />
         )}
       </button>
     </div>

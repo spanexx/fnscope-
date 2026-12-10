@@ -66,3 +66,9 @@ full assistant hides the floating surface without changing `liveOperatorEnabled`
 brings the icon back collapsed. The status-bar toggle stays pressed while the drawer is open.
 Browser evidence: toggle on → expand → `↗` → `[data-live-operator]` absent, `aria-pressed="true"` →
 close drawer → icon present, no form; zero console errors. Unit test: `hudVisible` true/false matrix.
+
+## 0.16.1 - supplied assistant / Live Operator mark
+
+- Replaced the generic bot glyphs with the supplied route-and-node mark in the top-bar Assistant button, the drawer header and every assistant message header, the AI Settings header, and the floating Live Operator button.
+- The mark is the uploaded raster, not a lookalike SVG. Its black background was keyed out to a transparent PNG (corner alpha 0); the orange shape is preserved.
+- Browser: visible at 16px (top bar), 14px (drawer), 12px (message), 15px (settings) and 18px (HUD) on graphite and paper with no background square; zero console errors. Gate: 117 UI tests, `UI_CHECK_OK (139 source files)`, `CULTURE_OK`.

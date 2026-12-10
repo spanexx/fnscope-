@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Bot,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -12,6 +11,7 @@ import {
 } from 'lucide-react';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
+import OperatorMark from '../components/OperatorMark';
 import {
   fetchAiSettings,
   resetAiSettings,
@@ -243,7 +243,7 @@ export default function AiSettingsDialog({
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           <header className="flex items-center gap-2">
             <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
-              <Bot className="h-4 w-4" aria-hidden="true" />
+              <OperatorMark size={15} />
             </span>
             <h2 id="fnscope-ai-settings-title" className="text-[15px] font-medium text-ink">
               AI Settings
