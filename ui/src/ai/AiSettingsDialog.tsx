@@ -14,8 +14,27 @@ import {
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
-import { fetchAiSettings, resetAiSettings, saveAiSettings, testAi } from '../api';
-import type { AiSettings } from '../lib/types';
+import {
+  fetchAiSettings,
+  resetAiSettings,
+  saveAiSettings,
+  saveAssistantSessionSettings,
+  testAi,
+} from '../api';
+import {
+  COMPACTION_MODES,
+  DEFAULT_COMPACTION_MODE,
+  DEFAULT_TOKEN_CEILING,
+  sessionSettingsFromAi,
+  sessionSettingsPayload,
+  TOKEN_CEILINGS,
+} from '../assistant/session';
+import type {
+  AiSettings,
+  AssistantCompactionMode,
+  AssistantTokenCeiling,
+  ScopeDescriptor,
+} from '../lib/types';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 interface AiSettingsDialogProps {
@@ -23,6 +42,8 @@ interface AiSettingsDialogProps {
   onClose: () => void;
   /** Lets the assistant re-check capability after a save or reset. */
   onSaved: () => void;
+  /** Active scope whose session receives the ceiling and compaction mode. */
+  scope?: ScopeDescriptor | null;
 }
 
 const SOURCE_LABEL: Record<AiSettings['source'], string> = {
@@ -31,8 +52,26 @@ const SOURCE_LABEL: Record<AiSettings['source'], string> = {
   defaults: 'Built-in defaults',
 };
 
+/** Token budgets are rendered in the server's exact values. */
+const CEILING_LABEL: Record<AssistantTokenCeiling, string> = {
+  16000: '16K',
+  50000: '50K',
+  100000: '100K',
+};
+
+/** Who compacts culture notes once they outgrow their budget. */
+const MODE_LABEL: Record<AssistantCompactionMode, string> = {
+  deterministic: 'Deterministic',
+  llm: 'LLM',
+};
+
 /** Direct browser setup for the assistant and scan enrichment. */
-export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsDialogProps) {
+export default function AiSettingsDialog({
+  open,
+  onClose,
+  onSaved,
+  scope = null,
+}: AiSettingsDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
@@ -40,6 +79,12 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [enrichScans, setEnrichScans] = useState(false);
+  const [tokenCeiling, setTokenCeiling] = useState<AssistantTokenCeiling>(
+    DEFAULT_TOKEN_CEILING
+  );
+  const [compactionMode, setCompactionMode] = useState<AssistantCompactionMode>(
+    DEFAULT_COMPACTION_MODE
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -62,6 +107,9 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
         setBaseUrl(loaded.baseUrl);
         setModel(loaded.model);
         setEnrichScans(loaded.enrichScans);
+        const budgets = sessionSettingsFromAi(loaded);
+        setTokenCeiling(budgets.tokenCeiling);
+        setCompactionMode(budgets.compactionMode);
         setError(loaded.error ?? null);
       })
       .catch((caught) => {
@@ -103,18 +151,28 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
     setSaving(true);
     setError(null);
     setNotice(null);
+    const budgets = sessionSettingsPayload(tokenCeiling, compactionMode);
     try {
       const saved = await saveAiSettings({
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         apiKey: apiKey.trim() || undefined,
         enrichScans,
+        ...budgets,
       });
       setSettings(saved);
       setApiKey('');
       setShowKey(false);
       onSaved();
       setSaving(false);
+      // ai.json is saved even when the scope has no session route.
+      if (scope && !scope.compatibility) {
+        try {
+          await saveAssistantSessionSettings(scope, budgets);
+        } catch (caught) {
+          console.warn('[fnscope] session settings were not applied:', caught);
+        }
+      }
       if (saved.configured) {
         await runTest();
       } else {
@@ -142,6 +200,9 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
       setModel(reset.model);
       setApiKey('');
       setEnrichScans(reset.enrichScans);
+      const budgets = sessionSettingsFromAi(reset);
+      setTokenCeiling(budgets.tokenCeiling);
+      setCompactionMode(budgets.compactionMode);
       onSaved();
       setNotice('Saved settings removed.');
     } catch (caught) {
@@ -301,6 +362,62 @@ export default function AiSettingsDialog({ open, onClose, onSaved }: AiSettingsD
                   </span>
                 </span>
               </label>
+
+              <fieldset className="rounded-md border border-line bg-bg px-2.5 py-2">
+                <legend className="px-1 text-[12px] font-medium text-ink">Session memory</legend>
+                <p className="text-[10.5px] leading-4 text-muted">
+                  Prompt budget for this project and how old culture notes compact. Every message
+                  stays archived in SQLite.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.12em] text-faint">
+                    Ceiling
+                  </span>
+                  {TOKEN_CEILINGS.map((ceiling) => (
+                    <button
+                      key={ceiling}
+                      type="button"
+                      aria-pressed={tokenCeiling === ceiling}
+                      disabled={busy}
+                      onClick={() => setTokenCeiling(ceiling)}
+                      title={`Cap the working prompt at ${ceiling.toLocaleString('en-US')} tokens`}
+                      className={`rounded border px-2 py-0.5 font-mono text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                        tokenCeiling === ceiling
+                          ? 'border-accent/40 bg-accent/15 text-accent'
+                          : 'border-line bg-panel text-muted hover:border-line-strong hover:text-ink'
+                      }`}
+                    >
+                      {CEILING_LABEL[ceiling]}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.12em] text-faint">
+                    Compaction
+                  </span>
+                  {COMPACTION_MODES.map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={compactionMode === mode}
+                      disabled={busy}
+                      onClick={() => setCompactionMode(mode)}
+                      title={
+                        mode === 'deterministic'
+                          ? 'Keep the tested deterministic culture index'
+                          : 'Ask the model for a short culture summary; deterministic notes remain the fallback'
+                      }
+                      className={`rounded border px-2 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                        compactionMode === mode
+                          ? 'border-accent/40 bg-accent/15 text-accent'
+                          : 'border-line bg-panel text-muted hover:border-line-strong hover:text-ink'
+                      }`}
+                    >
+                      {MODE_LABEL[mode]}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
 
               {error ? (
                 <div

@@ -61,3 +61,9 @@ export function latestReply(turns: Turn[]): Turn | null {
 export function pendingChips(turn: Turn | null): ActionChip[] {
   return (turn?.actions ?? []).filter((chip) => chip.status === 'confirmation-required');
 }
+
+/** Archive reference the drawer scrolls to when the HUD expands; null is fine. */
+export function latestReplySeq(turns: Turn[]): number | null {
+  const seq = latestReply(turns)?.seq;
+  return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
+}

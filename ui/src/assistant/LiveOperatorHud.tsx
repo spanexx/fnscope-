@@ -16,6 +16,7 @@ import {
   hudPresentationText,
   isHudDrag,
   latestReply,
+  latestReplySeq,
   pendingChips,
   type HudPoint,
 } from './hud';
@@ -27,8 +28,8 @@ export interface LiveOperatorHudProps {
   /** Saved pointer-up position; null means the bottom-right default. */
   position: HudPoint | null;
   onPositionChange(position: HudPoint): void;
-  /** Opens the full assistant drawer; the HUD never renders a second one. */
-  onExpand(): void;
+  /** Opens the full assistant drawer at the latest reply; never focuses a terminal. */
+  onExpand(seq: number | null): void;
 }
 
 interface Gesture {
@@ -398,7 +399,7 @@ export default function LiveOperatorHud({
             type="button"
             aria-label="Open assistant drawer"
             title="Open the full assistant"
-            onClick={onExpand}
+            onClick={() => onExpand(latestReplySeq(assistant.turns))}
             className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-transparent text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />

@@ -197,6 +197,7 @@ function WorkspaceApp() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMention, setAssistantMention] = useState<AssistantMention | null>(null);
+  const [assistantHighlightSeq, setAssistantHighlightSeq] = useState<number | null>(null);
   const assistantSeq = useRef(0);
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
@@ -572,14 +573,16 @@ function WorkspaceApp() {
     setDraftEditor(null);
     setAssistantOpen(true);
   }, [schemaEditor, draftEditor]);
-  const openAssistant = useCallback(() => {
+  const openAssistantAt = useCallback((seq: number | null) => {
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
     setSchemaEditor(null);
     if (draftEditor) setDraftRefreshKey((key) => key + 1);
     setDraftEditor(null);
+    setAssistantHighlightSeq(seq);
     setAssistantOpen(true);
   }, [schemaEditor, draftEditor]);
+  const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
   const toggleAssistant = useCallback(() => {
     setAssistantOpen((current) => {
       if (!current) {
@@ -637,8 +640,9 @@ function WorkspaceApp() {
 
   // Schema list is a separate poll so a graph refresh never resets zoom or selection.
   useEffect(() => {
-    // The legacy `default` alias has no scoped schema routes; polling it only logs 404s.
-    if (!scope || scope.id === 'default') {
+    // The legacy compatibility lane has no scoped schema routes; a store-backed
+    // `default` scope does and must keep polling.
+    if (!scope || scope.compatibility) {
       setSchemas([]);
       setSchemaLinks([]);
       setSchemasLoaded(false);
@@ -746,7 +750,7 @@ function WorkspaceApp() {
 
   // Draft list polls on the same 3 s cadence; an open editor pauses the refresh.
   useEffect(() => {
-    if (!scope || scope.compatibility || scope.id === 'default') {
+    if (!scope || scope.compatibility) {
       setDrafts([]);
       setDraftsLoaded(true);
       setDraftSelectedIds([]);
@@ -1989,9 +1993,11 @@ function WorkspaceApp() {
             onClose={() => {
               setAssistantOpen(false);
               setAssistantMention(null);
+              setAssistantHighlightSeq(null);
             }}
             mention={assistantMention}
             onOpenSettings={openAiSettings}
+            highlightSeq={assistantHighlightSeq}
           />
         ) : null
       }
@@ -2077,6 +2083,7 @@ function WorkspaceApp() {
         open={aiSettingsOpen}
         onClose={() => setAiSettingsOpen(false)}
         onSaved={aiSettingsSaved}
+        scope={scope}
       />
       <NewProjectDialog
         open={newProjectOpen}
@@ -2110,7 +2117,7 @@ function WorkspaceApp() {
           enabled
           position={ui.liveOperatorPos}
           onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
-          onExpand={openAssistant}
+          onExpand={openAssistantAt}
         />
       ) : null}
       </>

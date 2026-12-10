@@ -11,8 +11,11 @@ import {
   applyBlueprintPatch,
   askAssistant,
   fetchAiSettings,
+  fetchAssistantSession,
   fetchBlueprintCheck,
   fetchHealth,
+  fetchTerminalOutput,
+  resetAssistantSession,
 } from '../api';
 import { useActionBus } from '../actions';
 import { captureViewport, shouldAttachViewport } from '../vision';
@@ -26,6 +29,8 @@ import {
   spokenSummary,
   type ActionChip,
 } from './actions';
+import { hydrateConversation } from './session';
+import { getUiState } from '../state/uiState';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
 import {
   sortFindings,
@@ -36,6 +41,7 @@ import {
 import type {
   AssistantContextSummary,
   AssistantMessage,
+  AssistantMessageStatus,
   FnGraph,
   FnRecord,
   ScopeDescriptor,
@@ -50,6 +56,10 @@ export interface Turn {
   id: number;
   role: 'user' | 'assistant';
   content: string;
+  /** Archive `m<N>` id from the session route, when the server persisted this turn. */
+  seq?: number;
+  /** Persisted lifecycle; absent on older servers and on local turns. */
+  status?: AssistantMessageStatus;
   context?: AssistantContextSummary;
   mentions?: AssistantMention[];
   actions?: ActionChip[];
@@ -96,6 +106,8 @@ export interface AssistantRuntime {
   cancelPending(turnId: number, chipId: string): void;
   runBlueprintCheck(): Promise<void>;
   applyFinding(finding: BlueprintFinding): Promise<void>;
+  /** Clear Working Focus: keeps SQLite history, empties the working view. */
+  clearWorkingFocus(): Promise<void>;
   /** Selects a terminal session from a chip result; never focuses the xterm. */
   showTerminal(sessionId: string): void;
 }
@@ -118,6 +130,26 @@ export interface AssistantProviderProps {
 }
 
 const MAX_INCLUDED = 3;
+/** The digest is a tail, not a file dump; the server trims further by budget. */
+const MAX_TERMINAL_DIGEST_CHARS = 4000;
+
+/**
+ * Reads the active PTY tail for the next turn. A missing session or a failing
+ * route simply means no digest; it must never block the question.
+ */
+async function activeTerminalDigest(): Promise<string | undefined> {
+  const sessionId = getUiState().terminalSessionId;
+  if (!sessionId) return undefined;
+  try {
+    const output = await fetchTerminalOutput(sessionId, 40);
+    const pulled = output.digest && output.digest.trim() ? output.digest : output.text;
+    const text = pulled.trim();
+    if (!text) return undefined;
+    return text.slice(-MAX_TERMINAL_DIGEST_CHARS);
+  } catch {
+    return undefined;
+  }
+}
 
 const AssistantContext = createContext<AssistantRuntime | null>(null);
 
@@ -150,6 +182,8 @@ export function AssistantProvider({
   const requestRef = useRef<AbortController | null>(null);
   const checkRef = useRef<AbortController | null>(null);
   const turnSeq = useRef(0);
+  /** Bumped on every ask/reset so a slow hydration cannot overwrite newer turns. */
+  const askGeneration = useRef(0);
   const actionBus = useActionBus();
   const [vision, setVision] = useState(false);
   const [attachViewport, setAttachViewportState] = useState(false);
@@ -192,6 +226,26 @@ export function AssistantProvider({
     setBlueprintError(null);
     setApplyingFix(null);
   }, [projectKey]);
+
+  // One continuous session per real scanned scope. The legacy compatibility lane
+  // has no archive, so it keeps the in-memory path; a store-backed `default` scope
+  // does have one and must hydrate.
+  useEffect(() => {
+    if (!scope || scope.compatibility) return;
+    const controller = new AbortController();
+    const generation = askGeneration.current;
+    fetchAssistantSession(scope, controller.signal)
+      .then((session) => {
+        if (controller.signal.aborted || askGeneration.current !== generation) return;
+        const hydrated = hydrateConversation(session);
+        setTurns(hydrated.turns);
+        turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
+      })
+      .catch(() => {
+        // An older server has no session route; the drawer keeps its local turns.
+      });
+    return () => controller.abort();
+  }, [projectKey, scope?.id, scope?.compatibility]);
 
   // Capability is probed even while both assistant surfaces are closed: the HUD
   // must know whether it can show a setup message or a composer before it opens.
@@ -386,6 +440,7 @@ export function AssistantProvider({
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
+      askGeneration.current += 1;
 
       const userTurnId = ++turnSeq.current;
       setTurns((previous) => [
@@ -403,6 +458,8 @@ export function AssistantProvider({
       setBusy(true);
       setError(null);
       try {
+        const terminalDigest = await activeTerminalDigest();
+        if (controller.signal.aborted) return;
         const response = await askAssistant(
           scope,
           {
@@ -411,23 +468,35 @@ export function AssistantProvider({
             history,
             include,
             ...(image ? { image } : {}),
+            ...(terminalDigest ? { terminalDigest } : {}),
           },
           controller.signal
         );
         if (controller.signal.aborted) return;
+        const userSeq = typeof response.userSeq === 'number' ? response.userSeq : undefined;
+        const assistantSeq =
+          typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
+        const assistantStatus = response.assistantStatus;
         if (response.ok && response.answer) {
           const chips = hydrateActionChips(response.actions);
           const assistantTurnId = ++turnSeq.current;
-          setTurns((previous) => [
-            ...previous,
-            {
-              id: assistantTurnId,
-              role: 'assistant',
-              content: response.answer as string,
-              context: response.context,
-              ...(chips.length ? { actions: chips } : {}),
-            },
-          ]);
+          setTurns((previous) => {
+            const withUser = userSeq
+              ? previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
+              : previous;
+            return [
+              ...withUser,
+              {
+                id: assistantTurnId,
+                role: 'assistant',
+                content: response.answer as string,
+                context: response.context,
+                ...(assistantSeq ? { seq: assistantSeq } : {}),
+                ...(assistantStatus ? { status: assistantStatus } : {}),
+                ...(chips.length ? { actions: chips } : {}),
+              },
+            ];
+          });
           if (chips.length) void runChips(assistantTurnId, chips);
           if (autoSpeak && voicePlugin) {
             void voicePlugin
@@ -435,6 +504,11 @@ export function AssistantProvider({
               .catch(() => setAutoSpeak(false));
           }
           return;
+        }
+        if (userSeq) {
+          setTurns((previous) =>
+            previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
+          );
         }
         const message = response.error || 'The assistant returned no answer.';
         if (/not configured/i.test(message)) {
@@ -546,6 +620,26 @@ export function AssistantProvider({
     [onShowTerminal]
   );
 
+  /** Clear Working Focus advances the server boundary; the archive stays intact. */
+  const clearWorkingFocus = useCallback(async () => {
+    if (!scope || scope.compatibility) return;
+    requestRef.current?.abort();
+    requestRef.current = null;
+    askGeneration.current += 1;
+    setBusy(false);
+    setError(null);
+    setQuestion('');
+    setMentions([]);
+    try {
+      const session = await resetAssistantSession(scope);
+      const hydrated = hydrateConversation(session);
+      setTurns(hydrated.turns);
+      turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [scope]);
+
   const value = useMemo<AssistantRuntime>(
     () => ({
       scope,
@@ -582,6 +676,7 @@ export function AssistantProvider({
       cancelPending,
       runBlueprintCheck,
       applyFinding,
+      clearWorkingFocus,
       showTerminal,
     }),
     [
@@ -618,6 +713,7 @@ export function AssistantProvider({
       cancelPending,
       runBlueprintCheck,
       applyFinding,
+      clearWorkingFocus,
       showTerminal,
     ]
   );

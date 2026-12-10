@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -7,6 +7,7 @@ import {
   Check,
   Circle,
   CornerDownLeft,
+  Eraser,
   KeyRound,
   Loader2,
   Mic,
@@ -25,6 +26,7 @@ import {
 import IconButton from '../components/IconButton';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData } from './actions';
+import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
 import { assistantContextLine } from './context';
@@ -38,6 +40,8 @@ export interface AssistantPanelProps {
   mention?: AssistantMention | null;
   /** Opens the shared browser AI setup dialog. */
   onOpenSettings?: () => void;
+  /** Assistant seq the HUD asked to reveal; the drawer scrolls and flashes it. */
+  highlightSeq?: number | null;
 }
 
 const MAX_INCLUDED = 3;
@@ -58,6 +62,7 @@ export default function AssistantPanel({
   onClose,
   mention,
   onOpenSettings,
+  highlightSeq = null,
 }: AssistantPanelProps) {
   const {
     scope,
@@ -93,11 +98,14 @@ export default function AssistantPanel({
     cancelPending,
     runBlueprintCheck,
     applyFinding,
+    clearWorkingFocus,
     showTerminal,
   } = useAssistant();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wasListening = useRef(false);
+  const highlightedRef = useRef<number | null>(null);
+  const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -128,7 +136,48 @@ export default function AssistantPanel({
     if (list) list.scrollTop = list.scrollHeight;
   }, [turns, busy]);
 
+  // The HUD expands to the latest reply without touching terminal focus. Hydration
+  // may finish after the drawer opens, so wait for the data-seq node to exist.
+  useEffect(() => {
+    if (!open || highlightSeq == null) {
+      highlightedRef.current = null;
+      return;
+    }
+    if (highlightedRef.current === highlightSeq) return;
+    const node = listRef.current?.querySelector<HTMLElement>(
+      `[data-seq="${highlightSeq}"]`
+    );
+    if (!node) return;
+    highlightedRef.current = highlightSeq;
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setFlashedSeq(highlightSeq);
+    const timer = window.setTimeout(() => {
+      setFlashedSeq((current) => (current === highlightSeq ? null : current));
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [open, highlightSeq, turns]);
+
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
+
+  /** Subtle archive reference: clicking appends the `@m<N>` mention to the composer. */
+  const renderSeqRef = (turn: Turn) => {
+    if (typeof turn.seq !== 'number') return null;
+    const seq = turn.seq;
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setQuestion(insertMessageRef(question, seq));
+          window.requestAnimationFrame(() => inputRef.current?.focus());
+        }}
+        aria-label={`Insert @m${seq} in the question`}
+        title={`Insert @m${seq} in the question`}
+        className="inline-flex shrink-0 items-center rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint transition-colors hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        #m{seq}
+      </button>
+    );
+  };
 
   /** Inline chips: what ran, what failed, and the consent card for a gate. */
   const renderTurnActions = (turn: Turn) => {
@@ -298,6 +347,15 @@ export default function AssistantPanel({
                 <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
               </IconButton>
             ) : null}
+            <IconButton
+              label="Clear Working Focus"
+              size="sm"
+              disabled={busy || turns.length === 0}
+              onClick={() => void clearWorkingFocus()}
+              title="Start a new working focus; every message stays archived in SQLite"
+            >
+              <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+            </IconButton>
             <IconButton label="Close assistant" size="sm" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
@@ -439,7 +497,13 @@ export default function AssistantPanel({
 
           {turns.map((turn) =>
             turn.role === 'user' ? (
-              <div key={turn.id} className="ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink">
+              <div
+                key={turn.id}
+                data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+                className={`ml-6 rounded-md border border-accent/25 bg-accent/10 px-2.5 py-2 text-[12.5px] leading-5 text-ink${
+                  flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
+                }`}
+              >
                 <span className="sr-only">You asked</span>
                 <p className="whitespace-pre-wrap">{turn.content}</p>
                 {turn.mentions?.length ? (
@@ -460,9 +524,16 @@ export default function AssistantPanel({
                     Viewport attached
                   </span>
                 ) : null}
+                {typeof turn.seq === 'number' ? (
+                  <div className="mt-1 flex justify-end">{renderSeqRef(turn)}</div>
+                ) : null}
               </div>
             ) : (
-              <div key={turn.id} className="mr-2 py-1">
+              <div
+                key={turn.id}
+                data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+                className={`mr-2 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+              >
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
                   <Bot className="h-3 w-3 text-accent" aria-hidden="true" />
                   Assistant
@@ -475,6 +546,9 @@ export default function AssistantPanel({
                   <p className="mt-2 border-t border-line/60 pt-1.5 font-mono text-[10.5px] leading-4 text-faint">
                     {assistantContextLine(turn.context)}
                   </p>
+                ) : null}
+                {typeof turn.seq === 'number' ? (
+                  <div className="mt-1 flex justify-end">{renderSeqRef(turn)}</div>
                 ) : null}
               </div>
             )
