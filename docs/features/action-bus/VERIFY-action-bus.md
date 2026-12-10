@@ -33,3 +33,15 @@ assistant actually dispatches envelopes. No console check is claimed for this co
 `ui/src/actions/{types,contextHeader,bus,ActionBusProvider,index}.ts`,
 `ui/src/App.tsx`, `ui/src/terminal/Terminal.tsx`, `ui/scripts/test-lib.mjs`,
 `scripts/check-culture.sh`, `ui/dist/*`.
+
+## 0.15.1 — first-class new-project action
+
+The catalog now includes `ui.newProject` (optional `name`, `path`, `language`, `framework`,
+`database`, `notes`). It opens the existing New Project dialog with the stack prefilled; the user
+chooses the folder and confirms, so no files are created by the action itself. The server allowlist
+and system prompt now tell the model to use it for "create/start a new fnscope project" instead of
+scaffolding a sibling through `terminal.run` unless a shell scaffold is explicitly requested.
+Contract §23 lists the action. Browser evidence: a mock answer with
+`ui.newProject {name:"nest-app",language:"TypeScript",framework:"NestJS",database:"PostgreSQL + Prisma"}`
+produced a done `UI.NEWPROJECT` chip, no terminal chip, and a dialog with the exact prefill and an
+empty path; zero console errors. The UI catalog test covers empty and prefilled envelopes.

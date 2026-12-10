@@ -67,3 +67,8 @@ export function latestReplySeq(turns: Turn[]): number | null {
   const seq = latestReply(turns)?.seq;
   return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
 }
+
+/** The floating surface yields to the full drawer; only one composer is visible. */
+export function hudVisible(enabled: boolean, drawerOpen: boolean): boolean {
+  return enabled && !drawerOpen;
+}

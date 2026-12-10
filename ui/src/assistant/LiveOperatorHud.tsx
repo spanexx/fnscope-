@@ -14,6 +14,7 @@ import {
   clampHudPosition,
   defaultHudPosition,
   hudPresentationText,
+  hudVisible,
   isHudDrag,
   latestReply,
   latestReplySeq,
@@ -30,6 +31,8 @@ export interface LiveOperatorHudProps {
   onPositionChange(position: HudPoint): void;
   /** Opens the full assistant drawer at the latest reply; never focuses a terminal. */
   onExpand(seq: number | null): void;
+  /** The full assistant drawer owns the screen; the floating surface hides. */
+  drawerOpen?: boolean;
 }
 
 interface Gesture {
@@ -55,6 +58,7 @@ export default function LiveOperatorHud({
   position,
   onPositionChange,
   onExpand,
+  drawerOpen = false,
 }: LiveOperatorHudProps) {
   const assistant = useAssistant();
   const [expanded, setExpanded] = useState(false);
@@ -67,6 +71,12 @@ export default function LiveOperatorHud({
   const viewportRef = useRef(viewport);
   const suppressClickRef = useRef(false);
   viewportRef.current = viewport;
+
+  // Opening the full drawer ends the compact session. The next time the icon
+  // appears it is collapsed, not the bar that opened the drawer.
+  useEffect(() => {
+    if (drawerOpen) setExpanded(false);
+  }, [drawerOpen]);
 
   const saved = position ? clampHudPosition(position, viewport) : defaultHudPosition(viewport);
   const shown = dragPos ?? saved;
@@ -221,7 +231,7 @@ export default function LiveOperatorHud({
     void assistant.ask(text);
   };
 
-  if (!enabled) return null;
+  if (!hudVisible(enabled, drawerOpen)) return null;
 
   const sideClass = alignRight ? 'right-[52px]' : 'left-[52px]';
 

@@ -115,6 +115,17 @@ export const ACTION_CATALOG: Record<ActionVerb, Record<string, ActionSpec>> = {
       },
       summary: (args) => `Captured the ${text(args, 'target', 'auto')} viewport`,
     },
+    newProject: {
+      args: {
+        name: { type: 'string', optional: true, maxLength: 120 },
+        path: { type: 'string', optional: true, maxLength: 2_000 },
+        language: { type: 'string', optional: true, maxLength: 80 },
+        framework: { type: 'string', optional: true, maxLength: 80 },
+        database: { type: 'string', optional: true, maxLength: 120 },
+        notes: { type: 'string', optional: true, maxLength: 2_000 },
+      },
+      summary: (args) => `Opened New Project for ${text(args, 'name', 'a new scope')}`,
+    },
   },
   blueprint: {
     upsertSchema: {

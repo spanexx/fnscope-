@@ -20,6 +20,8 @@ interface NewProjectDialogProps {
   onClose: () => void;
   /** Receives the registered scope id once the store holds the project. */
   onCreated: (scopeId: string) => void;
+  /** Optional stack/assistant prefill; the user still chooses the folder and confirms. */
+  initialDraft?: Partial<BlueprintDraft> | null;
 }
 
 type DraftField = keyof BlueprintDraft;
@@ -50,7 +52,7 @@ function isRequiredField(field: DraftField): field is BlueprintField {
 }
 
 /** Guided blueprint form: the stack is freeform and no runtime is required to save it. */
-export default function NewProjectDialog({ open, onClose, onCreated }: NewProjectDialogProps) {
+export default function NewProjectDialog({ open, onClose, onCreated, initialDraft = null }: NewProjectDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState<BlueprintDraft>(EMPTY_DRAFT);
   const [errors, setErrors] = useState<BlueprintErrors>({});
@@ -72,7 +74,7 @@ export default function NewProjectDialog({ open, onClose, onCreated }: NewProjec
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    setDraft(EMPTY_DRAFT);
+    setDraft({ ...EMPTY_DRAFT, ...(initialDraft ?? {}) });
     setErrors({});
     setError(null);
     setRuntimes(null);
@@ -92,7 +94,7 @@ export default function NewProjectDialog({ open, onClose, onCreated }: NewProjec
         if (!controller.signal.aborted) setProbing(false);
       });
     return () => controller.abort();
-  }, [open]);
+  }, [open, initialDraft]);
 
   if (!open) return null;
 

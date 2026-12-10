@@ -35,6 +35,7 @@ import {
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
+import type { BlueprintDraft } from './lib/blueprint';
 import {
   applyBlueprintPatch,
   createDraft,
@@ -195,6 +196,8 @@ function WorkspaceApp() {
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  /** Optional stack prefill from the assistant's ui.newProject action. */
+  const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMention, setAssistantMention] = useState<AssistantMention | null>(null);
   const [assistantHighlightSeq, setAssistantHighlightSeq] = useState<number | null>(null);
@@ -537,13 +540,22 @@ function WorkspaceApp() {
     []
   );
   const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
-  const openNewProject = useCallback(() => setNewProjectOpen(true), []);
+  const openNewProject = useCallback(() => {
+    setNewProjectDraft(null);
+    setNewProjectOpen(true);
+  }, []);
+  /** Opens the same dialog with the assistant's stack suggestion applied. */
+  const openNewProjectWith = useCallback((prefill: Partial<BlueprintDraft>) => {
+    setNewProjectDraft(prefill);
+    setNewProjectOpen(true);
+  }, []);
   /** A created project is selected at once; the reload then shows its empty canvas. */
   const newProjectCreated = useCallback(
     (createdId: string) => {
       rememberScopeId(createdId);
       setUiState({ scopeId: createdId, selectedFnId: null });
       setNewProjectOpen(false);
+      setNewProjectDraft(null);
       setSelectedId(null);
       setTrail([]);
       push('Project created. Its blueprint is saved.', 'info');
@@ -1688,6 +1700,15 @@ function WorkspaceApp() {
         args.target === 'drawer' || args.target === 'canvas' ? args.target : 'auto';
       return captureViewport(target);
     },
+    'ui.newProject': (args) => {
+      const prefill: Partial<BlueprintDraft> = {};
+      for (const key of ['name', 'path', 'language', 'framework', 'database', 'notes'] as const) {
+        const value = args[key];
+        if (typeof value === 'string' && value.trim()) prefill[key] = value.trim();
+      }
+      openNewProjectWith(prefill);
+      return { opened: true };
+    },
     'blueprint.upsertSchema': async (args) => {
       if (!scope || scope.compatibility) throw new Error('Blueprint editing is unavailable here.');
       const schema = normalizeSchemaRecord(args.schema);
@@ -2087,8 +2108,12 @@ function WorkspaceApp() {
       />
       <NewProjectDialog
         open={newProjectOpen}
-        onClose={() => setNewProjectOpen(false)}
+        onClose={() => {
+          setNewProjectOpen(false);
+          setNewProjectDraft(null);
+        }}
         onCreated={newProjectCreated}
+        initialDraft={newProjectDraft}
       />
       <GenerateDialog
         plan={generatePlan}
@@ -2118,6 +2143,7 @@ function WorkspaceApp() {
           position={ui.liveOperatorPos}
           onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
           onExpand={openAssistantAt}
+          drawerOpen={assistantOpen}
         />
       ) : null}
       </>

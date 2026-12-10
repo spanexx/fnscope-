@@ -98,6 +98,7 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "focusBlock",
             "toggleTerminal",
             "captureViewport",
+            "newProject",
         ],
     ),
     (
@@ -556,12 +557,16 @@ pub fn system_prompt() -> &'static str {
      secrets unnecessarily. When the user asks for a workspace change, reply briefly and \
      append exactly one fenced block named fnscope-actions containing a JSON array of at \
      most four actions from this closed catalog: ui.switchView, ui.selectBlock, \
-     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal, ui.captureViewport; \
-     blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
+     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal, ui.captureViewport, \
+     ui.newProject; blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
      blueprint.deleteDraft, blueprint.wireEdge; workspace.checkBlueprint, \
      workspace.applyFix, workspace.generateCode, workspace.scanProject, \
      workspace.invokeFn; terminal.open, terminal.run, terminal.send, terminal.read. Each item \
      looks like {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. \
+     For a request to create or start a new fnscope project/scope, call ui.newProject with \
+     optional name, path, language, framework, database and notes. It opens the New Project \
+     dialog; the user chooses the folder and confirms. Do not scaffold the project through \
+     terminal.run unless the user explicitly asks for a shell scaffold. \
      terminal.run takes command, an optional sessionId to target an existing PTY and an optional \
      timeoutMs; terminal.send writes input to sessionId verbatim; terminal.read reads its tail. \
      Never put prose inside the block. A destructive action still waits for the user's \
@@ -1305,6 +1310,14 @@ mod tests {
             assert!(action_is_allowed("terminal", action), "{action}");
         }
         assert!(!action_is_allowed("terminal", "delete"));
+    }
+
+    #[test]
+    fn new_project_is_a_first_class_ui_action() {
+        assert!(action_is_allowed("ui", "newProject"));
+        let prompt = system_prompt();
+        assert!(prompt.contains("ui.newProject"));
+        assert!(prompt.contains("Do not scaffold the project through terminal.run"));
     }
 
     #[test]

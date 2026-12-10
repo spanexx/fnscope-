@@ -1433,10 +1433,16 @@ with no fence is byte-identical and `actions` is omitted. The UI re-validates ev
 dispatch. Destructive actions (`deleteSchema`, `deleteDraft`, non-dry-run `generateCode`,
 `terminal.run`, `terminal.send`) still require explicit user consent in the UI.
 
-Allowlist (additive, extended by §27): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport}`,
+Allowlist (additive, extended by §27): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport,newProject}`,
 `blueprint.{upsertSchema,deleteSchema,upsertDraft,deleteDraft,wireEdge}`,
 `workspace.{checkBlueprint,applyFix,generateCode,scanProject,invokeFn}`,
 `terminal.{open,run,send,read}`.
+
+`ui.newProject` is the first-class "start a project/scope" action. Its optional `name`, `path`,
+`language`, `framework`, `database` and `notes` prefill the existing New Project dialog; it creates
+nothing until the user chooses the folder and confirms. The system prompt tells the model to use it
+for a new fnscope project instead of scaffolding a sibling through `terminal.run`, unless the user
+explicitly asks for a shell scaffold.
 
 ## 24. Vision-gated viewport image (2026-12-09, additive to 0.13.1)
 

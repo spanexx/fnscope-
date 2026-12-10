@@ -131,6 +131,7 @@ const {
   clampHudPosition,
   defaultHudPosition,
   hudPresentationText,
+  hudVisible,
   isHudDrag,
   latestReply,
   latestReplySeq,
@@ -411,6 +412,13 @@ test('live operator HUD clamps positions, sizes and the drag threshold', () => {
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 0, y: -3 }), false);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
+});
+
+test('live operator HUD yields to the full drawer', () => {
+  assert.equal(hudVisible(true, false), true);
+  assert.equal(hudVisible(true, true), false);
+  assert.equal(hudVisible(false, false), false);
+  assert.equal(hudVisible(false, true), false);
 });
 
 test('live operator presentation reuses the clean spoken summary', () => {
@@ -2276,6 +2284,8 @@ test('fetchSchemaLinks stays empty for compatibility scopes and missing routes',
 test('action catalog accepts one envelope per verb', () => {
   const samples = [
     { verb: 'ui', action: 'switchView', args: { view: 'map' } },
+    { verb: 'ui', action: 'newProject', args: {} },
+    { verb: 'ui', action: 'newProject', args: { language: 'TypeScript', framework: 'NestJS' } },
     { verb: 'blueprint', action: 'upsertSchema', args: { schema: { name: 'User' } } },
     { verb: 'workspace', action: 'generateCode', args: {} },
     { verb: 'terminal', action: 'run', args: { command: 'cargo test' } },

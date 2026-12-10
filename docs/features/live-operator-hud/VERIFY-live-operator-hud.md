@@ -58,3 +58,11 @@ Final visual: `.reports/live-operator-hud/hud-final.jpeg`.
 - The mic is hidden when no voice provider resolves; voice was not exercised with a live Speech
   Spark provider in this layer (the existing provider path is reused unchanged).
 - Drag is tested with pointer events and a real rendered icon; no separate mobile touch E2E.
+
+## 0.15.1 — HUD yields to the full drawer
+
+`hudVisible(enabled, drawerOpen)` separates the persisted preference from presentation. Opening the
+full assistant hides the floating surface without changing `liveOperatorEnabled`; closing the drawer
+brings the icon back collapsed. The status-bar toggle stays pressed while the drawer is open.
+Browser evidence: toggle on → expand → `↗` → `[data-live-operator]` absent, `aria-pressed="true"` →
+close drawer → icon present, no form; zero console errors. Unit test: `hudVisible` true/false matrix.
