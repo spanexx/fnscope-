@@ -1548,3 +1548,94 @@ xterm input. Agent runs never change the tab, selected session or focus by thems
 
 The §23 allowlist extends `terminal.{open,run}` to `terminal.{open,run,send,read}`; `terminal.run`
 and `terminal.send` join the destructive set, while `terminal.read` stays read-only.
+
+## 28. Assistant session memory and recall (2026-12-09, additive to 0.14.1)
+
+One continuous assistant session per canonical scope. Store schema 8 adds two tables; no existing
+table, `FnGraph` field or route changes.
+
+### 28.1 Store
+
+```rust
+pub const STORE_SCHEMA_VERSION: i64 = 8;
+
+pub struct AssistantSession {
+    pub id: String,              // as_<hex>
+    pub scope_id: String,        // canonical root, unique
+    pub culture_notes: String,   // deterministic index JSON
+    pub compaction_mode: String, // "deterministic" | "llm"
+    pub token_ceiling: i64,      // 16000 | 50000 | 100000
+    pub focus_seq: i64,          // Clear Working Focus boundary
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub struct AssistantMessage {
+    pub id: String,              // am_<hex>
+    pub session_id: String,
+    pub seq: i64,                // monotonic per session, rendered as m<seq>
+    pub role: String,            // "user" | "assistant"
+    pub content: String,
+    pub status: String,          // streaming | awaiting_confirmation | complete | interrupted
+    pub actions_json: Option<String>,
+    pub source_msg_id: Option<String>,
+    pub created_at: String,
+}
+
+pub fn message_ref(seq: i64) -> String; // "m<seq>"
+```
+
+`assistant_sessions(id, scope_id UNIQUE, culture_notes, compaction_mode, token_ceiling, focus_seq,
+created_at, updated_at)` and `assistant_messages(id, session_id FK, seq, role, content, status,
+actions_json, source_msg_id, created_at, UNIQUE(session_id, seq))` are created idempotently.
+Forgetting a project deletes its assistant rows in the same transaction.
+
+Store helpers (additive): `get_or_create_assistant_session(scope_id)`,
+`append_assistant_message(session_id, role, content, status, actions_json, source_msg_id)`,
+`update_assistant_message(session_id, seq, status, content, actions_json)`,
+`list_assistant_messages(session_id, limit)`,
+`recall_assistant_messages(session_id, query)`, `reset_assistant_focus(session_id)`,
+`set_assistant_settings(session_id, token_ceiling, compaction_mode)`.
+
+### 28.2 HTTP
+
+`GET /api/assistant/session?scopeId=<canonical-root>` — 200:
+```json
+{
+  "session": {"id":"as_…","scopeId":"…","createdAt":"…","updatedAt":"…","compactionMode":"deterministic","tokenCeiling":50000,"focusSeq":0,"cultureNotes":""},
+  "messages": [{"id":"am_…","seq":1,"ref":"m1","role":"user","content":"…","status":"complete","createdAt":"…"}]
+}
+```
+404 unknown scope; 400 missing `scopeId`. `GET /api/scopes/{id}/assistant/session` is an alias.
+
+`POST /api/assistant/session/reset?scopeId=…` — advances `focus_seq` to the newest message, clears
+`culture_notes`, returns the same shape.
+
+`POST /api/assistant/session/settings?scopeId=…` body:
+`{"tokenCeiling":50000,"compactionMode":"deterministic"}` — updates the active session and returns
+the same shape. Invalid ceiling/mode → 400.
+
+`POST /api/assistant` / `/api/scopes/{id}/assistant` responses add:
+`"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
+Existing `ok`, `answer`, `error`, `context`, `actions` and status codes are unchanged.
+
+### 28.3 Prompt and recall
+
+The backend receives `(system, history, prompt, image)`. `system` is the static prompt plus the
+session culture; `history` is the 20K hot window plus the 15K recall slot; `prompt` is the live
+workspace anchor plus up to five Memory Hints plus the terminal digest plus the question. Total
+tokens are bounded by `token_ceiling` using `ceil(chars / 4)`. `actions_json` is never serialized
+into prompt text.
+
+`session.recall` is a server-internal envelope, not a UI verb:
+`{"verb":"session","action":"recall","args":{"ids":["m14"],"radius":1}}`,
+`{"from":"m12","to":"m18"}`, `{"query":"DictationSession","limit":6}`, optional
+`"includeActions":true`. The server resolves it against SQLite, appends the result to the recall
+slot and re-invokes the model, at most two rounds per user turn. It is removed from the response
+`actions`; the UI catalog never sees it.
+
+### 28.4 AI settings
+
+`ai.json` gains `tokenCeiling` (default 50000) and `compactionMode` (default `deterministic`).
+`GET/POST /api/ai/settings` and `AiSettingsView` expose both; saving updates the active session.
+Older files load with the defaults.

@@ -1,0 +1,143 @@
+# GRILL — 50K cache-ordered session memory & recall
+
+Status: Locked
+Date: 2026-12-09
+Owner: orchestrator + session-memory pack
+Source: `50k_cache_ordered_session_memory_recall_specification.md` (user-supplied, read in full)
+
+## User request (verbatim)
+
+> This specification defines a persistent, self-managing session memory architecture for fnscope's
+> assistant (both the side drawer and the Floating Live Operator HUD). It eliminates manual
+> "+ New Session" management by storing 100% of every conversation in SQLite, maintaining a
+> 50,000-token cache-ordered working prompt, and giving the assistant surgical, ID-based recall
+> (`session.recall`) paired with proactive Memory Hints.
+
+## Locked answers
+
+Q: How many sessions exist per project?
+A: One continuous session per `scope_id`. A scope switch selects that scope's session; there is no
+manual New Session.
+WHY: The spec's first principle is zero manual sessions and one thread per scope.
+SOURCE: spec §2.1.
+
+Q: Then what does "Clear Working Focus" do?
+A: It keeps every message (100% archive) and advances `focus_seq` to the newest message, clears
+`culture_notes`, and starts future hot-window turns after that point. Hints/recall still see the
+whole archive.
+WHY: Deleting history would contradict the archive promise; a focus reset only changes what is in
+the working prompt. Rejected: delete the session or create a second active session, which breaks
+the one-thread rule.
+SOURCE: spec §2.5/§6 Prompt 4; goal decision.
+
+Q: How are ids allocated?
+A: `seq` is monotonic per session, allocated inside the same transaction as the insert; the wire
+and UI render `m{seq}`. Assistant messages are inserted with `status='streaming'` before the model
+call, then updated to `complete`, `awaiting_confirmation` or `interrupted`.
+WHY: Pre-allocation makes reload/reconnect idempotent and restores pending chips.
+SOURCE: spec §2.2/§3.2.
+
+Q: What is the store shape?
+A: Additive tables `assistant_sessions` and `assistant_messages` in store schema 8. Existing
+tables, `FnGraph`, and `meta.schema_version` handling are untouched; forgetting a project deletes
+its assistant rows explicitly (same transaction pattern as the rest of the store).
+WHY: The spec says decoupled and additive; a re-scan must never drop the conversation.
+SOURCE: spec §3.1; store scout (`lib.rs:26,160-403`).
+
+Q: How does the prompt map onto the existing backend API?
+A: The provider takes `(system, history, prompt, image)`. Layer 1 (static system + action/recall
+contract) and layer 2 (culture/index) go in `system`; layer 3 (hot window) and layer 4 (recall)
+go in `history`; layer 5 (workspace anchor + hints + terminal digest + current question) is the
+`prompt` tail. This keeps the stable prefix first and the volatile tail last for provider caching.
+WHY: It is the only seam that preserves the existing `AssistantBackend` trait and cache order.
+SOURCE: spec §4; backend scout (`lib.rs:1905`, `assistant.rs:769`).
+
+Q: How are tokens counted?
+A: Deterministic `ceil(chars / 4)` per layer with the spec's budgets; a hard 50K default. No
+tokenizer dependency, so the count is conservative and identical on every platform.
+WHY: A local-first app must not add a model-specific tokenizer; the spec's limits are approximate.
+SOURCE: goal decision; spec §4.
+Rejected: provider tokenizers, which differ per model and add weight.
+
+Q: What is the hot window?
+A: Completed messages after `focus_seq`, newest-first, included until ~20K tokens; old
+`actions_json` and images are never serialized into prompt text. The current user question is the
+tail, not duplicated in the window.
+WHY: Recent verbatim turns give the best cache hit and continuity; bulky action payloads do not
+help the model.
+SOURCE: spec §4 layer 3/§5A.
+
+Q: How do Memory Hints work?
+A: On each turn, scan messages outside the hot window (`seq <= hot_window_start`) for the current
+question's keywords/tokens, active ids and file paths. Inject at most five one-line
+`[Memory Hint · mN (...): …]` previews in the tail. Skip any id already in the hot window and
+dedupe by id.
+WHY: Cheap deterministic recall without a model call; the model decides whether to pull.
+SOURCE: spec §5A.
+
+Q: What does `session.recall` accept?
+A: `ids` + optional `radius` (default 0), `from`/`to`, or `query` + `limit`; optional
+`includeActions`. Results are capped at ~15K tokens and tagged with `mN`.
+WHY: The spec names exactly these shapes; a cap keeps the prompt bounded.
+SOURCE: spec §5B.
+
+Q: Is `session.recall` a UI action?
+A: No. The server parser recognizes it, executes it against SQLite, injects the results into the
+recall slot, and re-invokes the model. It is removed from the response actions; the UI catalog
+never sees it.
+WHY: Recall is an internal multi-step loop, not a workspace command; exposing it would let the
+ActionBus run an unknown verb.
+SOURCE: spec §5B/§6 Prompt 3; action-bus contract.
+Rejected: adding `session` to the UI verb catalog.
+
+Q: How many recall rounds?
+A: At most two per user turn. A third request is ignored and the final answer is returned with the
+recall already gathered.
+WHY: The spec requires a guard against infinite loops; two is enough for a follow-up lookup.
+SOURCE: spec §6 Prompt 3.
+
+Q: How are messages persisted around a turn?
+A: On ask: get/create the session; if it is empty and the request carries history, seed those
+turns once; insert the user message; insert the streaming assistant placeholder; call the model;
+update the placeholder with the answer, actions and status. A failed call marks it `interrupted`.
+WHY: This preserves an in-memory conversation on the first upgraded ask and makes every later
+turn idempotent.
+SOURCE: spec §3.2; backend scout.
+
+Q: What does the session route return?
+A: `GET /api/assistant/session?scopeId=...` returns session metadata and every persisted message
+with `seq`, `ref: "mN"`, role, content, status and (for pending confirmations) actions.
+`POST /api/assistant/session/reset?scopeId=...` applies Clear Working Focus. Both are scoped and
+loopback-only via the existing server boundary.
+WHY: Hydration and reset are the only UI needs; recall stays internal.
+SOURCE: spec §3.2/§6 Prompt 1/4.
+
+Q: How does reload restore Allow/Cancel?
+A: A message stored as `awaiting_confirmation` hydrates its chips; chips before the first
+destructive action are marked done, the destructive one is `confirmation-required`, and later
+chips stay queued. Non-pending turns are rendered without chips.
+WHY: The server cannot observe UI chip outcomes; this is the only honest reconstruction of the
+stopped point.
+SOURCE: spec §3.2; goal decision.
+
+Q: What are the AI settings?
+A: `tokenCeiling` (16000/50000/100000, default 50000) and `compactionMode`
+(`deterministic`/`llm`, default deterministic) persist in `ai.json` and are returned by
+`/api/ai/settings`; the active session is updated when saved.
+WHY: The spec asks for both controls and per-session ceilings; additive serde defaults keep old
+`ai.json` files readable.
+SOURCE: spec §4/§6 Prompt 2/4; `ai_settings.rs` scout.
+
+Q: What does `llm` compaction do in v1?
+A: It asks the configured model for a short culture summary after a turn only when notes exceed
+the 3K budget; if the call fails or no backend exists, the deterministic index is kept. The
+setting never blocks an answer.
+WHY: The spec calls the LLM summarizer optional; a deterministic fallback keeps local-first
+behavior and honesty.
+SOURCE: spec §2.5; goal decision.
+
+Q: What is out of scope?
+A: No change to `FnGraph`, no new UI action verb, no cross-project memory, no provider-specific
+tokenizer, no automatic deletion of history, and no merge/tag in this run.
+WHY: The spec is an assistant runtime upgrade, not a graph or vendor change.
+SOURCE: spec §1/§3.

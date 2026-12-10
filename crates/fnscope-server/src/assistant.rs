@@ -169,6 +169,120 @@ pub struct AssistantResponse {
     /// Validated workspace instructions extracted from the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<AssistantActionEnvelope>,
+    /// Archive session id; absent when the server has no store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Seq of the persisted user turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_seq: Option<i64>,
+    /// Seq of the persisted assistant turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_seq: Option<i64>,
+    /// streaming | awaiting_confirmation | complete | interrupted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_status: Option<String>,
+}
+
+/// Session metadata returned by the archive route.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantSessionView {
+    /// `as_<hex>` session id.
+    pub id: String,
+    /// Canonical project root.
+    pub scope_id: String,
+    /// Creation instant.
+    pub created_at: String,
+    /// Last write instant.
+    pub updated_at: String,
+    /// `deterministic` or `llm`.
+    pub compaction_mode: String,
+    /// Prompt budget in tokens.
+    pub token_ceiling: i64,
+    /// Clear Working Focus boundary.
+    pub focus_seq: i64,
+    /// Deterministic index JSON.
+    pub culture_notes: String,
+}
+
+/// One archived turn as the browser hydrates it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantMessageView {
+    /// `am_<hex>` message id.
+    pub id: String,
+    /// Monotonic seq.
+    pub seq: i64,
+    /// `m<seq>` reference the UI renders and `@` inserts.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Prose text.
+    pub content: String,
+    /// streaming | awaiting_confirmation | complete | interrupted.
+    pub status: String,
+    /// Parsed action envelopes, present only when one was stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actions: Option<serde_json::Value>,
+    /// Creation instant.
+    pub created_at: String,
+}
+
+/// Body of the session GET/reset routes.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantSessionResponse {
+    /// Session metadata.
+    pub session: AssistantSessionView,
+    /// Every archived turn, oldest first.
+    pub messages: Vec<AssistantMessageView>,
+}
+
+impl From<&fnscope_store::AssistantSession> for AssistantSessionView {
+    fn from(session: &fnscope_store::AssistantSession) -> Self {
+        Self {
+            id: session.id.clone(),
+            scope_id: session.scope_id.clone(),
+            created_at: session.created_at.clone(),
+            updated_at: session.updated_at.clone(),
+            compaction_mode: session.compaction_mode.clone(),
+            token_ceiling: session.token_ceiling,
+            focus_seq: session.focus_seq,
+            culture_notes: session.culture_notes.clone(),
+        }
+    }
+}
+
+impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
+    fn from(message: &fnscope_store::AssistantMessage) -> Self {
+        Self {
+            id: message.id.clone(),
+            seq: message.seq,
+            reference: fnscope_store::message_ref(message.seq),
+            role: message.role.clone(),
+            content: message.content.clone(),
+            status: message.status.clone(),
+            actions: message
+                .actions_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok()),
+            created_at: message.created_at.clone(),
+        }
+    }
+}
+
+/// True when the UI would stop this envelope for explicit confirmation.
+///
+/// Mirrors `isDestructiveEnvelope` in `ui/src/actions/types.ts`: deletes and
+/// terminal writes always confirm; `generateCode` and `applyFix` are not in the
+/// UI's destructive set.
+pub fn action_is_destructive(action: &AssistantActionEnvelope) -> bool {
+    match (action.verb.as_str(), action.action.as_str()) {
+        ("blueprint", "deleteSchema" | "deleteDraft") => true,
+        ("terminal", "run" | "send") => true,
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1205,5 +1319,51 @@ mod tests {
     #[test]
     fn system_prompt_mentions_the_viewport() {
         assert!(system_prompt().contains("viewport image"));
+    }
+
+    #[test]
+    fn destructive_set_matches_the_browser_catalog() {
+        let envelope =
+            |verb: &str, action: &str, args: serde_json::Value| AssistantActionEnvelope {
+                verb: verb.to_owned(),
+                action: action.to_owned(),
+                args: args.as_object().cloned().unwrap_or_default(),
+                reason: None,
+            };
+        assert!(action_is_destructive(&envelope(
+            "blueprint",
+            "deleteSchema",
+            serde_json::json!({})
+        )));
+        assert!(action_is_destructive(&envelope(
+            "blueprint",
+            "deleteDraft",
+            serde_json::json!({})
+        )));
+        assert!(action_is_destructive(&envelope(
+            "terminal",
+            "run",
+            serde_json::json!({})
+        )));
+        assert!(action_is_destructive(&envelope(
+            "terminal",
+            "send",
+            serde_json::json!({})
+        )));
+        assert!(!action_is_destructive(&envelope(
+            "workspace",
+            "generateCode",
+            serde_json::json!({ "dryRun": false })
+        )));
+        assert!(!action_is_destructive(&envelope(
+            "workspace",
+            "generateCode",
+            serde_json::json!({ "dryRun": true })
+        )));
+        assert!(!action_is_destructive(&envelope(
+            "blueprint",
+            "upsertSchema",
+            serde_json::json!({})
+        )));
     }
 }

@@ -205,6 +205,12 @@ D-30 is an upstream 0.9.0 regression (wezterm#6783, turborepo#11816). The sessio
 
 **D-30 -> Resolved 2026-12-09.** Verified by: Windows cross-build and a real `fnscope open` on Windows 10/11 (build 26300), which returned the PowerShell prompt and `echo` output.
 
+    D-31 | 2026-12-09 | docs/contract/rust-api.md §10/§11 still show `AssistantRequest` without `image` and `AssistantResponse` without `actions`; §23/§24 add those fields later | A reader who stops at §10/§11 cannot see the vision and action fields the code and UI already send/consume | Resolved | session-memory
+
+D-31 is a stale-reference gap, not a wire change. §28 restates the current request/response fields and §10/§11 gain a pointer to §23/§24; the existing voice, vision and action sections remain authoritative.
+
+**D-31 -> Resolved 2026-12-09.** Verified by: the contract review, the existing vision/action route tests, and the session-memory route tests.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry
