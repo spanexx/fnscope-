@@ -994,3 +994,5 @@ bash scripts/enrich-e2e.sh
 bash scripts/check-culture.sh --self-test
 bash scripts/check-culture.sh
 ```
+
+> **Live Operator HUD and 50K session memory (2026-12-10, unreleased).** The assistant gains a persisted floating Live Operator HUD that shares the drawer runtime, draggable/clamped placement, clean floating replies and the same consent chips. Every turn is archived per scope in additive store schema 8 with monotonic m<N> ids; the prompt is built in cache order (2K static + 3K culture / 20K hot / 15K recall / dynamic tail) under 16K/50K/100K ceilings, with deterministic Memory Hints and an internal two-round session.recall. The drawer hydrates on reload, restores pending confirmations, offers @m<N> insertion, Clear Working Focus and session settings; the HUD + opens the drawer at the active turn. Evidence: 578 Rust tests, 113 UI tests, UI_CHECK_OK (136), CULTURE_OK, browser hydration/consent/@m/settings/reset with zero console errors. Stack #28, PRs #23-#27. No version bump.
