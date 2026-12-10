@@ -130,3 +130,10 @@ No merge, push of `main`, release, or tag in this run.
   restore, scoped settings UI, Clear Working Focus, HUD expand highlight. Worktree `feat-session-ui`.
   Browser evidence will use headless Chrome/CDP because the in-app browser tool is no longer
   available.
+- 2026-12-10: layer 5 committed `2a4199e`, PR #27; stack #28 registered with #23–#27 and correct
+  bases. Final tree: 578 Rust tests, 113 UI tests, `UI_CHECK_OK (136)`, `CULTURE_OK`. Browser:
+  m1–m4 hydration, done + restored consent chips, `@m1`, HUD `↗` highlight, 16K/LLM to `ai.json`
+  and the session route, Clear Working Focus leaves 4 messages with `focusSeq=4`, zero console
+  errors. Cross-layer fix: scoped hydration/polling gates on `compatibility`, not the `default` id.
+  All five PRs CLEAN. No merge, tag, release or installer change.
+

@@ -358,7 +358,7 @@ session-recall -> session-ui.
 | 2 archive | `feat-session-archive` | `feat/session-archive` | complete `e382f47`; PR #24; 546 Rust tests |
 | 3 prompt | `feat-session-prompt-builder` | `feat/session-prompt-builder` | complete `b62297a`; PR #25; 568 Rust tests |
 | 4 recall | `feat-session-recall` | `feat/session-recall` | complete `d93767f`; PR #26; 578 Rust tests |
-| 5 UI | `feat-session-ui` | `feat/session-ui` | implementation running |
+| 5 UI | `feat-session-ui` | `feat/session-ui` | complete `2a4199e`; PR #27; stack #28; all 5 CLEAN |
 
 Shared locks: contract §28, `docs/drift.md`, `docs/STATUS.md`, `docs/features/session-memory/`,
 `Cargo.toml/lock`, `ui/dist`, `App.tsx` (one owner per layer).
