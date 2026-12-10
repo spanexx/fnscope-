@@ -3,8 +3,15 @@ import type {
   AiSettings,
   AiSettingsUpdate,
   AiTestResult,
+  AssistantAction,
+  AssistantArchiveMessage,
+  AssistantCompactionMode,
+  AssistantMessageStatus,
   AssistantRequest,
   AssistantResponse,
+  AssistantSessionResponse,
+  AssistantSessionView,
+  AssistantTokenCeiling,
   CreateProjectPayload,
   DraftFnRecord,
   EnvRuntime,
@@ -855,6 +862,137 @@ export async function askAssistant(
     throw new SyntaxError(`${url} did not return an assistant response`);
   }
   return raw as unknown as AssistantResponse;
+}
+
+/** URL of one scope's archive; compatibility scopes have no server-side session. */
+function assistantSessionUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) {
+    throw new Error('assistant session memory is unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/session`;
+}
+
+function normalizeAssistantMessageStatus(value: unknown): AssistantMessageStatus | null {
+  if (value === 'streaming') return 'streaming';
+  if (value === 'awaiting_confirmation') return 'awaiting_confirmation';
+  if (value === 'complete') return 'complete';
+  if (value === 'interrupted') return 'interrupted';
+  return null;
+}
+
+/** Keeps only envelopes that carry a verb and an action; the UI catalog validates the rest. */
+function normalizeAssistantActions(raw: unknown): AssistantAction[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const actions: AssistantAction[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const verb = asString(entry.verb).trim();
+    const action = asString(entry.action).trim();
+    if (!verb || !action) continue;
+    actions.push({
+      verb,
+      action,
+      args: isRecord(entry.args) ? entry.args : {},
+      ...(typeof entry.reason === 'string' ? { reason: entry.reason } : {}),
+    });
+  }
+  return actions.length ? actions : undefined;
+}
+
+function normalizeAssistantSessionView(raw: unknown): AssistantSessionView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const scopeId = asString(raw.scopeId).trim();
+  if (!id || !scopeId) return null;
+  return {
+    id,
+    scopeId,
+    createdAt: asString(raw.createdAt),
+    updatedAt: asString(raw.updatedAt),
+    compactionMode: asString(raw.compactionMode, 'deterministic'),
+    tokenCeiling: asNumber(raw.tokenCeiling, 50000),
+    focusSeq: asNumber(raw.focusSeq, 0),
+    cultureNotes: asString(raw.cultureNotes),
+  };
+}
+
+function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const seq = asNumber(raw.seq, 0);
+  const role = raw.role === 'user' || raw.role === 'assistant' ? raw.role : null;
+  const status = normalizeAssistantMessageStatus(raw.status);
+  if (!id || seq <= 0 || !role || !status) return null;
+  const actions = normalizeAssistantActions(raw.actions);
+  return {
+    id,
+    seq,
+    ref: asString(raw.ref, `m${seq}`) || `m${seq}`,
+    role,
+    content: asString(raw.content),
+    status,
+    ...(actions ? { actions } : {}),
+    createdAt: asString(raw.createdAt),
+  };
+}
+
+/** Validates the archive payload so a malformed row never becomes a rendered turn. */
+function normalizeAssistantSession(raw: unknown, url: string): AssistantSessionResponse {
+  if (!isRecord(raw)) throw new SyntaxError(`${url} did not return an assistant session`);
+  const session = normalizeAssistantSessionView(raw.session);
+  if (!session || !Array.isArray(raw.messages)) {
+    throw new SyntaxError(`${url} did not return an assistant session`);
+  }
+  const messages = raw.messages
+    .map(normalizeAssistantArchiveMessage)
+    .filter((message): message is AssistantArchiveMessage => message !== null)
+    .sort((left, right) => left.seq - right.seq);
+  return { session, messages };
+}
+
+/** Load one scope's archived conversation for drawer hydration. */
+export async function fetchAssistantSession(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<AssistantSessionResponse> {
+  const url = assistantSessionUrl(scope);
+  return normalizeAssistantSession(await requestJson(url, { signal }), url);
+}
+
+/** Clear Working Focus: the server advances focus and keeps every message archived. */
+export async function resetAssistantSession(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<AssistantSessionResponse> {
+  if (scope.compatibility) {
+    throw new Error('assistant session memory is unavailable in compatibility mode');
+  }
+  const url = `/api/assistant/session/reset?scopeId=${encodeURIComponent(scope.id)}`;
+  return normalizeAssistantSession(
+    await requestJsonDetailed(url, { method: 'POST', signal }),
+    url
+  );
+}
+
+/** Push the ai.json ceiling and mode onto the active session for one scope. */
+export async function saveAssistantSessionSettings(
+  scope: ScopeDescriptor,
+  settings: {
+    tokenCeiling: AssistantTokenCeiling;
+    compactionMode: AssistantCompactionMode;
+  },
+  signal?: AbortSignal
+): Promise<AssistantSessionResponse> {
+  const url = `${assistantSessionUrl(scope)}/settings`;
+  return normalizeAssistantSession(
+    await requestJsonDetailed(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+      signal,
+    }),
+    url
+  );
 }
 
 /** Read liveness and whether a model backend is configured. */

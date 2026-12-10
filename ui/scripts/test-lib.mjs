@@ -133,8 +133,22 @@ const {
   hudPresentationText,
   isHudDrag,
   latestReply,
+  latestReplySeq,
   pendingChips,
 } = await bundle('src/assistant/hud.ts', 'assistant-hud');
+const {
+  COMPACTION_MODES,
+  DEFAULT_COMPACTION_MODE,
+  DEFAULT_TOKEN_CEILING,
+  TOKEN_CEILINGS,
+  hydrateConversation,
+  insertMessageRef,
+  normalizeCompactionMode,
+  normalizeTokenCeiling,
+  restoreActionChips,
+  sessionSettingsFromAi,
+  sessionSettingsPayload,
+} = await bundle('src/assistant/session.ts', 'assistant-session');
 const {
   PROJECT_PRESETS,
   applyPreset,
@@ -433,6 +447,138 @@ test('live operator reply picks the newest answer and only consent chips', () =>
   assert.equal(latestReply([{ id: 5, role: 'user', content: 'only' }]), null);
   assert.equal(latestReply([]), null);
   assert.deepEqual(pendingChips(null), []);
+});
+
+test('live operator expand targets the latest persisted reply seq', () => {
+  assert.equal(latestReplySeq([]), null);
+  assert.equal(latestReplySeq([{ id: 1, role: 'user', content: 'q', seq: 4 }]), null);
+  assert.equal(
+    latestReplySeq([
+      { id: 1, role: 'user', content: 'q', seq: 4 },
+      { id: 2, role: 'assistant', content: 'a', seq: 5 },
+      { id: 3, role: 'user', content: 'again', seq: 6 },
+    ]),
+    5
+  );
+  assert.equal(latestReplySeq([{ id: 2, role: 'assistant', content: 'local' }]), null);
+});
+
+test('hydrated turns keep seq and rebuild chips at the stopped confirmation', () => {
+  const view = {
+    id: 'as_1',
+    scopeId: 'project',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+    cultureNotes: '',
+  };
+  const messages = [
+    { id: 'am1', seq: 1, ref: 'm1', role: 'user', content: 'first', status: 'complete', createdAt: '' },
+    {
+      id: 'am2',
+      seq: 2,
+      ref: 'm2',
+      role: 'assistant',
+      content: 'done answer',
+      status: 'complete',
+      actions: [{ verb: 'ui', action: 'switchView', args: { view: 'map' } }],
+      createdAt: '',
+    },
+    { id: 'am3', seq: 3, ref: 'm3', role: 'user', content: 'second', status: 'complete', createdAt: '' },
+    {
+      id: 'am4',
+      seq: 4,
+      ref: 'm4',
+      role: 'assistant',
+      content: 'waiting',
+      status: 'awaiting_confirmation',
+      actions: [
+        { verb: 'ui', action: 'switchView', args: { view: 'split' } },
+        { verb: 'terminal', action: 'run', args: { command: 'npm test' } },
+        { verb: 'ui', action: 'closeDrawer', args: {} },
+      ],
+      createdAt: '',
+    },
+  ];
+
+  const hydrated = hydrateConversation({ session: view, messages });
+  assert.equal(hydrated.focusSeq, 0);
+  assert.equal(hydrated.nextId, 5);
+  assert.deepEqual(
+    hydrated.turns.map((turn) => [turn.id, turn.seq, turn.role, turn.status]),
+    [
+      [1, 1, 'user', 'complete'],
+      [2, 2, 'assistant', 'complete'],
+      [3, 3, 'user', 'complete'],
+      [4, 4, 'assistant', 'awaiting_confirmation'],
+    ]
+  );
+  assert.deepEqual(
+    hydrated.turns[1].actions.map((chip) => chip.status),
+    ['done']
+  );
+  assert.deepEqual(
+    hydrated.turns[3].actions.map((chip) => chip.status),
+    ['done', 'confirmation-required', 'queued']
+  );
+
+  // Clear Working Focus hides archived turns without deleting them.
+  const focused = hydrateConversation({ session: { ...view, focusSeq: 3 }, messages });
+  assert.deepEqual(focused.turns.map((turn) => turn.seq), [4]);
+  assert.equal(focused.focusSeq, 3);
+  assert.equal(focused.nextId, 5);
+
+  // A malformed envelope is dropped and an interrupted turn shows no chips.
+  const dirty = hydrateConversation({
+    session: view,
+    messages: [
+      {
+        id: 'am9',
+        seq: 9,
+        ref: 'm9',
+        role: 'assistant',
+        content: 'partial',
+        status: 'interrupted',
+        actions: [{ verb: 'terminal', action: 'run', args: { command: '' } }],
+        createdAt: '',
+      },
+    ],
+  });
+  assert.deepEqual(dirty.turns[0].actions, undefined);
+  assert.deepEqual(restoreActionChips(undefined, 'complete'), []);
+});
+
+test('message references append to the shared composer without losing the draft', () => {
+  assert.equal(insertMessageRef('', 1), '@m1 ');
+  assert.equal(insertMessageRef('why did this fail?', 12), 'why did this fail? @m12 ');
+  assert.equal(insertMessageRef('trailing  \n', 3), 'trailing @m3 ');
+  assert.equal(insertMessageRef('keep', null), 'keep');
+  assert.equal(insertMessageRef('keep', 0), 'keep');
+  assert.equal(insertMessageRef('keep', Number.NaN), 'keep');
+});
+
+test('session settings normalize the ceiling and compaction mode payload', () => {
+  assert.deepEqual(TOKEN_CEILINGS, [16000, 50000, 100000]);
+  assert.deepEqual(COMPACTION_MODES, ['deterministic', 'llm']);
+  assert.equal(DEFAULT_TOKEN_CEILING, 50000);
+  assert.equal(DEFAULT_COMPACTION_MODE, 'deterministic');
+
+  assert.equal(normalizeTokenCeiling(100000), 100000);
+  assert.equal(normalizeTokenCeiling(12000), 50000);
+  assert.equal(normalizeTokenCeiling('16000'), 50000);
+  assert.equal(normalizeCompactionMode('llm'), 'llm');
+  assert.equal(normalizeCompactionMode('magic'), 'deterministic');
+
+  assert.deepEqual(
+    sessionSettingsFromAi({ tokenCeiling: 16000, compactionMode: 'llm' }),
+    { tokenCeiling: 16000, compactionMode: 'llm' }
+  );
+  assert.deepEqual(
+    sessionSettingsPayload('bad', 'bad'),
+    { tokenCeiling: 50000, compactionMode: 'deterministic' }
+  );
 });
 
 test('JSON preview summaries stay short and honest', () => {

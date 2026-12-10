@@ -141,3 +141,52 @@ Worktree `feat-session-recall`, base `feat/session-prompt-builder`. No UI change
   to query.
 - Text recall is ASCII-case-insensitive SQLite `LIKE`; Unicode folding is not applied.
 - `inHotWindow` is tagged by the builder from the computed hot seqs, not by the store.
+
+## Layer 5 — hydration, `@m<N>`, settings, Clear Working Focus
+
+Worktree `feat-session-ui`, base `feat/session-recall`. UI only.
+
+### Commands (real output)
+
+- `npm --prefix ui test` -> **113 passed, 0 failed**.
+- `node ui/scripts/check-ui.mjs --source` -> `UI_CHECK_OK (136 source files, source only)`.
+- `bash ui/build.sh` -> `Done`; `dist/app.js` **1,160,617** bytes, `dist/app.css` **56,874**
+  bytes; full `check-ui` -> `UI_CHECK_OK (136 source files)`.
+- `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+- Rust is unchanged from layer 4 (578 tests, exit 0 on the identical backend tree).
+
+### Browser evidence
+
+A real Windows browser against the final `dist` on the store-backed `default` scope:
+
+- Seeded two turns through the real assistant route (mock model): `m1` user, `m2` assistant with a
+  completed `upsertSchema`, `m3` user, `m4` assistant `awaiting_confirmation` with a destructive
+  delete.
+- Full reload + opener: the drawer hydrated all four turns and both chips — `Saved schema User`
+  (done) and the delete chip with **Allow/Cancel** restored. Screenshot:
+  `.reports/session-memory/hydration.jpeg`.
+- `#m1` badge appended `@m1 ` to the shared composer.
+- HUD toggle + expand + `↗` opened the drawer and highlighted `[data-seq="4"]` (ring) without
+  touching terminal focus.
+- AI setup: 16K + LLM saved to `ai.json` (`tokenCeiling=16000`, `compactionMode=llm`) and the
+  scoped session route returned the same values. Screenshot:
+  `.reports/session-memory/settings.jpeg`.
+- Clear Working Focus: the view emptied, the session route still returned **4 messages** and
+  `focusSeq=4`. The archive was not deleted.
+- **Zero console errors** for the full run.
+
+### Cross-layer correction
+
+The HUD layer skipped the synthetic `default` id in the schema/draft polls. On a single-project
+server `default` is a real store-backed scope with every scoped route (verified `200` for schemas,
+links, drafts and the session), so the final layer gates on `scope.compatibility` only. This keeps
+the legacy 404s out while restoring hydration and polling for the single-project server.
+
+### Risks stated honestly
+
+- The smoke used a local mock model; no live provider call or TTS/voice path was re-tested here.
+- Scoped session-settings failure after the global save is logged, not shown; `ai.json` remains
+  saved.
+- The hydrated chip heuristic cannot know which non-destructive chips actually completed; it marks
+  them done in `complete` turns and assumes the first destructive one stopped the turn.
+- `@m<N>` is text insertion; the model still decides whether to call `session.recall`.

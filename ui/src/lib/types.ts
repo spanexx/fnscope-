@@ -306,6 +306,54 @@ export interface AssistantRequest {
   include: string[];
   /** Compact `data:image/jpeg;base64,...` viewport, only for a vision model. */
   image?: string;
+  /** ANSI-stripped terminal tail for the active PTY session; never archived. */
+  terminalDigest?: string;
+}
+
+/** Prompt budget the server enforces for one scope's session. */
+export type AssistantTokenCeiling = 16000 | 50000 | 100000;
+
+/** How the server squeezes culture notes once they outgrow their budget. */
+export type AssistantCompactionMode = 'deterministic' | 'llm';
+
+/** Persisted lifecycle of one archived assistant turn. */
+export type AssistantMessageStatus =
+  | 'streaming'
+  | 'awaiting_confirmation'
+  | 'complete'
+  | 'interrupted';
+
+/** Session metadata returned by the archive route. */
+export interface AssistantSessionView {
+  id: string;
+  scopeId: string;
+  createdAt: string;
+  updatedAt: string;
+  compactionMode: string;
+  tokenCeiling: number;
+  /** Clear Working Focus boundary; turns at or below it stay out of the working view. */
+  focusSeq: number;
+  cultureNotes: string;
+}
+
+/** One archived turn; `seq` is monotonic per session and renders as `m<seq>`. */
+export interface AssistantArchiveMessage {
+  id: string;
+  seq: number;
+  /** `m<seq>` reference the drawer badge and `@` insertion use. */
+  ref: string;
+  role: 'user' | 'assistant';
+  content: string;
+  status: AssistantMessageStatus;
+  /** Parsed action envelopes, present only when one was stored. */
+  actions?: AssistantAction[];
+  createdAt: string;
+}
+
+/** Body of the session GET, reset and settings routes. */
+export interface AssistantSessionResponse {
+  session: AssistantSessionView;
+  messages: AssistantArchiveMessage[];
 }
 
 /** What context the server actually sent to the model, disclosed with each answer. */
@@ -337,6 +385,11 @@ export interface AssistantResponse {
   context?: AssistantContextSummary;
   /** Validated instructions the UI may execute; absent on older servers. */
   actions?: AssistantAction[];
+  /** Archive ids added by an upgraded server; absent on older ones. */
+  sessionId?: string;
+  userSeq?: number;
+  assistantSeq?: number;
+  assistantStatus?: AssistantMessageStatus;
 }
 
 /** Who opened a PTY session; agent sessions are background by default. */
@@ -389,6 +442,10 @@ export interface AiSettings {
   apiKeyHint: string | null;
   enrichScans: boolean;
   source: AiSource;
+  /** Prompt budget persisted in ai.json; defaults to 50000 on older files. */
+  tokenCeiling: AssistantTokenCeiling;
+  /** Culture-note compaction mode persisted in ai.json. */
+  compactionMode: AssistantCompactionMode;
   error?: string;
 }
 
@@ -399,6 +456,8 @@ export interface AiSettingsUpdate {
   apiKey?: string;
   clearApiKey?: boolean;
   enrichScans: boolean;
+  tokenCeiling: AssistantTokenCeiling;
+  compactionMode: AssistantCompactionMode;
 }
 
 /** Result of one tiny model request. */
