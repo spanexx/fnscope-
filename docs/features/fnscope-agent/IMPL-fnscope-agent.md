@@ -1,0 +1,60 @@
+# IMPL — fnscope modular ReAct agentic harness
+
+## Phase P0 — event/scope schema and projection
+
+Files: `crates/fnscope-store/src/lib.rs`, `crates/fnscope-server/src/agent/store.rs`,
+`crates/fnscope-server/src/lib.rs`, `docs/contract/rust-api.md`, `ui/src/assistant/agentEvents.ts`,
+`ui/src/assistant/AssistantProvider.tsx`, `ui/src/assistant/AssistantPanel.tsx`.
+
+- Schema 9 tables and CRUD with monotonic per-scope seq.
+- Events route with historical `actions_json` projection.
+- UI projection module with fallback; pure tests in `ui/scripts/test-lib.mjs`.
+
+Gate: fmt, workspace tests, UI tests, UI check, UI build, culture.
+
+## Phase P1 — engine and server loop
+
+Files: `crates/fnscope-agent/**`, `crates/fnscope-server/src/agent/**` (mod, store, stream,
+context, tools/filesystem), `crates/fnscope-server/src/lib.rs`, `ui/src/assistant/**`.
+
+- Pure `AgentController`, `AgentEvent`, `ToolRegistry`, `ToolSpec`.
+- `read_file` / `list_dir` workspace-root contained.
+- SSE route and provider subscription; live scope rows.
+
+Gate: multi-step mock-LLM test (`ask → read_file → observation → reply`) and `Stuck` seal;
+full gate.
+
+## Phase P2 — native tool schemas
+
+- Tool schemas for `blueprint.*`, `workspace.*`, `terminal.*`, `ui.*`.
+- Native `tools` / tool-call messages in the provider adapter.
+- Validation repair observation, two retries; fenced fallback through the same validator.
+
+Gate: natural-language schema + draft + generate without pasted JSON; repair test; full gate.
+
+## Phase P3 — permission gate and modes
+
+- Rule evaluator, saved always rules, pending oneshot map, reply endpoint.
+- `plan`/`build` mode on request and composer; `plan` write denial.
+
+Gate: once/always/reject/resume, plan denial; full gate.
+
+## Phase P4 — mutation, rescan, invoke, diagnostics
+
+- `DraftFnStep.code`/`language`, codegen emission.
+- `write_file`/`patch_file`; `workspace.reload` vs `workspace.rescan`; auto-rescan after writes.
+- Runtime detection; explicit simulated observation; diagnostics event and bounded fix loop.
+
+Gate: greet end-to-end with real logic, rescan, typecheck, live invoke; full gate.
+
+## Phase P5 — delegation and MCP
+
+- `task` tool, child scope/session, nested UI, `TaskObservation`.
+- `ExternalHarness` trait and MCP stdio/HTTP adapter with `<server>_<tool>` names.
+
+Gate: parent→child delegation, isolated context, MCP schema + permission; full gate.
+
+## Stack
+
+Six branches, each based on the previous: `feat/agent-p0` … `feat/agent-p5`. PRs are opened
+bottom-to-top; the stack is registered with `gh stack`; merge is a human gate.

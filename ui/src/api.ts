@@ -25,6 +25,7 @@ import type {
   InvokeStage,
   ProjectBlueprint,
   ScopeDescriptor,
+  ScopeEventsResponse,
   ScopeLanguage,
   ScopeList,
   ScopeListResult,
@@ -870,6 +871,32 @@ function assistantSessionUrl(scope: ScopeDescriptor): string {
     throw new Error('assistant session memory is unavailable in compatibility mode');
   }
   return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/session`;
+}
+
+/** URL of one Execution Scope's event log. */
+function assistantScopeEventsUrl(scope: ScopeDescriptor, scopeId: string): string {
+  if (scope.compatibility) {
+    throw new Error('assistant scope events are unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/scopes/${encodeURIComponent(
+    scopeId
+  )}/events`;
+}
+
+/**
+ * Reads one scope's durable events. An older server has no route; the caller
+ * keeps its action-chip fallback when this rejects.
+ */
+export async function fetchScopeEvents(
+  scope: ScopeDescriptor,
+  scopeId: string,
+  signal?: AbortSignal
+): Promise<ScopeEventsResponse> {
+  const raw = await requestJson(assistantScopeEventsUrl(scope, scopeId), { signal });
+  if (!isRecord(raw) || typeof raw.scopeId !== 'string' || !Array.isArray(raw.events)) {
+    throw new SyntaxError('scope events response is malformed');
+  }
+  return raw as unknown as ScopeEventsResponse;
 }
 
 function normalizeAssistantMessageStatus(value: unknown): AssistantMessageStatus | null {

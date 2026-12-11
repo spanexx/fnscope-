@@ -1655,3 +1655,54 @@ slot and re-invokes the model, at most two rounds per user turn. It is removed f
 `ai.json` gains `tokenCeiling` (default 50000) and `compactionMode` (default `deterministic`).
 `GET/POST /api/ai/settings` and `AiSettingsView` expose both; saving updates the active session.
 Older files load with the defaults.
+
+## 29. Execution Scope event log (2026-12-11, additive to 0.16.4)
+
+Schema 9 adds two append-only tables. Every existing table, route and field is unchanged.
+
+```sql
+agent_scopes(
+  id TEXT PRIMARY KEY,              -- s<assistant_seq> or s<parent>.<k>
+  session_id TEXT NOT NULL,         -- assistant_sessions.id, cascade
+  assistant_seq INTEGER NOT NULL,   -- the #mN reply that owns the scope
+  parent_scope_id TEXT,             -- null for a primary turn
+  mode TEXT NOT NULL,               -- plan | build | orchestrator
+  status TEXT NOT NULL,             -- open | awaiting_approval | sealed
+  title TEXT NOT NULL,
+  opened_at TEXT NOT NULL,
+  sealed_at TEXT,
+  seal_reason TEXT                  -- final | stuck | interrupted | cancelled
+);
+
+agent_events(
+  id TEXT PRIMARY KEY,              -- ae_<hex>
+  scope_id TEXT NOT NULL,           -- agent_scopes.id, cascade
+  seq INTEGER NOT NULL,             -- monotonic per scope, unique(scope_id, seq)
+  kind TEXT NOT NULL,
+  call_id TEXT,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+```
+
+`GET /api/scopes/{id}/assistant/scopes/{scope_id}/events?after=<seq>` returns:
+
+```json
+{
+  "scopeId": "s2",
+  "projected": false,
+  "scope": { "id": "s2", "assistantSeq": 2, "mode": "build", "status": "sealed", "sealReason": "final" },
+  "events": [
+    { "seq": 1, "kind": "ScopeOpened", "callId": null, "payload": {}, "createdAt": "..." }
+  ]
+}
+```
+
+Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtSummary`, `ActionProposed`,
+`PermissionAsked`, `PermissionReplied`, `ActionStarted`, `Observation`, `Diagnostics`,
+`ActionFailed`, `ScopeSealed`, `FinalReply`. P0 only writes the first and last; later stack layers
+write the rest.
+
+When a scope has no event rows, the route projects the archived `assistant_messages.actions_json`
+into the same event view and sets `"projected": true`; the UI keeps its action-chip fallback for
+older servers. The scope id stays `s<assistantSeq>` and the event seq is per scope.

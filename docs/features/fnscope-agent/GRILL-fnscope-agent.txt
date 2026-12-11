@@ -1,0 +1,50 @@
+Status: Locked
+Pack: fnscope-agent
+Date: 2026-12-11
+Owner: orchestrator
+
+# GRILL — fnscope modular ReAct agentic harness
+
+Source: user-supplied `fnscope_modular_react_agentic_harness_specification_p0_p5.md`
+and the goal-stack-delivery instruction "start implementing this, don't wait".
+
+## Locked decisions
+
+[agent decision] All state-mutating tools execute server-side inside the ReAct loop; pure UI
+navigation stays a UI-projected envelope.
+WHY: the model must observe tool results before its next step, which is impossible when the
+browser owns execution. This is the difference between a planner and a ReAct agent.
+SOURCE: spec §2.1; OpenCode V2 `SessionStep`/`SessionRunner` (server-owned loop).
+
+[agent decision] Scope ids stay `s<assistantSeq>` for primary turns and `s<parentSeq>.<k>` for
+children.
+WHY: 0.16.4 already shipped durable `#s2`↔`#m2` pairing; reusing it keeps the archive and UI
+identity stable.
+SOURCE: spec §2.2; `ui/src/assistant/scopes.ts`.
+
+[agent decision] Rust tool structs generate JSON Schema; the same schema advertises the tool and
+validates arguments.
+WHY: one source of truth prevents the current "model guesses unstated JSON" failure.
+SOURCE: spec §2.3; observed live failure where the model emitted prose without a fence.
+
+[agent decision] Diagnostics are command-based per stack, run after mutations.
+WHY: fnscope knows the generated stack, and OpenCode V2 relies on shell checks rather than LSP.
+SOURCE: spec §2.4; OpenCode V2 LSP analysis (config preserved, servers not run).
+
+[agent decision] Doom-loop policy is repeat 3 / alternating 4, one nudge, then seal `Stuck`.
+WHY: a step cap alone can still burn tokens on identical calls; a signature check is cheap and
+deterministic.
+SOURCE: spec §2.5; legacy OpenCode `SessionProcessor` behavior.
+
+[agent decision] External order is MCP client, then `ExternalHarness`, then ACP client.
+WHY: MCP is a shipped tool source in OpenCode; ACP client mode is still a feature request there.
+SOURCE: spec §2.6; OpenCode MCP docs and issue #51646.
+
+[agent decision] Pure engine lives in `crates/fnscope-agent`; transport/store/tool adapters live in
+`crates/fnscope-server/src/agent/`.
+WHY: modularity and testability; the repository ethos forbids a monolithic server module.
+SOURCE: spec §3; AGENTS.md modularity rule.
+
+## Human gates
+
+The stack stops before merge. Each layer is a PR; the orchestrator never merges the stack.

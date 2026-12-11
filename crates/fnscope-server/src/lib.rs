@@ -40,6 +40,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tokio_stream::StreamExt as _;
 
+pub mod agent;
 pub mod ai_settings;
 pub mod assistant;
 pub mod assistant_memory;
@@ -220,6 +221,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/assistant/session/settings",
             post(scoped_assistant_session_settings),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/scopes/{scope_id}/events",
+            get(scoped_agent_scope_events),
         )
         .route("/api/assistant/session", get(assistant_session))
         .route(
@@ -2458,6 +2463,60 @@ async fn scoped_assistant_session(
         return unknown_scope(&id);
     };
     session_response(&state, &scope, false).await
+}
+
+/// Query for the per-scope event projection.
+#[derive(Deserialize)]
+struct ScopeEventsQuery {
+    /// Return events with a seq greater than this; 0 returns all.
+    #[serde(default)]
+    after: i64,
+}
+
+/// GET /api/scopes/{id}/assistant/scopes/{scope_id}/events - live or projected rows.
+async fn scoped_agent_scope_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, scope_id)): AxumPath<(String, String)>,
+    Query(query): Query<ScopeEventsQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let scope_id = scope_id.trim().to_owned();
+    if scope_id.len() > 80 || !scope_id.starts_with('s') || scope_id.contains('/') {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope id".to_owned());
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let key = session_scope_key(&scope);
+    let after = query.after.max(0);
+    let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let Some(session) = store.get_assistant_session(&key)? else {
+            return Ok(agent::store::ScopeEventsResponse {
+                scope_id,
+                projected: false,
+                events: Vec::new(),
+                scope: None,
+            });
+        };
+        agent::store::load_scope_events(&store, &session.id, &scope_id, after)
+    })
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not load scope events: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("scope event task failed: {error}"),
+        ),
+    }
 }
 
 /// Reads one session and its archive, optionally advancing the focus first.
@@ -6257,6 +6316,97 @@ mod tests {
                 .count(),
             1
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn scope_events_project_historical_actions_and_prefer_live_rows() {
+        let (app, root, dir) = assistant_store_router(None);
+        let store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session(&root)
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Create it", "complete", None, None)
+            .expect("user");
+        let actions = r#"[{"verb":"ui","action":"switchView","args":{"view":"map"},"reason":"Show the map"},{"verb":"terminal","action":"run","args":{"command":"echo hi"}}]"#;
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "Done",
+                "complete",
+                Some(actions),
+                Some(&user.id),
+            )
+            .expect("assistant");
+        drop(store);
+
+        let projected = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri(format!(
+                        "/api/scopes/default/assistant/scopes/s{}/events",
+                        assistant.seq
+                    ))
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(projected["projected"], true);
+        assert_eq!(projected["events"][0]["kind"], "ScopeOpened");
+        assert_eq!(projected["events"][1]["kind"], "ActionProposed");
+        assert_eq!(projected["events"][1]["payload"]["tool"], "ui.switchView");
+        assert_eq!(
+            projected["events"].as_array().map(Vec::len),
+            Some(6),
+            "{projected}"
+        );
+
+        let store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("reopen store");
+        let scope_id = format!("s{}", assistant.seq);
+        store
+            .open_agent_scope(
+                &scope_id,
+                &session.id,
+                assistant.seq,
+                None,
+                "build",
+                "Execution Scope",
+            )
+            .expect("open scope");
+        store
+            .append_agent_event(
+                &scope_id,
+                "ScopeOpened",
+                None,
+                r#"{"title":"Execution Scope"}"#,
+            )
+            .expect("event");
+        drop(store);
+
+        let live = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri(format!(
+                        "/api/scopes/default/assistant/scopes/{scope_id}/events"
+                    ))
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(live["projected"], false);
+        assert_eq!(live["scope"]["id"], scope_id);
+        assert_eq!(live["scope"]["status"], "open");
+        assert_eq!(live["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(live["events"][0]["kind"], "ScopeOpened");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
