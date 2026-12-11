@@ -78,6 +78,20 @@ export function executionScopeMeta(
 }
 
 /**
+ * Returns a new collapsed-id set with one scope flipped. Collapse state is keyed by
+ * turn id so a scope keeps its open/closed state while chips settle or hydrate.
+ */
+export function toggleCollapsedScope(
+  collapsed: ReadonlySet<number>,
+  turnId: number
+): Set<number> {
+  const next = new Set(collapsed);
+  if (next.has(turnId)) next.delete(turnId);
+  else next.add(turnId);
+  return next;
+}
+
+/**
  * Numbers every assistant batch in render order. Turns without actions are plain
  * replies, not scopes, so they do not consume a number.
  */

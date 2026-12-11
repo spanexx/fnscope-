@@ -140,3 +140,25 @@ changed.
   scopes and both user turns with no context leakage.
 - **Gates.** 581 Rust workspace tests (2 new), 119 UI tests, `UI_CHECK_OK (140 source files)`,
   `CULTURE_OK`.
+
+## 0.16.3 - collapsible Execution Scopes
+
+- Each scope header is now a real dropdown button: a chevron, `aria-expanded`, `aria-controls` and
+  the existing title, `settled/steps` and `#sN`. Clicking it hides or shows the step list; the seal
+  footer stays visible, and the assistant reply outside the scope never moves or changes.
+- Collapse state is keyed by turn id through the pure `toggleCollapsedScope` helper, so a batch
+  keeps its open/closed state while later chips settle or hydration replaces the turn list. The
+  `hidden` attribute keeps the closed step list out of the accessibility tree.
+- Approval cards live in the step list, so a closed scope hides them too; reopening restores the
+  card untouched. A closed scope is still sealed/open exactly as before.
+- **Browser (graphite, zero console errors).** `#s1` expanded 102 px -> collapsed 52.3 px, steps
+  hidden, footer `SCOPE SEALED · EXITED` still visible, reply `#m2` still visible;
+  `aria-expanded` toggled true -> false -> true. `#s2` approval expanded 180.5 px -> collapsed
+  64.3 px, card hidden then restored, Cancel sealed it as `EXECUTION SCOPE · ISSUES`. Thread
+  339/339 px, no context leak.
+- **Installed 0.16.2 evidence.** The Windows NSIS artifact of Desktop run `48735121678` was
+  installed over 0.16.1. Opening the real archive hydrated `m1` as `Lets start a new project` with
+  no context JSON, rendered `#s1 EXECUTION SCOPE · TASK COMPLETE` / `SCOPE SEALED · EXITED`, and
+  reply `#m2` with no Assistant label; header `test1`; zero console errors.
+- **Gates.** 120 UI tests, `UI_CHECK_OK (140 source files)`, `CULTURE_OK`; Rust unchanged from the
+  581 workspace tests run for 0.16.2.

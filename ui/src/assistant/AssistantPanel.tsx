@@ -5,6 +5,8 @@ import {
   ArrowUp,
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Eraser,
   KeyRound,
@@ -25,7 +27,7 @@ import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
-import { executionScopes, type ExecutionScopeMeta } from './scopes';
+import { executionScopes, toggleCollapsedScope, type ExecutionScopeMeta } from './scopes';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
@@ -118,6 +120,8 @@ export default function AssistantPanel({
   const wasListening = useRef(false);
   const highlightedRef = useRef<number | null>(null);
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
+  /** Scope step lists the user closed; keyed by turn id so a batch keeps its state. */
+  const [collapsedScopes, setCollapsedScopes] = useState<ReadonlySet<number>>(() => new Set());
 
   useEffect(() => {
     if (!open) return;
@@ -214,10 +218,15 @@ export default function AssistantPanel({
     );
   };
 
-  /** One Execution Scope: header, step rows, then the seal footer. */
+  /** One Execution Scope: a collapsible step list inside a sealed frame. */
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
     const sealed = meta.state === 'sealed';
+    const collapsed = collapsedScopes.has(turn.id);
+    const stepsId = `scope-steps-${turn.id}`;
+    const toggleScope = () => {
+      setCollapsedScopes((previous) => toggleCollapsedScope(previous, turn.id));
+    };
     const footerIcon = sealed ? (
       <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
     ) : meta.phase === 'needs-approval' ? (
@@ -229,28 +238,48 @@ export default function AssistantPanel({
       <section
         data-execution-scope={meta.state}
         data-scope-number={meta.number}
+        data-scope-collapsed={collapsed ? 'true' : 'false'}
         aria-label={`Execution scope ${meta.number}: ${meta.title}`}
         className="mb-2 min-w-0 overflow-hidden rounded-lg border border-line bg-bg/60"
       >
-        <header className="flex min-w-0 items-center gap-1.5 border-b border-line/70 bg-panel/60 px-2 py-1">
-          <Wrench className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
-          <span className="min-w-0 flex-1 break-words text-[10px] font-medium uppercase tracking-[0.08em] text-muted">
-            {meta.title}
-          </span>
-          <span
-            className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint"
-            title={`${meta.settled} of ${meta.steps} steps settled`}
+        <header className="border-b border-line/70 bg-panel/60">
+          <button
+            type="button"
+            onClick={toggleScope}
+            aria-expanded={!collapsed}
+            aria-controls={stepsId}
+            title={collapsed ? 'Open execution scope' : 'Close execution scope'}
+            className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left transition-colors hover:bg-raised/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50"
           >
-            {meta.settled}/{meta.steps}
-          </span>
-          <span
-            className="shrink-0 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint"
-            title={`Execution scope ${meta.number}`}
-          >
-            #s{meta.number}
-          </span>
+            {collapsed ? (
+              <ChevronRight className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+            )}
+            <Wrench className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="min-w-0 flex-1 break-words text-[10px] font-medium uppercase tracking-[0.08em] text-muted">
+              {meta.title}
+            </span>
+            <span
+              className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint"
+              title={`${meta.settled} of ${meta.steps} steps settled`}
+            >
+              {meta.settled}/{meta.steps}
+            </span>
+            <span
+              className="shrink-0 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint"
+              title={`Execution scope ${meta.number}`}
+            >
+              #s{meta.number}
+            </span>
+          </button>
         </header>
-        <ul className="space-y-0.5 px-2 py-1.5" aria-label={`Execution scope ${meta.number} steps`}>
+        <ul
+          id={stepsId}
+          hidden={collapsed}
+          className="space-y-0.5 px-2 py-1.5"
+          aria-label={`Execution scope ${meta.number} steps`}
+        >
           {actions.map((chip) => {
             const terminalResult =
               chip.status === 'done' && chip.envelope.verb === 'terminal'

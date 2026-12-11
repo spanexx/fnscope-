@@ -156,6 +156,7 @@ const {
   executionScopePhase,
   executionScopes,
   isScopeOpen,
+  toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const { composerContextLabel, latestArchivedSeq } = await bundle(
   'src/assistant/composer.ts',
@@ -689,6 +690,21 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(alone.number, 7);
   assert.equal(alone.state, 'open');
   assert.equal(alone.settled, 0);
+});
+
+test('a scope dropdown closes and reopens without mutating the previous set', () => {
+  const empty = new Set();
+  const one = toggleCollapsedScope(empty, 2);
+  assert.deepEqual([...one], [2]);
+  assert.equal(empty.size, 0);
+
+  const two = toggleCollapsedScope(one, 5);
+  assert.deepEqual([...two], [2, 5]);
+  assert.equal(one.size, 1);
+
+  const reopened = toggleCollapsedScope(two, 2);
+  assert.deepEqual([...reopened], [5]);
+  assert.deepEqual([...two], [2, 5]);
 });
 
 test('message references append to the shared composer without losing the draft', () => {
