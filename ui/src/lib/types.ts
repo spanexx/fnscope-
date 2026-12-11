@@ -340,6 +340,8 @@ export interface AssistantRequest {
   activeContext?: string;
   /** Hidden mention/focus block for the prompt tail; never archived or rendered. */
   focus?: string;
+  /** Opt into the server-owned ReAct loop. */
+  agentLoop?: boolean;
 }
 
 /** Prompt budget the server enforces for one scope's session. */

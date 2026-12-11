@@ -1,33 +1,44 @@
 # VERIFY — modular ReAct agentic harness
 
-## P0 — scope/event schema and historical projection
+## P1 — pure controller, server loop, SSE, `read_file` / `list_dir`
 
-- **Store schema 9.** `agent_scopes` and `agent_events` are additive tables with cascade from
-  `assistant_sessions`; `agent_events` has `UNIQUE(scope_id, seq)` and a per-scope index. A schema-7
-  database migrates with projects and assistant history intact.
-- **CRUD tests.** `agent_scope_and_event_rows_are_monotonic_and_seal_once` proves a scope opens in
-  `build`, events get seq 1 then 2, `after=1` returns only seq 2, and a second seal cannot rewrite
-  the original `final` reason. `agent_scopes_and_events_are_removed_with_their_session` proves the
-  cascade.
-- **Event route.** `GET /api/scopes/{id}/assistant/scopes/{scope_id}/events?after=` returns a scope
-  and its events. `scope_events_project_historical_actions_and_prefer_live_rows` proves:
-  - with no event rows, archived `actions_json` projects into `ScopeOpened`, `ActionProposed`,
-    `Observation`, …, `ScopeSealed` and sets `"projected": true`;
-  - once live rows exist, they win and the response carries `scope.status` and `"projected": false`.
-- **Projection unit tests.** `agent::store::tests` cover primary/child id parsing, one-action and
-  two-action projections, a pending action becoming `PermissionAsked` instead of `Observation`, and
-  malformed/missing actions projecting nothing.
-- **UI projection.** `ui/src/assistant/agentEvents.ts` maps events to clean scope rows and filters
-  `ScopeOpened` / `ScopeSealed` into the header/footer. Historical turns render from projected
-  events when hydration loads them and keep the action-chip fallback if the route is absent.
-  `agent events project into clean scope rows` covers step/observation/diagnostics mapping.
-- **Gates:** `cargo fmt --all -- --check` OK; `cargo test --workspace` 588 passed; `npm --prefix ui test`
-  121 passed; `node ui/scripts/check-ui.mjs` `UI_CHECK_OK (141 source files)`; `bash ui/build.sh`
-  rebuilt `ui/dist`; `bash scripts/check-culture.sh` `CULTURE_OK`.
+- **Pure crate.** `crates/fnscope-agent` has zero Axum/SQLite/UI dependencies. It exposes
+  `AgentController` (`run`), `AgentEvent`, `ToolRegistry`/`ToolSpec` and the `AgentModel`/`EventSink`
+  traits. Eight unit tests cover event kinds/payloads, tool registry dispatch, a multi-step
+  `ask → read_file → observation → final reply`, a repeated-call nudge then `Stuck` seal, a deferred
+  UI action, and max-step sealing.
+- **Server loop.** `POST /api/assistant` with `agentLoop: true` opens `s<assistantSeq>`, runs the
+  controller with `workspace.read_file`/`workspace.list_dir`, persists each event, updates the
+  assistant message and seals the scope. Unknown tools are deferred to the existing `actions_json`
+  chip runner, so older UI/blueprint actions keep working.
+- **Read-only tools.** Both tools canonicalize under the scope root, reject `..`/symlink escapes,
+  cap text and lines, and expose line-numbered reads. Failure is an `ActionFailed` observation, not
+  a claimed success.
+- **SSE.** `GET /api/scopes/{id}/assistant/stream` broadcasts persisted events as `event: agent`
+  JSON; a lagged subscriber gets `event: gap` and rehydrates from the per-scope events route. The
+  drawer subscribes for the selected real scope, buffers events by `s<seq>`, and renders them as
+  scope rows; the action-chip path remains the fallback.
+- **Tests:** pure crate 8 passed; server agent suite 11 passed plus the HTTP loop route test; full
+  workspace and UI gates recorded below.
 
 ### Deviations
 
-- P0 does not yet write live events; it ships the durable tables, the route, the projection and the
-  UI fallback. The server loop and SSE are P1.
-- The event route is per scope, as specified. The UI fetches projected events only for assistant
-  turns that already have actions, so a plain reply costs no extra request.
+- P1 still parses the fenced `fnscope-actions` block; native provider `tools` and schema repair are
+  P2. The fence is validated by the same server allowlist and the UI catalog.
+- The controller defers only tools the server does not own. It does not yet execute blueprint or
+  terminal mutations server-side; those stay on the chip runner until P2/P4.
+- The SSE feed is global per scope and the UI buffers by scope id; no `Last-Event-ID` replay is
+  implemented yet. A gap triggers a rehydrate through the events route.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **604 passed, 0 failed**.
+- `npm --prefix ui test` **121 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist/app.js`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.
+- Browser (graphite, zero console errors): asking `Read src/legacy/helpers.js please` rendered
+  `#s2` with `Step 1/10`, `workspace.read_file`,
+  `Observed read src/legacy/helpers.js (11 lines)`, `Step 2/10`, `SCOPE SEALED · EXITED`, then the
+  reply `#m2` outside the scope. The user bubble is only the typed question; no Active context leak.

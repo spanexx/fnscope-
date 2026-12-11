@@ -1,0 +1,189 @@
+//! Canonical append-only events inside one Execution Scope.
+//!
+//! Kind names are PascalCase (`ScopeOpened`), matching the persisted `kind`
+//! column and the UI projection. Payload fields are camelCase JSON.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+/// One event the controller emits. The server persists it and then broadcasts it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind")]
+pub enum AgentEvent {
+    /// A scope opened for the assistant turn `assistant_seq`.
+    ScopeOpened {
+        #[serde(rename = "scopeId")]
+        scope_id: String,
+        #[serde(rename = "assistantSeq")]
+        assistant_seq: i64,
+        mode: String,
+        title: String,
+    },
+    /// One bounded model step started.
+    StepStarted {
+        step: usize,
+        #[serde(rename = "maxSteps")]
+        max_steps: usize,
+    },
+    /// A short, user-facing plan summary; never raw hidden chain-of-thought.
+    ThoughtSummary { summary: String },
+    /// The model proposed one tool call.
+    ActionProposed {
+        #[serde(rename = "callId")]
+        call_id: String,
+        tool: String,
+        #[serde(rename = "argsPreview")]
+        args_preview: String,
+        risk: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// A tool needs explicit approval before it can run.
+    PermissionAsked {
+        #[serde(rename = "callId")]
+        call_id: String,
+        action: String,
+        resources: Vec<String>,
+        preview: String,
+    },
+    /// The user answered a permission request.
+    PermissionReplied {
+        #[serde(rename = "callId")]
+        call_id: String,
+        reply: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+    },
+    /// A tool call began executing.
+    ActionStarted {
+        #[serde(rename = "callId")]
+        call_id: String,
+    },
+    /// A tool call produced a result.
+    Observation {
+        #[serde(rename = "callId")]
+        call_id: String,
+        ok: bool,
+        summary: String,
+        simulated: bool,
+        #[serde(rename = "durationMs", skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    /// A stack diagnostic command ran.
+    Diagnostics {
+        command: String,
+        ok: bool,
+        errors: Vec<String>,
+    },
+    /// A tool call failed before or during execution.
+    ActionFailed {
+        #[serde(rename = "callId")]
+        call_id: String,
+        error: String,
+        retryable: bool,
+    },
+    /// The scope can no longer change.
+    ScopeSealed { reason: String },
+    /// The assistant's human-readable reply, outside the scope.
+    FinalReply { content: String },
+}
+
+impl AgentEvent {
+    /// Stable kind name used by the store and the UI.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::ScopeOpened { .. } => "ScopeOpened",
+            Self::StepStarted { .. } => "StepStarted",
+            Self::ThoughtSummary { .. } => "ThoughtSummary",
+            Self::ActionProposed { .. } => "ActionProposed",
+            Self::PermissionAsked { .. } => "PermissionAsked",
+            Self::PermissionReplied { .. } => "PermissionReplied",
+            Self::ActionStarted { .. } => "ActionStarted",
+            Self::Observation { .. } => "Observation",
+            Self::Diagnostics { .. } => "Diagnostics",
+            Self::ActionFailed { .. } => "ActionFailed",
+            Self::ScopeSealed { .. } => "ScopeSealed",
+            Self::FinalReply { .. } => "FinalReply",
+        }
+    }
+
+    /// JSON payload without the `kind` tag, for the `payload_json` column.
+    pub fn payload(&self) -> Value {
+        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
+        if let Some(object) = value.as_object_mut() {
+            object.remove("kind");
+        }
+        value
+    }
+
+    /// Tool call id carried by action/observation events, when any.
+    pub fn call_id(&self) -> Option<&str> {
+        match self {
+            Self::ActionProposed { call_id, .. }
+            | Self::PermissionAsked { call_id, .. }
+            | Self::PermissionReplied { call_id, .. }
+            | Self::ActionStarted { call_id }
+            | Self::Observation { call_id, .. }
+            | Self::ActionFailed { call_id, .. } => Some(call_id),
+            _ => None,
+        }
+    }
+}
+
+/// Compact argument preview stored on an action row.
+pub fn args_preview(args: &Value, limit: usize) -> String {
+    let mut text = args.to_string();
+    if text.chars().count() > limit {
+        text = text
+            .chars()
+            .take(limit.saturating_sub(1))
+            .collect::<String>()
+            + "…";
+    }
+    text
+}
+
+/// Convenience payload for a text-only event.
+pub fn text_payload(value: &str) -> Value {
+    json!({ "summary": value })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_kinds_and_payloads_stay_stable() {
+        let event = AgentEvent::Observation {
+            call_id: "call-1".to_owned(),
+            ok: true,
+            summary: "42 lines".to_owned(),
+            simulated: false,
+            duration_ms: Some(4),
+        };
+        assert_eq!(event.kind(), "Observation");
+        assert_eq!(event.call_id(), Some("call-1"));
+        let payload = event.payload();
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["callId"], "call-1");
+        assert!(payload.get("kind").is_none());
+
+        let opened = AgentEvent::ScopeOpened {
+            scope_id: "s2".to_owned(),
+            assistant_seq: 2,
+            mode: "build".to_owned(),
+            title: "Execution Scope".to_owned(),
+        };
+        assert_eq!(opened.kind(), "ScopeOpened");
+        assert_eq!(opened.call_id(), None);
+        assert_eq!(opened.payload()["scopeId"], "s2");
+    }
+
+    #[test]
+    fn previews_are_bounded_without_splitting_utf8() {
+        assert_eq!(args_preview(&json!({ "a": 1 }), 30), "{\"a\":1}");
+        let long = args_preview(&json!({ "text": "é".repeat(100) }), 10);
+        assert_eq!(long.chars().count(), 10);
+        assert!(long.ends_with('…'));
+    }
+}

@@ -226,6 +226,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/assistant/scopes/{scope_id}/events",
             get(scoped_agent_scope_events),
         )
+        .route(
+            "/api/scopes/{id}/assistant/stream",
+            get(scoped_agent_stream),
+        )
         .route("/api/assistant/session", get(assistant_session))
         .route(
             "/api/assistant/session/reset",
@@ -2015,6 +2019,64 @@ async fn answer_in_scope(
         }
     };
 
+    if request.agent_loop {
+        if let Some(archived) = archived.as_ref() {
+            let Some(store) = store.as_ref() else {
+                return assistant_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "agent loop requires the session store".to_owned(),
+                );
+            };
+            let hidden_context = [request.focus.as_deref(), request.active_context.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let agent_context = if hidden_context.is_empty() {
+                context.clone()
+            } else {
+                format!("{context}\n\n{hidden_context}")
+            };
+            let turn = agent::run::TurnInput {
+                store: Arc::clone(store),
+                session_id: archived.session_id.clone(),
+                assistant_seq: archived.assistant_seq,
+                scan_root: scope.scan_root.clone(),
+                backend: Arc::clone(&backend),
+                system: system.clone(),
+                history: history.clone(),
+                context: agent_context,
+                question: question.clone(),
+                image: image.clone(),
+            };
+            let ran = tokio::task::spawn_blocking(move || agent::run::run_turn(turn)).await;
+            return match ran {
+                Ok(Ok(result)) => Json(assistant::AssistantResponse {
+                    ok: true,
+                    answer: Some(result.answer),
+                    error: None,
+                    context: Some(summary),
+                    actions: result.actions,
+                    session_id: Some(archived.session_id.clone()),
+                    user_seq: Some(archived.user_seq),
+                    assistant_seq: Some(archived.assistant_seq),
+                    assistant_status: Some(result.status),
+                })
+                .into_response(),
+                Ok(Err(error)) => assistant_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("agent loop failed: {error}"),
+                ),
+                Err(error) => assistant_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("agent task failed: {error}"),
+                ),
+            };
+        }
+    }
+
     let memory_backend = Arc::clone(&backend);
     let answer_backend = Arc::clone(&backend);
     let mut answered = tokio::task::spawn_blocking({
@@ -2517,6 +2579,50 @@ async fn scoped_agent_scope_events(
             format!("scope event task failed: {error}"),
         ),
     }
+}
+
+/// Optional scope filter for the live agent stream.
+#[derive(Deserialize)]
+struct AgentStreamQuery {
+    #[serde(rename = "scopeId", default)]
+    scope_id: Option<String>,
+}
+
+/// GET /api/scopes/{id}/assistant/stream - live persisted agent events.
+async fn scoped_agent_stream(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<AgentStreamQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let filter = query.scope_id.map(|value| value.trim().to_owned());
+    let receiver = agent::stream::subscribe();
+    let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
+        Ok(event) => {
+            if let Some(filter) = filter.as_deref() {
+                if event.scope_id != filter {
+                    return None;
+                }
+            }
+            let data = serde_json::to_string(&event).ok()?;
+            Some(Ok::<Event, Infallible>(
+                Event::default().event("agent").data(data),
+            ))
+        }
+        Err(BroadcastStreamRecvError::Lagged(missed)) => Some(Ok::<Event, Infallible>(
+            Event::default()
+                .event("gap")
+                .data(json!({ "missed": missed }).to_string()),
+        )),
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Reads one session and its archive, optionally advancing the focus first.
@@ -6408,6 +6514,64 @@ mod tests {
         assert_eq!(live["events"].as_array().map(Vec::len), Some(1));
         assert_eq!(live["events"][0]["kind"], "ScopeOpened");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_loop_route_runs_read_only_tools_and_streams_persisted_events() {
+        let script = ScriptedAssistant::new(vec![
+            Ok("Checking the folder.\n```fnscope-actions\n[{\"verb\":\"workspace\",\"action\":\"list_dir\",\"args\":{\"path\":\".\"}}]\n```"
+                .to_owned()),
+            Ok("The folder is empty.".to_owned()),
+        ]);
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(script)));
+        let response = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/assistant")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "fnId": "target",
+                            "question": "What is in this folder?",
+                            "agentLoop": true,
+                        })
+                        .to_string(),
+                    ))
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["answer"], "The folder is empty.");
+        assert_eq!(response["assistantStatus"], "complete");
+        let scope_id = format!("s{}", response["assistantSeq"].as_i64().expect("seq"));
+        let events = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri(format!(
+                        "/api/scopes/default/assistant/scopes/{scope_id}/events"
+                    ))
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(events["projected"], false);
+        assert_eq!(events["scope"]["status"], "sealed");
+        let kinds: Vec<&str> = events["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter_map(|event| event["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"Observation"));
+        assert_eq!(kinds.last(), Some(&"ScopeSealed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

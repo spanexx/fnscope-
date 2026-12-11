@@ -10,6 +10,7 @@ import React, {
 import {
   applyBlueprintPatch,
   askAssistant,
+  assistantScopeStreamUrl,
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
@@ -191,6 +192,8 @@ export function AssistantProvider({
   /** Bumped on every ask/reset so a slow hydration cannot overwrite newer turns. */
   const askGeneration = useRef(0);
   const actionBus = useActionBus();
+  /** Events received before the assistant turn exists, keyed by `s<seq>`. */
+  const liveEvents = useRef<Map<string, AgentEventView[]>>(new Map());
   const [vision, setVision] = useState(false);
   const [attachViewport, setAttachViewportState] = useState(false);
   const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
@@ -280,6 +283,49 @@ export function AssistantProvider({
       });
     return () => controller.abort();
   }, [projectKey, scope?.id, scope?.compatibility]);
+
+  // Live events are persisted first; this feed only accelerates the drawer. A
+  // missing SSE route is harmless: hydration and the post-ask fetch still work.
+  useEffect(() => {
+    if (!scope || scope.compatibility) return undefined;
+    let source: EventSource;
+    try {
+      source = new EventSource(assistantScopeStreamUrl(scope));
+    } catch {
+      return undefined;
+    }
+    const onEvent = (message: MessageEvent<string>) => {
+      try {
+        const frame = JSON.parse(message.data) as AgentEventView & { scopeId?: string };
+        const scopeId = typeof frame.scopeId === 'string' ? frame.scopeId : '';
+        if (!scopeId) return;
+        const event: AgentEventView = {
+          seq: Number(frame.seq ?? 0),
+          kind: String(frame.kind ?? ''),
+          callId: frame.callId ?? null,
+          payload:
+            typeof frame.payload === 'object' && frame.payload !== null
+              ? (frame.payload as Record<string, unknown>)
+              : {},
+          createdAt: String(frame.createdAt ?? ''),
+        };
+        const list = liveEvents.current.get(scopeId) ?? [];
+        list.push(event);
+        liveEvents.current.set(scopeId, list);
+        setTurns((previous) =>
+          previous.map((turn) =>
+            typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
+              ? { ...turn, events: [...list] }
+              : turn
+          )
+        );
+      } catch {
+        // A malformed frame is ignored; the persisted route remains authoritative.
+      }
+    };
+    source.addEventListener('agent', onEvent as EventListener);
+    return () => source.close();
+  }, [scope?.id, scope?.compatibility]);
 
   // Capability is probed even while both assistant surfaces are closed: the HUD
   // must know whether it can show a setup message or a composer before it opens.
@@ -509,6 +555,7 @@ export function AssistantProvider({
             include,
             ...(focus ? { focus } : {}),
             ...(note ? { activeContext: note } : {}),
+            agentLoop: true,
             ...(image ? { image } : {}),
             ...(terminalDigest ? { terminalDigest } : {}),
           },
@@ -522,6 +569,7 @@ export function AssistantProvider({
         if (response.ok && response.answer) {
           const chips = hydrateActionChips(response.actions);
           const assistantTurnId = ++turnSeq.current;
+          const buffered = assistantSeq ? liveEvents.current.get(`s${assistantSeq}`) : undefined;
           setTurns((previous) => {
             const withUser = userSeq
               ? previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
@@ -536,10 +584,25 @@ export function AssistantProvider({
                 ...(assistantSeq ? { seq: assistantSeq } : {}),
                 ...(assistantStatus ? { status: assistantStatus } : {}),
                 ...(chips.length ? { actions: chips } : {}),
+                ...(buffered?.length ? { events: buffered } : {}),
               },
             ];
           });
           if (chips.length) void runChips(assistantTurnId, chips);
+          if (assistantSeq) {
+            void fetchScopeEvents(scope, `s${assistantSeq}`, controller.signal)
+              .then((events) => {
+                if (controller.signal.aborted) return;
+                setTurns((previous) =>
+                  previous.map((turn) =>
+                    turn.id === assistantTurnId ? { ...turn, events: events.events } : turn
+                  )
+                );
+              })
+              .catch(() => {
+                // An older server has no scope-event route; chips remain the fallback.
+              });
+          }
           if (autoSpeak && voicePlugin) {
             void voicePlugin
               .speak(spokenSummary(response.answer as string))

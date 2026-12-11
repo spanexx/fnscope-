@@ -1,0 +1,616 @@
+//! Bounded ReAct controller.
+//!
+//! One controller run owns one Execution Scope: it emits the opening event, runs
+//! model → tool → observation → model up to `max_steps`, nudges once on a repeat,
+//! and seals the scope with a final, stuck, max-step or interrupted reason.
+
+use crate::events::{args_preview, AgentEvent};
+use crate::tools::{ToolCall, ToolRegistry, ToolSpec};
+
+/// One message passed to the model adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptMessage {
+    /// `user`, `assistant` or `tool`.
+    pub role: String,
+    /// Rendered content.
+    pub content: String,
+}
+
+impl TranscriptMessage {
+    /// User question or tool observation written as a user-role tool result.
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_owned(),
+            content: content.into(),
+        }
+    }
+
+    /// Assistant text preceding tool calls.
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_owned(),
+            content: content.into(),
+        }
+    }
+
+    /// Tool observation.
+    pub fn tool(content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".to_owned(),
+            content: content.into(),
+        }
+    }
+}
+
+/// One model response.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelReply {
+    /// The assistant is done; this text is the reply outside the scope.
+    Final(String),
+    /// The assistant wants tools; `text` is the prose before the calls.
+    ToolCalls { text: String, calls: Vec<ToolCall> },
+}
+
+/// Model adapter owned by the server.
+pub trait AgentModel {
+    /// Produces the next reply from the bounded transcript and advertised tools.
+    fn complete(
+        &mut self,
+        transcript: &[TranscriptMessage],
+        tools: &[ToolSpec],
+    ) -> Result<ModelReply, String>;
+}
+
+/// Event sink owned by the server; persistence happens before broadcast.
+pub trait EventSink {
+    /// Persists and/or broadcasts one event.
+    fn emit(&mut self, event: AgentEvent);
+}
+
+/// Controller limits.
+#[derive(Clone, Debug)]
+pub struct ControllerConfig {
+    /// Maximum model steps.
+    pub max_steps: usize,
+    /// Identical `(tool, args, result)` repeats that trigger one nudge.
+    pub repeat_threshold: usize,
+    /// Repeats after the nudge that seal the scope as stuck.
+    pub repeat_seal: usize,
+    /// A,B,A,B repeats that trigger one nudge.
+    pub alternating_threshold: usize,
+    /// Longest argument preview in an `ActionProposed` event.
+    pub args_preview_chars: usize,
+}
+
+impl Default for ControllerConfig {
+    fn default() -> Self {
+        Self {
+            max_steps: 10,
+            repeat_threshold: 3,
+            repeat_seal: 4,
+            alternating_threshold: 4,
+            args_preview_chars: 600,
+        }
+    }
+}
+
+/// Why the scope stopped changing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealingReason {
+    Final,
+    Stuck,
+    MaxSteps,
+    Interrupted,
+}
+
+impl SealingReason {
+    /// Store/UI value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Final => "final",
+            Self::Stuck => "stuck",
+            Self::MaxSteps => "stuck",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+/// What one controller run produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControllerOutcome {
+    /// Human-readable reply.
+    pub answer: String,
+    /// Calls the UI still owns (unknown to the server registry).
+    pub actions: Vec<ToolCall>,
+    /// Why the scope sealed.
+    pub reason: SealingReason,
+    /// Steps actually used.
+    pub steps: usize,
+    /// Transcript including observations.
+    pub transcript: Vec<TranscriptMessage>,
+}
+
+/// Runs one bounded ReAct turn.
+#[allow(clippy::too_many_arguments)]
+pub fn run<M: AgentModel, S: EventSink>(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    question: &str,
+    model: &mut M,
+    registry: &ToolRegistry,
+    sink: &mut S,
+    config: &ControllerConfig,
+) -> ControllerOutcome {
+    sink.emit(AgentEvent::ScopeOpened {
+        scope_id: scope_id.to_owned(),
+        assistant_seq,
+        mode: mode.to_owned(),
+        title: "Execution Scope".to_owned(),
+    });
+    let mut transcript = vec![TranscriptMessage::user(question)];
+    let mut deferred: Vec<ToolCall> = Vec::new();
+    let mut signatures: Vec<String> = Vec::new();
+    let mut nudged = false;
+    let mut last_text = String::new();
+
+    for step in 1..=config.max_steps.max(1) {
+        sink.emit(AgentEvent::StepStarted {
+            step,
+            max_steps: config.max_steps,
+        });
+        let reply = match model.complete(&transcript, &registry.specs()) {
+            Ok(reply) => reply,
+            Err(error) => {
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: format!("model-step-{step}"),
+                    error: error.clone(),
+                    retryable: true,
+                });
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: format!("The assistant could not continue: {error}"),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+        };
+        let (text, calls) = match reply {
+            ModelReply::Final(text) => {
+                sink.emit(AgentEvent::FinalReply {
+                    content: text.clone(),
+                });
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: text,
+                        actions: deferred,
+                        reason: SealingReason::Final,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            ModelReply::ToolCalls { text, calls } => (text, calls),
+        };
+        last_text = text.clone();
+        if !text.trim().is_empty() {
+            transcript.push(TranscriptMessage::assistant(text.clone()));
+        }
+        if calls.is_empty() {
+            sink.emit(AgentEvent::FinalReply {
+                content: text.clone(),
+            });
+            return finish(
+                sink,
+                ControllerOutcome {
+                    answer: text,
+                    actions: deferred,
+                    reason: SealingReason::Final,
+                    steps: step,
+                    transcript,
+                },
+            );
+        }
+
+        let mut executed = false;
+        for call in calls {
+            sink.emit(AgentEvent::ActionProposed {
+                call_id: call.id.clone(),
+                tool: call.name.clone(),
+                args_preview: args_preview(&call.args, config.args_preview_chars),
+                risk: "unknown".to_owned(),
+                reason: None,
+            });
+            if !registry.contains(&call.name) {
+                deferred.push(call);
+                continue;
+            }
+            executed = true;
+            sink.emit(AgentEvent::ActionStarted {
+                call_id: call.id.clone(),
+            });
+            let result = registry.execute(&call);
+            if result.ok {
+                sink.emit(AgentEvent::Observation {
+                    call_id: call.id.clone(),
+                    ok: true,
+                    summary: result.summary.clone(),
+                    simulated: result.simulated,
+                    duration_ms: None,
+                });
+            } else {
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: call.id.clone(),
+                    error: result.summary.clone(),
+                    retryable: true,
+                });
+            }
+            transcript.push(TranscriptMessage::tool(format!(
+                "{}: {} -> {}",
+                call.name,
+                if result.ok { "ok" } else { "error" },
+                result.summary
+            )));
+            signatures.push(format!(
+                "{}:{}:{}:{}",
+                call.name, call.args, result.ok, result.summary
+            ));
+            let repeat = trailing_repeat(&signatures);
+            if repeat >= config.repeat_threshold && !nudged {
+                nudged = true;
+                sink.emit(AgentEvent::ThoughtSummary {
+                    summary: format!(
+                        "You have repeated `{}` with the same arguments and result. Change the call or finish.",
+                        call.name
+                    ),
+                });
+            } else if repeat >= config.repeat_seal {
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: format!(
+                            "Stopped: `{}` repeated the same call and result {} times.",
+                            call.name, repeat
+                        ),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            if alternating(&signatures, config.alternating_threshold) {
+                if !nudged {
+                    nudged = true;
+                    sink.emit(AgentEvent::ThoughtSummary {
+                        summary:
+                            "You are alternating between the same two calls. Break the loop or finish."
+                                .to_owned(),
+                    });
+                } else {
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer: "Stopped: the assistant is alternating between the same calls."
+                                .to_owned(),
+                            actions: deferred,
+                            reason: SealingReason::Stuck,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
+            }
+        }
+        if !executed {
+            // Only calls the UI owns: seal now and let the existing chip runner
+            // execute them, preserving the historical action contract.
+            let answer = if last_text.trim().is_empty() {
+                "Deferred workspace actions.".to_owned()
+            } else {
+                last_text.clone()
+            };
+            sink.emit(AgentEvent::FinalReply {
+                content: answer.clone(),
+            });
+            return finish(
+                sink,
+                ControllerOutcome {
+                    answer,
+                    actions: deferred,
+                    reason: SealingReason::Final,
+                    steps: step,
+                    transcript,
+                },
+            );
+        }
+    }
+
+    let answer = if last_text.trim().is_empty() {
+        format!(
+            "Stopped after {} steps without a final reply.",
+            config.max_steps
+        )
+    } else {
+        last_text
+    };
+    sink.emit(AgentEvent::FinalReply {
+        content: answer.clone(),
+    });
+    finish(
+        sink,
+        ControllerOutcome {
+            answer,
+            actions: deferred,
+            reason: SealingReason::MaxSteps,
+            steps: config.max_steps,
+            transcript,
+        },
+    )
+}
+
+fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerOutcome {
+    sink.emit(AgentEvent::ScopeSealed {
+        reason: outcome.reason.as_str().to_owned(),
+    });
+    outcome
+}
+
+fn trailing_repeat(signatures: &[String]) -> usize {
+    let Some(last) = signatures.last() else {
+        return 0;
+    };
+    signatures
+        .iter()
+        .rev()
+        .take_while(|entry| *entry == last)
+        .count()
+}
+
+fn alternating(signatures: &[String], threshold: usize) -> bool {
+    if threshold < 4 || signatures.len() < threshold {
+        return false;
+    }
+    let tail = &signatures[signatures.len() - threshold..];
+    (0..threshold.saturating_sub(2)).all(|index| tail[index] == tail[index + 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{Tool, ToolResult};
+    use serde_json::json;
+    use std::collections::VecDeque;
+
+    struct ReadFile;
+
+    impl Tool for ReadFile {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("read_file", "Read a file", &[("path", "string", true)])
+        }
+
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            let path = call
+                .args
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if path.is_empty() {
+                return ToolResult::failed("path is required");
+            }
+            ToolResult::done(format!("read {path} (3 lines)"), json!({ "path": path }))
+        }
+    }
+
+    struct Scripted {
+        replies: VecDeque<ModelReply>,
+        transcripts: Vec<Vec<TranscriptMessage>>,
+    }
+
+    impl Scripted {
+        fn new(replies: Vec<ModelReply>) -> Self {
+            Self {
+                replies: replies.into(),
+                transcripts: Vec::new(),
+            }
+        }
+    }
+
+    impl AgentModel for Scripted {
+        fn complete(
+            &mut self,
+            transcript: &[TranscriptMessage],
+            _tools: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.transcripts.push(transcript.to_vec());
+            self.replies
+                .pop_front()
+                .ok_or_else(|| "no scripted reply".to_owned())
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        events: Vec<AgentEvent>,
+    }
+
+    impl EventSink for Recorder {
+        fn emit(&mut self, event: AgentEvent) {
+            self.events.push(event);
+        }
+    }
+
+    fn registry() -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(ReadFile));
+        registry
+    }
+
+    fn call(id: &str, name: &str, path: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            args: json!({ "path": path }),
+        }
+    }
+
+    #[test]
+    fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
+        let mut model = Scripted::new(vec![
+            ModelReply::ToolCalls {
+                text: "Let me read it.".to_owned(),
+                calls: vec![call("call-1", "read_file", "src/greet.ts")],
+            },
+            ModelReply::Final("The file has three lines.".to_owned()),
+        ]);
+        let mut sink = Recorder::default();
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Read greet.ts",
+            &mut model,
+            &registry(),
+            &mut sink,
+            &ControllerConfig::default(),
+        );
+
+        assert_eq!(outcome.reason, SealingReason::Final);
+        assert_eq!(outcome.answer, "The file has three lines.");
+        assert_eq!(outcome.steps, 2);
+        assert!(outcome.actions.is_empty());
+        assert_eq!(model.transcripts.len(), 2);
+        assert!(
+            model.transcripts[1]
+                .iter()
+                .any(|message| message.role == "tool"
+                    && message.content.contains("read src/greet.ts"))
+        );
+        let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "ScopeOpened",
+                "StepStarted",
+                "ActionProposed",
+                "ActionStarted",
+                "Observation",
+                "StepStarted",
+                "FinalReply",
+                "ScopeSealed"
+            ]
+        );
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Observation {
+                ok: true,
+                simulated: false,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn a_repeated_call_nudges_once_then_seals_stuck() {
+        let repeated = || ModelReply::ToolCalls {
+            text: "Trying again.".to_owned(),
+            calls: vec![call("call-1", "read_file", "src/greet.ts")],
+        };
+        let mut model = Scripted::new(vec![repeated(), repeated(), repeated(), repeated()]);
+        let mut sink = Recorder::default();
+        let config = ControllerConfig {
+            repeat_threshold: 2,
+            repeat_seal: 3,
+            ..ControllerConfig::default()
+        };
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Loop",
+            &mut model,
+            &registry(),
+            &mut sink,
+            &config,
+        );
+        assert_eq!(outcome.reason, SealingReason::Stuck);
+        assert!(outcome.answer.contains("repeated the same call"));
+        assert_eq!(
+            sink.events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::ThoughtSummary { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            sink.events.last(),
+            Some(AgentEvent::ScopeSealed { reason }) if reason == "stuck"
+        ));
+    }
+
+    #[test]
+    fn a_tool_the_server_does_not_own_is_deferred_to_the_ui() {
+        let mut model = Scripted::new(vec![ModelReply::ToolCalls {
+            text: "I will switch the view.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-ui".to_owned(),
+                name: "ui.switchView".to_owned(),
+                args: json!({ "view": "map" }),
+            }],
+        }]);
+        let mut sink = Recorder::default();
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Show the map",
+            &mut model,
+            &registry(),
+            &mut sink,
+            &ControllerConfig::default(),
+        );
+        assert_eq!(outcome.reason, SealingReason::Final);
+        assert_eq!(outcome.actions.len(), 1);
+        assert_eq!(outcome.actions[0].name, "ui.switchView");
+        assert_eq!(outcome.answer, "I will switch the view.");
+    }
+
+    #[test]
+    fn max_steps_seals_without_looping_forever() {
+        let mut model = Scripted::new(
+            (0..5)
+                .map(|index| ModelReply::ToolCalls {
+                    text: String::new(),
+                    calls: vec![call(&format!("call-{index}"), "read_file", "src/a.ts")],
+                })
+                .collect(),
+        );
+        let mut sink = Recorder::default();
+        let config = ControllerConfig {
+            max_steps: 3,
+            ..ControllerConfig::default()
+        };
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Keep reading",
+            &mut model,
+            &registry(),
+            &mut sink,
+            &config,
+        );
+        assert_eq!(outcome.reason, SealingReason::MaxSteps);
+        assert_eq!(outcome.steps, 3);
+        assert!(outcome.answer.contains("Stopped after 3 steps"));
+        assert!(matches!(
+            sink.events.last(),
+            Some(AgentEvent::ScopeSealed { reason }) if reason == "stuck"
+        ));
+    }
+}

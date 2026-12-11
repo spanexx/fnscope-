@@ -9,6 +9,7 @@ rust-version.workspace = true
 fnscope-model = { workspace = true }
 fnscope-core = { workspace = true }
 fnscope-store = { workspace = true }
+fnscope-agent = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }

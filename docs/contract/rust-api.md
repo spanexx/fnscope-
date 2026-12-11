@@ -1706,3 +1706,34 @@ write the rest.
 When a scope has no event rows, the route projects the archived `assistant_messages.actions_json`
 into the same event view and sets `"projected": true`; the UI keeps its action-chip fallback for
 older servers. The scope id stays `s<assistantSeq>` and the event seq is per scope.
+
+## 30. Server-owned ReAct loop and live scope stream (2026-12-11, additive to 0.16.4)
+
+`AssistantRequest` gains `agentLoop` (default `false`). When true and the archive exists, the
+server opens `s<assistantSeq>`, runs a bounded ReAct loop (default 10 steps) and persists every
+step in `agent_events`. The provider request uses `max_tokens: 4096`.
+
+P1 server tools are read-only and root-contained:
+
+- `workspace.read_file { path }` -> line-numbered text, 96 KB/600-line caps.
+- `workspace.list_dir { path }` -> sorted entries, directories suffixed `/`.
+
+The controller loops model -> tool -> observation -> model. Calls to tools the server does not own
+(for example `ui.switchView` or `blueprint.upsertSchema`) are deferred: the scope seals with the
+normal `FinalReply`, the envelopes are archived in `actions_json`, and the UI chip runner executes
+them exactly as before. A repeated `(tool, args, result)` signature nudges once at 3 and seals
+`stuck` at 4; `max_steps` seals `stuck` rather than looping.
+
+`GET /api/scopes/{id}/assistant/stream?scopeId=s2` is the SSE feed. Each persisted event is sent
+as `event: agent` with a JSON body:
+
+```json
+{ "scopeId": "s2", "seq": 3, "kind": "Observation", "callId": "call-1", "payload": { "ok": true }, "createdAt": "..." }
+```
+
+Events are persisted before broadcast. A slow client may receive `event: gap` with `{ "missed": N }`;
+it rehydrates with the per-scope events route. The existing POST response keeps `ok`, `answer`,
+`error`, `context`, `actions`, `sessionId`, `userSeq`, `assistantSeq` and `assistantStatus`.
+
+The UI opens the stream while a real scope is selected, buffers events by `s<seq>`, and renders
+rows inside the existing `#sN` scope. Historical turns keep the `actions_json` projection fallback.

@@ -283,7 +283,9 @@ export default function AssistantPanel({
           aria-label={`Execution scope ${meta.id} steps`}
         >
           {eventSteps.length
-            ? eventSteps.map((step) => {
+            ? eventSteps
+                .filter((step) => !(actions.length && step.kind === 'ActionProposed'))
+                .map((step) => {
                 const icon =
                   step.state === 'done' ? (
                     <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
@@ -319,7 +321,8 @@ export default function AssistantPanel({
                   </li>
                 );
               })
-            : actions.map((chip) => {
+            : null}
+          {actions.map((chip) => {
             const terminalResult =
               chip.status === 'done' && chip.envelope.verb === 'terminal'
                 ? terminalChipData(chip.data)
