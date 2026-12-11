@@ -601,6 +601,10 @@ export function AssistantProvider({
             ];
           });
           if (chips.length) void runChips(assistantTurnId, chips);
+          if (response.wrote) {
+            // Server-owned tools changed files; App reloads the graph and keyed views.
+            window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
+          }
           if (assistantSeq) {
             void fetchScopeEvents(scope, `s${assistantSeq}`, controller.signal)
               .then((events) => {

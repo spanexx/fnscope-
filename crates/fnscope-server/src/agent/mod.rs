@@ -4,6 +4,7 @@
 //! the fenced-model adapter, read-only filesystem tools and the live stream.
 
 pub mod catalog;
+pub mod diagnostics;
 pub mod model;
 pub mod permission;
 pub mod run;

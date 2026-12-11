@@ -4,6 +4,7 @@
 //! model → tool → observation → model up to `max_steps`, nudges once on a repeat,
 //! and seals the scope with a final, stuck, max-step or interrupted reason.
 
+use crate::diagnostics::{self, Diagnostics};
 use crate::events::{args_preview, AgentEvent};
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry, ToolSpec};
@@ -142,6 +143,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     registry: &ToolRegistry,
     gate: &mut dyn PermissionGate,
     sink: &mut S,
+    diagnostics: &mut dyn Diagnostics,
     config: &ControllerConfig,
 ) -> ControllerOutcome {
     sink.emit(AgentEvent::ScopeOpened {
@@ -384,6 +386,23 @@ pub fn run<M: AgentModel, S: EventSink>(
                 if result.ok { "ok" } else { "error" },
                 result.summary
             )));
+            if result.ok && diagnostics::is_mutation(&call.name) {
+                if let Some(report) = diagnostics.after_mutation(&call) {
+                    sink.emit(AgentEvent::Diagnostics {
+                        command: report.command.clone(),
+                        ok: report.ok,
+                        errors: report.errors.clone(),
+                    });
+                    if !report.ok {
+                        let mut message = format!("{} reported errors", report.command);
+                        for line in &report.errors {
+                            message.push('\n');
+                            message.push_str(line);
+                        }
+                        transcript.push(TranscriptMessage::tool(message));
+                    }
+                }
+            }
             signatures.push(format!(
                 "{}:{}:{}:{}",
                 call.name, call.args, result.ok, result.summary
@@ -511,6 +530,7 @@ fn alternating(signatures: &[String], threshold: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::NoDiagnostics;
     use crate::permission::AllowAll;
     use crate::tools::{Tool, ToolResult, ToolSpec};
     use serde_json::json;
@@ -632,6 +652,7 @@ mod tests {
             &registry,
             &mut AskOnce,
             &mut sink,
+            &mut NoDiagnostics,
             &ControllerConfig::default(),
         );
         assert_eq!(outcome.answer, "Done.");
@@ -670,6 +691,7 @@ mod tests {
             &registry,
             &mut AllowAll,
             &mut sink,
+            &mut NoDiagnostics,
             &ControllerConfig::default(),
         );
         assert_eq!(outcome.answer, "Fixed.");
@@ -704,6 +726,7 @@ mod tests {
             &registry(),
             &mut AllowAll,
             &mut sink,
+            &mut NoDiagnostics,
             &ControllerConfig::default(),
         );
 
@@ -764,6 +787,7 @@ mod tests {
             &registry(),
             &mut AllowAll,
             &mut sink,
+            &mut NoDiagnostics,
             &config,
         );
         assert_eq!(outcome.reason, SealingReason::Stuck);
@@ -801,6 +825,7 @@ mod tests {
             &registry(),
             &mut AllowAll,
             &mut sink,
+            &mut NoDiagnostics,
             &ControllerConfig::default(),
         );
         assert_eq!(outcome.reason, SealingReason::Final);
@@ -833,6 +858,7 @@ mod tests {
             &registry(),
             &mut AllowAll,
             &mut sink,
+            &mut NoDiagnostics,
             &config,
         );
         assert_eq!(outcome.reason, SealingReason::MaxSteps);

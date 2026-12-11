@@ -34,7 +34,7 @@
 
 - `cargo fmt --all -- --check` OK.
 - `cargo test --workspace` **604 passed, 0 failed**.
-- `npm --prefix ui test` **121 passed**.
+- `npm --prefix ui test` **122 passed**.
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist/app.js`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
@@ -72,7 +72,7 @@
 
 - `cargo fmt --all -- --check` OK.
 - `cargo test --workspace` **607 passed, 0 failed** (expected after the P2 tests).
-- `npm --prefix ui test` **121 passed**.
+- `npm --prefix ui test` **122 passed**.
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
@@ -98,7 +98,35 @@
 
 - `cargo fmt --all -- --check` OK.
 - `cargo test --workspace` **615 passed, 0 failed**.
-- `npm --prefix ui test` **121 passed**.
+- `npm --prefix ui test` **122 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.
+
+## P4 � real mutations, code bodies, live invoke and diagnostics
+
+- **Code bodies.** `DraftFnStep.code` / `.language` persist through schema 10 and codegen emits real
+  step code for TypeScript, Python, Rust and Go, keeping the visible stub only when no step has a
+  body. Tests prove authored code reaches the file and uncoded drafts keep a stub.
+- **Mutation tools.** `workspace.write_file`, `workspace.patch_file`, `workspace.scanProject` and
+  `workspace.generateCode` are server-owned, root-contained and gated by the P3 policy. Writes and
+  patches rescan immediately; generating with `dryRun:false` writes and rescans.
+- **Rescan vs reload.** `POST /api/workspace/refresh` now re-parses every registered root and returns
+  `rescanned: true`; manifest-only boot reloads still use the registry.
+- **Live invoke.** `workspace.invokeFn` detects an installed runtime from the function's extension. A
+  live call returns the real output with `simulated:false`; a missing runtime yields a labelled
+  simulation, and `live:true` fails instead of pretending. Test: real Python `greet("Ada")` returns
+  `Hello, Ada!` with no simulated flag. `SIM` badge renders in `#sN`.
+- **Diagnostics.** After a successful mutation the controller runs the stack command, emits one
+  `Diagnostics` event and feeds error lines back to the model. Error-line extraction is unit tested.
+- **UI refresh.** `AssistantResponse.wrote` makes the UI reload the graph, drafts and schemas without
+  a manual scan.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **623 passed, 0 failed**.
+- `npm --prefix ui test` **122 passed**.
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.

@@ -426,6 +426,8 @@ export interface AssistantResponse {
   userSeq?: number;
   assistantSeq?: number;
   assistantStatus?: AssistantMessageStatus;
+  /** True when a server-owned tool changed files on disk. */
+  wrote?: boolean;
 }
 
 /** Who opened a PTY session; agent sessions are background by default. */

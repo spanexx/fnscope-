@@ -263,12 +263,12 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.scanProject",
-            "Rescan the project from disk, or another folder when path is supplied.",
+            "Rescan the current project root from disk and upsert the graph.",
             object(json!({ "path": { "type": "string" } }), &[]),
         ),
         def(
             "workspace.invokeFn",
-            "Invoke one function; simulated runs are labelled.",
+            "Invoke one function; live when a runtime exists, simulated runs are labelled.",
             object(
                 json!({
                     "fnId": { "type": "string" },

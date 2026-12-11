@@ -96,6 +96,16 @@ impl ToolResult {
             simulated: false,
         }
     }
+
+    /// Successful result that did not execute the requested code.
+    pub fn simulated(summary: impl Into<String>, data: Value) -> Self {
+        Self {
+            ok: true,
+            summary: summary.into(),
+            data,
+            simulated: true,
+        }
+    }
 }
 
 /// One executable tool.

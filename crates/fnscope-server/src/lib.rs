@@ -459,9 +459,23 @@ async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace::ScopeList
 
 /// Rebuilds the scope registry from the store after an out-of-process scan.
 async fn refresh_workspace(State(state): State<Arc<AppState>>) -> Response {
-    let refresh = tokio::task::spawn_blocking(move || state.registry.refresh_from_store()).await;
+    // P4: refresh is a real rescan. Manifest-only boot reloads use the registry
+    // directly; the HTTP route must pick up edits made on disk.
+    let refresh = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let store = state
+            .registry
+            .store()
+            .ok_or_else(|| "the system store is unavailable".to_owned())?;
+        for scope in state.registry.scopes() {
+            crate::agent::tools::filesystem::rescan(&scope.scan_root, &store)?;
+        }
+        state.registry.refresh_from_store()
+    })
+    .await;
     match refresh {
-        Ok(Ok(count)) => Json(json!({ "ok": true, "scopes": count })).into_response(),
+        Ok(Ok(count)) => {
+            Json(json!({ "ok": true, "scopes": count, "rescanned": true })).into_response()
+        }
         Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2078,6 +2092,7 @@ async fn answer_in_scope(
                     user_seq: Some(archived.user_seq),
                     assistant_seq: Some(archived.assistant_seq),
                     assistant_status: Some(result.status),
+                    wrote: result.wrote,
                 })
                 .into_response(),
                 Ok(Err(error)) => assistant_error(
@@ -2318,6 +2333,7 @@ async fn answer_in_scope(
         user_seq,
         assistant_seq,
         assistant_status,
+        wrote: false,
     })
     .into_response()
 }
@@ -2838,6 +2854,7 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
             user_seq: None,
             assistant_seq: None,
             assistant_status: None,
+            wrote: false,
         }),
     )
         .into_response()
@@ -2862,6 +2879,7 @@ fn assistant_error_archived(
             user_seq: archived.map(|archived| archived.user_seq),
             assistant_seq: archived.map(|archived| archived.assistant_seq),
             assistant_status: archived.map(|_| assistant_status.to_owned()),
+            wrote: false,
         }),
     )
         .into_response()

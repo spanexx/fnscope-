@@ -4,8 +4,10 @@
 //! canonicalized and must stay under the scope's scan root.
 
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_store::Store;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Most bytes read from one file.
 const MAX_READ_BYTES: u64 = 96 * 1024;
@@ -137,6 +139,169 @@ impl Tool for ListDirTool {
             json!({ "path": path, "entries": entries }),
         )
     }
+}
+
+/// Writes one UTF-8 file and rescans the project graph.
+pub struct WriteFileTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl WriteFileTool {
+    /// Builds the tool for one root and its store.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for WriteFileTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.write_file",
+            "Write a UTF-8 file inside the project, then rescan the graph. Requires approval.",
+            &[("path", "string", true), ("content", "string", true)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let path = call
+            .args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim();
+        let content = call
+            .args
+            .get("content")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if path.is_empty() {
+            return ToolResult::failed("path is required");
+        }
+        let Some(target) = contained(&self.root, path) else {
+            return ToolResult::failed(format!("path is outside the project: {path}"));
+        };
+        if let Some(parent) = target.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                return ToolResult::failed(format!("could not create {path}: {error}"));
+            }
+        }
+        if let Err(error) = std::fs::write(&target, content) {
+            return ToolResult::failed(format!("could not write {path}: {error}"));
+        }
+        let functions = match rescan(&self.root, &self.store) {
+            Ok(count) => count,
+            Err(error) => {
+                return ToolResult::failed(format!("wrote {path}, but rescan failed: {error}"))
+            }
+        };
+        ToolResult::done(
+            format!("wrote {path} and rescanned ({functions} functions)"),
+            json!({ "path": path, "bytes": content.len(), "functions": functions, "rescan": true }),
+        )
+    }
+}
+
+/// Replaces one exact fragment in a file, then rescans the graph.
+pub struct PatchFileTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl PatchFileTool {
+    /// Builds the tool for one root and its store.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for PatchFileTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.patch_file",
+            "Replace one exact fragment in a UTF-8 file, then rescan. Requires approval.",
+            &[
+                ("path", "string", true),
+                ("find", "string", true),
+                ("replace", "string", true),
+            ],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let path = call
+            .args
+            .get("path")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .trim();
+        let find = call
+            .args
+            .get("find")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let replace = call
+            .args
+            .get("replace")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if path.is_empty() || find.is_empty() {
+            return ToolResult::failed("path and find are required");
+        }
+        let Some(target) = contained(&self.root, path) else {
+            return ToolResult::failed(format!("path is outside the project: {path}"));
+        };
+        let current = match std::fs::read_to_string(&target) {
+            Ok(text) => text,
+            Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
+        };
+        if !current.contains(find) {
+            return ToolResult::failed(format!("fragment not found in {path}"));
+        }
+        let next = current.replacen(find, replace, 1);
+        if let Err(error) = std::fs::write(&target, next) {
+            return ToolResult::failed(format!("could not write {path}: {error}"));
+        }
+        let functions = match rescan(&self.root, &self.store) {
+            Ok(count) => count,
+            Err(error) => {
+                return ToolResult::failed(format!("patched {path}, but rescan failed: {error}"))
+            }
+        };
+        ToolResult::done(
+            format!("patched {path} and rescanned ({functions} functions)"),
+            json!({ "path": path, "functions": functions, "rescan": true }),
+        )
+    }
+}
+
+/// Scans one project from disk and replaces its stored graph.
+pub fn rescan(root: &Path, store: &Store) -> Result<usize, String> {
+    let options = fnscope_core::ScanOptions {
+        target_dir: root.to_path_buf(),
+        ..Default::default()
+    };
+    let (graph, report) =
+        fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())
+            .map_err(|error| error.to_string())?;
+    let display_root = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(".");
+    store
+        .upsert_graph(root, display_root, "", "", &graph)
+        .map_err(|error| error.to_string())?;
+    store
+        .upsert_scanned_schemas(root, &report.schemas, &report.schema_links)
+        .map_err(|error| error.to_string())?;
+    Ok(graph.functions.len())
 }
 
 /// Resolves `relative` under `root`, rejecting `..`, absolute escapes and symlink escapes.

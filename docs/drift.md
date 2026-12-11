@@ -232,3 +232,8 @@ stays coherent if a discovered mismatch is written down before anyone is
 allowed to act on it. The log is the record of what was promised versus what
 was shipped, and it is the proof that a later agent did not quietly rewrite
 the promise.
+
+- **D-P4-1 � tool names differ from the P4 wording.** The spec says `workspace.rescan` and
+  `workspace.invoke`; the locked 0.16.4 catalog and UI already use `workspace.scanProject` and
+  `workspace.invokeFn`. Decision: keep the contract names and make them real, rather than rename the
+  public tool surface. No behavior gap.

@@ -1,15 +1,18 @@
 //! Server execution of one agent turn: scope, registry, model adapter, persistence.
 
+use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
-use crate::agent::tools::filesystem::{ListDirTool, ReadFileTool};
+use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
+use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
     controller, AgentEvent, ControllerConfig, EventSink, SealingReason, ToolRegistry,
 };
 use fnscope_store::Store;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -35,18 +38,38 @@ pub struct AgentTurnResult {
     pub actions: Vec<AssistantActionEnvelope>,
     pub status: String,
     pub reason: &'static str,
+    /// True when a write/patch tool changed the workspace.
+    pub wrote: bool,
 }
 
 struct StoreSink {
     store: Arc<Store>,
     scope_id: String,
     error: Option<String>,
+    calls: HashMap<String, String>,
+    wrote: bool,
 }
 
 impl EventSink for StoreSink {
     fn emit(&mut self, event: AgentEvent) {
         if self.error.is_some() {
             return;
+        }
+        if let AgentEvent::ActionProposed { call_id, tool, .. } = &event {
+            self.calls.insert(call_id.clone(), tool.clone());
+        }
+        if let AgentEvent::Observation {
+            call_id, ok: true, ..
+        } = &event
+        {
+            if let Some(tool) = self.calls.get(call_id) {
+                if tool == "workspace.write_file"
+                    || tool == "workspace.patch_file"
+                    || tool == "workspace.generate_code"
+                {
+                    self.wrote = true;
+                }
+            }
         }
         let kind = event.kind();
         let call_id = event.call_id().map(str::to_owned);
@@ -75,7 +98,24 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
 
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(ReadFileTool::new(input.scan_root.clone())));
-    registry.register(Box::new(ListDirTool::new(input.scan_root)));
+    registry.register(Box::new(ListDirTool::new(input.scan_root.clone())));
+    registry.register(Box::new(WriteFileTool::new(
+        input.scan_root.clone(),
+        Arc::clone(&input.store),
+    )));
+    registry.register(Box::new(PatchFileTool::new(
+        input.scan_root.clone(),
+        Arc::clone(&input.store),
+    )));
+    registry.register(Box::new(ScanTool::new(
+        input.scan_root.clone(),
+        Arc::clone(&input.store),
+    )));
+    registry.register(Box::new(GenerateTool::new(
+        input.scan_root.clone(),
+        Arc::clone(&input.store),
+    )));
+    registry.register(Box::new(InvokeTool::new(input.scan_root.clone())));
     for spec in crate::agent::catalog::tools_for_mode(&input.mode) {
         registry.register_spec(spec);
     }
@@ -91,6 +131,8 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         store: Arc::clone(&input.store),
         scope_id: scope_id.clone(),
         error: None,
+        calls: HashMap::new(),
+        wrote: false,
     };
     let outcome = controller::run(
         &scope_id,
@@ -101,6 +143,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         &registry,
         &mut gate,
         &mut sink,
+        &mut CommandDiagnostics::new(input.scan_root.clone(), Arc::clone(&input.store)),
         &ControllerConfig::default(),
     );
     if let Some(error) = sink.error {
@@ -155,6 +198,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         actions,
         status: status.to_owned(),
         reason: outcome.reason.as_str(),
+        wrote: sink.wrote,
     })
 }
 
@@ -392,7 +436,9 @@ mod tests {
 
     #[test]
     fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() {
-        struct Native;
+        struct Native {
+            calls: std::sync::atomic::AtomicUsize,
+        }
         impl AssistantBackend for Native {
             fn answer(
                 &self,
@@ -412,6 +458,10 @@ mod tests {
                 _image: Option<&str>,
                 _tools: &[Value],
             ) -> Result<BackendReply, String> {
+                let first = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                if !first {
+                    return Ok(BackendReply::Text("Done.".to_owned()));
+                }
                 Ok(BackendReply::ToolCalls {
                     text: "Creating the schema, draft and code.".to_owned(),
                     calls: vec![
@@ -478,7 +528,9 @@ mod tests {
             assistant_seq: assistant.seq,
             scan_root: root.clone(),
             mode: "build".to_owned(),
-            backend: Arc::new(Native),
+            backend: Arc::new(Native {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
             system: "system".to_owned(),
             history: Vec::new(),
             context: "Scope: demo".to_owned(),
@@ -486,10 +538,10 @@ mod tests {
             image: None,
         })
         .expect("turn");
-        assert_eq!(result.actions.len(), 3);
+        assert_eq!(result.actions.len(), 2);
         assert_eq!(result.actions[0].verb, "blueprint");
         assert_eq!(result.actions[0].action, "upsertSchema");
-        assert_eq!(result.actions[2].action, "generateCode");
+        assert_eq!(result.actions[1].action, "upsertDraft");
         assert_eq!(result.status, "complete");
         let events = store.list_agent_events("s2", 0).expect("events");
         assert_eq!(
@@ -499,7 +551,10 @@ mod tests {
                 .count(),
             3
         );
-        assert!(!events.iter().any(|event| event.kind == "ActionFailed"));
+        assert!(events.iter().any(|event| event.kind == "ActionStarted"));
+        assert!(!events.iter().any(|event| {
+            event.kind == "ActionFailed" && event.payload_json.contains("blueprint.upsert")
+        }));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -550,6 +605,167 @@ mod tests {
             event.kind == "ActionFailed" && event.payload_json.contains("permission denied")
         }));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_file_then_rescan_sees_the_new_function() {
+        use fnscope_agent::Tool;
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let tool = WriteFileTool::new(root.clone(), Arc::clone(&store));
+        let call = fnscope_agent::ToolCall {
+            id: "call-write".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({
+                "path": "src/greet.py",
+                "content": "def greet(name):\n    return f\"Hello, {name}!\"\n"
+            }),
+        };
+        let result = tool.execute(&call);
+        assert!(result.ok, "{}", result.summary);
+        assert!(result.summary.contains("rescanned"), "{}", result.summary);
+        let graph = store
+            .load_graph(&root)
+            .expect("graph")
+            .expect("stored graph");
+        assert!(
+            graph
+                .functions
+                .iter()
+                .any(|function| function.name == "greet"),
+            "rescan must see greet"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn live_invoke_returns_the_real_python_output() {
+        use fnscope_agent::Tool;
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        std::fs::write(
+            root.join("src/greet.py"),
+            "def greet(name: str) -> str:\n    return f\"Hello, {name}!\"\n",
+        )
+        .expect("file");
+        assert!(crate::agent::tools::filesystem::rescan(&root, &store).is_ok());
+        let graph = store
+            .load_graph(&root)
+            .expect("graph")
+            .expect("stored graph");
+        let fn_id = graph
+            .functions
+            .iter()
+            .find(|function| function.name == "greet")
+            .map(|function| function.id.clone())
+            .expect("greet id");
+        let tool = crate::agent::tools::workspace::InvokeTool::new(root.clone());
+        let call = fnscope_agent::ToolCall {
+            id: "call-invoke".to_owned(),
+            name: "workspace.invokeFn".to_owned(),
+            args: json!({ "fnId": fn_id, "args": { "name": "Ada" }, "live": true }),
+        };
+        let result = tool.execute(&call);
+        assert!(result.ok, "{}", result.summary);
+        assert!(result.summary.starts_with("LIVE"), "{}", result.summary);
+        let simulated = result
+            .data
+            .get("simulated")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        assert!(!simulated, "a live run must not be labelled simulated");
+        assert_eq!(
+            result.data.get("data").and_then(|value| value.as_str()),
+            Some("Hello, Ada!")
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn generated_step_code_reaches_the_file_on_disk() {
+        use fnscope_agent::Tool;
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let blueprint = fnscope_model::ProjectBlueprint {
+            name: "demo".to_owned(),
+            language: "TypeScript".to_owned(),
+            framework: None,
+            database: None,
+            notes: None,
+        };
+        store.create_project(&root, &blueprint).expect("blueprint");
+        store
+            .upsert_draft(
+                &root,
+                &fnscope_model::DraftFnRecord {
+                    id: String::new(),
+                    kind: "function".to_owned(),
+                    name: "greet".to_owned(),
+                    module: None,
+                    description: None,
+                    inputs: vec![fnscope_model::DraftFnInput {
+                        id: "in_name".to_owned(),
+                        name: "name".to_owned(),
+                        field_type: "string".to_owned(),
+                        required: true,
+                        default: None,
+                    }],
+                    steps: vec![fnscope_model::DraftFnStep {
+                        id: "step_greet".to_owned(),
+                        title: "Build the greeting".to_owned(),
+                        detail: String::new(),
+                        code: "return `Hello, ${input.name}!`;".to_owned(),
+                        language: "ts".to_owned(),
+                    }],
+                    returns: "string".to_owned(),
+                    errors: Vec::new(),
+                    edges: Vec::new(),
+                },
+            )
+            .expect("draft");
+        let tool =
+            crate::agent::tools::workspace::GenerateTool::new(root.clone(), Arc::clone(&store));
+        let call = fnscope_agent::ToolCall {
+            id: "call-generate".to_owned(),
+            name: "workspace.generateCode".to_owned(),
+            args: json!({ "dryRun": false, "overwrite": true }),
+        };
+        let result = tool.execute(&call);
+        assert!(result.ok, "{}", result.summary);
+        let mut found = false;
+        for entry in walk_files(&root) {
+            if entry.extension().and_then(|value| value.to_str()) == Some("ts") {
+                if let Ok(text) = std::fs::read_to_string(&entry) {
+                    if text.contains("return `Hello, ${input.name}!`;") {
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(found, "generated file must contain the authored step code");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Lists every file under `root`, skipping the SQLite sidecars.
+    fn walk_files(root: &std::path::Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk_files(&path));
+            } else if path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|ext| ext != "db")
+                .unwrap_or(true)
+            {
+                out.push(path);
+            }
+        }
+        out
     }
 
     #[test]

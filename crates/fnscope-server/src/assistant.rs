@@ -199,6 +199,9 @@ pub struct AssistantResponse {
     /// streaming | awaiting_confirmation | complete | interrupted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_status: Option<String>,
+    /// True when a server-owned tool changed files on disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrote: bool,
 }
 
 /// Session metadata returned by the archive route.
