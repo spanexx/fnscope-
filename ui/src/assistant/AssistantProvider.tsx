@@ -29,7 +29,7 @@ import {
   spokenSummary,
   type ActionChip,
 } from './actions';
-import { hydrateConversation } from './session';
+import { hydrateConversation, stripActiveContext } from './session';
 import { getUiState } from '../state/uiState';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
 import {
@@ -425,8 +425,9 @@ export function AssistantProvider({
             .join('; ')}. Treat these as the focus of the question.`
         : '';
       const note = contextNote(actionBus?.contextHeader ?? null);
-      const serverQuestion = [focus, note, trimmed].filter(Boolean).join('\n\n');
-      let image: string | undefined;
+      // Only `trimmed` is archived and rendered; the focus/context blocks ride in
+      // the hidden prompt tail, so a saved user bubble can never contain context JSON.
+      const serverQuestion = trimmed;      let image: string | undefined;
       if (shouldAttachViewport({ vision, requested: attachViewport, question: trimmed })) {
         try {
           image = (await captureViewport('auto')).data;
@@ -438,7 +439,12 @@ export function AssistantProvider({
       setAttachViewportState(false);
       const history: AssistantMessage[] = turns
         .slice(-12)
-        .map((turn) => ({ role: turn.role, content: turn.content }));
+        .map((turn) => ({
+          role: turn.role,
+          // Legacy archived turns may still carry a context block; strip it so it is
+          // never replayed to the model as if the user had typed it.
+          content: turn.role === 'user' ? stripActiveContext(turn.content) : turn.content,
+        }));
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
@@ -469,6 +475,8 @@ export function AssistantProvider({
             question: serverQuestion,
             history,
             include,
+            ...(focus ? { focus } : {}),
+            ...(note ? { activeContext: note } : {}),
             ...(image ? { image } : {}),
             ...(terminalDigest ? { terminalDigest } : {}),
           },

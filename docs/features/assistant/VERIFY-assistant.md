@@ -108,3 +108,35 @@ changed.
 - Replaced the generic bot glyphs with the supplied route-and-node mark in the top-bar Assistant button, the drawer header and every assistant message header, the AI Settings header, and the floating Live Operator button.
 - The mark is the uploaded raster, not a lookalike SVG. Its black background was keyed out to a transparent PNG (corner alpha 0); the orange shape is preserved.
 - Browser: visible at 16px (top bar), 14px (drawer), 12px (message), 15px (settings) and 18px (HUD) on graphite and paper with no background square; zero console errors. Gate: 117 UI tests, `UI_CHECK_OK (139 source files)`, `CULTURE_OK`.
+
+## 0.16.2 - hidden context, single identity, sealed Execution Scopes
+
+- **No context in a user turn.** `AssistantProvider.ask` sends the typed text as `question` and the
+  mention/focus and Active context blocks as optional `activeContext` / `focus` fields. The server
+  appends them to the prompt tail in the order focus, context, question and archives only
+  `question`. The session route proved it: `m1` is exactly `Lets start a new project` and `m3` is
+  exactly the typed long identifier, with no `Active context` text in any archived message, while
+  the model prompt still carried both hidden blocks.
+- **Legacy archives heal on hydrate.** `stripActiveContext` removes a leading `Active context:` or
+  `The user explicitly mentions:` block (including a focus block followed by a JSON block) when
+  `hydrateConversation` maps rows; the same helper sanitizes the browser history sent back to the
+  model. Unit tests cover JSON-only, focus+JSON and ordinary text.
+- **Wrapping.** User bubbles and assistant prose carry `min-w-0`, `break-words` and
+  `[overflow-wrap:anywhere]`; scope titles wrap instead of truncating.
+- **Identity.** The drawer header no longer prints `fnscope assistant`; the mark, the scope pill and
+  the action icons carry identity. Assistant turns drop the `Assistant` label and keep the mark,
+  `#m<N>` and the context badge.
+- **Execution Scopes.** Each assistant turn with actions renders one `Execution Scope` box above its
+  prose: `#sN`, `settled/steps`, one row per action chip (`data-action-chip`), and a footer. A batch
+  with queued, running or approval steps is open; once every step is terminal it reads
+  `Scope sealed · Exited`. Approval cards stay inside the open scope. A later batch opens `#s(N+1)`
+  and never edits the sealed box.
+- **Browser (graphite and paper, zero console errors).** First ask -> `#s1 EXECUTION SCOPE · TASK
+  COMPLETE`, one done `ui.switchView` row, `SCOPE SEALED · EXITED`, reply `#m2` below with no
+  Assistant label. Second ask -> `#s2 EXECUTION SCOPE · NEEDS APPROVAL`, approval card inside,
+  `SCOPE OPEN · WAITING FOR APPROVAL`; Cancel -> `#s2 EXECUTION SCOPE · ISSUES`, `SCOPE SEALED ·
+  EXITED`; `#s1` stayed byte-identical. Header text `clamp() · Default`. A long unbroken 190-char
+  token gave bubble 266/266 px, paragraph 208/208 px and thread 339/339 px. Reload rehydrated both
+  scopes and both user turns with no context leakage.
+- **Gates.** 581 Rust workspace tests (2 new), 119 UI tests, `UI_CHECK_OK (140 source files)`,
+  `CULTURE_OK`.

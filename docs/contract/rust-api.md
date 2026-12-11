@@ -1628,6 +1628,13 @@ Existing `ok`, `answer`, `error`, `context`, `actions` and status codes are unch
 `AssistantRequest` also accepts optional `terminalDigest` (the ANSI-stripped terminal tail). It is
 placed in the dynamic prompt tail for that turn and is never persisted as a message.
 
+`AssistantRequest` also accepts optional `activeContext` and `focus` strings. They join the dynamic
+prompt tail in the order `focus`, `activeContext`, `question`; only `question` is archived as the user
+turn. Hidden context therefore never reaches the session archive, a rendered user bubble or a
+replayed history turn. A client that still packs context into `question` remains valid, and the UI
+strips the legacy `Active context:` / `The user explicitly mentions:` prefixes when it hydrates an
+older archive.
+
 ### 28.3 Prompt and recall
 
 The backend receives `(system, history, prompt, image)`. `system` is the static prompt plus the

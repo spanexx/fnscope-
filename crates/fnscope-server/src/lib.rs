@@ -1866,6 +1866,12 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
+    // Hidden context only enters the prompt tail; `question` alone is archived.
+    let tail_question = assistant::compose_tail_question(
+        &question,
+        request.focus.as_deref(),
+        request.active_context.as_deref(),
+    );
     let (backend, model, vision, session_token_ceiling, session_compaction_mode) = {
         let ai = state
             .ai
@@ -1976,6 +1982,7 @@ async fn answer_in_scope(
         Some(archived) => build_archived_layers(
             archived,
             &context,
+            &tail_question,
             &question,
             request.terminal_digest.as_deref(),
             &active_ids,
@@ -1994,7 +2001,7 @@ async fn answer_in_scope(
                 prompt.push_str(digest);
                 prompt.push('\n');
             }
-            prompt.push_str(&format!("\nQuestion: {question}\n"));
+            prompt.push_str(&format!("\nQuestion: {tail_question}\n"));
             (
                 assistant::system_prompt().to_owned(),
                 legacy_history(&request.history),
@@ -2061,6 +2068,7 @@ async fn answer_in_scope(
             let (next_system, next_history, next_prompt) = build_archived_layers(
                 archived,
                 &context,
+                &tail_question,
                 &question,
                 request.terminal_digest.as_deref(),
                 &active_ids,
@@ -2247,11 +2255,16 @@ struct ArchivedAsk {
 }
 
 /// Builds the cache-ordered layers for an archived ask, with recalled turns in their slot.
+///
+/// `question` is the full prompt tail (hidden focus and context plus the typed text);
+/// `hint_question` is the typed text alone, so Memory Hints scan what the user asked
+/// rather than the serialized context header.
 #[allow(clippy::too_many_arguments)]
 fn build_archived_layers(
     archived: &ArchivedAsk,
     context: &str,
     question: &str,
+    hint_question: &str,
     terminal_digest: Option<&str>,
     active_ids: &[String],
     file_paths: &[String],
@@ -2275,7 +2288,7 @@ fn build_archived_layers(
     let hints = assistant_memory::scan_memory_hints(
         &archived.messages,
         probe.stats.hot_window_start,
-        question,
+        hint_question,
         active_ids,
         file_paths,
         assistant_memory::MAX_HINTS,
@@ -6243,6 +6256,71 @@ mod tests {
                 .filter(|message| message["content"] == "earlier answer")
                 .count(),
             1
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hidden_context_reaches_the_prompt_but_never_the_archive() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(MockAssistant {
+            prompts: Arc::clone(&prompts),
+        })));
+        let _ = call(
+            app.clone(),
+            Request::builder()
+                .method("POST")
+                .uri("/api/assistant")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "fnId": "target",
+                        "question": "Let's start a new project",
+                        "focus": "The user explicitly mentioned: target (src/target.ts:1).",
+                        "activeContext": "Active context: {\"activeScope\":\"project-abc\"}",
+                    })
+                    .to_string(),
+                ))
+                .expect("valid assistant request"),
+        )
+        .await;
+
+        let order = {
+            let seen = prompts.lock().expect("prompt log");
+            let prompt = seen.last().expect("one prompt").clone();
+            let focus_at = prompt.find("explicitly mentioned").expect("focus block");
+            let context_at = prompt.find("Active context").expect("context block");
+            let question_at = prompt.find("Let's start a new project").expect("question");
+            (focus_at, context_at, question_at)
+        };
+        assert!(
+            order.0 < order.1 && order.1 < order.2,
+            "prompt order must be focus, context, question"
+        );
+
+        let session = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        let messages = session["messages"].as_array().expect("messages");
+        let user = messages
+            .iter()
+            .find(|message| message["role"] == "user")
+            .expect("archived user turn");
+        assert_eq!(user["content"], "Let's start a new project");
+        assert!(
+            !messages.iter().any(|message| message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Active context"))),
+            "hidden context must never be archived"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

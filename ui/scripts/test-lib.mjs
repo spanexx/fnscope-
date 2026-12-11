@@ -149,7 +149,14 @@ const {
   restoreActionChips,
   sessionSettingsFromAi,
   sessionSettingsPayload,
+  stripActiveContext,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
+const {
+  executionScopeMeta,
+  executionScopePhase,
+  executionScopes,
+  isScopeOpen,
+} = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const { composerContextLabel, latestArchivedSeq } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
@@ -564,6 +571,124 @@ test('hydrated turns keep seq and rebuild chips at the stopped confirmation', ()
   });
   assert.deepEqual(dirty.turns[0].actions, undefined);
   assert.deepEqual(restoreActionChips(undefined, 'complete'), []);
+});
+
+test('legacy hidden context is stripped before a user turn is shown or replayed', () => {
+  const json =
+    'Active context: {"activeScope":"project-aa4316ec85a1a5c7","selected":{"fn":"test1","seq":1}}';
+  const focus = 'The user explicitly mentioned: test1 (src/test1.ts:3).';
+
+  assert.equal(stripActiveContext(`${json}\n\nLets start a new project`), 'Lets start a new project');
+  assert.equal(
+    stripActiveContext(`${focus}\n\n${json}\n\nLets start a new project`),
+    'Lets start a new project'
+  );
+  assert.equal(stripActiveContext('Lets start a new project'), 'Lets start a new project');
+  // Only a leading block is removed; the words inside a typed sentence stay.
+  assert.equal(
+    stripActiveContext('Explain Active context: in the drawer'),
+    'Explain Active context: in the drawer'
+  );
+
+  const view = {
+    id: 'as1',
+    scopeId: 'project-aa4316ec85a1a5c7',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+  };
+  const hydrated = hydrateConversation({
+    session: view,
+    messages: [
+      {
+        id: 'am1',
+        seq: 1,
+        ref: 'm1',
+        role: 'user',
+        content: `${json}\n\nLets start a new project`,
+        status: 'complete',
+        createdAt: '',
+      },
+    ],
+  });
+  assert.equal(hydrated.turns[0].content, 'Lets start a new project');
+});
+
+test('execution scopes number each tool batch and seal only when every step settles', () => {
+  const chip = (id, status) => ({
+    id,
+    status,
+    message: `${id} ${status}`,
+    envelope: { verb: 'ui', action: 'switchView', args: { view: 'map' } },
+  });
+  const turns = [
+    { id: 1, role: 'user', content: 'do it' },
+    { id: 2, role: 'assistant', content: 'done', actions: [chip('a', 'done')] },
+    { id: 3, role: 'assistant', content: 'more', actions: [chip('b', 'running'), chip('c', 'queued')] },
+    { id: 4, role: 'assistant', content: 'plain reply' },
+    {
+      id: 5,
+      role: 'assistant',
+      content: 'gate',
+      actions: [chip('d', 'done'), chip('e', 'confirmation-required')],
+    },
+    {
+      id: 6,
+      role: 'assistant',
+      content: 'failed',
+      actions: [chip('f', 'failed'), chip('g', 'cancelled')],
+    },
+  ];
+
+  const scopes = executionScopes(turns);
+  assert.deepEqual([...scopes.keys()], [2, 3, 5, 6]);
+  assert.deepEqual(
+    [...scopes.values()].map((meta) => meta.number),
+    [1, 2, 3, 4]
+  );
+
+  const sealed = scopes.get(2);
+  assert.equal(sealed.state, 'sealed');
+  assert.equal(sealed.phase, 'complete');
+  assert.equal(sealed.title, 'Execution Scope \u00b7 Task complete');
+  assert.equal(sealed.footer, 'Scope sealed \u00b7 Exited');
+  assert.equal(sealed.steps, 1);
+  assert.equal(sealed.settled, 1);
+
+  const working = scopes.get(3);
+  assert.equal(working.state, 'open');
+  assert.equal(working.phase, 'working');
+  assert.equal(working.footer, 'Scope open \u00b7 Working');
+  assert.equal(working.settled, 0);
+
+  // A pending approval keeps the scope open even though one step already finished.
+  const gated = scopes.get(5);
+  assert.equal(gated.state, 'open');
+  assert.equal(gated.phase, 'needs-approval');
+  assert.equal(gated.footer, 'Scope open \u00b7 Waiting for approval');
+  assert.equal(gated.settled, 1);
+
+  const issues = scopes.get(6);
+  assert.equal(issues.state, 'sealed');
+  assert.equal(issues.phase, 'issues');
+  assert.equal(issues.title, 'Execution Scope \u00b7 Issues');
+  assert.equal(issues.settled, 2);
+
+  assert.equal(executionScopePhase(['running', 'confirmation-required']), 'needs-approval');
+  assert.equal(executionScopePhase(['done', 'running']), 'working');
+  assert.equal(executionScopePhase(['done', 'failed']), 'issues');
+  assert.equal(executionScopePhase(['done', 'cancelled']), 'issues');
+  assert.equal(executionScopePhase(['done', 'done']), 'complete');
+  assert.equal(isScopeOpen('queued'), true);
+  assert.equal(isScopeOpen('confirmation-required'), true);
+  assert.equal(isScopeOpen('done'), false);
+
+  const alone = executionScopeMeta([chip('x', 'queued')], 7);
+  assert.equal(alone.number, 7);
+  assert.equal(alone.state, 'open');
+  assert.equal(alone.settled, 0);
 });
 
 test('message references append to the shared composer without losing the draft', () => {

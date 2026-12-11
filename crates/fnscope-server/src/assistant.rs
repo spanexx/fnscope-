@@ -68,6 +68,12 @@ pub struct AssistantRequest {
     /// ANSI-stripped terminal tail; used in this turn only and never archived.
     #[serde(default)]
     pub terminal_digest: Option<String>,
+    /// Hidden workspace context; appended to the prompt tail and never archived.
+    #[serde(default)]
+    pub active_context: Option<String>,
+    /// Hidden mention/focus line; appended to the prompt tail and never archived.
+    #[serde(default)]
+    pub focus: Option<String>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -1147,6 +1153,29 @@ pub fn normalize_question(question: &str) -> Result<String, String> {
     Ok(clip(trimmed, MAX_QUESTION_CHARS))
 }
 
+/// Joins the hidden focus and context blocks with the typed question for the prompt tail.
+///
+/// Only the typed question is archived, so hidden context can never surface in a user
+/// bubble or be replayed as a prior turn. `compose_tail_question` is the one place that
+/// defines the model-visible order: focus, context, then the question.
+pub fn compose_tail_question(
+    question: &str,
+    focus: Option<&str>,
+    active_context: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    for block in [focus, active_context] {
+        if let Some(text) = block.map(str::trim).filter(|text| !text.is_empty()) {
+            parts.push(clip(text, MAX_QUESTION_CHARS));
+        }
+    }
+    let typed = question.trim();
+    if !typed.is_empty() {
+        parts.push(typed.to_owned());
+    }
+    parts.join("\n\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1527,5 +1556,26 @@ mod tests {
             "upsertSchema",
             serde_json::json!({})
         )));
+    }
+
+    #[test]
+    fn tail_question_keeps_hidden_blocks_out_of_the_typed_question() {
+        // Order is part of the prompt contract: focus, context, then what the user typed.
+        assert_eq!(
+            compose_tail_question(
+                "Let's start a new project",
+                Some("The user explicitly mentioned: checkout (src/a.ts:3)."),
+                Some("Active context: {\"activeScope\":\"project\"}")
+            ),
+            "The user explicitly mentioned: checkout (src/a.ts:3).\n\n\
+             Active context: {\"activeScope\":\"project\"}\n\n\
+             Let's start a new project"
+        );
+        // A missing block is skipped, never rendered as a blank paragraph.
+        assert_eq!(compose_tail_question("why?", None, Some("  ")), "why?");
+        assert_eq!(compose_tail_question("why?", None, None), "why?");
+        // Oversized hidden blocks are clipped like the question.
+        let huge = compose_tail_question("q", Some(&"x".repeat(MAX_QUESTION_CHARS + 50)), None);
+        assert_eq!(huge.chars().count(), MAX_QUESTION_CHARS + 4);
     }
 }

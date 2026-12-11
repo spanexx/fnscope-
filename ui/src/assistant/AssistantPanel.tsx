@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -9,6 +9,7 @@ import {
   Eraser,
   KeyRound,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Settings2,
@@ -24,6 +25,7 @@ import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
+import { executionScopes, type ExecutionScopeMeta } from './scopes';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
@@ -177,6 +179,7 @@ export default function AssistantPanel({
   }, [open, highlightSeq, turns]);
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
+  const scopes = useMemo(() => executionScopes(turns), [turns]);
   const composerLabel = composerContextLabel(fn);
   const latestSeq = latestArchivedSeq(turns);
   const canSend = configured !== false && question.trim().length > 0;
@@ -211,135 +214,187 @@ export default function AssistantPanel({
     );
   };
 
-  /** Inline chips: one slim row, except the consent gate that must expand. */
-  const renderTurnActions = (turn: Turn) => {
-    const actions = turn.actions;
-    if (!actions?.length) return null;
+  /** One Execution Scope: header, step rows, then the seal footer. */
+  const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
+    const actions = turn.actions ?? [];
+    const sealed = meta.state === 'sealed';
+    const footerIcon = sealed ? (
+      <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+    ) : meta.phase === 'needs-approval' ? (
+      <ShieldAlert className="h-2.5 w-2.5 shrink-0 text-warn" aria-hidden="true" />
+    ) : (
+      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+    );
     return (
-      <ul className="mt-2 space-y-1" aria-label="Workspace actions">
-        {actions.map((chip) => {
-          const terminalResult =
-            chip.status === 'done' && chip.envelope.verb === 'terminal'
-              ? terminalChipData(chip.data)
-              : null;
-          const terminalSession = terminalResult?.sessionId ?? null;
-          const gated = chip.status === 'confirmation-required';
-          const icon =
-            chip.status === 'done' ? (
-              <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
-            ) : chip.status === 'failed' || chip.status === 'cancelled' ? (
-              <XCircle className="h-3 w-3 shrink-0 text-err" aria-hidden="true" />
-            ) : gated ? (
-              <ShieldAlert className="h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
-            ) : chip.status === 'running' ? (
-              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
-            ) : (
-              <Circle className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-            );
-          return (
-            <li
-              key={chip.id}
-              data-action-chip={chip.status}
-              className={
-                gated
-                  ? 'rounded-md border border-warn/40 bg-warn/10 px-2 py-1.5'
-                  : 'px-1 py-0.5'
-              }
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                {icon}
-                <span className="shrink-0 text-[11px] font-medium text-ink">
-                  {ACTION_STATUS[chip.status]}
-                </span>
-                <span className="shrink-0 text-[10px] text-faint">{'\u00b7'}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted">
-                  {chip.envelope.verb}.{chip.envelope.action}
-                </span>
-                {gated ? null : (
-                  <span
-                    className="min-w-0 flex-1 truncate text-[10.5px] text-faint"
-                    title={[chip.error, chip.envelope.reason, chip.message]
-                      .filter(Boolean)
-                      .join(' \u00b7 ')}
-                  >
-                    {chip.message}
-                  </span>
-                )}
-              </div>
-              {gated ? (
-                <div className="mt-1.5">
-                  {chip.envelope.reason ? (
-                    <p className="mb-1 text-[10.5px] leading-4 text-muted">{chip.envelope.reason}</p>
-                  ) : null}
-                  <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[10.5px] leading-4 text-ink">
-                    {chip.preview ?? chip.message}
-                  </p>
-                  <div className="mt-1.5 flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => allowChip(turn.id, chip.id)}
-                      className="rounded border border-accent bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      Allow
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => cancelPending(turn.id, chip.id)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      Cancel
-                    </button>
+      <section
+        data-execution-scope={meta.state}
+        data-scope-number={meta.number}
+        aria-label={`Execution scope ${meta.number}: ${meta.title}`}
+        className="mb-2 min-w-0 overflow-hidden rounded-lg border border-line bg-bg/60"
+      >
+        <header className="flex min-w-0 items-center gap-1.5 border-b border-line/70 bg-panel/60 px-2 py-1">
+          <Wrench className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-words text-[10px] font-medium uppercase tracking-[0.08em] text-muted">
+            {meta.title}
+          </span>
+          <span
+            className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint"
+            title={`${meta.settled} of ${meta.steps} steps settled`}
+          >
+            {meta.settled}/{meta.steps}
+          </span>
+          <span
+            className="shrink-0 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint"
+            title={`Execution scope ${meta.number}`}
+          >
+            #s{meta.number}
+          </span>
+        </header>
+        <ul className="space-y-0.5 px-2 py-1.5" aria-label={`Execution scope ${meta.number} steps`}>
+          {actions.map((chip) => {
+            const terminalResult =
+              chip.status === 'done' && chip.envelope.verb === 'terminal'
+                ? terminalChipData(chip.data)
+                : null;
+            const terminalSession = terminalResult?.sessionId ?? null;
+            const gated = chip.status === 'confirmation-required';
+            const icon =
+              chip.status === 'done' ? (
+                <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+              ) : chip.status === 'failed' || chip.status === 'cancelled' ? (
+                <XCircle className="h-3 w-3 shrink-0 text-err" aria-hidden="true" />
+              ) : gated ? (
+                <ShieldAlert className="h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
+              ) : chip.status === 'running' ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+              ) : (
+                <Circle className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+              );
+            return (
+              <li
+                key={chip.id}
+                data-action-chip={chip.status}
+                className={
+                  gated
+                    ? 'rounded-md border border-warn/40 bg-warn/10 px-2 py-1.5'
+                    : 'px-1 py-0.5'
+                }
+              >
+                <div className="flex min-w-0 items-start gap-1.5">
+                  <span className="mt-0.5 shrink-0">{icon}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="shrink-0 text-[10.5px] font-medium text-ink">
+                        {ACTION_STATUS[chip.status]}
+                      </span>
+                      <span className="shrink-0 text-[9.5px] text-faint">{'\u00b7'}</span>
+                      <span className="min-w-0 break-words font-mono text-[9.5px] text-muted">
+                        {chip.envelope.verb}.{chip.envelope.action}
+                      </span>
+                    </div>
+                    {gated ? null : (
+                      <p
+                        className="mt-0.5 min-w-0 whitespace-pre-wrap break-words text-[10.5px] leading-4 text-faint"
+                        title={[chip.error, chip.envelope.reason, chip.message]
+                          .filter(Boolean)
+                          .join(' \u00b7 ')}
+                      >
+                        {chip.message}
+                      </p>
+                    )}
+                    {gated ? (
+                      <div className="mt-1.5">
+                        {chip.envelope.reason ? (
+                          <p className="mb-1 break-words text-[10.5px] leading-4 text-muted">
+                            {chip.envelope.reason}
+                          </p>
+                        ) : null}
+                        <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[10.5px] leading-4 text-ink">
+                          {chip.preview ?? chip.message}
+                        </p>
+                        <div className="mt-1.5 flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => allowChip(turn.id, chip.id)}
+                            className="rounded border border-accent bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            Allow
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => cancelPending(turn.id, chip.id)}
+                            className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                    {terminalResult ? (
+                      <div
+                        data-terminal-result={terminalResult.status ?? 'done'}
+                        className="mt-1.5 min-w-0 rounded border border-line bg-bg/60 px-2 py-1.5"
+                      >
+                        {terminalResult.status === 'awaiting_input' ||
+                        terminalResult.status === 'running' ? (
+                          <p
+                            className={`mb-1 font-mono text-[9.5px] uppercase tracking-[0.1em] ${
+                              terminalResult.status === 'awaiting_input'
+                                ? 'text-warn'
+                                : 'text-accent'
+                            }`}
+                          >
+                            {terminalResult.status === 'awaiting_input'
+                              ? 'Awaiting input'
+                              : 'Still running'}
+                          </p>
+                        ) : null}
+                        {terminalResult.digest ? (
+                          <pre
+                            data-terminal-part="digest"
+                            className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted"
+                          >
+                            {terminalResult.digest}
+                          </pre>
+                        ) : null}
+                        {terminalResult.tail ? (
+                          <pre
+                            data-terminal-part="tail"
+                            className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted ${
+                              terminalResult.digest ? 'mt-1 border-t border-line/60 pt-1' : ''
+                            }`}
+                          >
+                            {terminalResult.tail}
+                          </pre>
+                        ) : null}
+                        {terminalSession ? (
+                          <button
+                            type="button"
+                            onClick={() => showTerminal(terminalSession)}
+                            className="mt-1.5 inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            <Terminal className="h-2.5 w-2.5" aria-hidden="true" />
+                            Show Terminal
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
-              ) : null}
-              {terminalResult ? (
-                <div
-                  data-terminal-result={terminalResult.status ?? 'done'}
-                  className="mt-1.5 rounded border border-line bg-bg/60 px-2 py-1.5"
-                >
-                  {terminalResult.status === 'awaiting_input' || terminalResult.status === 'running' ? (
-                    <p
-                      className={`mb-1 font-mono text-[9.5px] uppercase tracking-[0.1em] ${
-                        terminalResult.status === 'awaiting_input' ? 'text-warn' : 'text-accent'
-                      }`}
-                    >
-                      {terminalResult.status === 'awaiting_input' ? 'Awaiting input' : 'Still running'}
-                    </p>
-                  ) : null}
-                  {terminalResult.digest ? (
-                    <pre
-                      data-terminal-part="digest"
-                      className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted"
-                    >
-                      {terminalResult.digest}
-                    </pre>
-                  ) : null}
-                  {terminalResult.tail ? (
-                    <pre
-                      data-terminal-part="tail"
-                      className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted ${
-                        terminalResult.digest ? 'mt-1 border-t border-line/60 pt-1' : ''
-                      }`}
-                    >
-                      {terminalResult.tail}
-                    </pre>
-                  ) : null}
-                  {terminalSession ? (
-                    <button
-                      type="button"
-                      onClick={() => showTerminal(terminalSession)}
-                      className="mt-1.5 inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      <Terminal className="h-2.5 w-2.5" aria-hidden="true" />
-                      Show Terminal
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
+              </li>
+            );
+          })}
+        </ul>
+        <footer
+          data-scope-footer={meta.state}
+          className={`flex min-w-0 items-center gap-1 border-t border-line/60 px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.08em] ${
+            sealed ? 'text-faint' : meta.phase === 'needs-approval' ? 'text-warn' : 'text-accent'
+          }`}
+        >
+          {footerIcon}
+          <span className="min-w-0 break-words">{meta.footer}</span>
+        </footer>
+      </section>
     );
   };
 
@@ -358,10 +413,13 @@ export default function AssistantPanel({
       }}
     >
         <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent">
+          {/* The mark alone identifies the assistant; the pill names the scope. */}
+          <span
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent/15 text-accent"
+            title="fnscope assistant"
+          >
             <OperatorMark size={14} />
           </span>
-          <span className="shrink-0 text-[13.5px] font-medium text-ink">fnscope assistant</span>
           <span
             className="min-w-0 flex-1 truncate rounded-full border border-line bg-panel/70 px-2 py-0.5 font-mono text-[10px] text-muted"
             title={`${scope.label}${fn ? ` \u00b7 ${fn.filePath}:${fn.line}` : ''}`}
@@ -533,13 +591,15 @@ export default function AssistantPanel({
               <div
                 key={turn.id}
                 data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`ml-auto max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[12.5px] leading-5 text-ink${
+                className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[12.5px] leading-5 text-ink [overflow-wrap:anywhere]${
                   flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
                 }`}
               >
                 <span className="sr-only">You asked</span>
-                <div className="flex items-start gap-2">
-                  <p className="min-w-0 flex-1 whitespace-pre-wrap">{turn.content}</p>
+                <div className="flex min-w-0 items-start gap-2">
+                  <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                    {turn.content}
+                  </p>
                   {typeof turn.seq === 'number' ? (
                     <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
                   ) : null}
@@ -564,31 +624,35 @@ export default function AssistantPanel({
                 ) : null}
               </div>
             ) : (
-              <div
-                key={turn.id}
-                data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`mr-2 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
-              >
-                <div className="mb-1 flex items-center gap-1.5">
-                  <OperatorMark size={12} className="shrink-0 text-accent" />
-                  <span className="text-[11px] font-medium text-muted">Assistant</span>
-                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                    {renderSeqRef(turn)}
-                    {turn.context ? (
-                      <span
-                        className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[9.5px] text-faint"
-                        title={assistantContextLine(turn.context)}
-                      >
-                        {assistantContextBadge(turn.context)}
+              (() => {
+                const scopeMeta = scopes.get(turn.id);
+                return (
+                  <div
+                    key={turn.id}
+                    data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+                    className={`mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+                  >
+                    {scopeMeta ? renderScope(turn, scopeMeta) : null}
+                    <div className="mb-1 flex min-w-0 items-center gap-1.5">
+                      <OperatorMark size={12} className="shrink-0 text-accent" />
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                        {renderSeqRef(turn)}
+                        {turn.context ? (
+                          <span
+                            className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[9.5px] text-faint"
+                            title={assistantContextLine(turn.context)}
+                          >
+                            {assistantContextBadge(turn.context)}
+                          </span>
+                        ) : null}
                       </span>
-                    ) : null}
-                  </span>
-                </div>
-                <div className="assistant-markdown">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
-                </div>
-                {renderTurnActions(turn)}
-              </div>
+                    </div>
+                    <div className="assistant-markdown min-w-0 break-words">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+                    </div>
+                  </div>
+                );
+              })()
             )
           )}
 

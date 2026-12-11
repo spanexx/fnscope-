@@ -308,6 +308,10 @@ export interface AssistantRequest {
   image?: string;
   /** ANSI-stripped terminal tail for the active PTY session; never archived. */
   terminalDigest?: string;
+  /** Hidden Active context block for the prompt tail; never archived or rendered. */
+  activeContext?: string;
+  /** Hidden mention/focus block for the prompt tail; never archived or rendered. */
+  focus?: string;
 }
 
 /** Prompt budget the server enforces for one scope's session. */

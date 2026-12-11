@@ -97,6 +97,21 @@ export interface HydratedConversation {
 }
 
 /**
+ * Removes the hidden blocks that 0.16.1 and older prefixed into a user turn.
+ *
+ * The server now keeps Active context and mention focus in the prompt tail, but
+ * already-archived messages still carry them. Hydration and history both pass user
+ * text through this helper, so legacy rows can never leak into a bubble.
+ */
+const LEGACY_CONTEXT_PREFIX =
+  /^(?:(?:Active context:|The user explicitly mentioned:)[^\n]*(?:\n+|$))+/i;
+
+/** Returns only what the user typed, without any legacy context prefix. */
+export function stripActiveContext(content: string): string {
+  return content.replace(LEGACY_CONTEXT_PREFIX, '').trimStart();
+}
+
+/**
  * Maps archived messages to drawer turns. The Clear Working Focus boundary hides
  * older turns from the working view without deleting them from SQLite.
  */
@@ -109,15 +124,17 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
   for (const message of response.messages) {
     nextId = Math.max(nextId, message.seq + 1);
     if (message.seq <= focusSeq) continue;
+    const content =
+      message.role === 'user' ? stripActiveContext(message.content) : message.content;
     // A streaming placeholder that never got an answer is not a rendered turn.
-    if (message.role === 'assistant' && !message.content.trim() && !message.actions?.length) {
+    if (message.role === 'assistant' && !content.trim() && !message.actions?.length) {
       continue;
     }
     const actions = restoreActionChips(message.actions, message.status);
     turns.push({
       id: message.seq,
       role: message.role,
-      content: message.content,
+      content,
       seq: message.seq,
       status: message.status,
       ...(actions.length ? { actions } : {}),
