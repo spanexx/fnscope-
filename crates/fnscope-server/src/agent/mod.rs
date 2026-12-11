@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod model;
+pub mod permission;
 pub mod run;
 pub mod store;
 pub mod stream;

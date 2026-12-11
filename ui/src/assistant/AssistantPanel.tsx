@@ -88,6 +88,9 @@ export default function AssistantPanel({
     turns,
     question,
     setQuestion,
+    mode,
+    setMode,
+    replyPermission,
     mentions,
     addMention,
     removeMention,
@@ -315,6 +318,31 @@ export default function AssistantPanel({
                           <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
                             {step.detail}
                           </p>
+                        ) : null}
+                        {step.kind === 'PermissionAsked' && step.callId ? (
+                          <div className="mt-1.5 flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void replyPermission(meta.id, step.callId as string, 'once')}
+                              className="rounded border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                            >
+                              Allow once
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void replyPermission(meta.id, step.callId as string, 'always')}
+                              className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                            >
+                              Always
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void replyPermission(meta.id, step.callId as string, 'reject')}
+                              className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                            >
+                              Reject
+                            </button>
+                          </div>
                         ) : null}
                       </div>
                     </div>
@@ -837,6 +865,24 @@ export default function AssistantPanel({
               className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
             />
             <div className="mt-1 flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Agent mode"
+                aria-pressed={mode === 'plan'}
+                title={
+                  mode === 'plan'
+                    ? 'Plan mode: read and inspect only'
+                    : 'Build mode: tools may change the workspace'
+                }
+                onClick={() => setMode(mode === 'plan' ? 'build' : 'plan')}
+                className={`inline-flex h-6 shrink-0 items-center rounded-full border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  mode === 'plan'
+                    ? 'border-warn/40 bg-warn/10 text-warn'
+                    : 'border-line bg-raised/60 text-muted hover:text-ink'
+                }`}
+              >
+                {mode === 'plan' ? 'Plan' : 'Build'}
+              </button>
               <span
                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-raised/60 px-2 py-0.5 text-[10.5px] text-muted"
                 title="Only the selected context is sent"

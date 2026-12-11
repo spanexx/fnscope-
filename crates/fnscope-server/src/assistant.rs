@@ -77,6 +77,9 @@ pub struct AssistantRequest {
     /// Opt into the server-owned ReAct loop (P1+). Older clients omit it.
     #[serde(default)]
     pub agent_loop: bool,
+    /// Agent mode: `plan` or `build` (default).
+    #[serde(default)]
+    pub mode: String,
 }
 
 /// One validated instruction the model asked the workspace to perform.

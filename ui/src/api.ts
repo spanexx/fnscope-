@@ -907,6 +907,26 @@ export async function fetchScopeEvents(
   return raw as unknown as ScopeEventsResponse;
 }
 
+/** Resolves one suspended permission request inside a scope. */
+export async function replyScopePermission(
+  scope: ScopeDescriptor,
+  scopeId: string,
+  callId: string,
+  reply: 'once' | 'always' | 'reject',
+  feedback?: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/scopes/${encodeURIComponent(
+    scopeId
+  )}/permissions/${encodeURIComponent(callId)}`;
+  await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reply, ...(feedback ? { feedback } : {}) }),
+    signal,
+  });
+}
+
 function normalizeAssistantMessageStatus(value: unknown): AssistantMessageStatus | null {
   if (value === 'streaming') return 'streaming';
   if (value === 'awaiting_confirmation') return 'awaiting_confirmation';

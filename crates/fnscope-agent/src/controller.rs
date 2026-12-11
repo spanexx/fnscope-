@@ -5,6 +5,7 @@
 //! and seals the scope with a final, stuck, max-step or interrupted reason.
 
 use crate::events::{args_preview, AgentEvent};
+use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry, ToolSpec};
 
 /// One message passed to the model adapter.
@@ -139,6 +140,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     question: &str,
     model: &mut M,
     registry: &ToolRegistry,
+    gate: &mut dyn PermissionGate,
     sink: &mut S,
     config: &ControllerConfig,
 ) -> ControllerOutcome {
@@ -240,8 +242,121 @@ pub fn run<M: AgentModel, S: EventSink>(
                 }
             }
             if !registry.contains(&call.name) || !registry.is_executable(&call.name) {
-                deferred.push(call);
+                match gate.check(&call) {
+                    Effect::Allow => deferred.push(call),
+                    Effect::Deny => {
+                        executed = true;
+                        let message = format!("permission denied: {}", call.name);
+                        sink.emit(AgentEvent::ActionFailed {
+                            call_id: call.id.clone(),
+                            error: message.clone(),
+                            retryable: false,
+                        });
+                        transcript.push(TranscriptMessage::tool(message));
+                    }
+                    Effect::Ask => {
+                        executed = true;
+                        sink.emit(AgentEvent::PermissionAsked {
+                            call_id: call.id.clone(),
+                            action: call.name.clone(),
+                            resources: Vec::new(),
+                            preview: args_preview(&call.args, config.args_preview_chars),
+                        });
+                        match gate.ask(&call) {
+                            PermissionReply::Once => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "once".to_owned(),
+                                    feedback: None,
+                                });
+                                deferred.push(call);
+                            }
+                            PermissionReply::Always => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "always".to_owned(),
+                                    feedback: None,
+                                });
+                                gate.remember(&call);
+                                deferred.push(call);
+                            }
+                            PermissionReply::Reject(feedback) => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "reject".to_owned(),
+                                    feedback: feedback.clone(),
+                                });
+                                let message = feedback
+                                    .filter(|text| !text.trim().is_empty())
+                                    .unwrap_or_else(|| "permission rejected".to_owned());
+                                sink.emit(AgentEvent::ActionFailed {
+                                    call_id: call.id.clone(),
+                                    error: message.clone(),
+                                    retryable: false,
+                                });
+                                transcript.push(TranscriptMessage::tool(message));
+                            }
+                        }
+                    }
+                }
                 continue;
+            }
+            match gate.check(&call) {
+                Effect::Allow => {}
+                Effect::Deny => {
+                    executed = true;
+                    let message = format!("permission denied: {}", call.name);
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: call.id.clone(),
+                        error: message.clone(),
+                        retryable: false,
+                    });
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
+                Effect::Ask => {
+                    executed = true;
+                    sink.emit(AgentEvent::PermissionAsked {
+                        call_id: call.id.clone(),
+                        action: call.name.clone(),
+                        resources: Vec::new(),
+                        preview: args_preview(&call.args, config.args_preview_chars),
+                    });
+                    match gate.ask(&call) {
+                        PermissionReply::Once => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "once".to_owned(),
+                                feedback: None,
+                            });
+                        }
+                        PermissionReply::Always => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "always".to_owned(),
+                                feedback: None,
+                            });
+                            gate.remember(&call);
+                        }
+                        PermissionReply::Reject(feedback) => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "reject".to_owned(),
+                                feedback: feedback.clone(),
+                            });
+                            let message = feedback
+                                .filter(|text| !text.trim().is_empty())
+                                .unwrap_or_else(|| "permission rejected".to_owned());
+                            sink.emit(AgentEvent::ActionFailed {
+                                call_id: call.id.clone(),
+                                error: message.clone(),
+                                retryable: false,
+                            });
+                            transcript.push(TranscriptMessage::tool(message));
+                            continue;
+                        }
+                    }
+                }
             }
             executed = true;
             sink.emit(AgentEvent::ActionStarted {
@@ -396,6 +511,7 @@ fn alternating(signatures: &[String], threshold: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permission::AllowAll;
     use crate::tools::{Tool, ToolResult, ToolSpec};
     use serde_json::json;
     use std::collections::VecDeque;
@@ -473,6 +589,59 @@ mod tests {
     }
 
     #[test]
+    fn an_ask_suspends_then_resumes_the_same_call() {
+        struct Echo;
+        impl Tool for Echo {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::object("echo", "Echo", &[("text", "string", true)])
+            }
+            fn execute(&self, call: &ToolCall) -> ToolResult {
+                ToolResult::done("echoed", call.args.clone())
+            }
+        }
+        struct AskOnce;
+        impl PermissionGate for AskOnce {
+            fn check(&self, _call: &ToolCall) -> Effect {
+                Effect::Ask
+            }
+            fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+                PermissionReply::Once
+            }
+            fn remember(&mut self, _call: &ToolCall) {}
+        }
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Echo));
+        let mut model = Scripted::new(vec![
+            ModelReply::ToolCalls {
+                text: "Echo it.".to_owned(),
+                calls: vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "echo".to_owned(),
+                    args: json!({ "text": "hi" }),
+                }],
+            },
+            ModelReply::Final("Done.".to_owned()),
+        ]);
+        let mut sink = Recorder::default();
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Echo hi",
+            &mut model,
+            &registry,
+            &mut AskOnce,
+            &mut sink,
+            &ControllerConfig::default(),
+        );
+        assert_eq!(outcome.answer, "Done.");
+        let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
+        assert!(kinds.contains(&"PermissionAsked"));
+        assert!(kinds.contains(&"PermissionReplied"));
+        assert!(kinds.contains(&"Observation"));
+    }
+
+    #[test]
     fn invalid_tool_arguments_are_fed_back_before_deferring() {
         let mut registry = registry();
         registry.register_spec(ToolSpec::object(
@@ -499,6 +668,7 @@ mod tests {
             "Create a schema",
             &mut model,
             &registry,
+            &mut AllowAll,
             &mut sink,
             &ControllerConfig::default(),
         );
@@ -532,6 +702,7 @@ mod tests {
             "Read greet.ts",
             &mut model,
             &registry(),
+            &mut AllowAll,
             &mut sink,
             &ControllerConfig::default(),
         );
@@ -591,6 +762,7 @@ mod tests {
             "Loop",
             &mut model,
             &registry(),
+            &mut AllowAll,
             &mut sink,
             &config,
         );
@@ -627,6 +799,7 @@ mod tests {
             "Show the map",
             &mut model,
             &registry(),
+            &mut AllowAll,
             &mut sink,
             &ControllerConfig::default(),
         );
@@ -658,6 +831,7 @@ mod tests {
             "Keep reading",
             &mut model,
             &registry(),
+            &mut AllowAll,
             &mut sink,
             &config,
         );

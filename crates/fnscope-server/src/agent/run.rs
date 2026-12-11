@@ -1,6 +1,7 @@
 //! Server execution of one agent turn: scope, registry, model adapter, persistence.
 
 use crate::agent::model::FenceModel;
+use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
 use crate::agent::tools::filesystem::{ListDirTool, ReadFileTool};
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
@@ -18,6 +19,7 @@ pub struct TurnInput {
     pub session_id: String,
     pub assistant_seq: i64,
     pub scan_root: PathBuf,
+    pub mode: String,
     pub backend: Arc<dyn AssistantBackend>,
     pub system: String,
     pub history: Vec<AssistantMessage>,
@@ -67,16 +69,17 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         &input.session_id,
         input.assistant_seq,
         None,
-        "build",
+        &input.mode,
         "Execution Scope",
     )?;
 
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(ReadFileTool::new(input.scan_root.clone())));
     registry.register(Box::new(ListDirTool::new(input.scan_root)));
-    for spec in crate::agent::catalog::tools() {
+    for spec in crate::agent::catalog::tools_for_mode(&input.mode) {
         registry.register_spec(spec);
     }
+    let mut gate = ServerPermission::new(&scope_id, &input.mode);
     let mut model = FenceModel::new(
         input.backend,
         input.system,
@@ -92,10 +95,11 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
     let outcome = controller::run(
         &scope_id,
         input.assistant_seq,
-        "build",
+        &input.mode,
         &input.question,
         &mut model,
         &registry,
+        &mut gate,
         &mut sink,
         &ControllerConfig::default(),
     );
@@ -226,6 +230,7 @@ mod tests {
             session_id: session.id.clone(),
             assistant_seq: assistant.seq,
             scan_root: root.clone(),
+            mode: "build".to_owned(),
             backend,
             system: "system".to_owned(),
             history: Vec::new(),
@@ -299,6 +304,7 @@ mod tests {
             session_id: session.id.clone(),
             assistant_seq: assistant.seq,
             scan_root: root.clone(),
+            mode: "build".to_owned(),
             backend,
             system: "system".to_owned(),
             history: Vec::new(),
@@ -353,6 +359,7 @@ mod tests {
             session_id: session.id.clone(),
             assistant_seq: assistant.seq,
             scan_root: root.clone(),
+            mode: "build".to_owned(),
             backend,
             system: "system".to_owned(),
             history: Vec::new(),
@@ -470,6 +477,7 @@ mod tests {
             session_id: session.id.clone(),
             assistant_seq: assistant.seq,
             scan_root: root.clone(),
+            mode: "build".to_owned(),
             backend: Arc::new(Native),
             system: "system".to_owned(),
             history: Vec::new(),
@@ -492,6 +500,55 @@ mod tests {
             3
         );
         assert!(!events.iter().any(|event| event.kind == "ActionFailed"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plan_mode_denies_a_deferred_mutation() {
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session("/project/plan")
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Delete", "complete", None, None)
+            .expect("user");
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "",
+                "streaming",
+                None,
+                Some(&user.id),
+            )
+            .expect("placeholder");
+        let backend = Arc::new(Scripted {
+            replies: Mutex::new(vec![
+                "Deleting.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"deleteSchema\",\"args\":{\"schemaId\":\"s1\"}}]\n```"
+                    .to_owned(),
+                "I did not delete it in plan mode.".to_owned(),
+            ]),
+        });
+        let result = run_turn(TurnInput {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            assistant_seq: assistant.seq,
+            scan_root: root.clone(),
+            mode: "plan".to_owned(),
+            backend,
+            system: "system".to_owned(),
+            history: Vec::new(),
+            context: "Scope: demo".to_owned(),
+            question: "Delete the schema".to_owned(),
+            image: None,
+        })
+        .expect("turn");
+        assert!(result.actions.is_empty());
+        let events = store.list_agent_events("s2", 0).expect("events");
+        assert!(events.iter().any(|event| {
+            event.kind == "ActionFailed" && event.payload_json.contains("permission denied")
+        }));
         let _ = std::fs::remove_dir_all(root);
     }
 
