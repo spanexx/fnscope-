@@ -62,3 +62,21 @@ source, per goal-stack-delivery §1.
 - Server tests: 12 agent/route tests; focused route test proves a full HTTP loop.
 - UI: SSE subscription with buffered events, event rows plus chip fallback, post-ask event fetch.
 - Next: full gate count, culture, commit, PR.
+
+### P2 � attempt 1
+
+- Added native `answer_with_tools`, JSON Schema catalog for the full action surface, and
+  `validate_arguments` at the controller boundary.
+- Invalid arguments now produce `ActionFailed` + a `role: tool` transcript entry; the model gets a
+  repair step. Deferred UI actions are archived only after validation.
+- Native test: a backend returns `blueprint.upsertSchema`, `blueprint.upsertDraft` and
+  `workspace.generateCode` as tool calls (no fence); all three validate and archive, zero
+  `ActionFailed`.
+- Gates: fmt OK, **607 Rust tests**, 121 UI tests, UI_CHECK_OK (141), UI build, CULTURE_OK.
+- PR #32; stack #31 now contains #29 ? #30 ? #32.
+
+### P3�P5
+
+- Queued, not started. P3 needs the suspended permission gate and UI reply surface; P4 needs
+  server-side mutation/codegen/rescan/diagnostics; P5 needs delegation and MCP. No red branch was
+  stacked.
