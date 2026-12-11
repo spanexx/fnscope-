@@ -1,0 +1,296 @@
+//! Native tool schemas for the existing fnscope action catalog.
+//!
+//! These are advertised to the provider so the model does not guess nested
+//! payloads. P2 still defers non-filesystem execution to the UI chip runner;
+//! P4 moves mutation tools server-side.
+
+use fnscope_agent::ToolSpec;
+use serde_json::{json, Value};
+
+fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
+    ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        parameters,
+    }
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// The full advertised catalog, including server-owned tools added separately.
+pub fn tools() -> Vec<ToolSpec> {
+    let field = || {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "fieldType": { "type": "string" },
+                "required": { "type": "boolean" },
+                "constraints": { "type": "object" }
+            },
+            "required": ["name", "fieldType"],
+            "additionalProperties": true
+        })
+    };
+    let draft_input = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "fieldType": { "type": "string" },
+            "required": { "type": "boolean" },
+            "default": { "type": "string" }
+        },
+        "required": ["name", "fieldType"],
+        "additionalProperties": true
+    });
+    let draft_step = json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string" },
+            "detail": { "type": "string" },
+            "code": { "type": "string" },
+            "language": { "type": "string" }
+        },
+        "required": ["title"],
+        "additionalProperties": true
+    });
+    let edge = json!({
+        "type": "object",
+        "properties": {
+            "targetSchemaId": { "type": "string" },
+            "kind": { "type": "string" },
+            "label": { "type": "string" }
+        },
+        "required": ["targetSchemaId", "kind"],
+        "additionalProperties": true
+    });
+    vec![
+        def(
+            "ui.switchView",
+            "Switch the canvas view.",
+            object(
+                json!({ "view": { "type": "string", "enum": ["story", "map", "split", "raw", "node"] } }),
+                &["view"],
+            ),
+        ),
+        def(
+            "ui.selectBlock",
+            "Select a function, schema or draft block.",
+            object(
+                json!({
+                    "kind": { "type": "string", "enum": ["function", "schema", "draft"] },
+                    "id": { "type": "string" },
+                    "additive": { "type": "boolean" }
+                }),
+                &["kind", "id"],
+            ),
+        ),
+        def(
+            "ui.focusBlock",
+            "Focus one block without adding to a selection.",
+            object(
+                json!({
+                    "kind": { "type": "string", "enum": ["function", "schema", "draft"] },
+                    "id": { "type": "string" }
+                }),
+                &["kind", "id"],
+            ),
+        ),
+        def(
+            "ui.openDrawer",
+            "Open the schema, draft, invoke or assistant drawer.",
+            object(
+                json!({
+                    "drawer": { "type": "string", "enum": ["schema", "draft", "invoke", "assistant"] },
+                    "id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["create", "edit"] }
+                }),
+                &["drawer"],
+            ),
+        ),
+        def(
+            "ui.closeDrawer",
+            "Close the assistant drawer.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "ui.toggleTerminal",
+            "Open or close the terminal panel.",
+            object(json!({ "open": { "type": "boolean" } }), &[]),
+        ),
+        def(
+            "ui.captureViewport",
+            "Capture a viewport image for a vision model.",
+            object(
+                json!({ "target": { "type": "string", "enum": ["canvas", "drawer", "auto"] } }),
+                &[],
+            ),
+        ),
+        def(
+            "ui.newProject",
+            "Open the New Project dialog prefilled with the intended stack.",
+            object(
+                json!({
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "language": { "type": "string" },
+                    "framework": { "type": "string" },
+                    "database": { "type": "string" },
+                    "notes": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "blueprint.upsertSchema",
+            "Create or update a schema. Fields use name/fieldType/required/constraints.",
+            object(
+                json!({
+                    "schema": object(
+                        json!({
+                            "id": { "type": "string" },
+                            "name": { "type": "string" },
+                            "description": { "type": "string" },
+                            "fields": { "type": "array", "items": field() },
+                            "relations": { "type": "array", "items": { "type": "object" } }
+                        }),
+                        &["name"],
+                    )
+                }),
+                &["schema"],
+            ),
+        ),
+        def(
+            "blueprint.deleteSchema",
+            "Delete one schema when nothing references it.",
+            object(json!({ "schemaId": { "type": "string" } }), &["schemaId"]),
+        ),
+        def(
+            "blueprint.upsertDraft",
+            "Create or update a function draft. Steps carry title/detail and optional code.",
+            object(
+                json!({
+                    "draft": object(
+                        json!({
+                            "id": { "type": "string" },
+                            "name": { "type": "string" },
+                            "kind": { "type": "string" },
+                            "module": { "type": "string" },
+                            "description": { "type": "string" },
+                            "inputs": { "type": "array", "items": draft_input },
+                            "steps": { "type": "array", "items": draft_step },
+                            "returns": { "type": "string" },
+                            "errors": { "type": "array", "items": { "type": "string" } },
+                            "edges": { "type": "array", "items": edge }
+                        }),
+                        &["name"],
+                    )
+                }),
+                &["draft"],
+            ),
+        ),
+        def(
+            "blueprint.deleteDraft",
+            "Delete one function draft.",
+            object(json!({ "draftId": { "type": "string" } }), &["draftId"]),
+        ),
+        def(
+            "blueprint.wireEdge",
+            "Wire a draft function to a schema block.",
+            object(
+                json!({
+                    "fnId": { "type": "string" },
+                    "targetSchemaId": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "label": { "type": "string" }
+                }),
+                &["fnId", "targetSchemaId", "kind"],
+            ),
+        ),
+        def(
+            "workspace.checkBlueprint",
+            "Run the blueprint audit.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "workspace.applyFix",
+            "Apply a deterministic blueprint fix.",
+            object(json!({ "findingId": { "type": "string" } }), &["findingId"]),
+        ),
+        def(
+            "workspace.generateCode",
+            "Generate files from the blueprint. dryRun defaults to true; set false to write.",
+            object(
+                json!({
+                    "dryRun": { "type": "boolean" },
+                    "overwrite": { "type": "boolean" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "workspace.scanProject",
+            "Rescan the project from disk, or another folder when path is supplied.",
+            object(json!({ "path": { "type": "string" } }), &[]),
+        ),
+        def(
+            "workspace.invokeFn",
+            "Invoke one function; simulated runs are labelled.",
+            object(
+                json!({
+                    "fnId": { "type": "string" },
+                    "args": { "type": "object" },
+                    "className": { "type": "string" },
+                    "receiverArgs": { "type": "object" }
+                }),
+                &["fnId"],
+            ),
+        ),
+        def(
+            "terminal.run",
+            "Run a shell command; destructive and approval-gated.",
+            object(
+                json!({
+                    "command": { "type": "string" },
+                    "sessionId": { "type": "string" },
+                    "timeoutMs": { "type": "number" }
+                }),
+                &["command"],
+            ),
+        ),
+        def(
+            "terminal.send",
+            "Send exact input to an existing terminal session.",
+            object(
+                json!({
+                    "sessionId": { "type": "string" },
+                    "input": { "type": "string" }
+                }),
+                &["sessionId", "input"],
+            ),
+        ),
+        def(
+            "terminal.read",
+            "Read the tail of one terminal session.",
+            object(
+                json!({
+                    "sessionId": { "type": "string" },
+                    "lines": { "type": "number" }
+                }),
+                &["sessionId"],
+            ),
+        ),
+        def(
+            "terminal.open",
+            "Open the terminal panel.",
+            object(json!({}), &[]),
+        ),
+    ]
+}

@@ -989,6 +989,29 @@ pub(crate) fn build_messages(
 /// Enough room for a prose answer plus a tool fence; the old 800 truncated plans.
 const MAX_ANSWER_TOKENS: u32 = 4096;
 
+/// One native tool call returned by a provider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeToolCall {
+    /// Provider call id.
+    pub id: String,
+    /// Tool name, e.g. `workspace.read_file`.
+    pub name: String,
+    /// Parsed JSON arguments.
+    pub arguments: serde_json::Value,
+}
+
+/// Provider reply: either prose or native tool calls.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BackendReply {
+    /// Plain assistant text.
+    Text(String),
+    /// Prose plus tool calls, grouped from one model response.
+    ToolCalls {
+        text: String,
+        calls: Vec<NativeToolCall>,
+    },
+}
+
 /// One model backend; tests inject a fake.
 pub trait AssistantBackend: Send + Sync {
     /// Answers one question with the fixed system prompt, prior turns and an
@@ -1000,6 +1023,20 @@ pub trait AssistantBackend: Send + Sync {
         prompt: &str,
         image: Option<&str>,
     ) -> Result<String, String>;
+
+    /// Answers with an advertised native tool list. Older/fake backends fall back
+    /// to the text answer so the fenced-action path keeps working.
+    fn answer_with_tools(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        _tools: &[serde_json::Value],
+    ) -> Result<BackendReply, String> {
+        self.answer(system, history, prompt, image)
+            .map(BackendReply::Text)
+    }
 }
 
 /// OpenAI-compatible chat completions backend.
@@ -1149,6 +1186,93 @@ impl AssistantBackend for OpenAiAssistant {
             .map(str::to_owned)
             .filter(|content| !content.trim().is_empty())
             .ok_or_else(|| "assistant returned an empty answer".to_owned())
+    }
+
+    fn answer_with_tools(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+    ) -> Result<BackendReply, String> {
+        let messages = build_messages(system, history, prompt, image);
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": MAX_ANSWER_TOKENS,
+        });
+        if !tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(tools.to_vec());
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        let mut request = self
+            .agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
+        if is_opencode(&self.base_url) {
+            request = request.header("x-opencode-session", &self.session_id);
+        }
+        let response = request
+            .send_json(&body)
+            .map_err(|error| format!("assistant request failed: {error}"))?;
+        let status = response.status();
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|error| format!("could not read assistant response: {error}"))?;
+        if !status.is_success() {
+            return Err(provider_error(status.as_u16(), &text));
+        }
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
+        let message = value
+            .pointer("/choices/0/message")
+            .ok_or_else(|| "assistant returned no message".to_owned())?;
+        let prose = message
+            .get("content")
+            .and_then(|content| content.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let mut calls = Vec::new();
+        if let Some(raw_calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
+            for (index, raw) in raw_calls.iter().enumerate() {
+                let name = raw
+                    .pointer("/function/name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let arguments = raw
+                    .pointer("/function/arguments")
+                    .and_then(|value| value.as_str())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let id = raw
+                    .get("id")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("call-{}", index + 1));
+                calls.push(NativeToolCall {
+                    id,
+                    name: name.to_owned(),
+                    arguments,
+                });
+            }
+        }
+        if calls.is_empty() {
+            if prose.trim().is_empty() {
+                return Err("assistant returned an empty answer".to_owned());
+            }
+            return Ok(BackendReply::Text(prose));
+        }
+        Ok(BackendReply::ToolCalls { text: prose, calls })
     }
 }
 

@@ -74,6 +74,9 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(ReadFileTool::new(input.scan_root.clone())));
     registry.register(Box::new(ListDirTool::new(input.scan_root)));
+    for spec in crate::agent::catalog::tools() {
+        registry.register_spec(spec);
+    }
     let mut model = FenceModel::new(
         input.backend,
         input.system,
@@ -154,7 +157,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assistant::AssistantBackend;
+    use crate::assistant::{AssistantBackend, BackendReply, NativeToolCall};
     use fnscope_store::Store;
     use serde_json::json;
     use std::sync::Mutex;
@@ -377,6 +380,118 @@ mod tests {
                 .content,
             "I could not read it."
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() {
+        struct Native;
+        impl AssistantBackend for Native {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("native path should be used".to_owned())
+            }
+
+            fn answer_with_tools(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                _tools: &[Value],
+            ) -> Result<BackendReply, String> {
+                Ok(BackendReply::ToolCalls {
+                    text: "Creating the schema, draft and code.".to_owned(),
+                    calls: vec![
+                        NativeToolCall {
+                            id: "call-schema".to_owned(),
+                            name: "blueprint.upsertSchema".to_owned(),
+                            arguments: json!({
+                                "schema": {
+                                    "name": "User",
+                                    "fields": [
+                                        { "name": "id", "fieldType": "string", "required": true },
+                                        { "name": "name", "fieldType": "string", "required": true },
+                                        { "name": "email", "fieldType": "string", "required": true }
+                                    ]
+                                }
+                            }),
+                        },
+                        NativeToolCall {
+                            id: "call-draft".to_owned(),
+                            name: "blueprint.upsertDraft".to_owned(),
+                            arguments: json!({
+                                "draft": {
+                                    "name": "greet",
+                                    "kind": "function",
+                                    "inputs": [{ "name": "name", "fieldType": "string", "required": true }],
+                                    "steps": [{ "title": "Build the greeting" }],
+                                    "returns": "string",
+                                    "errors": [],
+                                    "edges": []
+                                }
+                            }),
+                        },
+                        NativeToolCall {
+                            id: "call-code".to_owned(),
+                            name: "workspace.generateCode".to_owned(),
+                            arguments: json!({ "dryRun": false }),
+                        },
+                    ],
+                })
+            }
+        }
+
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session("/project/native")
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Build it", "complete", None, None)
+            .expect("user");
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "",
+                "streaming",
+                None,
+                Some(&user.id),
+            )
+            .expect("placeholder");
+        let result = run_turn(TurnInput {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            assistant_seq: assistant.seq,
+            scan_root: root.clone(),
+            backend: Arc::new(Native),
+            system: "system".to_owned(),
+            history: Vec::new(),
+            context: "Scope: demo".to_owned(),
+            question: "Create a User schema and greet function".to_owned(),
+            image: None,
+        })
+        .expect("turn");
+        assert_eq!(result.actions.len(), 3);
+        assert_eq!(result.actions[0].verb, "blueprint");
+        assert_eq!(result.actions[0].action, "upsertSchema");
+        assert_eq!(result.actions[2].action, "generateCode");
+        assert_eq!(result.status, "complete");
+        let events = store.list_agent_events("s2", 0).expect("events");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "ActionProposed")
+                .count(),
+            3
+        );
+        assert!(!events.iter().any(|event| event.kind == "ActionFailed"));
         let _ = std::fs::remove_dir_all(root);
     }
 
