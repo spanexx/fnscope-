@@ -14,8 +14,8 @@ export type ExecutionScopePhase = 'working' | 'needs-approval' | 'complete' | 'i
 
 /** Everything the drawer needs to draw one scope header and footer. */
 export interface ExecutionScopeMeta {
-  /** 1-based scope number, rendered as `#sN`. */
-  number: number;
+  /** Durable scope id `s<assistantSeq>`, rendered as `#sN`; never renumbers. */
+  id: string;
   state: ExecutionScopeState;
   phase: ExecutionScopePhase;
   /** Header line, e.g. `Execution Scope \u00b7 Task complete`. */
@@ -58,16 +58,16 @@ export function executionScopePhase(statuses: readonly ActionChipStatus[]): Exec
   return 'complete';
 }
 
-/** Builds one scope's metadata from its steps and its 1-based position. */
+/** Builds one scope's metadata from its steps and its durable id. */
 export function executionScopeMeta(
   chips: readonly ActionChip[],
-  number: number
+  id: string
 ): ExecutionScopeMeta {
   const statuses = chips.map((chip) => chip.status);
   const phase = executionScopePhase(statuses);
   const open = statuses.some(isScopeOpen);
   return {
-    number: Math.max(1, Math.trunc(number)),
+    id: id.trim() || 's1',
     state: open ? 'open' : 'sealed',
     phase,
     title: PHASE_TITLE[phase],
@@ -92,16 +92,23 @@ export function toggleCollapsedScope(
 }
 
 /**
- * Numbers every assistant batch in render order. Turns without actions are plain
- * replies, not scopes, so they do not consume a number.
+ * Derives one scope per assistant batch, in render order.
+ *
+ * The id is `s<assistantSeq>`, so `#s2` always belongs to reply `#m2` and never
+ * renumbers when older turns are hidden or the drawer hydrates. A local turn that has
+ * not been archived yet falls back to its ordinal for one render.
  */
 export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionScopeMeta> {
   const scopes = new Map<number, ExecutionScopeMeta>();
-  let number = 0;
+  let ordinal = 0;
   for (const turn of turns) {
     if (turn.role !== 'assistant' || !turn.actions?.length) continue;
-    number += 1;
-    scopes.set(turn.id, executionScopeMeta(turn.actions, number));
+    ordinal += 1;
+    const seq =
+      typeof turn.seq === 'number' && Number.isFinite(turn.seq) && turn.seq > 0
+        ? Math.trunc(turn.seq)
+        : ordinal;
+    scopes.set(turn.id, executionScopeMeta(turn.actions, `s${seq}`));
   }
   return scopes;
 }

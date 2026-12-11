@@ -162,3 +162,19 @@ changed.
   reply `#m2` with no Assistant label; header `test1`; zero console errors.
 - **Gates.** 120 UI tests, `UI_CHECK_OK (140 source files)`, `CULTURE_OK`; Rust unchanged from the
   581 workspace tests run for 0.16.2.
+
+## 0.16.4 - durable Execution Scope ids
+
+- A scope id is now `s<assistantSeq>`: the scope for reply `#m2` is `#s2`, the scope for `#m4` is
+  `#s4`. It is derived from the archived assistant seq, so Clear Working Focus, a reload or a new
+  batch can never renumber it. A local turn that has not been archived yet falls back to its render
+  ordinal for that one render.
+- The section carries `data-scope-id="s2"`; its step list is `scope-steps-s2`; the header chip,
+  `aria-label` and title all name the same id. The scope and its reply are therefore identifiable as
+  a pair (`#s2` / `#m2`).
+- Unit tests: assistant turns with seqs 2, 3, 5, 6 yield `s2`, `s3`, `s5`, `s6`; hiding the first
+  turn keeps `s3`, `s5`, `s6` unchanged; a blank id falls back to `s1`.
+- **Browser (graphite, zero console errors).** Two asks rendered `#s2` with reply `#m2` and `#s4`
+  with reply `#m4`; collapsing and reopening `#s2` kept the id; a reload rehydrated the same ids;
+  thread 339/339 px; no context leak.
+- **Gates.** 120 UI tests, `UI_CHECK_OK (140 source files)`, `CULTURE_OK`; Rust unchanged.

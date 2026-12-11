@@ -223,7 +223,7 @@ export default function AssistantPanel({
     const actions = turn.actions ?? [];
     const sealed = meta.state === 'sealed';
     const collapsed = collapsedScopes.has(turn.id);
-    const stepsId = `scope-steps-${turn.id}`;
+    const stepsId = `scope-steps-${meta.id}`;
     const toggleScope = () => {
       setCollapsedScopes((previous) => toggleCollapsedScope(previous, turn.id));
     };
@@ -237,9 +237,9 @@ export default function AssistantPanel({
     return (
       <section
         data-execution-scope={meta.state}
-        data-scope-number={meta.number}
+        data-scope-id={meta.id}
         data-scope-collapsed={collapsed ? 'true' : 'false'}
-        aria-label={`Execution scope ${meta.number}: ${meta.title}`}
+        aria-label={`Execution scope ${meta.id}: ${meta.title}`}
         className="mb-2 min-w-0 overflow-hidden rounded-lg border border-line bg-bg/60"
       >
         <header className="border-b border-line/70 bg-panel/60">
@@ -268,9 +268,9 @@ export default function AssistantPanel({
             </span>
             <span
               className="shrink-0 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint"
-              title={`Execution scope ${meta.number}`}
+              title={`Execution scope ${meta.id}`}
             >
-              #s{meta.number}
+              #{meta.id}
             </span>
           </button>
         </header>
@@ -278,7 +278,7 @@ export default function AssistantPanel({
           id={stepsId}
           hidden={collapsed}
           className="space-y-0.5 px-2 py-1.5"
-          aria-label={`Execution scope ${meta.number} steps`}
+          aria-label={`Execution scope ${meta.id} steps`}
         >
           {actions.map((chip) => {
             const terminalResult =

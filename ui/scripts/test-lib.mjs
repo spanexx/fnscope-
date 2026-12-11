@@ -626,17 +626,25 @@ test('execution scopes number each tool batch and seal only when every step sett
   });
   const turns = [
     { id: 1, role: 'user', content: 'do it' },
-    { id: 2, role: 'assistant', content: 'done', actions: [chip('a', 'done')] },
-    { id: 3, role: 'assistant', content: 'more', actions: [chip('b', 'running'), chip('c', 'queued')] },
+    { id: 2, seq: 2, role: 'assistant', content: 'done', actions: [chip('a', 'done')] },
+    {
+      id: 3,
+      seq: 3,
+      role: 'assistant',
+      content: 'more',
+      actions: [chip('b', 'running'), chip('c', 'queued')],
+    },
     { id: 4, role: 'assistant', content: 'plain reply' },
     {
       id: 5,
+      seq: 5,
       role: 'assistant',
       content: 'gate',
       actions: [chip('d', 'done'), chip('e', 'confirmation-required')],
     },
     {
       id: 6,
+      seq: 6,
       role: 'assistant',
       content: 'failed',
       actions: [chip('f', 'failed'), chip('g', 'cancelled')],
@@ -646,8 +654,14 @@ test('execution scopes number each tool batch and seal only when every step sett
   const scopes = executionScopes(turns);
   assert.deepEqual([...scopes.keys()], [2, 3, 5, 6]);
   assert.deepEqual(
-    [...scopes.values()].map((meta) => meta.number),
-    [1, 2, 3, 4]
+    [...scopes.values()].map((meta) => meta.id),
+    ['s2', 's3', 's5', 's6']
+  );
+  // A scope id follows the reply seq, so hiding older turns cannot renumber it.
+  const renumbered = executionScopes(turns.slice(2));
+  assert.deepEqual(
+    [...renumbered.values()].map((meta) => meta.id),
+    ['s3', 's5', 's6']
   );
 
   const sealed = scopes.get(2);
@@ -686,10 +700,12 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(isScopeOpen('confirmation-required'), true);
   assert.equal(isScopeOpen('done'), false);
 
-  const alone = executionScopeMeta([chip('x', 'queued')], 7);
-  assert.equal(alone.number, 7);
+  const alone = executionScopeMeta([chip('x', 'queued')], 's7');
+  assert.equal(alone.id, 's7');
   assert.equal(alone.state, 'open');
   assert.equal(alone.settled, 0);
+  // A blank id still yields a renderable scope rather than an empty chip.
+  assert.equal(executionScopeMeta([], '  ').id, 's1');
 });
 
 test('a scope dropdown closes and reopens without mutating the previous set', () => {
