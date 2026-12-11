@@ -68,6 +68,9 @@ pub enum AgentEvent {
         simulated: bool,
         #[serde(rename = "durationMs", skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
+        /// Child scope opened by this call, when it delegated.
+        #[serde(rename = "childScopeId", skip_serializing_if = "Option::is_none")]
+        child_scope_id: Option<String>,
     },
     /// A stack diagnostic command ran.
     Diagnostics {
@@ -160,12 +163,14 @@ mod tests {
             summary: "42 lines".to_owned(),
             simulated: false,
             duration_ms: Some(4),
+            child_scope_id: Some("s2.1".to_owned()),
         };
         assert_eq!(event.kind(), "Observation");
         assert_eq!(event.call_id(), Some("call-1"));
         let payload = event.payload();
         assert_eq!(payload["ok"], true);
         assert_eq!(payload["callId"], "call-1");
+        assert_eq!(payload["childScopeId"], "s2.1");
         assert!(payload.get("kind").is_none());
 
         let opened = AgentEvent::ScopeOpened {

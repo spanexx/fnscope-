@@ -818,6 +818,13 @@ test('a simulated observation is labelled with a SIM flag', () => {
   assert.equal(step.state, 'done');
   assert.equal(step.simulated, true);
   assert.match(step.detail, /simulated/);
+  const child = scopeEventStep({
+    seq: 10,
+    kind: 'Observation',
+    payload: { ok: true, summary: 's2.1 sealed', childScopeId: 's2.1' },
+    createdAt: '',
+  });
+  assert.equal(child.childScopeId, 's2.1');
 });
 
 test('message references append to the shared composer without losing the draft', () => {

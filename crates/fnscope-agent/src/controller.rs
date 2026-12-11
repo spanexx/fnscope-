@@ -372,6 +372,11 @@ pub fn run<M: AgentModel, S: EventSink>(
                     summary: result.summary.clone(),
                     simulated: result.simulated,
                     duration_ms: None,
+                    child_scope_id: result
+                        .data
+                        .get("childScopeId")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned),
                 });
             } else {
                 sink.emit(AgentEvent::ActionFailed {

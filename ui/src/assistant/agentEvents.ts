@@ -19,6 +19,8 @@ export interface ScopeEventStep {
   callId?: string;
   /** True when an invocation was simulated, not executed. */
   simulated?: boolean;
+  /** Child scope opened by this observation, when it delegated. */
+  childScopeId?: string;
 }
 
 function text(value: unknown): string {
@@ -84,6 +86,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const summary = text(payload.summary) || 'Observed';
       const ok = payload.ok !== false;
       const simulated = payload.simulated === true;
+      const childScopeId = text(payload.childScopeId);
       return {
         id,
         kind: event.kind,
@@ -91,6 +94,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         detail: simulated ? `${summary} (simulated)` : summary,
         state: ok ? 'done' : 'failed',
         ...(simulated ? { simulated: true } : {}),
+        ...(childScopeId ? { childScopeId } : {}),
       };
     }
     case 'Diagnostics': {

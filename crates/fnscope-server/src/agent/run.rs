@@ -8,12 +8,14 @@ use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, 
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
-    controller, AgentEvent, ControllerConfig, EventSink, SealingReason, ToolRegistry,
+    controller, AgentEvent, ControllerConfig, EventSink, ExternalHarness, SealingReason,
+    TaskOutcome, TaskRequest, TaskTool, ToolRegistry,
 };
 use fnscope_store::Store;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Everything one turn needs from the already-built assistant layers.
@@ -96,59 +98,32 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         "Execution Scope",
     )?;
 
-    let mut registry = ToolRegistry::new();
-    registry.register(Box::new(ReadFileTool::new(input.scan_root.clone())));
-    registry.register(Box::new(ListDirTool::new(input.scan_root.clone())));
-    registry.register(Box::new(WriteFileTool::new(
-        input.scan_root.clone(),
-        Arc::clone(&input.store),
-    )));
-    registry.register(Box::new(PatchFileTool::new(
-        input.scan_root.clone(),
-        Arc::clone(&input.store),
-    )));
-    registry.register(Box::new(ScanTool::new(
-        input.scan_root.clone(),
-        Arc::clone(&input.store),
-    )));
-    registry.register(Box::new(GenerateTool::new(
-        input.scan_root.clone(),
-        Arc::clone(&input.store),
-    )));
-    registry.register(Box::new(InvokeTool::new(input.scan_root.clone())));
-    for spec in crate::agent::catalog::tools_for_mode(&input.mode) {
-        registry.register_spec(spec);
-    }
-    let mut gate = ServerPermission::new(&scope_id, &input.mode);
-    let mut model = FenceModel::new(
+    // The parent is the only scope that may delegate; children get no `task`
+    // tool, so delegation depth is exactly one.
+    let harness: Arc<dyn ExternalHarness> = Arc::new(ChildHarness {
+        store: Arc::clone(&input.store),
+        session_id: input.session_id.clone(),
+        parent_seq: input.assistant_seq,
+        root: input.scan_root.clone(),
+        backend: Arc::clone(&input.backend),
+        system: input.system.clone(),
+        context: input.context.clone(),
+        next_child: AtomicUsize::new(0),
+    });
+    let (outcome, wrote) = execute_scope(
+        &scope_id,
+        input.assistant_seq,
+        &input.mode,
+        &input.question,
+        &input.scan_root,
+        &input.store,
         input.backend,
         input.system,
         input.history,
         input.context,
         input.image,
-    );
-    let mut sink = StoreSink {
-        store: Arc::clone(&input.store),
-        scope_id: scope_id.clone(),
-        error: None,
-        calls: HashMap::new(),
-        wrote: false,
-    };
-    let outcome = controller::run(
-        &scope_id,
-        input.assistant_seq,
-        &input.mode,
-        &input.question,
-        &mut model,
-        &registry,
-        &mut gate,
-        &mut sink,
-        &mut CommandDiagnostics::new(input.scan_root.clone(), Arc::clone(&input.store)),
-        &ControllerConfig::default(),
-    );
-    if let Some(error) = sink.error {
-        anyhow::bail!("could not persist an agent event: {error}");
-    }
+        Some(harness),
+    )?;
 
     let actions: Vec<AssistantActionEnvelope> = outcome
         .actions
@@ -198,8 +173,151 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         actions,
         status: status.to_owned(),
         reason: outcome.reason.as_str(),
-        wrote: sink.wrote,
+        wrote,
     })
+}
+
+/// Everything one controller run needs, shared by the parent and its children.
+#[allow(clippy::too_many_arguments)]
+fn execute_scope(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    question: &str,
+    root: &Path,
+    store: &Arc<Store>,
+    backend: Arc<dyn AssistantBackend>,
+    system: String,
+    history: Vec<AssistantMessage>,
+    context: String,
+    image: Option<String>,
+    harness: Option<Arc<dyn ExternalHarness>>,
+) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
+    let registry = build_registry(root, store, mode, harness);
+    let mut gate = ServerPermission::new(scope_id, mode);
+    let mut model = FenceModel::new(backend, system, history, context, image);
+    let mut sink = StoreSink {
+        store: Arc::clone(store),
+        scope_id: scope_id.to_owned(),
+        error: None,
+        calls: HashMap::new(),
+        wrote: false,
+    };
+    let outcome = controller::run(
+        scope_id,
+        assistant_seq,
+        mode,
+        question,
+        &mut model,
+        &registry,
+        &mut gate,
+        &mut sink,
+        &mut CommandDiagnostics::new(root.to_path_buf(), Arc::clone(store)),
+        &ControllerConfig::default(),
+    );
+    if let Some(error) = sink.error {
+        anyhow::bail!("could not persist an agent event: {error}");
+    }
+    Ok((outcome, sink.wrote))
+}
+
+/// Builds the tool registry for one scope; only the parent gets `task`.
+fn build_registry(
+    root: &Path,
+    store: &Arc<Store>,
+    mode: &str,
+    harness: Option<Arc<dyn ExternalHarness>>,
+) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ReadFileTool::new(root.to_path_buf())));
+    registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
+    registry.register(Box::new(WriteFileTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(PatchFileTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(ScanTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(GenerateTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
+    if harness.is_some() {
+        // Only the parent spawns MCP children; nested scopes inherit nothing.
+        crate::agent::mcp::register_configured_mcp(&mut registry);
+    }
+    if let Some(harness) = harness {
+        registry.register(Box::new(TaskTool::new(harness)));
+    }
+    for spec in crate::agent::catalog::tools_for_mode(mode) {
+        registry.register_spec(spec);
+    }
+    registry
+}
+
+/// Local sub-agent harness: one child scope per task, isolated context.
+struct ChildHarness {
+    store: Arc<Store>,
+    session_id: String,
+    parent_seq: i64,
+    root: PathBuf,
+    backend: Arc<dyn AssistantBackend>,
+    system: String,
+    context: String,
+    next_child: AtomicUsize,
+}
+
+impl ExternalHarness for ChildHarness {
+    fn run(&self, request: &TaskRequest) -> Result<TaskOutcome, String> {
+        let index = self.next_child.fetch_add(1, Ordering::SeqCst) + 1;
+        let scope_id = format!("s{}.{}", self.parent_seq, index);
+        let parent = format!("s{}", self.parent_seq);
+        let mode = if request.subagent_type == "build" {
+            "build"
+        } else {
+            "plan"
+        };
+        self.store
+            .open_agent_scope(
+                &scope_id,
+                &self.session_id,
+                self.parent_seq,
+                Some(&parent),
+                mode,
+                &request.description,
+            )
+            .map_err(|error| error.to_string())?;
+        let (outcome, _) = execute_scope(
+            &scope_id,
+            self.parent_seq,
+            mode,
+            &request.prompt,
+            &self.root,
+            &self.store,
+            Arc::clone(&self.backend),
+            self.system.clone(),
+            Vec::new(),
+            self.context.clone(),
+            None,
+            None,
+        )
+        .map_err(|error| error.to_string())?;
+        self.store
+            .seal_agent_scope(&scope_id, "sealed", outcome.reason.as_str())
+            .map_err(|error| error.to_string())?;
+        Ok(TaskOutcome {
+            scope_id,
+            answer: outcome.answer,
+            steps: outcome.steps,
+            sealed: outcome.reason.as_str().to_owned(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -766,6 +884,136 @@ mod tests {
             }
         }
         out
+    }
+
+    struct Delegating {
+        parent_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AssistantBackend for Delegating {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[AssistantMessage],
+            prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            if prompt.contains("find the entry point") {
+                return Ok("greet is the entry point.".to_owned());
+            }
+            Ok("Done.".to_owned())
+        }
+
+        fn answer_with_tools(
+            &self,
+            _system: &str,
+            _history: &[AssistantMessage],
+            prompt: &str,
+            _image: Option<&str>,
+            _tools: &[Value],
+        ) -> Result<BackendReply, String> {
+            if prompt.contains("find the entry point") {
+                return Ok(BackendReply::Text("greet is the entry point.".to_owned()));
+            }
+            let first = self
+                .parent_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+            if !first {
+                return Ok(BackendReply::Text("Done.".to_owned()));
+            }
+            Ok(BackendReply::ToolCalls {
+                text: "Delegating the search.".to_owned(),
+                calls: vec![NativeToolCall {
+                    id: "call-task".to_owned(),
+                    name: "task".to_owned(),
+                    arguments: json!({
+                        "prompt": "find the entry point",
+                        "subagent_type": "explore",
+                        "description": "Locate main"
+                    }),
+                }],
+            })
+        }
+    }
+
+    #[test]
+    fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
+        let root = temp_root();
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session("/project/delegate")
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Find it", "complete", None, None)
+            .expect("user");
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "",
+                "streaming",
+                None,
+                Some(&user.id),
+            )
+            .expect("placeholder");
+        let result = run_turn(TurnInput {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            assistant_seq: assistant.seq,
+            scan_root: root.clone(),
+            mode: "build".to_owned(),
+            backend: Arc::new(Delegating {
+                parent_calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            system: "system".to_owned(),
+            history: Vec::new(),
+            context: "Scope: demo".to_owned(),
+            question: "Find the entry point".to_owned(),
+            image: None,
+        })
+        .expect("turn");
+        assert_eq!(result.status, "complete");
+
+        let parent_events = store.list_agent_events("s2", 0).expect("parent events");
+        let observation = parent_events
+            .iter()
+            .find(|event| event.kind == "Observation")
+            .expect("task observation");
+        assert!(
+            observation
+                .payload_json
+                .contains("\"childScopeId\":\"s2.1\""),
+            "{}",
+            observation.payload_json
+        );
+        assert!(
+            observation
+                .payload_json
+                .contains("greet is the entry point"),
+            "{}",
+            observation.payload_json
+        );
+
+        let child_scope = store
+            .get_agent_scope("s2.1")
+            .expect("scope lookup")
+            .expect("child scope");
+        assert_eq!(child_scope.parent_scope_id.as_deref(), Some("s2"));
+        assert_eq!(child_scope.mode, "plan");
+        let child_events = store.list_agent_events("s2.1", 0).expect("child events");
+        assert!(child_events.iter().any(|event| event.kind == "ScopeSealed"));
+        assert!(
+            !child_events
+                .iter()
+                .any(|event| event.kind == "ActionProposed" && event.payload_json.contains("task")),
+            "the child must not delegate again"
+        );
+        let messages = store
+            .list_assistant_messages(&session.id, 50)
+            .expect("messages");
+        assert_eq!(messages.len(), 2, "the child must not archive a message");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
