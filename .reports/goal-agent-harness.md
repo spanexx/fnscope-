@@ -80,3 +80,38 @@ source, per goal-stack-delivery §1.
 - Queued, not started. P3 needs the suspended permission gate and UI reply surface; P4 needs
   server-side mutation/codegen/rescan/diagnostics; P5 needs delegation and MCP. No red branch was
   stacked.
+
+### P3 � suspended permissions, attempt 1
+
+- Ordered allow/ask/deny rules (last-match-wins, deny > ask > allow); `plan` denies mutations and
+  advertises read-only tools; `build` asks before terminal/destructive actions.
+- `PermissionAsked` suspends the tool on a reply channel; the endpoint resolves `once`/`always`/
+  `reject` + feedback, and a 600-second wait rejects instead of silently allowing.
+- UI: Plan/Build toggle and Allow once / Always / Reject on pending rows.
+- Gates: fmt OK, **615 Rust tests**, 121 UI tests, UI_CHECK_OK (141), UI build, CULTURE_OK.
+- PR #33; stack #31 now contains #29 -> #30 -> #32 -> #33.
+
+### P4 � real edits, code bodies, live invoke, diagnostics
+
+- `DraftFnStep.code/language` persisted in schema 10; codegen emits authored bodies per stack and
+  keeps a visible stub only when no step has code.
+- Server-owned `write_file`, `patch_file`, `scanProject`, `generateCode`; writes and patches rescan.
+  `/api/workspace/refresh` re-parses every root. `invokeFn` detects an installed runtime, returns the
+  real output with `simulated:false`, and labels (or refuses) otherwise.
+- Post-mutation `Diagnostics` command per stack, emitted as one event and fed back to the model.
+  `AssistantResponse.wrote` reloads the UI graph.
+- Tests: codegen body, generated code on disk, real Python `greet("Ada")` = `Hello, Ada!`, diagnostics
+  extraction. Gates: fmt OK, **623 Rust tests**, 122 UI tests, UI_CHECK_OK (141), build, CULTURE_OK.
+- PR #34; stack #31 now six-layer ready up to P4.
+
+### P5 � delegation and MCP, attempt 1
+
+- `task` opens `s<parent>.<k>` with parent link, isolated history and plan/build policy; children get
+  no `task`. Parent observation carries `childScopeId`; UI fetches and renders a collapsible sub-scope.
+- `ExternalHarness` trait + `TaskTool`; local child runner is one implementation.
+- MCP `McpClient`/`register_mcp_tools` under the same policy; `StdioMcpClient` speaks JSON-RPC over
+  stdio, with `FNSCOPE_MCP_SERVERS` config. Fake-server test proves `fake_echo` lists, registers and
+  returns `echo:hi`.
+- Gates: fmt OK, **629 Rust tests**, 122 UI tests, UI_CHECK_OK (141), UI build, CULTURE_OK.
+- PR #35; stack #31 contains #29 -> #30 -> #32 -> #33 -> #34 -> #35. Human merge gate only; nothing
+  merged, published or tagged.
