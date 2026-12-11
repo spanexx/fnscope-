@@ -60,6 +60,17 @@ export function executionScopePhase(statuses: readonly ActionChipStatus[]): Exec
   return 'complete';
 }
 
+/** True when an event list contains actual work, not just a one-step prose answer. */
+export function hasScopeWork(events: readonly AgentEventView[] | undefined): boolean {
+  return Boolean(
+    events?.some((event) =>
+      ['ActionProposed', 'Observation', 'ActionFailed', 'PermissionAsked', 'Diagnostics'].includes(
+        event.kind
+      )
+    )
+  );
+}
+
 /** Builds one scope's metadata from its durable event rows. */
 export function executionScopeEventMeta(
   events: readonly AgentEventView[],
@@ -136,7 +147,12 @@ export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionSc
   const scopes = new Map<number, ExecutionScopeMeta>();
   let ordinal = 0;
   for (const turn of turns) {
-    if (turn.role !== 'assistant' || (!turn.actions?.length && !turn.events?.length)) continue;
+    if (
+      turn.role !== 'assistant' ||
+      (!turn.actions?.length && !hasScopeWork(turn.events))
+    ) {
+      continue;
+    }
     ordinal += 1;
     const seq =
       typeof turn.seq === 'number' && Number.isFinite(turn.seq) && turn.seq > 0
