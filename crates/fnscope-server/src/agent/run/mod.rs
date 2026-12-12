@@ -17,7 +17,8 @@ use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
 use crate::agent::tools::blueprint::{
-    DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
+    CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool,
+    UpsertDraftTool, UpsertSchemaTool,
 };
 use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
 use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
@@ -283,6 +284,10 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(EdgeTool::upsert_alias(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(CheckBlueprintTool::new(
         root.to_path_buf(),
         Arc::clone(store),
     )));

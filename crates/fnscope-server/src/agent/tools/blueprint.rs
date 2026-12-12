@@ -7,7 +7,7 @@ use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
 use fnscope_model::{DraftFnRecord, FnSchemaEdge, SchemaRecord};
 use fnscope_store::Store;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Creates or updates one schema from `{ schema }`.
@@ -364,6 +364,49 @@ impl Tool for EdgeTool {
     }
 }
 
+/// Runs the deterministic blueprint audit.
+pub struct CheckBlueprintTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl CheckBlueprintTool {
+    /// Builds the tool for one project root.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for CheckBlueprintTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.checkBlueprint",
+            "Run the deterministic blueprint audit over schemas, drafts and edges.",
+            &[],
+        )
+    }
+
+    fn execute(&self, _call: &ToolCall) -> ToolResult {
+        let snapshot = match self.store.blueprint_snapshot(&self.root) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return ToolResult::failed(format!("could not load the blueprint: {error}"))
+            }
+        };
+        let check = fnscope_core::check_blueprint(&snapshot);
+        let summary = format!(
+            "{} finding(s) across {} schemas and {} drafts",
+            check.findings.len(),
+            check.checked.schemas,
+            check.checked.drafts
+        );
+        ToolResult::done(summary, serde_json::to_value(check).unwrap_or(Value::Null))
+    }
+}
+
 /// Lists every schema in the blueprint, always available to the model.
 pub struct ListSchemasTool {
     root: PathBuf,
@@ -402,7 +445,7 @@ impl Tool for ListSchemasTool {
 
 /// Test helper: a store rooted at `root` with the project registered.
 #[cfg(test)]
-pub(crate) fn test_store(root: &Path) -> Arc<Store> {
+pub(crate) fn test_store(root: &std::path::Path) -> Arc<Store> {
     let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
     let blueprint = fnscope_model::ProjectBlueprint {
         name: "demo".to_owned(),
@@ -493,6 +536,11 @@ mod tests {
             .execute(&call("blueprint.listSchemas", json!({})));
         assert!(listed.ok);
         assert_eq!(listed.data["schemas"][0]["name"], "Customer");
+
+        let checked = CheckBlueprintTool::new(root.clone(), Arc::clone(&store))
+            .execute(&call("workspace.checkBlueprint", json!({})));
+        assert!(checked.ok, "{}", checked.summary);
+        assert_eq!(checked.data["checked"]["schemas"], 1);
 
         let deleted = DeleteDraftTool::new(root.clone(), Arc::clone(&store))
             .execute(&call("blueprint.deleteDraft", json!({ "draftId": fn_id })));

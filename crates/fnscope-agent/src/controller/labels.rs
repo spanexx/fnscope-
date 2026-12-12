@@ -60,6 +60,7 @@ pub fn describe_action(call: &ToolCall) -> String {
         }
         "workspace.getFunction" => format!("Read  {}", arg("fnId")),
         "blueprint.listSchemas" => "Blueprint  listSchemas".to_owned(),
+        "workspace.checkBlueprint" => "Blueprint  check".to_owned(),
         "blueprint.upsertSchema" => {
             let schema = nested("/schema/name");
             format!(

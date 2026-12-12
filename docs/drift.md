@@ -211,6 +211,12 @@ D-31 is a stale-reference gap, not a wire change. §28 restates the current requ
 
 **D-31 -> Resolved 2026-12-09.** Verified by: the contract review, the existing vision/action route tests, and the session-memory route tests.
 
+    D-32 | 2026-12-12 | docs/contract/rust-api.md:1438 lists `workspace.checkBlueprint` in the workspace catalog and §32 says a server-owned tool returns an observation, not a deferral | The server registered no `CheckBlueprintTool`, so every `workspace.checkBlueprint` call was deferred to `actions_json`; the model retried it until the alternating guard sealed the scope with "Deferred workspace actions." while the audit had never run | Resolved | orchestrator + acceptance run
+
+D-32 is the reason the first empty-project acceptance run stopped at `#s2` with a check requested eight times and no output. The tool now runs in `crates/fnscope-server/src/agent/tools/blueprint.rs` over `store.blueprint_snapshot`, returns the same `BlueprintCheck` JSON as `POST /api/scopes/{id}/blueprint/check`, and gets `Blueprint  check` as its label.
+
+**D-32 -> Resolved 2026-12-12.** Verified by: the blueprint tool test (`checked.data["checked"]["schemas"] == 1`), the acceptance re-run where `#s2` observed `2 finding(s) across 1 schemas and 3 drafts` and sealed `final`, and `scopeToolSummary` classifying it as `Blueprint` (UI helper test).
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry
