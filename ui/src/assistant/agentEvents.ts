@@ -23,6 +23,16 @@ export interface ScopeFileChange {
   diff: string;
 }
 
+/** One shell call rendered as an OpenDevin-style terminal block. */
+export interface ScopeShellRun {
+  /** Server terminal session id, shown in the header. */
+  id: string;
+  command: string;
+  output: string;
+  /** Process exit code; null when the payload did not carry one. */
+  exitCode: number | null;
+}
+
 /** One rendered row inside an Execution Scope. */
 export interface ScopeEventStep {
   id: string;
@@ -44,6 +54,8 @@ export interface ScopeEventStep {
   startedAt?: number;
   /** File change carried by a write/patch/generate observation. */
   file?: ScopeFileChange;
+  /** Shell call carried by a `terminal.run` observation. */
+  shell?: ScopeShellRun;
   /** Tool name behind this row, when known. */
   tool?: string;
 }
@@ -92,6 +104,26 @@ function fileChange(output: string): ScopeFileChange | undefined {
     }
   } catch {
     // Not a JSON object; no diff pill.
+  }
+  return undefined;
+}
+
+/** Parses a shell run payload out of an observation output object. */
+function shellRun(output: string): ScopeShellRun | undefined {
+  if (!output) return undefined;
+  try {
+    const value = JSON.parse(output) as Record<string, unknown>;
+    const id = text(value.shellId);
+    const command = text(value.command);
+    // A shell payload always names its session or the command it ran; anything
+    // else stays a generic output drawer instead of an empty terminal block.
+    if (!id && !command) return undefined;
+    const rawExit = value.exitCode;
+    const exitCode =
+      typeof rawExit === 'number' && Number.isFinite(rawExit) ? Math.trunc(rawExit) : null;
+    return { id, command, output: text(value.output), exitCode };
+  } catch {
+    // Not a JSON object; no shell block.
   }
   return undefined;
 }
@@ -179,7 +211,8 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const simulated = payload.simulated === true;
       const childScopeId = text(payload.childScopeId);
       const output = text(payload.output);
-      const file = fileChange(output);
+      const shell = shellRun(output);
+      const file = shell ? undefined : fileChange(output);
       return {
         id,
         kind: event.kind,
@@ -189,7 +222,8 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         durationMs: Number(payload.durationMs ?? 0),
         ...(simulated ? { simulated: true } : {}),
         ...(childScopeId ? { childScopeId } : {}),
-        ...(output ? { output } : {}),
+        // A shell payload renders as a terminal block, never as raw JSON.
+        ...(shell ? { shell } : output ? { output } : {}),
         ...(file ? { file } : {}),
       };
     }
@@ -251,11 +285,14 @@ export function scopeEventSteps(
       if (event.kind === 'Observation' || event.kind === 'ActionFailed') {
         steps[index] = {
           ...previous,
-          label: step.state === 'failed' ? step.label : previous.label,
+          // A shell row is named by its command from the observation, not by the
+          // proposed tool name above it.
+          label: step.shell || step.state === 'failed' ? step.label : previous.label,
           state: step.state,
           ...(step.detail ? { detail: step.detail } : {}),
-          ...(step.output ? { output: step.output } : {}),
+          ...(step.output && !step.shell ? { output: step.output } : {}),
           ...(step.file ? { file: step.file } : {}),
+          ...(step.shell ? { shell: step.shell } : {}),
           ...(step.simulated ? { simulated: true } : {}),
           ...(step.childScopeId ? { childScopeId: step.childScopeId } : {}),
           durationMs: step.durationMs ?? previous.durationMs,

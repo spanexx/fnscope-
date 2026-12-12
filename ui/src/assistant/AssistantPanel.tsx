@@ -429,6 +429,54 @@ export default function AssistantPanel({
                             </pre>
                           </details>
                         ) : null}
+                        {step.shell ? (
+                          <details
+                            data-shell-block={step.shell.id || 'shell'}
+                            open={step.state === 'failed'}
+                            className="group mt-1 rounded border border-line/70 bg-surface/50 px-2 py-1"
+                          >
+                            <summary className="flex cursor-pointer list-none select-none items-center gap-1.5 font-mono text-[9.5px] text-muted [&::-webkit-details-marker]:hidden">
+                              <ChevronRight
+                                className="h-3 w-3 shrink-0 text-faint transition-transform group-open:rotate-90"
+                                aria-hidden="true"
+                              />
+                              <Terminal className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                              <span className="min-w-0 break-words text-ink">
+                                Shell {'\u00b7'} {step.shell.id || 'terminal'}
+                              </span>
+                              <span
+                                className={`ml-auto shrink-0 rounded border px-1 py-0.5 text-[8.5px] leading-3 ${
+                                  step.shell.exitCode === null
+                                    ? 'border-line bg-surface/60 text-faint'
+                                    : step.shell.exitCode === 0
+                                      ? 'border-ok/40 bg-ok/10 text-ok'
+                                      : 'border-err/40 bg-err/10 text-err'
+                                }`}
+                              >
+                                {step.shell.exitCode === null ? 'exit ?' : `exit ${step.shell.exitCode}`}
+                              </span>
+                            </summary>
+                            <pre
+                              data-shell-command
+                              className="mt-1 max-h-24 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[9.5px] leading-4 text-ink"
+                            >
+                              <span className="select-none text-faint">$ </span>
+                              {step.shell.command}
+                            </pre>
+                            {step.shell.output ? (
+                              <pre
+                                data-shell-output
+                                className="mt-1 max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint"
+                              >
+                                {step.shell.output}
+                              </pre>
+                            ) : (
+                              <p className="mt-1 font-mono text-[9px] leading-4 text-faint">
+                                No output
+                              </p>
+                            )}
+                          </details>
+                        ) : null}
                         {step.output && !step.file ? (
                           <details
                             open={step.state === 'failed'}

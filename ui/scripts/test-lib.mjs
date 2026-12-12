@@ -60,6 +60,10 @@ const {
 } = await bundle('src/lib/nodeView.ts', 'node-view-helpers');
 const { runStepState, runStatusText } = await bundle('src/lib/invocation.ts', 'invocation');
 const {
+  ASSISTANT_DEFAULT,
+  ASSISTANT_MAX,
+  ASSISTANT_MIN,
+  clampAssistantWidth,
   clampSidebarWidth,
   clampTerminalHeight,
   normalizeDraftPositions,
@@ -802,6 +806,84 @@ test('agent events project into clean scope rows and keep header events out', ()
   assert.deepEqual(scopeEventSteps(undefined), []);
 });
 
+test('a shell observation renders a terminal block and hides the raw JSON', () => {
+  const shellPayload = JSON.stringify({
+    shellId: 'term-9',
+    command: 'npm test',
+    output: 'PASS  orders.test.ts\n',
+    exitCode: 0,
+    durationMs: 1200,
+    ok: true,
+  });
+  const steps = scopeEventSteps([
+    {
+      seq: 1,
+      kind: 'ActionProposed',
+      callId: 'c1',
+      payload: { tool: 'terminal.run' },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'Observation',
+      callId: 'c1',
+      payload: { ok: true, summary: 'Shell  npm test', output: shellPayload, durationMs: 1200 },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].label, 'Shell  npm test');
+  assert.equal(steps[0].state, 'done');
+  assert.deepEqual(steps[0].shell, {
+    id: 'term-9',
+    command: 'npm test',
+    output: 'PASS  orders.test.ts\n',
+    exitCode: 0,
+  });
+  // The shell payload must not fall through to the generic output drawer.
+  assert.equal(steps[0].output, undefined);
+
+  const failed = scopeEventStep({
+    seq: 3,
+    kind: 'Observation',
+    payload: {
+      ok: false,
+      summary: 'Shell  npm test',
+      output: JSON.stringify({
+        shellId: 'term-9',
+        command: 'npm test',
+        output: 'FAIL',
+        exitCode: 1,
+      }),
+    },
+    createdAt: '',
+  });
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.shell.exitCode, 1);
+  assert.equal(failed.shell.output, 'FAIL');
+
+  // A plain tool observation keeps its output drawer.
+  const plain = scopeEventStep({
+    seq: 4,
+    kind: 'Observation',
+    payload: { ok: true, summary: 'done', output: '{"bytes":42}' },
+    createdAt: '',
+  });
+  assert.equal(plain.shell, undefined);
+  assert.equal(plain.output, '{"bytes":42}');
+
+  // JSON without a shell session or command is not a shell block.
+  const other = scopeEventStep({
+    seq: 5,
+    kind: 'Observation',
+    payload: { ok: true, output: '{"path":"a.ts","linesAdded":2}' },
+    createdAt: '',
+  });
+  assert.equal(other.shell, undefined);
+  assert.equal(other.file.path, 'a.ts');
+  assert.equal(other.output, '{"path":"a.ts","linesAdded":2}');
+});
+
 test('a simulated observation is labelled with a SIM flag', () => {
   const step = scopeEventStep({
     seq: 9,
@@ -1335,6 +1417,25 @@ test('ui state normalizes persisted values and clamps panel sizes', () => {
   });
   assert.deepEqual(historyState.terminalHistory, ['ls', 'cd src']);
   assert.equal(historyState.terminalMaximized, true);
+});
+
+test('assistant drawer width clamps, defaults and survives a restore', () => {
+  assert.equal(ASSISTANT_MIN, 320);
+  assert.equal(ASSISTANT_MAX, 720);
+  assert.equal(ASSISTANT_DEFAULT, 340);
+  assert.equal(clampAssistantWidth(200), 320);
+  assert.equal(clampAssistantWidth(999), 720);
+  assert.equal(clampAssistantWidth(420.6), 421);
+
+  assert.equal(normalizeUiState({}).assistantWidth, 340);
+  assert.equal(normalizeUiState({ assistantWidth: 900 }).assistantWidth, 720);
+  assert.equal(normalizeUiState({ assistantWidth: 100 }).assistantWidth, 320);
+  assert.equal(normalizeUiState({ assistantWidth: 'wide' }).assistantWidth, 340);
+  assert.equal(normalizeUiState({ assistantWidth: Number.NaN }).assistantWidth, 340);
+  // The explorer and the dock keep independent widths in one snapshot.
+  const both = normalizeUiState({ sidebarWidth: 400, assistantWidth: 500 });
+  assert.equal(both.sidebarWidth, 400);
+  assert.equal(both.assistantWidth, 500);
 });
 
 test('ui state normalizes live operator HUD settings', () => {

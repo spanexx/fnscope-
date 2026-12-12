@@ -2,6 +2,11 @@ import React, { useEffect, useRef } from 'react';
 import { setInert } from '../lib/focus';
 import { useMediaQuery } from '../state/useMediaQuery';
 import { useFocusTrap } from '../state/useFocusTrap';
+import {
+  ASSISTANT_DEFAULT,
+  ASSISTANT_MAX,
+  ASSISTANT_MIN,
+} from '../state/uiState';
 
 interface AppShellProps {
   topBar: React.ReactNode;
@@ -15,6 +20,9 @@ interface AppShellProps {
   sidebarWidth: number;
   onSidebarWidthChange: (width: number) => void;
   assistantOpen: boolean;
+  /** Right dock width, dragged from its outer (left) edge like the explorer. */
+  assistantWidth: number;
+  onAssistantWidthChange: (width: number) => void;
   drawerOpen: boolean;
   drawerExpanded: boolean;
   onCloseSidebar: () => void;
@@ -22,7 +30,7 @@ interface AppShellProps {
 }
 
 /**
- * Layout and focus boundaries only: resizable sidebar, canvas, assistant dock,
+ * Layout and focus boundaries only: resizable sidebar and assistant dock, canvas,
  * drawer, terminal and provenance footer. Below 1180px the drawer is modal;
  * below 980px the sidebar is modal. Closed panels stay mounted but inert.
  */
@@ -38,6 +46,8 @@ export default function AppShell({
   sidebarWidth,
   onSidebarWidthChange,
   assistantOpen,
+  assistantWidth,
+  onAssistantWidthChange,
   drawerOpen,
   drawerExpanded,
   onCloseSidebar,
@@ -49,6 +59,7 @@ export default function AppShell({
   const drawerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const resizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const assistantResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useFocusTrap(drawerRef, drawerOpen && overlayDrawer, onCloseDrawer, {
     initialFocus: true,
@@ -88,6 +99,45 @@ export default function AppShell({
     event.preventDefault();
     onSidebarWidthChange(sidebarWidth + (event.key === 'ArrowRight' ? 16 : -16));
   };
+
+  // The dock sits on the right, so a drag to the left widens it.
+  const startAssistantResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    assistantResizeRef.current = { startX: event.clientX, startWidth: assistantWidth };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+
+  const moveAssistantResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    const resize = assistantResizeRef.current;
+    if (!resize) return;
+    onAssistantWidthChange(resize.startWidth + resize.startX - event.clientX);
+  };
+
+  const endAssistantResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    assistantResizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const keyAssistantResize = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Home') {
+      event.preventDefault();
+      onAssistantWidthChange(ASSISTANT_MIN);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      onAssistantWidthChange(ASSISTANT_MAX);
+      return;
+    }
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    onAssistantWidthChange(assistantWidth + (event.key === 'ArrowLeft' ? 16 : -16));
+  };
+
+  const resetAssistantWidth = () => onAssistantWidthChange(ASSISTANT_DEFAULT);
 
   return (
     <div className="ws-shell">
@@ -140,12 +190,32 @@ export default function AppShell({
           {canvas}
         </main>
 
+        {assistantOpen && !overlayDrawer ? (
+          <div
+            className="ws-assistant-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize assistant"
+            aria-valuemin={ASSISTANT_MIN}
+            aria-valuemax={ASSISTANT_MAX}
+            aria-valuenow={assistantWidth}
+            tabIndex={0}
+            onPointerDown={startAssistantResize}
+            onPointerMove={moveAssistantResize}
+            onPointerUp={endAssistantResize}
+            onPointerCancel={endAssistantResize}
+            onDoubleClick={resetAssistantWidth}
+            onKeyDown={keyAssistantResize}
+          />
+        ) : null}
+
         <aside
           id="fnscope-assistant-dock"
           aria-label="Assistant"
           className="ws-assistant-dock"
           data-open={assistantOpen ? 'true' : 'false'}
           aria-hidden={!assistantOpen}
+          style={{ '--ws-assistant-width': `${assistantWidth}px` } as React.CSSProperties}
         >
           {assistant}
         </aside>

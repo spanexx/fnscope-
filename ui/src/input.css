@@ -462,12 +462,40 @@
 
 .ws-assistant-dock {
   display: flex;
-  width: 340px;
-  flex: 0 0 340px;
+  width: var(--ws-assistant-width, 340px);
+  flex: 0 0 var(--ws-assistant-width, 340px);
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
+}
+
+/* Drag handle on the dock's outer edge; mirrors the explorer separator. */
+.ws-assistant-resizer {
+  position: relative;
+  z-index: 12;
+  flex: 0 0 5px;
+  margin-right: -3px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.ws-assistant-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.ws-assistant-resizer:hover::after,
+.ws-assistant-resizer:focus-visible::after {
+  background: rgb(var(--accent));
+}
+
+.ws-assistant-resizer:focus-visible {
+  outline: none;
 }
 
 .ws-assistant-dock[data-open='false'] {

@@ -21,6 +21,12 @@ const LEGACY_SCOPE_KEY = 'fnscope-workspace-scope';
 export const SIDEBAR_MIN = 220;
 /** Wide enough for a long module tree without eating the canvas. */
 export const SIDEBAR_MAX = 480;
+/** Assistant dock width limits shared by the drag handle and the normalizer. */
+export const ASSISTANT_MIN = 320;
+/** Wide enough for shell output and diffs without hiding the canvas. */
+export const ASSISTANT_MAX = 720;
+/** Restored by a double-click on the assistant handle. */
+export const ASSISTANT_DEFAULT = 340;
 /** Terminal height limits shared by the splitter and the normalizer. */
 export const TERMINAL_MIN = 120;
 /** Leaves the canvas useful on a short window. */
@@ -74,6 +80,8 @@ export interface UiState {
   /** null means "choose from the viewport", so a first launch is responsive. */
   sidebarOpen: boolean | null;
   sidebarWidth: number;
+  /** Right dock width chosen by the drag handle; independent of the explorer. */
+  assistantWidth: number;
   terminalOpen: boolean;
   terminalHeight: number;
   /** Whether the floating dock was left in full-workspace view. */
@@ -110,6 +118,7 @@ export function defaultUiState(): UiState {
     nodeDirection: 'forward',
     sidebarOpen: null,
     sidebarWidth: 270,
+    assistantWidth: ASSISTANT_DEFAULT,
     terminalOpen: false,
     terminalHeight: 240,
     terminalMaximized: false,
@@ -130,6 +139,11 @@ export function defaultUiState(): UiState {
 /** Keep a width inside the panel's usable range. */
 export function clampSidebarWidth(value: number): number {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(value)));
+}
+
+/** Keep the assistant dock inside the range that leaves the canvas usable. */
+export function clampAssistantWidth(value: number): number {
+  return Math.min(ASSISTANT_MAX, Math.max(ASSISTANT_MIN, Math.round(value)));
 }
 
 /** Keep a height inside the terminal's usable range. */
@@ -322,6 +336,10 @@ export function normalizeUiState(raw: unknown): UiState {
       typeof record.sidebarWidth === 'number' && Number.isFinite(record.sidebarWidth)
         ? clampSidebarWidth(record.sidebarWidth)
         : base.sidebarWidth,
+    assistantWidth:
+      typeof record.assistantWidth === 'number' && Number.isFinite(record.assistantWidth)
+        ? clampAssistantWidth(record.assistantWidth)
+        : base.assistantWidth,
     terminalOpen: record.terminalOpen === true,
     terminalHeight:
       typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
@@ -389,6 +407,7 @@ function sameState(left: UiState, right: UiState): boolean {
     left.nodeDirection === right.nodeDirection &&
     left.sidebarOpen === right.sidebarOpen &&
     left.sidebarWidth === right.sidebarWidth &&
+    left.assistantWidth === right.assistantWidth &&
     left.terminalOpen === right.terminalOpen &&
     left.terminalHeight === right.terminalHeight &&
     left.terminalMaximized === right.terminalMaximized &&

@@ -96,6 +96,7 @@ import DraftInspector from './drafts/DraftInspector';
 import GenerateDialog from './views/codegen/GenerateDialog';
 import SchemaInspector from './schemas/SchemaInspector';
 import {
+  clampAssistantWidth,
   clampSidebarWidth,
   clampTerminalHeight,
   getUiState,
@@ -2107,6 +2108,10 @@ function WorkspaceApp() {
         sidebarOpen={sidebarOpen}
         sidebarWidth={ui.sidebarWidth}
         onSidebarWidthChange={(width) => setUiState({ sidebarWidth: clampSidebarWidth(width) })}
+        assistantWidth={ui.assistantWidth}
+        onAssistantWidthChange={(width) =>
+          setUiState({ assistantWidth: clampAssistantWidth(width) })
+        }
         drawerOpen={drawerOpen}
         drawerExpanded={drawerExpanded}
         onCloseSidebar={() => setSidebarOpen(false)}
