@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 10;
+pub const STORE_SCHEMA_VERSION: i64 = 11;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -546,6 +546,13 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS agent_events_scope_seq
                 ON agent_events(scope_id, seq);
+            CREATE TABLE IF NOT EXISTS agent_permission_rules (
+                session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                tool TEXT NOT NULL,
+                pattern TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, tool, pattern)
+            );
             "#,
         )?;
         // Add the ID columns in place so existing project history survives the upgrade.
@@ -2424,6 +2431,51 @@ impl Store {
         Ok(scope)
     }
 
+    /// Persists one "Always" allow rule for a session and tool pattern.
+    pub fn add_agent_permission_rule(
+        &self,
+        session_id: &str,
+        tool: &str,
+        pattern: &str,
+    ) -> Result<()> {
+        if tool.trim().is_empty() || pattern.trim().is_empty() {
+            bail!("permission rule tool and pattern must not be empty");
+        }
+        let connection = self.lock();
+        connection.execute(
+            "INSERT OR REPLACE INTO agent_permission_rules
+                 (session_id, tool, pattern, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, tool, pattern, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Reads every persisted allow rule for one session.
+    pub fn list_agent_permission_rules(&self, session_id: &str) -> Result<Vec<(String, String)>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT tool, pattern FROM agent_permission_rules
+             WHERE session_id = ?1 ORDER BY tool, pattern",
+        )?;
+        let rows = statement.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut rules = Vec::new();
+        for row in rows {
+            rules.push(row?);
+        }
+        Ok(rules)
+    }
+
+    /// Removes every persisted allow rule for one session.
+    pub fn clear_agent_permission_rules(&self, session_id: &str) -> Result<()> {
+        let connection = self.lock();
+        connection.execute(
+            "DELETE FROM agent_permission_rules WHERE session_id = ?1",
+            [session_id],
+        )?;
+        Ok(())
+    }
+
     /// Reads one scope by id.
     pub fn get_agent_scope(&self, scope_id: &str) -> Result<Option<AgentScope>> {
         let connection = self.lock();
@@ -3837,7 +3889,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "10", "the schema version must bump to 10");
+        assert_eq!(version, "11", "the schema version must bump to 11");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4201,7 +4253,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "10", "the schema version must bump to 10");
+        assert_eq!(version, "11", "the schema version must bump to 11");
         drop(connection);
 
         let blueprint = store
@@ -4583,7 +4635,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "10", "the schema version must bump to 10");
+        assert_eq!(version, "11", "the schema version must bump to 11");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -4669,7 +4721,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "10", "the schema version must bump to 10");
+        assert_eq!(version, "11", "the schema version must bump to 11");
         drop(connection);
 
         assert_eq!(
@@ -5193,6 +5245,42 @@ mod tests {
             store.list_agent_events("s2", 0).expect("events").is_empty(),
             "a reused id must not inherit another session's events"
         );
+    }
+
+    #[test]
+    fn permission_rules_round_trip_per_session() {
+        let dir = TestDir::new("agent-permission-rules");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = store
+            .get_or_create_assistant_session("/projects/rules-a")
+            .expect("first session");
+        let second = store
+            .get_or_create_assistant_session("/projects/rules-b")
+            .expect("second session");
+        store
+            .add_agent_permission_rule(&first.id, "terminal.run", "pytest")
+            .expect("first rule");
+        store
+            .add_agent_permission_rule(&first.id, "terminal.run", "cargo check")
+            .expect("second rule");
+        assert_eq!(
+            store.list_agent_permission_rules(&first.id).expect("rules"),
+            vec![
+                ("terminal.run".to_owned(), "cargo check".to_owned()),
+                ("terminal.run".to_owned(), "pytest".to_owned())
+            ]
+        );
+        assert!(store
+            .list_agent_permission_rules(&second.id)
+            .expect("other rules")
+            .is_empty());
+        store
+            .clear_agent_permission_rules(&first.id)
+            .expect("clear");
+        assert!(store
+            .list_agent_permission_rules(&first.id)
+            .expect("cleared")
+            .is_empty());
     }
 
     #[test]

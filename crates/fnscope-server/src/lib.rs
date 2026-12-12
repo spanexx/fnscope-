@@ -1903,6 +1903,16 @@ async fn answer_in_scope(
             )
         }
     };
+    let access = match request.access.trim() {
+        "" | "full" => "full",
+        "limited" => "limited",
+        other => {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                format!("unknown access level: {other}"),
+            )
+        }
+    };
     // Hidden context only enters the prompt tail; `question` alone is archived.
     let tail_question = assistant::compose_tail_question(
         &question,
@@ -2080,6 +2090,7 @@ async fn answer_in_scope(
                 question: question.clone(),
                 image: image.clone(),
                 mode: mode.to_owned(),
+                access: access.to_owned(),
             };
             let ran = tokio::task::spawn_blocking(move || agent::run::run_turn(turn)).await;
             return match ran {
@@ -2938,9 +2949,14 @@ fn voice_error(status: StatusCode, message: String) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-/// Terminal routes spawn shells, so they exist only for a loopback listener.
+/// Terminal routes spawn shells, so they exist only for a loopback listener,
+/// unless a local development server explicitly opts in with
+/// `FNSCOPE_ALLOW_REMOTE_TERMINAL=1` (for a WSL server reached through its IP).
 fn terminal_loopback_only(state: &AppState) -> Result<(), Response> {
-    if state.bind.ip().is_loopback() {
+    let opted_in = std::env::var("FNSCOPE_ALLOW_REMOTE_TERMINAL")
+        .map(|value| value == "1")
+        .unwrap_or(false);
+    if state.bind.ip().is_loopback() || opted_in {
         Ok(())
     } else {
         Err(error_response(

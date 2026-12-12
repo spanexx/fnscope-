@@ -1893,3 +1893,16 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
   command always returns non-empty error lines.
 - `open_agent_scope` resets a reused scope id: scope ids are per session (`s2` in every project), so a
   new turn must not inherit another session's events.
+
+### Access level
+
+- `AssistantRequest.access` is `full` (default) or `limited`; an unknown value is a 400.
+- `full` allows standard reads, writes, blueprint mutations, codegen and shell commands, while explicit
+  deny rules still win (`rm -rf *`, `sudo *` on `terminal.run`). `plan` mode still denies mutations.
+- `limited` asks before `terminal.run`/`terminal.send`, `write_file`, `patch_file`, `generateCode`
+  with `dryRun:false`, and blueprint deletes; reads and dry-run codegen stay allowed.
+- Clicking **Always** stores a session rule in schema 11 table `agent_permission_rules`. Shell rules
+  keep a normalized command prefix (`pytest -q` -> `pytest`, `cargo check --all` -> `cargo check`);
+  other tools remember the whole tool. The rule is reloaded for later turns in the same session.
+- Terminal sessions are visible in the shared PTY dock. A remote development server may opt in with
+  `FNSCOPE_ALLOW_REMOTE_TERMINAL=1`; loopback remains the default.

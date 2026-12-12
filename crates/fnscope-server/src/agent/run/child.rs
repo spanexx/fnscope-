@@ -15,6 +15,8 @@ pub(super) struct ChildHarness {
     pub(super) parent_seq: i64,
     /// Project root the child may read and mutate.
     pub(super) root: PathBuf,
+    /// Access level inherited from the parent turn.
+    pub(super) access: String,
     /// Shared shell registry for child commands.
     pub(super) terminal: Arc<crate::terminal::SessionRegistry>,
     /// Same model backend as the parent.
@@ -51,6 +53,8 @@ impl ExternalHarness for ChildHarness {
             &scope_id,
             self.parent_seq,
             mode,
+            &self.access,
+            &self.session_id,
             &request.prompt,
             &self.root,
             &self.terminal,

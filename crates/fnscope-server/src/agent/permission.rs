@@ -1,11 +1,12 @@
 //! Server-side permission gate: policy plus a blocking reply channel.
 //!
-//! The controller calls `ask` from a blocking worker; the HTTP endpoint resolves
-//! the matching channel. A timeout becomes a rejection, never a silent allow.
+//! Access level and mode decide the policy; "Always" rules are persisted per
+//! session so a command family does not ask again. A timeout rejects.
 
 use fnscope_agent::{Effect, PermissionGate, PermissionReply, Policy, ToolCall};
+use fnscope_store::Store;
 use std::collections::HashMap;
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// How long a scope waits for a human reply.
@@ -36,26 +37,96 @@ pub fn reply(scope_id: &str, call_id: &str, reply: PermissionReply) -> bool {
 /// Gate used by one server turn.
 pub struct ServerPermission {
     scope_id: String,
-    policy: Policy,
+    session_id: String,
+    mode: String,
+    access: String,
+    store: Option<Arc<Store>>,
+    rules: Vec<(String, String)>,
 }
 
 impl ServerPermission {
-    /// Builds the default policy for `plan` or `build`.
+    /// Builds a default full-access gate; used by tests that do not persist rules.
     pub fn new(scope_id: &str, mode: &str) -> Self {
         Self {
             scope_id: scope_id.to_owned(),
-            policy: if mode == "plan" {
-                Policy::plan()
+            session_id: String::new(),
+            mode: mode.to_owned(),
+            access: "full".to_owned(),
+            store: None,
+            rules: Vec::new(),
+        }
+    }
+
+    /// Builds the gate for one session and access level, loading "Always" rules.
+    pub fn for_session(
+        scope_id: &str,
+        mode: &str,
+        access: &str,
+        store: Arc<Store>,
+        session_id: &str,
+    ) -> Self {
+        let rules = store
+            .list_agent_permission_rules(session_id)
+            .unwrap_or_default();
+        Self {
+            scope_id: scope_id.to_owned(),
+            session_id: session_id.to_owned(),
+            mode: mode.to_owned(),
+            access: if access == "limited" {
+                "limited"
             } else {
-                Policy::build()
-            },
+                "full"
+            }
+            .to_owned(),
+            store: Some(store),
+            rules,
+        }
+    }
+
+    /// True when a persisted "Always" rule matches this call.
+    fn allowed_by_memory(&self, call: &ToolCall) -> bool {
+        let resource = resource(call);
+        self.rules.iter().any(|(tool, pattern)| {
+            tool == &call.name && (pattern == "*" || resource.starts_with(pattern.as_str()))
+        })
+    }
+
+    fn limited(&self, call: &ToolCall, resource: &str) -> Effect {
+        match call.name.as_str() {
+            "terminal.run" | "terminal.send" => Effect::Ask,
+            "workspace.write_file" | "workspace.patch_file" => Effect::Ask,
+            "workspace.generateCode" => {
+                let dry_run = call
+                    .args
+                    .get("dryRun")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                if dry_run {
+                    Effect::Allow
+                } else {
+                    Effect::Ask
+                }
+            }
+            "blueprint.deleteSchema" | "blueprint.deleteDraft" => Effect::Ask,
+            _ => Policy::build().evaluate(&call.name, resource),
         }
     }
 }
 
 impl PermissionGate for ServerPermission {
     fn check(&self, call: &ToolCall) -> Effect {
-        self.policy.evaluate(&call.name, "*")
+        if self.mode == "plan" {
+            return Policy::plan().evaluate(&call.name, "*");
+        }
+        let resource = resource(call);
+        if self.allowed_by_memory(call) {
+            return Effect::Allow;
+        }
+        if self.access == "limited" {
+            self.limited(call, &resource)
+        } else {
+            Policy::full().evaluate(&call.name, &resource)
+        }
     }
 
     fn ask(&mut self, call: &ToolCall) -> PermissionReply {
@@ -77,7 +148,81 @@ impl PermissionGate for ServerPermission {
     }
 
     fn remember(&mut self, call: &ToolCall) {
-        self.policy.remember_allow(&call.name);
+        let pattern = pattern_for(call);
+        if self
+            .rules
+            .iter()
+            .any(|(tool, saved)| tool == &call.name && saved == &pattern)
+        {
+            return;
+        }
+        self.rules.push((call.name.clone(), pattern.clone()));
+        if let Some(store) = &self.store {
+            if !self.session_id.is_empty() {
+                // Persistence is best effort; the in-memory rule already allows
+                // this turn, and a storage failure must not break the run.
+                let _ = store.add_agent_permission_rule(&self.session_id, &call.name, &pattern);
+            }
+        }
+    }
+}
+
+/// Resource compared by a rule: command text, file path or `*`.
+fn resource(call: &ToolCall) -> String {
+    match call.name.as_str() {
+        "terminal.run" | "terminal.send" => call
+            .args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("*")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        "workspace.write_file"
+        | "workspace.patch_file"
+        | "workspace.read_file"
+        | "workspace.list_dir" => call
+            .args
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("*")
+            .to_owned(),
+        _ => "*".to_owned(),
+    }
+}
+
+/// A remembered rule: command prefix for shells, tool-wide for everything else.
+fn pattern_for(call: &ToolCall) -> String {
+    if !matches!(call.name.as_str(), "terminal.run" | "terminal.send") {
+        return "*".to_owned();
+    }
+    let command = call
+        .args
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tokens: Vec<&str> = command
+        .split(' ')
+        .filter(|token| !token.is_empty())
+        .collect();
+    match tokens.as_slice() {
+        [] => "*".to_owned(),
+        [one] => (*one).to_owned(),
+        [first, second, ..] => {
+            // `pytest -q` remembers `pytest`; `cargo check --all` remembers both.
+            const COMPOUND: [&str; 11] = [
+                "cargo", "go", "npm", "pnpm", "yarn", "git", "docker", "kubectl", "dotnet", "mvn",
+                "gradle",
+            ];
+            if second.starts_with('-') || !COMPOUND.contains(first) {
+                (*first).to_owned()
+            } else {
+                format!("{first} {second}")
+            }
+        }
     }
 }
 
@@ -96,6 +241,8 @@ pub fn parse_reply(reply: &str, feedback: Option<String>) -> Option<PermissionRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnscope_model::ProjectBlueprint;
+    use serde_json::json;
 
     #[test]
     fn reply_values_are_closed_and_feedback_is_optional() {
@@ -112,17 +259,166 @@ mod tests {
         assert_eq!(parse_reply("yes", None), None);
     }
 
-    #[test]
-    fn plan_and_build_policies_differ_on_writes() {
-        let plan = ServerPermission::new("s2", "plan");
-        let build = ServerPermission::new("s2", "build");
-        let call = ToolCall {
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
             id: "call-1".to_owned(),
-            name: "blueprint.upsertSchema".to_owned(),
-            args: serde_json::json!({}),
+            name: name.to_owned(),
+            args,
+        }
+    }
+
+    #[test]
+    fn full_access_allows_standard_mutations_and_keeps_explicit_denies() {
+        let gate = ServerPermission::new("s2", "build");
+        assert_eq!(
+            gate.check(&call(
+                "workspace.write_file",
+                json!({ "path": "src/a.py", "content": "x" })
+            )),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "pytest -q" }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "rm -rf /" }))),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call("blueprint.deleteDraft", json!({ "draftId": "d" }))),
+            Effect::Allow
+        );
+    }
+
+    #[test]
+    fn limited_access_asks_before_mutations_and_dangerous_shells() {
+        let gate = ServerPermission::new("s2", "build");
+        let mut limited = ServerPermission {
+            access: "limited".to_owned(),
+            ..gate
         };
-        assert_eq!(plan.check(&call), Effect::Deny);
-        assert_eq!(build.check(&call), Effect::Allow);
+        assert_eq!(
+            limited.check(&call(
+                "workspace.write_file",
+                json!({ "path": "src/a.py", "content": "x" })
+            )),
+            Effect::Ask
+        );
+        assert_eq!(
+            limited.check(&call("terminal.run", json!({ "command": "pytest -q" }))),
+            Effect::Ask
+        );
+        assert_eq!(
+            limited.check(&call("workspace.generateCode", json!({ "dryRun": true }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            limited.check(&call("workspace.generateCode", json!({ "dryRun": false }))),
+            Effect::Ask
+        );
+        assert_eq!(
+            limited.check(&call("blueprint.deleteSchema", json!({ "schemaId": "s" }))),
+            Effect::Ask
+        );
+        assert_eq!(
+            limited.check(&call("workspace.read_file", json!({ "path": "src/a.py" }))),
+            Effect::Allow
+        );
+        // The test struct must not carry a store for this check.
+        limited.store = None;
+    }
+
+    #[test]
+    fn plan_mode_denies_blueprint_mutations_regardless_of_access() {
+        let gate = ServerPermission::new("s2", "plan");
+        assert_eq!(
+            gate.check(&call("blueprint.upsertSchema", json!({}))),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call(
+                "workspace.searchFunctions",
+                json!({ "query": "greet" })
+            )),
+            Effect::Allow
+        );
+    }
+
+    #[test]
+    fn an_always_rule_remembers_the_command_prefix_for_the_session() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fnscope-permission-{stamp}"));
+        std::fs::create_dir_all(&root).expect("root");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        store
+            .create_project(
+                &root,
+                &ProjectBlueprint {
+                    name: "demo".to_owned(),
+                    language: "Python".to_owned(),
+                    framework: None,
+                    database: None,
+                    notes: None,
+                },
+            )
+            .expect("project");
+        let session = store
+            .get_or_create_assistant_session("/project/permission")
+            .expect("session");
+        let mut gate = ServerPermission::for_session(
+            "s2",
+            "build",
+            "limited",
+            Arc::clone(&store),
+            &session.id,
+        );
+        gate.remember(&call("terminal.run", json!({ "command": "pytest -q" })));
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "pytest tests/" }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "npm test" }))),
+            Effect::Ask
+        );
+        let reloaded = ServerPermission::for_session(
+            "s3",
+            "build",
+            "limited",
+            Arc::clone(&store),
+            &session.id,
+        );
+        assert_eq!(
+            reloaded.check(&call("terminal.run", json!({ "command": "pytest -q" }))),
+            Effect::Allow
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn command_patterns_keep_subcommands_but_drop_flags_and_arguments() {
+        assert_eq!(
+            pattern_for(&call(
+                "terminal.run",
+                json!({ "command": "pytest -q tests/" })
+            )),
+            "pytest"
+        );
+        assert_eq!(
+            pattern_for(&call(
+                "terminal.run",
+                json!({ "command": "cargo check --all" })
+            )),
+            "cargo check"
+        );
+        assert_eq!(
+            pattern_for(&call("terminal.run", json!({ "command": "echo hello" }))),
+            "echo"
+        );
     }
 
     #[test]

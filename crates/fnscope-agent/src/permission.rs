@@ -55,15 +55,30 @@ impl Policy {
         ])
     }
 
+    /// Full access: allow mutations and standard shell commands, but keep explicit deny rules.
+    pub fn full() -> Self {
+        Self::new(vec![
+            Rule::new("*", "*", Effect::Allow),
+            Rule::new("terminal.run", "rm -rf *", Effect::Deny),
+            Rule::new("terminal.run", "sudo *", Effect::Deny),
+        ])
+    }
+
     /// Default `plan` policy: read/inspect allowed, mutations denied.
     pub fn plan() -> Self {
         Self::new(vec![
             Rule::new("*", "*", Effect::Deny),
             Rule::new("workspace.read_file", "*", Effect::Allow),
             Rule::new("workspace.list_dir", "*", Effect::Allow),
+            Rule::new("workspace.searchFunctions", "*", Effect::Allow),
+            Rule::new("workspace.getFunction", "*", Effect::Allow),
             Rule::new("workspace.checkBlueprint", "*", Effect::Allow),
             Rule::new("workspace.scanProject", "*", Effect::Allow),
             Rule::new("workspace.invokeFn", "*", Effect::Allow),
+            Rule::new("blueprint.listSchemas", "*", Effect::Allow),
+            Rule::new("tools.discover", "*", Effect::Allow),
+            Rule::new("todo_write", "*", Effect::Allow),
+            Rule::new("task", "*", Effect::Allow),
             Rule::new("terminal.read", "*", Effect::Allow),
             Rule::new("terminal.open", "*", Effect::Allow),
             Rule::new("ui.*", "*", Effect::Allow),
@@ -175,6 +190,14 @@ mod tests {
     fn plan_mode_allows_reads_and_denies_mutations() {
         let policy = Policy::plan();
         assert_eq!(policy.evaluate("workspace.read_file", "*"), Effect::Allow);
+        assert_eq!(
+            policy.evaluate("workspace.searchFunctions", "*"),
+            Effect::Allow
+        );
+        assert_eq!(policy.evaluate("workspace.getFunction", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("blueprint.listSchemas", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("tools.discover", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("todo_write", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("ui.switchView", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("blueprint.upsertSchema", "*"), Effect::Deny);
         assert_eq!(policy.evaluate("terminal.run", "*"), Effect::Deny);

@@ -48,6 +48,8 @@ pub struct TurnInput {
     pub terminal: Arc<crate::terminal::SessionRegistry>,
     /// `plan` or `build`, applied to the tool policy.
     pub mode: String,
+    /// `full` or `limited`, applied to the permission policy.
+    pub access: String,
     /// Model backend shared with the archived layers.
     pub backend: Arc<dyn AssistantBackend>,
     /// System prompt built from the archived session.
@@ -101,6 +103,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         terminal: Arc::clone(&input.terminal),
         backend: Arc::clone(&input.backend),
         system: input.system.clone(),
+        access: input.access.clone(),
         context: input.context.clone(),
         next_child: AtomicUsize::new(0),
     });
@@ -108,6 +111,8 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         &scope_id,
         input.assistant_seq,
         &input.mode,
+        &input.access,
+        &input.session_id,
         &input.question,
         &input.scan_root,
         &input.terminal,
@@ -179,6 +184,8 @@ fn execute_scope(
     scope_id: &str,
     assistant_seq: i64,
     mode: &str,
+    access: &str,
+    session_id: &str,
     question: &str,
     root: &Path,
     terminal: &Arc<crate::terminal::SessionRegistry>,
@@ -191,7 +198,8 @@ fn execute_scope(
     harness: Option<Arc<dyn ExternalHarness>>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
     let registry = build_registry(root, terminal, store, mode, harness);
-    let mut gate = ServerPermission::new(scope_id, mode);
+    let mut gate =
+        ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let mut model = FenceModel::new(backend, system, history, context, image);
     let mut sink = StoreSink {
         store: Arc::clone(store),

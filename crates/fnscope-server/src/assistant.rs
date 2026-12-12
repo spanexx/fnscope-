@@ -80,6 +80,9 @@ pub struct AssistantRequest {
     /// Agent mode: `plan` or `build` (default).
     #[serde(default)]
     pub mode: String,
+    /// Access level: `full` (default) or `limited`.
+    #[serde(default)]
+    pub access: String,
 }
 
 /// One validated instruction the model asked the workspace to perform.

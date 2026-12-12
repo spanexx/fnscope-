@@ -113,3 +113,15 @@ the stage; fix it on the branch, never stack on red.
   test covers two sessions using `s2`.
 - Default step budget is 16 and the controller nudges the model when every task is completed, after a
   10-step run sealed `Stuck` despite finishing the work.
+
+### Full/Limited access + terminal hand-off (2026-12-12)
+
+- `AssistantRequest.access` defaults to `full`; `limited` asks before writes, non-dry codegen, deletes
+  and shells. `full` allows standard mutations while keeping `rm -rf *` and `sudo *` denied.
+- **Always** persists a rule in schema 11 `agent_permission_rules`. Shell rules use a normalized
+  prefix (`pytest -q` -> `pytest`, `cargo check --all` -> `cargo check`), reloaded next turn.
+- Live: Full ran `echo access-full-final` with no prompt; Limited paused on `echo limited-pattern`,
+  Always via the endpoint, and an identical follow-up ran without a prompt.
+- Shell rows expose the PTY id; the new terminal button sets `terminalSessionId`, opens the dock, and
+  the dock lists `agent: echo ...` sessions with their output. `FNSCOPE_ALLOW_REMOTE_TERMINAL=1` lets
+  a WSL server reached by IP serve the terminal routes for local development.
