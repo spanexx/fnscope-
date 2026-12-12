@@ -66,6 +66,9 @@ pub trait AgentModel {
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String>;
 
+    /// Tells the adapter which policy is active so it can state the rules.
+    fn set_mode(&mut self, _mode: &str) {}
+
     /// Provider reasoning for the last completed model call, when it exposes one.
     fn last_reasoning(&self) -> Option<String> {
         None

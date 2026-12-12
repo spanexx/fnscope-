@@ -23,7 +23,7 @@ use crate::events::{args_preview, AgentEvent, TaskItem};
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
-use guard::{alternating, trailing_repeat};
+use guard::{alternating, call_signature, trailing_repeat};
 use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
 use serde_json::json;
 use std::time::Instant;
@@ -47,6 +47,7 @@ pub fn run<M: AgentModel, S: EventSink>(
         mode: mode.to_owned(),
         title: "Execution Scope".to_owned(),
     });
+    model.set_mode(mode);
     let mut transcript = vec![TranscriptMessage::user(question)];
     let mut deferred: Vec<ToolCall> = Vec::new();
     let mut signatures: Vec<String> = Vec::new();
@@ -60,6 +61,49 @@ pub fn run<M: AgentModel, S: EventSink>(
             step,
             max_steps: config.max_steps,
         });
+        let repeat = trailing_repeat(&signatures);
+        if repeat >= config.repeat_seal {
+            return finish(
+                sink,
+                ControllerOutcome {
+                    answer: format!(
+                        "Stopped: the same call repeated {} times without progress.",
+                        repeat
+                    ),
+                    actions: deferred,
+                    reason: SealingReason::Stuck,
+                    steps: step,
+                    transcript,
+                },
+            );
+        }
+        if repeat >= config.repeat_threshold && !nudged {
+            nudged = true;
+            sink.emit(AgentEvent::ThoughtSummary {
+                summary: "You are repeating the same call. Change the call or finish.".to_owned(),
+            });
+        }
+        if alternating(&signatures, config.alternating_threshold) {
+            if nudged {
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: "Stopped: the assistant is alternating between the same calls."
+                            .to_owned(),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            nudged = true;
+            sink.emit(AgentEvent::ThoughtSummary {
+                summary:
+                    "You are alternating between the same two calls. Break the loop or finish."
+                        .to_owned(),
+            });
+        }
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
         let prompt_transcript = with_tasks(&transcript, &tasks);
@@ -177,7 +221,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         transcript.push(TranscriptMessage::tool(format!(
                             "todo_write: ok -> {summary} | data={output}"
                         )));
-                        signatures.push(format!("{}:{}:true:{summary}", call.name, call.args));
+                        signatures.push(call_signature(&call, "ok"));
                     }
                     Err(error) => {
                         sink.emit(AgentEvent::ActionStarted {
@@ -190,7 +234,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                             retryable: true,
                         });
                         transcript.push(TranscriptMessage::tool(format!("todo_write: {error}")));
-                        signatures.push(format!("{}:{}:false:{error}", call.name, call.args));
+                        signatures.push(call_signature(&call, "invalid"));
                     }
                 }
                 continue;
@@ -217,7 +261,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 transcript.push(TranscriptMessage::tool(format!(
                     "tools.discover: ok -> {summary} | data={output}"
                 )));
-                signatures.push(format!("{}:{}:true:{summary}", call.name, call.args));
+                signatures.push(call_signature(&call, "ok"));
                 continue;
             }
             if let Some(spec) = registry.spec(&call.name) {
@@ -229,6 +273,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         error: message.clone(),
                         retryable: true,
                     });
+                    signatures.push(call_signature(&call, "invalid"));
                     transcript.push(TranscriptMessage::tool(message));
                     continue;
                 }
@@ -248,12 +293,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                     retryable: true,
                 });
                 transcript.push(TranscriptMessage::tool(message));
-                signatures.push(format!("{}:{}:false:not-loaded", call.name, call.args));
+                signatures.push(call_signature(&call, "not-loaded"));
                 continue;
             }
             if !registry.contains(&call.name) || !registry.is_executable(&call.name) {
                 match gate.check(&call) {
-                    Effect::Allow => deferred.push(call),
+                    Effect::Allow => {
+                        signatures.push(call_signature(&call, "deferred"));
+                        deferred.push(call);
+                    }
                     Effect::Deny => {
                         executed = true;
                         let message = format!("permission denied: {}", call.name);
@@ -262,6 +310,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                             error: message.clone(),
                             retryable: false,
                         });
+                        signatures.push(call_signature(&call, "denied"));
                         transcript.push(TranscriptMessage::tool(message));
                     }
                     Effect::Ask => {
@@ -279,6 +328,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                                     reply: "once".to_owned(),
                                     feedback: None,
                                 });
+                                signatures.push(call_signature(&call, "deferred"));
                                 deferred.push(call);
                             }
                             PermissionReply::Always => {
@@ -288,6 +338,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                                     feedback: None,
                                 });
                                 gate.remember(&call);
+                                signatures.push(call_signature(&call, "deferred"));
                                 deferred.push(call);
                             }
                             PermissionReply::Reject(feedback) => {
@@ -304,6 +355,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                                     error: message.clone(),
                                     retryable: false,
                                 });
+                                signatures.push(call_signature(&call, "rejected"));
                                 transcript.push(TranscriptMessage::tool(message));
                             }
                         }
@@ -321,6 +373,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         error: message.clone(),
                         retryable: false,
                     });
+                    signatures.push(call_signature(&call, "denied"));
                     transcript.push(TranscriptMessage::tool(message));
                     continue;
                 }
@@ -362,6 +415,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                                 error: message.clone(),
                                 retryable: false,
                             });
+                            signatures.push(call_signature(&call, "rejected"));
                             transcript.push(TranscriptMessage::tool(message));
                             continue;
                         }
@@ -412,7 +466,7 @@ pub fn run<M: AgentModel, S: EventSink>(
             }
             transcript.push(TranscriptMessage::tool(observed));
             if result.ok && crate::diagnostics::is_mutation(&call.name) {
-                if let Some(report) = diagnostics.after_mutation(&call) {
+                if let Some(report) = diagnostics.after_mutation(&call, &result.data) {
                     sink.emit(AgentEvent::Diagnostics {
                         command: report.command.clone(),
                         ok: report.ok,
@@ -428,56 +482,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                     }
                 }
             }
-            signatures.push(format!(
-                "{}:{}:{}:{}",
-                call.name, call.args, result.ok, result.summary
+            signatures.push(call_signature(
+                &call,
+                if result.ok { "ok" } else { "error" },
             ));
-            let repeat = trailing_repeat(&signatures);
-            if repeat >= config.repeat_threshold && !nudged {
-                nudged = true;
-                sink.emit(AgentEvent::ThoughtSummary {
-                    summary: format!(
-                        "You have repeated `{}` with the same arguments and result. Change the call or finish.",
-                        call.name
-                    ),
-                });
-            } else if repeat >= config.repeat_seal {
-                return finish(
-                    sink,
-                    ControllerOutcome {
-                        answer: format!(
-                            "Stopped: `{}` repeated the same call and result {} times.",
-                            call.name, repeat
-                        ),
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
-                        steps: step,
-                        transcript,
-                    },
-                );
-            }
-            if alternating(&signatures, config.alternating_threshold) {
-                if !nudged {
-                    nudged = true;
-                    sink.emit(AgentEvent::ThoughtSummary {
-                        summary:
-                            "You are alternating between the same two calls. Break the loop or finish."
-                                .to_owned(),
-                    });
-                } else {
-                    return finish(
-                        sink,
-                        ControllerOutcome {
-                            answer: "Stopped: the assistant is alternating between the same calls."
-                                .to_owned(),
-                            actions: deferred,
-                            reason: SealingReason::Stuck,
-                            steps: step,
-                            transcript,
-                        },
-                    );
-                }
-            }
         }
         if !executed {
             // Only calls the UI owns: seal now and let the existing chip runner

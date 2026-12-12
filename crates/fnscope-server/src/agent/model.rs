@@ -22,6 +22,7 @@ pub struct FenceModel {
     image: Option<String>,
     calls: usize,
     last_reasoning: Option<String>,
+    mode: String,
 }
 
 impl FenceModel {
@@ -41,6 +42,7 @@ impl FenceModel {
             image,
             calls: 0,
             last_reasoning: None,
+            mode: "build".to_owned(),
         }
     }
 }
@@ -63,9 +65,17 @@ impl AgentModel for FenceModel {
             .collect::<Vec<_>>()
             .join(", ");
         let conversation = render_transcript(transcript);
+        let rules = if self.mode == "plan" {
+            "Mode: plan. Read, list, search, get, listSchemas, discover, todo_write and invoke are \
+             allowed. File writes, code generation, blueprint mutations and terminal run/send are \
+             denied. Explain the plan instead of mutating."
+        } else {
+            "Mode: build. File writes, code generation and blueprint mutations are allowed. \
+             Destructive terminal commands and blueprint deletes require approval."
+        };
         let prompt = format!(
-            "{}\n\nCapability directory (call `tools.discover` with the names you need; only the \
-             loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
+            "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
+             only the loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. Before using a tool that is not in the \
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use exactly one \
@@ -123,6 +133,10 @@ impl AgentModel for FenceModel {
             .map(|action| self.tool_call(action))
             .collect::<Vec<_>>();
         Ok(ModelReply::ToolCalls { text, calls })
+    }
+
+    fn set_mode(&mut self, mode: &str) {
+        self.mode = mode.to_owned();
     }
 
     fn last_reasoning(&self) -> Option<String> {

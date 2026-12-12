@@ -4,6 +4,7 @@
 //! the current stack and the controller only decides when to run it.
 
 use crate::tools::ToolCall;
+use serde_json::Value;
 
 /// One diagnostic run, already reduced to readable lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub struct DiagnosticsReport {
 /// Runs the stack's check after a mutating tool succeeds.
 pub trait Diagnostics {
     /// Returns `None` when this stack has no check to run.
-    fn after_mutation(&mut self, call: &ToolCall) -> Option<DiagnosticsReport>;
+    fn after_mutation(&mut self, call: &ToolCall, data: &Value) -> Option<DiagnosticsReport>;
 }
 
 /// Default hook: mutations seal without a command check.
@@ -27,7 +28,7 @@ pub trait Diagnostics {
 pub struct NoDiagnostics;
 
 impl Diagnostics for NoDiagnostics {
-    fn after_mutation(&mut self, _call: &ToolCall) -> Option<DiagnosticsReport> {
+    fn after_mutation(&mut self, _call: &ToolCall, _data: &Value) -> Option<DiagnosticsReport> {
         None
     }
 }

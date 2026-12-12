@@ -384,6 +384,60 @@ fn todo_write_updates_tasks_and_injects_them_into_the_next_step() {
 }
 
 #[test]
+fn repeated_rejected_calls_seal_as_stuck() {
+    struct Reject;
+    impl PermissionGate for Reject {
+        fn check(&self, _call: &ToolCall) -> Effect {
+            Effect::Ask
+        }
+        fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+            PermissionReply::Reject(None)
+        }
+        fn remember(&mut self, _call: &ToolCall) {}
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register_spec(ToolSpec::object(
+        "terminal.run",
+        "Run a shell command",
+        &[("command", "string", true)],
+    ));
+    let repeated = || ModelReply::ToolCalls {
+        text: "Running it.".to_owned(),
+        calls: vec![ToolCall {
+            id: "call-1".to_owned(),
+            name: "terminal.run".to_owned(),
+            args: json!({ "command": "echo hi" }),
+        }],
+    };
+    let mut model = Scripted::new(vec![
+        repeated(),
+        repeated(),
+        repeated(),
+        repeated(),
+        repeated(),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s2",
+        2,
+        "build",
+        "Run it",
+        &mut model,
+        &registry,
+        &mut Reject,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Stuck);
+    assert!(outcome.answer.contains("same call repeated"));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::PermissionReplied { reply, .. } if reply == "reject"
+    )));
+}
+
+#[test]
 fn a_successful_file_mutation_emits_workspace_invalidated() {
     struct Writer;
     impl Tool for Writer {
@@ -572,7 +626,7 @@ fn a_repeated_call_nudges_once_then_seals_stuck() {
         &config,
     );
     assert_eq!(outcome.reason, SealingReason::Stuck);
-    assert!(outcome.answer.contains("repeated the same call"));
+    assert!(outcome.answer.contains("same call repeated"));
     assert_eq!(
         sink.events
             .iter()
