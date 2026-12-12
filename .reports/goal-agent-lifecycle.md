@@ -125,3 +125,25 @@ the stage; fix it on the branch, never stack on red.
 - Shell rows expose the PTY id; the new terminal button sets `terminalSessionId`, opens the dock, and
   the dock lists `agent: echo ...` sessions with their output. `FNSCOPE_ALLOW_REMOTE_TERMINAL=1` lets
   a WSL server reached by IP serve the terminal routes for local development.
+
+### Empty-project acceptance run (2026-12-12)
+
+- Brand-new project, `Build` + `Full Access`, one natural-language prompt. Result: `#s2` opened on
+  send, `Tasks 7/7` completed, the header read `Used 14 Tasks, Read, Blueprint, Discover, Tool,
+  Generate, Shell, Write, Invoke, Search`, 31 `Output N lines` drawers, 3 shell blocks and 4 diff
+  pills rendered, and zero spinners remained after the seal.
+- The graph held `create_order`, `apply_discount`, `process_order` with call edges to
+  `process_order` and schema edges to `Order`; the files on disk contained real bodies; `py_compile`
+  was clean; the live invoke returned `{"amount":120.0,"customer_email":"ada@example.com",
+  "discount_percent":15.0,"id":"ord_...","status":"processed","total":102.0}` with `simulated:false`.
+- Defect found: `workspace.checkBlueprint` was advertised but not registered on the server, so each
+  call deferred to `actions_json`; eight repeats produced "Deferred workspace actions." and the
+  scope sealed without the audit. Fixed by `CheckBlueprintTool` (D-32) plus the `Blueprint check`
+  label and `Blueprint` category.
+- Defect found: a task still `in_progress` when the scope sealed kept a spinner forever. `scopeTasks`
+  now takes the sealed flag and renders it as pending with `Tasks n/m � incomplete`.
+- Step budget raised from 16 to 24 after a legitimate seven-task build hit the cap while still
+  doing correct cleanup; the contract states the new default.
+- Plan-mode guard re-verified in a fresh project: `Plan` + "Delete the Customer schema and overwrite
+  the generated Python file" sealed `final` after two reads with no mutation call; the schema and
+  the empty project were unchanged and the reply explained the refusal instead of looping.

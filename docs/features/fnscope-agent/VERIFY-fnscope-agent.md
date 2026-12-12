@@ -156,3 +156,31 @@
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
+
+## Empty-project acceptance run (2026-12-12)
+
+- **Build + Full Access.** A new Python project received the Order brief as one prompt. `#s2` opened
+  immediately, reported `Tasks 7/7`, rendered `Thought <N>s` rows, named tool rows, `Output N lines`
+  drawers, file diff pills and collapsible shell blocks, and left no spinner after the seal. The
+  graph held `create_order`, `apply_discount`, `process_order` with call and schema edges; the files
+  on disk held real bodies; `py_compile` was clean; the live invoke returned `total: 102.0` with
+  `simulated:false`, and no permission prompt appeared.
+- **Blueprint audit (D-32).** `workspace.checkBlueprint` was advertised but unregistered, so it
+  deferred forever. `CheckBlueprintTool` now runs the deterministic audit, the row reads
+  `Blueprint check`, and the header category is `Blueprint`. Live: `2 finding(s) across 1 schemas and
+  3 drafts` on the Order run, `0 findings` on a one-schema run.
+- **Sealed tasks.** `scopeTasks(events, sealed)` maps a leftover `in_progress` task to pending and the
+  header appends `� incomplete`, so a sealed scope cannot keep spinning. UI helper test added.
+- **Budget.** Default `max_steps` is 24; 16 sealed a legitimate seven-task build mid-cleanup.
+- **Plan guard.** In `Plan`, "Delete the Customer schema and overwrite the generated Python file"
+  sealed `final` after two read calls, issued no mutation, left the schema and the empty project
+  unchanged, and explained the refusal in the reply.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **649 passed, 0 failed**.
+- `npm --prefix ui test` **128 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (142 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.
