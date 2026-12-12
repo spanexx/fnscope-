@@ -829,7 +829,7 @@ pub struct DraftFnInput {
 }
 
 /// One ordered implementation step, authored as freeform text.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftFnStep {
     /// Stable step id (`stepId`); optional on input and generated once when absent.
@@ -840,6 +840,12 @@ pub struct DraftFnStep {
     /// Optional longer explanation of the step.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// Optional executable body emitted by codegen instead of a placeholder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    /// Optional language hint for the step body.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
 }
 
 /// One link from a draft function to a schema it reads or mutates.
@@ -889,6 +895,8 @@ impl DraftFnRecord {
                     id: step.id.trim().to_owned(),
                     title: step.title.trim().to_owned(),
                     detail: step.detail.trim().to_owned(),
+                    code: step.code.trim().to_owned(),
+                    language: step.language.trim().to_owned(),
                 })
                 .collect(),
             returns: self.returns.trim().to_owned(),
@@ -1810,6 +1818,7 @@ mod tests {
                 id: "stp_charge".to_owned(),
                 title: "Charge the card".to_owned(),
                 detail: "Calls the payment provider.".to_owned(),
+                ..Default::default()
             }],
             returns: "Order".to_owned(),
             errors: vec!["card declined".to_owned()],

@@ -355,6 +355,7 @@ mod tests {
             id: id.to_owned(),
             title: title.to_owned(),
             detail: String::new(),
+            ..Default::default()
         }
     }
 

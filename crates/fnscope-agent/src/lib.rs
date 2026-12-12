@@ -4,6 +4,7 @@
 //! model, tools, event sink and persistence; tests supply fakes.
 
 pub mod controller;
+pub mod diagnostics;
 pub mod events;
 pub mod permission;
 pub mod tools;
@@ -12,6 +13,7 @@ pub use controller::{
     run, AgentModel, ControllerConfig, ControllerOutcome, EventSink, ModelReply, SealingReason,
     TranscriptMessage,
 };
+pub use diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
 pub use events::AgentEvent;
 pub use permission::{AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule};
 pub use tools::{Tool, ToolCall, ToolRegistry, ToolResult, ToolSpec};

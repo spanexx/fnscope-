@@ -17,6 +17,8 @@ export interface ScopeEventStep {
   state: ScopeEventStepState;
   /** Provider call id for a pending permission row. */
   callId?: string;
+  /** True when an invocation was simulated, not executed. */
+  simulated?: boolean;
 }
 
 function text(value: unknown): string {
@@ -88,6 +90,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         label: ok ? 'Observed' : 'Observation failed',
         detail: simulated ? `${summary} (simulated)` : summary,
         state: ok ? 'done' : 'failed',
+        ...(simulated ? { simulated: true } : {}),
       };
     }
     case 'Diagnostics': {

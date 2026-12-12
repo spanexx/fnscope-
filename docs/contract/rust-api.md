@@ -1790,3 +1790,34 @@ body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
 
 Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation and
 never archives it as an action. `build` defers it to the existing chip runner.
+
+## 33. Real mutations, code bodies, live invoke and diagnostics (2026-12-11, additive to 0.16.4)
+
+Store schema version is **10**: `draft_fn_steps` gains `code` and `language` (both `TEXT NOT NULL
+DEFAULT ''`). `DraftFnStep` gains `code` and `language` (empty on older rows). Codegen emits a step's
+`code` verbatim, indented for the stack, and only falls back to `return undefined` / `todo!()` /
+`NotImplementedError` when no step has a body.
+
+New server-owned tools (all gated by the P3 policy):
+
+- `workspace.write_file { path, content }` � root-contained, rescan after writing.
+- `workspace.patch_file { path, find, replace }` � exact first occurrence, rescan after writing.
+- `workspace.scanProject { path? }` � re-parses the current root only; another path is rejected.
+- `workspace.generateCode { dryRun?, overwrite? }` � dry run by default; `dryRun:false` writes and
+  rescans. This tool is no longer deferred to the UI.
+- `workspace.invokeFn { fnId, args?, className?, receiverArgs?, live? }` � detects `node`, `python3`,
+  `go` or `cargo` from the function's file extension. A live envelope carries `simulated:false`; when
+  no runtime exists the call returns a simulated envelope with `simulated:true` and a `SIMULATED`
+  summary, unless `live:true` was requested, which fails instead of pretending. The `Observation`
+  event carries `simulated` so `#sN` renders a `SIM` badge.
+
+`DTO /api/workspace/refresh` now rescans every registered scope root before reloading the registry and
+returns `rescanned: true`. `POST /api/scopes/{id}/invoke` and `/invoke/stream` keep their existing
+contract.
+
+After a successful mutation (`write_file`, `patch_file`, `generateCode` with `dryRun:false`) the
+controller asks the stack for a check: `npx tsc --noEmit` (when `node_modules/.bin/tsc` exists),
+`node --check src`, `python -m pytest -q`, `go vet ./...` or `cargo check --quiet`. It emits one
+`Diagnostics { command, ok, errors }` event and feeds the error lines back to the model as a tool
+observation so repair happens before sealing. `AssistantResponse.wrote` is true when the turn changed
+files; the UI reloads the graph and keyed views on that flag.

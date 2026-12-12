@@ -554,9 +554,19 @@ fn render_prisma(schemas: &[SchemaRecord]) -> String {
     out
 }
 
+/// Emits a step body with one indentation prefix per line.
+fn emit_code(out: &mut String, code: &str, indent: &str) {
+    for line in code.lines() {
+        out.push_str(indent);
+        out.push_str(line);
+        out.push('\n');
+    }
+}
+
 /// Renders one draft file for one stack.
 fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
     let prefix = comment(stack);
+    let has_body = draft.steps.iter().any(|step| !step.code.trim().is_empty());
     let mut out = String::new();
     out.push_str(marker(stack));
     out.push('\n');
@@ -596,14 +606,19 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
                     step.id,
                     one_line(&step.title)
                 ));
+                if !step.code.trim().is_empty() {
+                    emit_code(&mut out, &step.code, "  ");
+                }
             }
             for error in &draft.errors {
                 out.push_str(&format!("  // fnscope:error={}\n", one_line(error)));
             }
-            if returns == "void" {
-                out.push_str("  return;\n");
-            } else {
-                out.push_str(&format!("  return undefined as unknown as {returns};\n"));
+            if !has_body {
+                if returns == "void" {
+                    out.push_str("  return;\n");
+                } else {
+                    out.push_str(&format!("  return undefined as unknown as {returns};\n"));
+                }
             }
             out.push_str("}\n");
         }
@@ -627,13 +642,18 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
                     step.id,
                     one_line(&step.title)
                 ));
+                if !step.code.trim().is_empty() {
+                    emit_code(&mut out, &step.code, "    ");
+                }
             }
             for error in &draft.errors {
                 out.push_str(&format!("    # fnscope:error={}\n", one_line(error)));
             }
-            out.push_str(&format!(
-                "    raise NotImplementedError(\"fnscope: generated {symbol}\")\n"
-            ));
+            if !has_body {
+                out.push_str(&format!(
+                    "    raise NotImplementedError(\"fnscope: generated {symbol}\")\n"
+                ));
+            }
         }
         Stack::Rust => {
             let params: Vec<String> = draft
@@ -656,8 +676,14 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
                     step.id,
                     one_line(&step.title)
                 ));
+                if !step.code.trim().is_empty() {
+                    emit_code(&mut out, &step.code, "    ");
+                }
             }
-            out.push_str(&format!("    todo!(\"fnscope: generated {symbol}\")\n}}\n"));
+            if !has_body {
+                out.push_str(&format!("    todo!(\"fnscope: generated {symbol}\")\n"));
+            }
+            out.push_str("}\n");
         }
         Stack::Go => {
             let package = draft
@@ -694,8 +720,14 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
                     step.id,
                     one_line(&step.title)
                 ));
+                if !step.code.trim().is_empty() {
+                    emit_code(&mut out, &step.code, "    ");
+                }
             }
-            out.push_str(&format!("    panic(\"fnscope: generated {symbol}\")\n}}\n"));
+            if !has_body {
+                out.push_str(&format!("    panic!(\"fnscope: generated {symbol}\")\n"));
+            }
+            out.push_str("}\n");
         }
         Stack::Other => {
             out.push_str(&format!("{prefix} draft {}\n", draft.name));
@@ -1060,11 +1092,38 @@ mod tests {
                 id: "step_1".to_owned(),
                 title: "Normalize the email".to_owned(),
                 detail: String::new(),
+                ..Default::default()
             }],
             returns: "User".to_owned(),
             errors: vec!["invalid email".to_owned()],
             edges: Vec::new(),
         }
+    }
+
+    #[test]
+    fn draft_step_code_replaces_the_placeholder_body() {
+        let mut draft = draft();
+        draft.steps[0].code = "return { id: input.email } as User;".to_owned();
+        let text = render_draft(Stack::TypeScript, &draft, "createUser");
+        assert!(
+            text.contains("return { id: input.email } as User;"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("return undefined as unknown as User"),
+            "{text}"
+        );
+        assert!(!text.contains("NotImplementedError"), "{text}");
+    }
+
+    #[test]
+    fn draft_without_code_keeps_a_visible_stub() {
+        let draft = draft();
+        let text = render_draft(Stack::TypeScript, &draft, "createUser");
+        assert!(
+            text.contains("return undefined as unknown as User"),
+            "{text}"
+        );
     }
 
     fn make_input<'a>(

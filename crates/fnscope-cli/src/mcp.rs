@@ -1747,6 +1747,7 @@ mod tests {
                 id: "step_1".to_owned(),
                 title: "Validate the id".to_owned(),
                 detail: String::new(),
+                ..Default::default()
             }],
             returns: "string".to_owned(),
             errors: Vec::new(),

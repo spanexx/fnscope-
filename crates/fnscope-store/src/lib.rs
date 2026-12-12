@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 9;
+pub const STORE_SCHEMA_VERSION: i64 = 10;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -473,6 +473,8 @@ impl Store {
                 position INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 detail TEXT NOT NULL,
+                code TEXT NOT NULL DEFAULT '',
+                language TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (project_id, fn_id, id)
             );
             CREATE TABLE IF NOT EXISTS fn_schema_edges (
@@ -557,6 +559,16 @@ impl Store {
                 "parameters",
                 "input_id",
                 "ALTER TABLE parameters ADD COLUMN input_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "draft_fn_steps",
+                "code",
+                "ALTER TABLE draft_fn_steps ADD COLUMN code TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "draft_fn_steps",
+                "language",
+                "ALTER TABLE draft_fn_steps ADD COLUMN language TEXT NOT NULL DEFAULT ''",
             ),
             (
                 "steps",
@@ -1571,7 +1583,7 @@ impl Store {
         let mut steps_by: BTreeMap<String, Vec<DraftFnStep>> = BTreeMap::new();
         {
             let mut statement = connection.prepare(
-                "SELECT fn_id, id, title, detail
+                "SELECT fn_id, id, title, detail, code, language
                  FROM draft_fn_steps WHERE project_id = ?1 ORDER BY position",
             )?;
             let rows = statement.query_map([project_id], |row| {
@@ -1581,6 +1593,8 @@ impl Store {
                         id: row.get(1)?,
                         title: row.get(2)?,
                         detail: row.get(3)?,
+                        code: row.get(4)?,
+                        language: row.get(5)?,
                     },
                 ))
             })?;
@@ -3080,8 +3094,8 @@ fn insert_draft_children(
     }
     for (position, step) in draft.steps.iter().enumerate() {
         connection.execute(
-            "INSERT INTO draft_fn_steps (project_id, fn_id, id, position, title, detail)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO draft_fn_steps (project_id, fn_id, id, position, title, detail, code, language)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project_id,
                 draft.id,
@@ -3089,6 +3103,8 @@ fn insert_draft_children(
                 position as i64,
                 step.title,
                 step.detail,
+                step.code,
+                step.language,
             ],
         )?;
     }
@@ -3144,7 +3160,7 @@ fn load_draft_steps(
     fn_id: &str,
 ) -> Result<Vec<DraftFnStep>> {
     let mut statement = connection.prepare(
-        "SELECT id, title, detail
+        "SELECT id, title, detail, code, language
          FROM draft_fn_steps WHERE project_id = ?1 AND fn_id = ?2 ORDER BY position",
     )?;
     let rows = statement.query_map(params![project_id, fn_id], |row| {
@@ -3152,6 +3168,8 @@ fn load_draft_steps(
             id: row.get(0)?,
             title: row.get(1)?,
             detail: row.get(2)?,
+            code: row.get(3)?,
+            language: row.get(4)?,
         })
     })?;
     let mut steps = Vec::new();
@@ -3807,7 +3825,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "9", "the schema version must bump to 9");
+        assert_eq!(version, "10", "the schema version must bump to 10");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4171,7 +4189,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "9", "the schema version must bump to 9");
+        assert_eq!(version, "10", "the schema version must bump to 10");
         drop(connection);
 
         let blueprint = store
@@ -4252,6 +4270,7 @@ mod tests {
                 id: String::new(),
                 title: "Charge the card".to_owned(),
                 detail: "Calls the payment provider.".to_owned(),
+                ..Default::default()
             }],
             returns: "Order".to_owned(),
             errors: vec!["card declined".to_owned()],
@@ -4552,7 +4571,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "9", "the schema version must bump to 9");
+        assert_eq!(version, "10", "the schema version must bump to 10");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -4638,7 +4657,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "9", "the schema version must bump to 9");
+        assert_eq!(version, "10", "the schema version must bump to 10");
         drop(connection);
 
         assert_eq!(

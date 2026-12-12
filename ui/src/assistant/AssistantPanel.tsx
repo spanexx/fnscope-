@@ -313,6 +313,11 @@ export default function AssistantPanel({
                       <div className="min-w-0 flex-1">
                         <p className="min-w-0 break-words text-[10.5px] font-medium text-ink">
                           {step.label}
+                          {step.simulated ? (
+                            <span className="ml-1.5 inline-flex items-center rounded border border-warn/40 bg-warn/10 px-1 py-px align-middle font-mono text-[8.5px] font-semibold tracking-wide text-warn">
+                              SIM
+                            </span>
+                          ) : null}
                         </p>
                         {step.detail ? (
                           <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">

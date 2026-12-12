@@ -807,6 +807,19 @@ test('agent events project into clean scope rows and keep header events out', ()
   assert.deepEqual(scopeEventSteps(undefined), []);
 });
 
+test('a simulated observation is labelled with a SIM flag', () => {
+  const step = scopeEventStep({
+    seq: 9,
+    kind: 'Observation',
+    callId: 'call-sim',
+    payload: { ok: true, summary: 'SIMULATED 12', simulated: true },
+    createdAt: '',
+  });
+  assert.equal(step.state, 'done');
+  assert.equal(step.simulated, true);
+  assert.match(step.detail, /simulated/);
+});
+
 test('message references append to the shared composer without losing the draft', () => {
   assert.equal(insertMessageRef('', 1), '@m1 ');
   assert.equal(insertMessageRef('why did this fail?', 12), 'why did this fail? @m12 ');
