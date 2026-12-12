@@ -344,6 +344,8 @@ export interface AssistantRequest {
   agentLoop?: boolean;
   /** Agent mode; build is the default. */
   mode?: 'plan' | 'build';
+  /** Tool access level; full is the default. */
+  access?: 'full' | 'limited';
 }
 
 /** Prompt budget the server enforces for one scope's session. */

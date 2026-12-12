@@ -171,6 +171,10 @@ const {
   scopeTasks,
   scopeToolSummary,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
+const { agentAccessKey, normalizeAgentAccess } = await bundle(
+  'src/assistant/access.ts',
+  'assistant-access'
+);
 const { composerContextLabel, latestArchivedSeq } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
@@ -3543,3 +3547,10 @@ test('every catalog action has a human summary and a validation rule set', () =>
 
 rmSync(outDir, { recursive: true, force: true });
 console.log('UI_TEST_OK');
+
+test('agent access defaults to full and keys by project', () => {
+  assert.equal(normalizeAgentAccess(undefined), 'full');
+  assert.equal(normalizeAgentAccess('something'), 'full');
+  assert.equal(normalizeAgentAccess('limited'), 'limited');
+  assert.equal(agentAccessKey('project-a'), 'fnscope-agent-access:project-a');
+});

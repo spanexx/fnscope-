@@ -663,6 +663,21 @@ function WorkspaceApp() {
     return () => window.removeEventListener('fnscope:workspace-changed', handler);
   }, [scope, refreshGraph]);
 
+  /** A shell block asks the terminal dock to focus its session id. */
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (!sessionId) return;
+      setUiState({
+        terminalOpen: true,
+        terminalTab: 'pty',
+        terminalSessionId: sessionId,
+      });
+    };
+    window.addEventListener('fnscope:open-terminal', handler);
+    return () => window.removeEventListener('fnscope:open-terminal', handler);
+  }, []);
+
   // Schema list is a separate poll so a graph refresh never resets zoom or selection.
   useEffect(() => {
     // The legacy compatibility lane has no scoped schema routes; a store-backed

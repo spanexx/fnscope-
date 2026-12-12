@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Circle,
   Eraser,
+  ExternalLink,
   FileText,
   KeyRound,
   Loader2,
@@ -91,6 +92,8 @@ export default function AssistantPanel({
     setQuestion,
     mode,
     setMode,
+    access,
+    setAccess,
     replyPermission,
     mentions,
     addMention,
@@ -455,6 +458,23 @@ export default function AssistantPanel({
                               >
                                 {step.shell.exitCode === null ? 'exit ?' : `exit ${step.shell.exitCode}`}
                               </span>
+                              <button
+                                type="button"
+                                aria-label={`Open shell ${step.shell.id || ''} in the terminal`}
+                                title="Open this shell in the terminal dock"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  window.dispatchEvent(
+                                    new CustomEvent('fnscope:open-terminal', {
+                                      detail: { sessionId: step.shell?.id },
+                                    })
+                                  );
+                                }}
+                                className="shrink-0 rounded border border-line bg-surface/70 p-0.5 text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                              >
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </button>
                             </summary>
                             <pre
                               data-shell-command
@@ -1071,6 +1091,24 @@ export default function AssistantPanel({
                 }`}
               >
                 {mode === 'plan' ? 'Plan' : 'Build'}
+              </button>
+              <button
+                type="button"
+                aria-label="Tool access"
+                aria-pressed={access === 'limited'}
+                title={
+                  access === 'limited'
+                    ? 'Limited Access: writes and shells pause for approval'
+                    : 'Full Access: standard workspace tools run without prompting'
+                }
+                onClick={() => setAccess(access === 'limited' ? 'full' : 'limited')}
+                className={`inline-flex h-6 shrink-0 items-center rounded-full border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  access === 'limited'
+                    ? 'border-warn/40 bg-warn/10 text-warn'
+                    : 'border-line bg-raised/60 text-muted hover:text-ink'
+                }`}
+              >
+                {access === 'limited' ? 'Limited Access' : 'Full Access'}
               </button>
               <span
                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-raised/60 px-2 py-0.5 text-[10.5px] text-muted"

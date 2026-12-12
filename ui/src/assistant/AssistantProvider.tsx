@@ -51,6 +51,7 @@ import type {
   ScopeDescriptor,
 } from '../lib/types';
 import { assistantNeighbours } from './context';
+import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
 import { subscribeTakeover } from '../terminal/takeover';
 
@@ -119,6 +120,8 @@ export interface AssistantRuntime {
   setQuestion(value: string): void;
   mode: 'plan' | 'build';
   setMode(value: 'plan' | 'build'): void;
+  access: AgentAccess;
+  setAccess(value: AgentAccess): void;
   /** Resolves a suspended permission request inside one scope. */
   replyPermission(
     scopeId: string,
@@ -220,6 +223,7 @@ export function AssistantProvider({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
   const [mode, setMode] = useState<'plan' | 'build'>('build');
+  const [access, setAccessState] = useState<AgentAccess>('full');
   const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -261,6 +265,19 @@ export function AssistantProvider({
   // The compatibility lane starts on `default` and resolves to the scanned scope
   // id for the same project. Only a different project root is a new conversation.
   const projectKey = scope ? scope.rootDir || scope.id : '';
+
+  // Access level is per project session; full is the documented default.
+  useEffect(() => {
+    setAccessState(loadAgentAccess(projectKey));
+  }, [projectKey]);
+
+  const setAccess = useCallback(
+    (value: AgentAccess) => {
+      setAccessState(value);
+      saveAgentAccess(projectKey, value);
+    },
+    [projectKey]
+  );
 
   // A different project is a different conversation. A selection change caused
   // by an executed action must not erase the chips that reported it.
@@ -630,6 +647,7 @@ export function AssistantProvider({
             ...(note ? { activeContext: note } : {}),
             agentLoop: true,
             mode,
+            access,
             ...(image ? { image } : {}),
             ...(terminalDigest ? { terminalDigest } : {}),
           },
@@ -734,6 +752,7 @@ export function AssistantProvider({
       autoSpeak,
       voicePlugin,
       mode,
+      access,
       setAutoSpeak,
     ]
   );
@@ -869,6 +888,8 @@ export function AssistantProvider({
       setQuestion,
       mode,
       setMode,
+      access,
+      setAccess,
       replyPermission,
       mentions,
       addMention,
@@ -909,6 +930,8 @@ export function AssistantProvider({
       turns,
       question,
       mode,
+      access,
+      setAccess,
       replyPermission,
       mentions,
       addMention,
