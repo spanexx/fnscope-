@@ -489,18 +489,6 @@ function WorkspaceApp() {
     }
   }, []);
 
-  /** A server-owned write in #sN changed files; reload the graph and keyed views. */
-  useEffect(() => {
-    const handler = () => {
-      if (!scope) return;
-      setDraftRefreshKey((key) => key + 1);
-      setSchemaRefreshKey((key) => key + 1);
-      void refreshGraph(scope);
-    };
-    window.addEventListener('fnscope:workspace-changed', handler);
-    return () => window.removeEventListener('fnscope:workspace-changed', handler);
-  }, [scope, refreshGraph]);
-
   /** Terminal scans write to the shared store; refresh the registry before reloading. */
   const refreshAfterTerminal = useCallback(async () => {
     try {
@@ -661,6 +649,18 @@ function WorkspaceApp() {
   const graphError =
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
+
+  /** A server-owned write in #sN changed files; reload the graph and keyed views. */
+  useEffect(() => {
+    const handler = () => {
+      if (!scope) return;
+      setDraftRefreshKey((key) => key + 1);
+      setSchemaRefreshKey((key) => key + 1);
+      void refreshGraph(scope);
+    };
+    window.addEventListener('fnscope:workspace-changed', handler);
+    return () => window.removeEventListener('fnscope:workspace-changed', handler);
+  }, [scope, refreshGraph]);
 
   // Schema list is a separate poll so a graph refresh never resets zoom or selection.
   useEffect(() => {
