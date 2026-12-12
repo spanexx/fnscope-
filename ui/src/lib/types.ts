@@ -298,6 +298,34 @@ export interface AssistantMessage {
   content: string;
 }
 
+/** One persisted or projected Execution Scope event. */
+export interface AgentEventView {
+  seq: number;
+  kind: string;
+  callId?: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+/** Body of the per-scope event route. */
+export interface ScopeEventsResponse {
+  scopeId: string;
+  projected: boolean;
+  events: AgentEventView[];
+  scope?: {
+    id: string;
+    sessionId: string;
+    assistantSeq: number;
+    parentScopeId?: string | null;
+    mode: string;
+    status: string;
+    title: string;
+    openedAt: string;
+    sealedAt?: string | null;
+    sealReason?: string | null;
+  };
+}
+
 /** Request body; `include` names direct neighbours whose source may join this turn. */
 export interface AssistantRequest {
   fnId: string;

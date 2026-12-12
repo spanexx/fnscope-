@@ -14,6 +14,7 @@ import {
   fetchAssistantSession,
   fetchBlueprintCheck,
   fetchHealth,
+  fetchScopeEvents,
   fetchTerminalOutput,
   resetAssistantSession,
 } from '../api';
@@ -39,6 +40,7 @@ import {
   type BlueprintSeverity,
 } from '../lib/blueprintCheck';
 import type {
+  AgentEventView,
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
@@ -63,6 +65,8 @@ export interface Turn {
   context?: AssistantContextSummary;
   mentions?: AssistantMention[];
   actions?: ActionChip[];
+  /** Durable or projected agent events for this turn's Execution Scope. */
+  events?: AgentEventView[];
   /** True when a viewport image was attached to this user turn. */
   viewport?: boolean;
 }
@@ -242,6 +246,34 @@ export function AssistantProvider({
         const hydrated = hydrateConversation(session);
         setTurns(hydrated.turns);
         turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
+        // P0 projection: historical turns have actions but no event rows. The
+        // endpoint returns the same shape, so the panel can render either path.
+        const withActions = hydrated.turns.filter(
+          (turn) => turn.role === 'assistant' && turn.seq && turn.actions?.length
+        );
+        if (withActions.length) {
+          void Promise.all(
+            withActions.map(async (turn) => {
+              try {
+                const events = await fetchScopeEvents(scope, `s${turn.seq}`, controller.signal);
+                return [turn.id, events.events] as const;
+              } catch {
+                return null;
+              }
+            })
+          ).then((entries) => {
+            if (controller.signal.aborted || askGeneration.current !== generation) return;
+            const byTurn = new Map(
+              entries.filter((entry): entry is readonly [number, AgentEventView[]] => Boolean(entry))
+            );
+            if (!byTurn.size) return;
+            setTurns((previous) =>
+              previous.map((turn) =>
+                byTurn.has(turn.id) ? { ...turn, events: byTurn.get(turn.id) } : turn
+              )
+            );
+          });
+        }
       })
       .catch(() => {
         // An older server has no session route; the drawer keeps its local turns.

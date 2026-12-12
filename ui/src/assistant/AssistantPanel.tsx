@@ -28,6 +28,7 @@ import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, toggleCollapsedScope, type ExecutionScopeMeta } from './scopes';
+import { scopeEventSteps } from './agentEvents';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
@@ -221,6 +222,7 @@ export default function AssistantPanel({
   /** One Execution Scope: a collapsible step list inside a sealed frame. */
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
+    const eventSteps = scopeEventSteps(turn.events);
     const sealed = meta.state === 'sealed';
     const collapsed = collapsedScopes.has(turn.id);
     const stepsId = `scope-steps-${meta.id}`;
@@ -280,7 +282,44 @@ export default function AssistantPanel({
           className="space-y-0.5 px-2 py-1.5"
           aria-label={`Execution scope ${meta.id} steps`}
         >
-          {actions.map((chip) => {
+          {eventSteps.length
+            ? eventSteps.map((step) => {
+                const icon =
+                  step.state === 'done' ? (
+                    <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                  ) : step.state === 'failed' ? (
+                    <XCircle className="h-3 w-3 shrink-0 text-err" aria-hidden="true" />
+                  ) : step.state === 'approval' ? (
+                    <ShieldAlert className="h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
+                  ) : step.state === 'working' ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+                  ) : (
+                    <Circle className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                  );
+                return (
+                  <li
+                    key={step.id}
+                    data-agent-event={step.kind}
+                    data-event-state={step.state}
+                    className="px-1 py-0.5"
+                  >
+                    <div className="flex min-w-0 items-start gap-1.5">
+                      <span className="mt-0.5 shrink-0">{icon}</span>
+                      <div className="min-w-0 flex-1">
+                        <p className="min-w-0 break-words text-[10.5px] font-medium text-ink">
+                          {step.label}
+                        </p>
+                        {step.detail ? (
+                          <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
+                            {step.detail}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })
+            : actions.map((chip) => {
             const terminalResult =
               chip.status === 'done' && chip.envelope.verb === 'terminal'
                 ? terminalChipData(chip.data)

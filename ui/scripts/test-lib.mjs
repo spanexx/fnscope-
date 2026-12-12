@@ -158,6 +158,10 @@ const {
   isScopeOpen,
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
+const { scopeEventStep, scopeEventSteps } = await bundle(
+  'src/assistant/agentEvents.ts',
+  'assistant-agent-events'
+);
 const { composerContextLabel, latestArchivedSeq } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
@@ -708,8 +712,7 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(executionScopeMeta([], '  ').id, 's1');
 });
 
-test('a scope dropdown closes and reopens without mutating the previous set', () => {
-  const empty = new Set();
+test('a scope dropdown closes and reopens without mutating the previous set', () => {  const empty = new Set();
   const one = toggleCollapsedScope(empty, 2);
   assert.deepEqual([...one], [2]);
   assert.equal(empty.size, 0);
@@ -721,6 +724,52 @@ test('a scope dropdown closes and reopens without mutating the previous set', ()
   const reopened = toggleCollapsedScope(two, 2);
   assert.deepEqual([...reopened], [5]);
   assert.deepEqual([...two], [2, 5]);
+});
+
+test('agent events project into clean scope rows and keep header events out', () => {
+  const events = [
+    { seq: 1, kind: 'ScopeOpened', payload: {}, createdAt: '' },
+    { seq: 2, kind: 'StepStarted', payload: { step: 1, maxSteps: 10 }, createdAt: '' },
+    {
+      seq: 3,
+      kind: 'ActionProposed',
+      callId: 'call-1',
+      payload: { tool: 'read_file', argsPreview: '{"path":"src/greet.ts"}' },
+      createdAt: '',
+    },
+    {
+      seq: 4,
+      kind: 'Observation',
+      callId: 'call-1',
+      payload: { ok: true, summary: '42 lines', simulated: false },
+      createdAt: '',
+    },
+    {
+      seq: 5,
+      kind: 'Diagnostics',
+      callId: null,
+      payload: { command: 'tsc --noEmit', ok: false, errors: ['TS2322 at greet.ts:8'] },
+      createdAt: '',
+    },
+    { seq: 6, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
+  ];
+  const steps = scopeEventSteps(events);
+  assert.deepEqual(
+    steps.map((step) => [step.kind, step.state, step.label]),
+    [
+      ['StepStarted', 'working', 'Step 1/10'],
+      ['ActionProposed', 'working', 'read_file'],
+      ['Observation', 'done', 'Observed'],
+      ['Diagnostics', 'failed', 'Diagnostics failed'],
+    ]
+  );
+  assert.equal(steps[1].detail, '{"path":"src/greet.ts"}');
+  assert.equal(steps[2].detail, '42 lines');
+  assert.equal(steps[3].detail, 'tsc --noEmit: TS2322 at greet.ts:8');
+
+  assert.equal(scopeEventStep({ seq: 7, kind: 'ScopeOpened', payload: {}, createdAt: '' }), null);
+  assert.equal(scopeEventStep({ seq: 8, kind: 'ScopeSealed', payload: {}, createdAt: '' }), null);
+  assert.deepEqual(scopeEventSteps(undefined), []);
 });
 
 test('message references append to the shared composer without losing the draft', () => {
