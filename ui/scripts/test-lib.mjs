@@ -170,6 +170,7 @@ const {
   scopeEventSteps,
   scopeTasks,
   scopeToolSummary,
+  toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
 const { agentAccessKey, normalizeAgentAccess } = await bundle(
   'src/assistant/access.ts',
@@ -751,6 +752,8 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(eventScope.id, 's10');
   assert.equal(eventScope.state, 'sealed');
   assert.equal(eventScope.summary, 'Used 1 Read');
+  // The server-side blueprint audit keeps the Blueprint category in the header.
+  assert.equal(toolCategory('workspace.checkBlueprint'), 'Blueprint');
 });
 
 test('a scope dropdown closes and reopens without mutating the previous set', () => {  const empty = new Set();
@@ -1032,6 +1035,20 @@ test('the task list updates live and a corrected failure is not an issue', () =>
       ['t1', 'completed'],
       ['t2', 'completed'],
     ]
+  );
+  assert.equal(
+    scopeTasks(
+      [
+        {
+          seq: 3,
+          kind: 'TasksUpdated',
+          payload: { tasks: [{ id: 't3', title: 'Unfinished', status: 'in_progress' }] },
+          createdAt: '',
+        },
+      ],
+      true
+    )[0].status,
+    'pending'
   );
   const failedThenFixed = [
     {

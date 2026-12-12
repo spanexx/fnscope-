@@ -346,7 +346,10 @@ export function scopeEventSteps(
 }
 
 /** Latest task list rendered above the timeline. */
-export function scopeTasks(events: readonly AgentEventView[] | undefined): ScopeTask[] {
+export function scopeTasks(
+  events: readonly AgentEventView[] | undefined,
+  sealed = false
+): ScopeTask[] {
   if (!Array.isArray(events) || !events.length) return [];
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
@@ -357,13 +360,16 @@ export function scopeTasks(events: readonly AgentEventView[] | undefined): Scope
       .map((task) => {
         const value = record(task);
         const status = text(value.status);
+        const normalized =
+          status === 'completed' || status === 'in_progress' || status === 'pending'
+            ? status
+            : 'pending';
         return {
           id: text(value.id),
           title: text(value.title),
-          status:
-            status === 'completed' || status === 'in_progress' || status === 'pending'
-              ? status
-              : 'pending',
+          // A sealed scope cannot still be working: an unfinished task renders
+          // as pending, never as a spinner.
+          status: sealed && normalized === 'in_progress' ? 'pending' : normalized,
         } as ScopeTask;
       })
       .filter((task) => task.id && task.title);
@@ -375,7 +381,9 @@ export function scopeTasks(events: readonly AgentEventView[] | undefined): Scope
 export function toolCategory(tool: string): string {
   if (tool === 'tools.discover') return 'Discover';
   if (tool === 'todo_write') return 'Tasks';
-  if (tool.startsWith('blueprint.')) return 'Blueprint';
+  // The server-side blueprint audit reads the same snapshot as `blueprint.*`,
+  // so it belongs in the same header category.
+  if (tool.startsWith('blueprint.') || tool === 'workspace.checkBlueprint') return 'Blueprint';
   if (tool === 'workspace.searchFunctions' || tool === 'workspace.getFunction') return 'Search';
   if (tool === 'workspace.read_file' || tool === 'workspace.list_dir') return 'Read';
   if (tool === 'workspace.write_file' || tool === 'workspace.patch_file') return 'Write';

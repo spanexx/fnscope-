@@ -246,8 +246,8 @@ export default function AssistantPanel({
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
     const eventSteps = scopeEventSteps(turn.events, meta.state === 'sealed');
-    const tasks = scopeTasks(turn.events);
     const sealed = meta.state === 'sealed';
+    const tasks = scopeTasks(turn.events, sealed);
     const collapsed = collapsedScopes.has(turn.id);
     const stepsId = `scope-steps-${meta.id}`;
     const toggleScope = () => {
@@ -316,11 +316,17 @@ export default function AssistantPanel({
         </header>
         {tasks.length ? (
           <div className="border-b border-line/60 bg-surface/40 px-2 py-1.5">
-            <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-faint">
+            <p
+              className={`text-[9px] font-semibold uppercase tracking-[0.08em] ${
+                sealed && tasks.some((task) => task.status !== 'completed') ? 'text-warn' : 'text-faint'
+              }`}
+            >
               Tasks {tasks.filter((task) => task.status === 'completed').length}/{tasks.length}
               {tasks.find((task) => task.status === 'in_progress')
                 ? ` \u00b7 ${tasks.find((task) => task.status === 'in_progress')?.title}`
-                : ''}
+                : sealed && tasks.some((task) => task.status !== 'completed')
+                  ? ' \u00b7 incomplete'
+                  : ''}
             </p>
             <ul className="mt-0.5 space-y-0.5">
               {tasks.map((task) => (
