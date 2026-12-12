@@ -76,3 +76,29 @@
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
+
+## P3 � suspended permissions and plan/build modes
+
+- **Policy.** `fnscope-agent::permission` has ordered rules, last-match-wins, `*` globs and a
+  `deny > ask > allow` evaluation; un-matched actions are `ask`, never silent allow. `build` asks for
+  terminal run/send and blueprint deletes; `plan` denies mutations and allows read/list, check,
+  scan, invoke, terminal read/open and `ui.*`.
+- **Suspension.** `ServerPermission::ask` registers a channel and blocks. The HTTP reply endpoint
+  resolves `once`/`always`/`reject`; a 600-second timeout is a rejection. `always` appends an allow
+  rule; reject feedback becomes an `ActionFailed` tool observation.
+- **Modes.** `AssistantRequest.mode` is validated (`plan`/`build`, empty defaults to build), stored
+  on the scope, and filters the advertised catalog. `plan` denies a deferred mutation instead of
+  archiving it. The composer has a Plan/Build toggle.
+- **UI.** `PermissionAsked` scope rows render Allow once / Always / Reject buttons and post to the
+  permission endpoint; the scope remains open until the controller resumes and seals.
+- **Tests:** pure policy/glob tests, controller `ask ? PermissionAsked ? PermissionReplied ?
+  Observation`, server blocking reply test, plan-mode denial test, and the full gate below.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **615 passed, 0 failed**.
+- `npm --prefix ui test` **121 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.

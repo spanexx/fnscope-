@@ -342,6 +342,8 @@ export interface AssistantRequest {
   focus?: string;
   /** Opt into the server-owned ReAct loop. */
   agentLoop?: boolean;
+  /** Agent mode; build is the default. */
+  mode?: 'plan' | 'build';
 }
 
 /** Prompt budget the server enforces for one scope's session. */

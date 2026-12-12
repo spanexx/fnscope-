@@ -15,6 +15,8 @@ export interface ScopeEventStep {
   label: string;
   detail?: string;
   state: ScopeEventStepState;
+  /** Provider call id for a pending permission row. */
+  callId?: string;
 }
 
 function text(value: unknown): string {
@@ -62,6 +64,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         label: `${action} needs approval`,
         ...(preview ? { detail: preview } : {}),
         state: 'approval',
+        ...(event.callId ? { callId: event.callId } : {}),
       };
     }
     case 'PermissionReplied': {

@@ -1764,3 +1764,29 @@ step budget applies.
 Tools the server does not execute are deferred to `actions_json` only after their arguments pass
 validation. The fenced `fnscope-actions` fallback is parsed through the same validator, so a
 provider without native tool calling gets the same schema errors.
+
+## 32. Suspended permissions and plan/build modes (2026-12-11, additive to 0.16.4)
+
+`AssistantRequest` gains `mode` (`plan` or `build`, default `build`). The scope stores the mode;
+`plan` advertises only read/inspect tools and denies mutations. `build` allows the full catalog;
+destructive terminal and blueprint-delete actions are `ask`.
+
+Permission rules are ordered and last-match-wins with the lattice `deny > ask > allow`. The server
+policy has a broad allow followed by `ask` rules; `plan` starts from deny and allows read/list,
+check, scan, invoke, terminal read/open and all `ui.*`.
+
+When a server-owned tool evaluates to `ask`, the controller emits `PermissionAsked` and blocks on a
+reply channel inside the active tool task. The scope stays open (`Scope open � Waiting for
+approval`). The UI posts:
+
+`POST /api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}`
+body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
+
+- `once` resumes and executes the same call.
+- `always` resumes, executes, and appends an allow rule for that tool.
+- `reject` resumes with a `PermissionReplied` and an `ActionFailed` observation; optional feedback is
+  given to the model.
+- An unknown/expired call returns 404; a 600-second wait becomes a rejection, never a silent allow.
+
+Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation and
+never archives it as an action. `build` defers it to the existing chip runner.

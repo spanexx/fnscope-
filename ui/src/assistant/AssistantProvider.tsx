@@ -17,6 +17,7 @@ import {
   fetchHealth,
   fetchScopeEvents,
   fetchTerminalOutput,
+  replyScopePermission,
   resetAssistantSession,
 } from '../api';
 import { useActionBus } from '../actions';
@@ -85,6 +86,15 @@ export interface AssistantRuntime {
   turns: Turn[];
   question: string;
   setQuestion(value: string): void;
+  mode: 'plan' | 'build';
+  setMode(value: 'plan' | 'build'): void;
+  /** Resolves a suspended permission request inside one scope. */
+  replyPermission(
+    scopeId: string,
+    callId: string,
+    reply: 'once' | 'always' | 'reject',
+    feedback?: string
+  ): Promise<void>;
   mentions: AssistantMention[];
   addMention(mention: AssistantMention): void;
   removeMention(id: string): void;
@@ -178,6 +188,7 @@ export function AssistantProvider({
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
+  const [mode, setMode] = useState<'plan' | 'build'>('build');
   const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -556,6 +567,7 @@ export function AssistantProvider({
             ...(focus ? { focus } : {}),
             ...(note ? { activeContext: note } : {}),
             agentLoop: true,
+            mode,
             ...(image ? { image } : {}),
             ...(terminalDigest ? { terminalDigest } : {}),
           },
@@ -643,6 +655,7 @@ export function AssistantProvider({
       attachViewport,
       autoSpeak,
       voicePlugin,
+      mode,
       setAutoSpeak,
     ]
   );
@@ -654,6 +667,19 @@ export function AssistantProvider({
     askGeneration.current += 1;
     setBusy(false);
   }, []);
+
+  const replyPermission = useCallback(
+    async (
+      scopeId: string,
+      callId: string,
+      reply: 'once' | 'always' | 'reject',
+      feedback?: string
+    ) => {
+      if (!scope || scope.compatibility) return;
+      await replyScopePermission(scope, scopeId, callId, reply, feedback);
+    },
+    [scope]
+  );
 
   const toggleNeighbour = useCallback((id: string) => {
     setInclude((previous) => {
@@ -763,6 +789,9 @@ export function AssistantProvider({
       turns,
       question,
       setQuestion,
+      mode,
+      setMode,
+      replyPermission,
       mentions,
       addMention,
       removeMention,
@@ -801,6 +830,8 @@ export function AssistantProvider({
       configured,
       turns,
       question,
+      mode,
+      replyPermission,
       mentions,
       addMention,
       removeMention,

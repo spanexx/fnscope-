@@ -26,6 +26,32 @@ fn object(properties: Value, required: &[&str]) -> Value {
 
 /// The full advertised catalog, including server-owned tools added separately.
 pub fn tools() -> Vec<ToolSpec> {
+    all_tools()
+}
+
+/// Catalog filtered for the current mode. `plan` advertises only read/inspect actions.
+pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
+    if mode != "plan" {
+        return all_tools();
+    }
+    all_tools()
+        .into_iter()
+        .filter(|spec| {
+            matches!(
+                spec.name.as_str(),
+                "workspace.read_file"
+                    | "workspace.list_dir"
+                    | "workspace.checkBlueprint"
+                    | "workspace.scanProject"
+                    | "workspace.invokeFn"
+                    | "terminal.read"
+                    | "terminal.open"
+            ) || spec.name.starts_with("ui.")
+        })
+        .collect()
+}
+
+fn all_tools() -> Vec<ToolSpec> {
     let field = || {
         json!({
             "type": "object",

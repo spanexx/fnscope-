@@ -5,6 +5,7 @@
 
 pub mod controller;
 pub mod events;
+pub mod permission;
 pub mod tools;
 
 pub use controller::{
@@ -12,4 +13,5 @@ pub use controller::{
     TranscriptMessage,
 };
 pub use events::AgentEvent;
+pub use permission::{AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule};
 pub use tools::{Tool, ToolCall, ToolRegistry, ToolResult, ToolSpec};

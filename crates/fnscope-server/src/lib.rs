@@ -227,6 +227,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             get(scoped_agent_scope_events),
         )
         .route(
+            "/api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}",
+            post(scoped_agent_permission_reply),
+        )
+        .route(
             "/api/scopes/{id}/assistant/stream",
             get(scoped_agent_stream),
         )
@@ -1875,6 +1879,16 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
+    let mode = match request.mode.trim() {
+        "" | "build" => "build",
+        "plan" => "plan",
+        other => {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                format!("unknown agent mode: {other}"),
+            )
+        }
+    };
     // Hidden context only enters the prompt tail; `question` alone is archived.
     let tail_question = assistant::compose_tail_question(
         &question,
@@ -2050,6 +2064,7 @@ async fn answer_in_scope(
                 context: agent_context,
                 question: question.clone(),
                 image: image.clone(),
+                mode: mode.to_owned(),
             };
             let ran = tokio::task::spawn_blocking(move || agent::run::run_turn(turn)).await;
             return match ran {
@@ -2623,6 +2638,42 @@ async fn scoped_agent_stream(
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+/// Body of a permission decision.
+#[derive(Deserialize)]
+struct AgentPermissionReply {
+    reply: String,
+    #[serde(default)]
+    feedback: Option<String>,
+}
+
+/// POST /api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}.
+async fn scoped_agent_permission_reply(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, scope_id, call_id)): AxumPath<(String, String, String)>,
+    Json(body): Json<AgentPermissionReply>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let Some(reply) = agent::permission::parse_reply(&body.reply, body.feedback) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "reply must be once, always or reject".to_owned(),
+        );
+    };
+    if agent::permission::reply(scope_id.trim(), call_id.trim(), reply) {
+        Json(json!({ "ok": true, "replied": true })).into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "no pending permission request for this call".to_owned(),
+        )
+    }
 }
 
 /// Reads one session and its archive, optionally advancing the focus first.
