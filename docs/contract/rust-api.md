@@ -1803,6 +1803,9 @@ New server-owned tools (all gated by the P3 policy):
 - `workspace.write_file { path, content }` - root-contained, rescan after writing.
 - `workspace.patch_file { path, find, replace }` - exact first occurrence, rescan after writing.
 - `workspace.scanProject { path? }` - re-parses the current root only; another path is rejected.
+- `workspace.checkBlueprint {}` - runs the deterministic audit over the stored schemas, drafts and
+  edges and returns the same `BlueprintCheck` the HTTP route returns. It is an observation, never a
+  UI deferral.
 - `workspace.generateCode { dryRun?, overwrite? }` - dry run by default; `dryRun:false` writes and
   rescans. This tool is no longer deferred to the UI.
 - `workspace.invokeFn { fnId, args?, className?, receiverArgs?, live? }` - detects `node`, `python3`,
@@ -1886,7 +1889,8 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
 - The model adapter receives the mode (`plan`/`build`) and states the allowed/denied boundary.
 - The doom guard counts deferred, denied, rejected and failed calls with normalized arguments. One
   nudge at three repeats, `Stuck` at four; alternating calls nudge then seal at the configured
-  threshold. The default step budget is 16.
+  threshold. The default step budget is 24: a seven-task module build legitimately needs more than
+  16 steps, and a budget that small sealed `Stuck` in the middle of correct work.
 - Diagnostics select a command whose binary and target exist. Python uses pytest only when it is
   installed and tests exist, otherwise `py_compile` on changed files; TypeScript uses `tsc` only with
   a tsconfig and local tsc, otherwise `node --check` for JS; Go/Rust check their manifests. A failed
