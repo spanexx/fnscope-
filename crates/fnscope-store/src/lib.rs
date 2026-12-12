@@ -2382,12 +2382,24 @@ impl Store {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let now = Utc::now().to_rfc3339();
+        // Scope ids are per-session (`s2` in every project). Reusing an id starts
+        // a new turn, so stale scope rows and their events must not survive.
+        transaction.execute("DELETE FROM agent_events WHERE scope_id = ?1", [scope_id])?;
         transaction.execute(
             "INSERT INTO agent_scopes
                  (id, session_id, assistant_seq, parent_scope_id, mode, status, title,
                   opened_at, sealed_at, seal_reason)
              VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, NULL, NULL)
-             ON CONFLICT(id) DO NOTHING",
+             ON CONFLICT(id) DO UPDATE SET
+                session_id = excluded.session_id,
+                assistant_seq = excluded.assistant_seq,
+                parent_scope_id = excluded.parent_scope_id,
+                mode = excluded.mode,
+                status = 'open',
+                title = excluded.title,
+                opened_at = excluded.opened_at,
+                sealed_at = NULL,
+                seal_reason = NULL",
             params![
                 scope_id,
                 session_id,
@@ -5147,6 +5159,40 @@ mod tests {
             .expect("idempotent seal");
         let again = store.get_agent_scope("s2").expect("scope").expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn reusing_a_scope_id_in_a_new_session_clears_stale_events() {
+        let dir = TestDir::new("agent-scope-reuse");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = store
+            .get_or_create_assistant_session("/projects/first")
+            .expect("first session");
+        store
+            .open_agent_scope("s2", &first.id, 2, None, "build", "Execution Scope")
+            .expect("open first");
+        store
+            .append_agent_event("s2", "ScopeOpened", None, "{}")
+            .expect("event");
+        store
+            .seal_agent_scope("s2", "sealed", "final")
+            .expect("seal first");
+
+        let second = store
+            .get_or_create_assistant_session("/projects/second")
+            .expect("second session");
+        store
+            .open_agent_scope("s2", &second.id, 2, None, "plan", "Execution Scope")
+            .expect("open second");
+        let scope = store.get_agent_scope("s2").expect("scope").expect("row");
+        assert_eq!(scope.session_id, second.id);
+        assert_eq!(scope.mode, "plan");
+        assert_eq!(scope.status, "open");
+        assert!(scope.seal_reason.is_none());
+        assert!(
+            store.list_agent_events("s2", 0).expect("events").is_empty(),
+            "a reused id must not inherit another session's events"
+        );
     }
 
     #[test]

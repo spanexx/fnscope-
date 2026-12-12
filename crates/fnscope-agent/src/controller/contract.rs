@@ -99,7 +99,7 @@ pub struct ControllerConfig {
 impl Default for ControllerConfig {
     fn default() -> Self {
         Self {
-            max_steps: 10,
+            max_steps: 16,
             repeat_threshold: 3,
             repeat_seal: 4,
             alternating_threshold: 4,

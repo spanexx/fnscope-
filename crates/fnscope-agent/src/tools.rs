@@ -97,6 +97,16 @@ impl ToolResult {
         }
     }
 
+    /// Failed result that still carries output the model must see.
+    pub fn failed_with(summary: impl Into<String>, data: Value) -> Self {
+        Self {
+            ok: false,
+            summary: summary.into(),
+            data,
+            simulated: false,
+        }
+    }
+
     /// Successful result that did not execute the requested code.
     pub fn simulated(summary: impl Into<String>, data: Value) -> Self {
         Self {

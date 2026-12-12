@@ -21,6 +21,7 @@ use crate::agent::tools::blueprint::{
 };
 use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
 use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
+use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
@@ -243,6 +244,7 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
+    registry.register(Box::new(TerminalRunTool::new(root.to_path_buf())));
     registry.register(Box::new(UpsertSchemaTool::new(
         root.to_path_buf(),
         Arc::clone(store),

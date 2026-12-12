@@ -3,4 +3,5 @@
 pub mod blueprint;
 pub mod filesystem;
 pub mod graph;
+pub mod terminal;
 pub mod workspace;

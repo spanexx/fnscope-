@@ -55,6 +55,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut last_text = String::new();
     let mut advertised = core_tools(registry);
     let mut tasks: Vec<TaskItem> = Vec::new();
+    let mut tasks_complete_nudged = false;
 
     for step in 1..=config.max_steps.max(1) {
         sink.emit(AgentEvent::StepStarted {
@@ -221,6 +222,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                         transcript.push(TranscriptMessage::tool(format!(
                             "todo_write: ok -> {summary} | data={output}"
                         )));
+                        if !tasks_complete_nudged
+                            && !tasks.is_empty()
+                            && tasks.iter().all(|task| task.status == "completed")
+                        {
+                            tasks_complete_nudged = true;
+                            transcript.push(TranscriptMessage::system(
+                                "All tasks are complete. Reply with the final answer now; do not call more tools.",
+                            ));
+                        }
                         signatures.push(call_signature(&call, "ok"));
                     }
                     Err(error) => {
