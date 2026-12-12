@@ -44,6 +44,11 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.checkBlueprint"
                     | "workspace.scanProject"
                     | "workspace.invokeFn"
+                    | "workspace.searchFunctions"
+                    | "workspace.getFunction"
+                    | "blueprint.listSchemas"
+                    | "tools.discover"
+                    | "todo_write"
                     | "terminal.read"
                     | "terminal.open"
             ) || spec.name.starts_with("ui.")
@@ -98,6 +103,37 @@ fn all_tools() -> Vec<ToolSpec> {
         "additionalProperties": true
     });
     vec![
+        def(
+            "tools.discover",
+            "Load the full JSON Schema for named tools into this turn before calling them.",
+            object(
+                json!({
+                    "tools": { "type": "array", "items": { "type": "string" } }
+                }),
+                &["tools"],
+            ),
+        ),
+        def(
+            "todo_write",
+            "Replace the task list for this turn. Mark each task pending, in_progress or completed.",
+            object(
+                json!({
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                            },
+                            "required": ["id", "title", "status"]
+                        }
+                    }
+                }),
+                &["tasks"],
+            ),
+        ),
         def(
             "ui.switchView",
             "Switch the canvas view.",
@@ -239,6 +275,40 @@ fn all_tools() -> Vec<ToolSpec> {
                 }),
                 &["fnId", "targetSchemaId", "kind"],
             ),
+        ),
+        def(
+            "blueprint.upsertEdge",
+            "Alias of blueprint.wireEdge: wire a draft function to a schema block.",
+            object(
+                json!({
+                    "fnId": { "type": "string" },
+                    "targetSchemaId": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "label": { "type": "string" }
+                }),
+                &["fnId", "targetSchemaId", "kind"],
+            ),
+        ),
+        def(
+            "blueprint.listSchemas",
+            "List authored schemas with their ids, names, fields and relations.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "workspace.searchFunctions",
+            "Find functions by name, id, module or file. Returns fnId and signature.",
+            object(
+                json!({
+                    "query": { "type": "string" },
+                    "module": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "workspace.getFunction",
+            "Read one full function record (signature, steps, callers) by fnId.",
+            object(json!({ "fnId": { "type": "string" } }), &["fnId"]),
         ),
         def(
             "workspace.checkBlueprint",

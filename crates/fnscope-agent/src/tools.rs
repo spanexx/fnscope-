@@ -133,9 +133,9 @@ impl ToolRegistry {
     /// Registers one executable tool; a later tool with the same name wins.
     pub fn register(&mut self, tool: Box<dyn Tool>) {
         let spec = tool.spec();
-        self.advertised
-            .retain(|existing| existing.name != spec.name);
-        self.advertised.push(spec);
+        if self.spec(&spec.name).is_none() {
+            self.advertised.push(spec.clone());
+        }
         let name = tool.spec().name;
         self.tools.retain(|existing| existing.spec().name != name);
         self.tools.push(tool);

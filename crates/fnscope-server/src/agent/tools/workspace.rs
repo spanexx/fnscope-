@@ -147,6 +147,29 @@ impl Tool for GenerateTool {
                 return ToolResult::failed(format!("wrote files, but rescan failed: {error}"))
             }
         };
+        let changes: Vec<Value> = plan
+            .files
+            .iter()
+            .map(|file| {
+                let added = file
+                    .diff
+                    .lines()
+                    .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+                    .count();
+                let removed = file
+                    .diff
+                    .lines()
+                    .filter(|line| line.starts_with('-') && !line.starts_with("---"))
+                    .count();
+                json!({
+                    "path": file.path,
+                    "action": file.action,
+                    "linesAdded": added,
+                    "linesRemoved": removed,
+                    "diff": file.diff,
+                })
+            })
+            .collect();
         ToolResult::done(
             format!(
                 "wrote {} file(s) and rescanned ({functions} functions)",
@@ -159,6 +182,7 @@ impl Tool for GenerateTool {
                 "updated": plan.updated,
                 "functions": functions,
                 "rescan": true,
+                "changes": changes,
             }),
         )
     }

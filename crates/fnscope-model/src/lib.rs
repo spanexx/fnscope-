@@ -588,7 +588,7 @@ pub struct SchemaField {
     /// Field name unique within its schema, compared case-insensitively.
     pub name: String,
     /// Neutral type text such as `string`, `integer`, `datetime` or a custom domain type.
-    #[serde(rename = "fieldType")]
+    #[serde(rename = "fieldType", alias = "type")]
     pub field_type: String,
     /// Whether a value must be present.
     #[serde(default)]
@@ -818,7 +818,7 @@ pub struct DraftFnInput {
     /// Input name unique within its draft, compared case-insensitively.
     pub name: String,
     /// Neutral type text such as `string`, `money` or a custom domain type.
-    #[serde(rename = "fieldType")]
+    #[serde(rename = "fieldType", alias = "type")]
     pub field_type: String,
     /// Whether a caller must supply a value.
     #[serde(default)]

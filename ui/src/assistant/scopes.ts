@@ -1,12 +1,17 @@
 /**
- * Pure derivation of sealed Execution Scopes. One assistant turn equals one batch of
- * work: its action chips are the step rows inside the scope, and the prose reply sits
- * outside it. A scope seals once no chip is queued, running or waiting for approval.
+ * Pure derivation of sealed Execution Scopes. One assistant turn equals one batch
+ * of work; its event rows form the trace and the prose reply sits outside it.
  */
 import type { ActionChip, ActionChipStatus } from './actions';
 import type { Turn } from './AssistantProvider';
 import type { AgentEventView } from '../lib/types';
-import { scopeEventSteps } from './agentEvents';
+import {
+  hasUnresolvedFailures,
+  scopeEventSteps,
+  scopeTasks,
+  scopeToolSummary,
+  toolCategory,
+} from './agentEvents';
 
 /** Sealed scopes are immutable history; open scopes can still grow. */
 export type ExecutionScopeState = 'open' | 'sealed';
@@ -16,18 +21,19 @@ export type ExecutionScopePhase = 'working' | 'needs-approval' | 'complete' | 'i
 
 /** Everything the drawer needs to draw one scope header and footer. */
 export interface ExecutionScopeMeta {
-  /** Durable scope id `s<assistantSeq>`, rendered as `#sN`; never renumbers. */
+  /** Durable scope id `s<assistantSeq>`, rendered as `#sN`. */
   id: string;
   state: ExecutionScopeState;
   phase: ExecutionScopePhase;
-  /** Header line, e.g. `Execution Scope \u00b7 Task complete`. */
+  /** Header summary, e.g. `Used 4 Discover, Blueprint, Search`. */
+  summary: string;
+  /** Accessible name for the section. */
   title: string;
   /** Footer line, sealed or live. */
   footer: string;
-  /** Total step rows in the batch. */
-  steps: number;
-  /** Steps that already produced an outcome. */
-  settled: number;
+  /** Completed tasks out of the total, when the task manager was used. */
+  tasksDone: number;
+  tasksTotal: number;
 }
 
 const PHASE_TITLE: Record<ExecutionScopePhase, string> = {
@@ -49,10 +55,7 @@ export function isScopeOpen(status: ActionChipStatus): boolean {
   return status === 'queued' || status === 'running' || status === 'confirmation-required';
 }
 
-/**
- * Pending approval outranks running work: the scope is waiting on the user, and the
- * consent card must stay inside the open scope until it is answered.
- */
+/** Pending approval outranks running work. */
 export function executionScopePhase(statuses: readonly ActionChipStatus[]): ExecutionScopePhase {
   if (statuses.includes('confirmation-required')) return 'needs-approval';
   if (statuses.some((status) => status === 'queued' || status === 'running')) return 'working';
@@ -63,12 +66,32 @@ export function executionScopePhase(statuses: readonly ActionChipStatus[]): Exec
 /** True when an event list contains actual work, not just a one-step prose answer. */
 export function hasScopeWork(events: readonly AgentEventView[] | undefined): boolean {
   return Boolean(
-    events?.some((event) =>
-      ['ActionProposed', 'Observation', 'ActionFailed', 'PermissionAsked', 'Diagnostics'].includes(
-        event.kind
-      )
+    Array.isArray(events) && events.some((event) =>
+      [
+        'ActionProposed',
+        'Observation',
+        'ActionFailed',
+        'PermissionAsked',
+        'Diagnostics',
+        'ThoughtCompleted',
+        'TasksUpdated',
+      ].includes(event.kind)
     )
   );
+}
+
+/** Pending approvals are those asked and not yet answered. */
+function pendingApproval(events: readonly AgentEventView[]): boolean {
+  const asked = new Set<string>();
+  const replied = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 'PermissionAsked' && event.callId) asked.add(event.callId);
+    if (event.kind === 'PermissionReplied' && event.callId) replied.add(event.callId);
+  }
+  for (const call of asked) {
+    if (!replied.has(call)) return true;
+  }
+  return false;
 }
 
 /** Builds one scope's metadata from its durable event rows. */
@@ -76,56 +99,62 @@ export function executionScopeEventMeta(
   events: readonly AgentEventView[],
   id: string
 ): ExecutionScopeMeta {
-  const steps = scopeEventSteps(events);
   const sealed = events.some((event) => event.kind === 'ScopeSealed');
-  const asked = events.some((event) => event.kind === 'PermissionAsked');
-  const replied = events.some((event) => event.kind === 'PermissionReplied');
-  const failed = events.some(
-    (event) =>
-      event.kind === 'ActionFailed' ||
-      (event.kind === 'Diagnostics' && event.payload.ok === false)
-  );
-  const phase: ExecutionScopePhase = asked && !replied
+  const steps = scopeEventSteps(events, sealed);
+  const tasks = scopeTasks(events);
+  const summary = scopeToolSummary(events);
+  const reason = events.find((event) => event.kind === 'ScopeSealed')?.payload.reason;
+  const stuck = reason === 'stuck' || reason === 'interrupted';
+  const failed =
+    hasUnresolvedFailures(events) ||
+    events.some((event) => event.kind === 'Diagnostics' && event.payload.ok === false);
+  const phase: ExecutionScopePhase = pendingApproval(events)
     ? 'needs-approval'
     : !sealed
       ? 'working'
-      : failed
+      : stuck || failed
         ? 'issues'
         : 'complete';
   return {
     id: id.trim() || 's1',
     state: sealed ? 'sealed' : 'open',
     phase,
+    summary:
+      summary.used > 0
+        ? `Used ${summary.used} ${summary.categories}`
+        : steps.length
+          ? `Used ${steps.length} step${steps.length === 1 ? '' : 's'}`
+          : 'Execution Scope',
     title: PHASE_TITLE[phase],
     footer: PHASE_FOOTER[phase],
-    steps: steps.length,
-    settled: sealed ? steps.length : steps.filter((step) => step.state === 'done').length,
+    tasksDone: tasks.filter((task) => task.status === 'completed').length,
+    tasksTotal: tasks.length,
   };
 }
 
-/** Builds one scope's metadata from its steps and its durable id. */
-export function executionScopeMeta(
-  chips: readonly ActionChip[],
-  id: string
-): ExecutionScopeMeta {
+/** Builds one scope's metadata from its action chips and durable id. */
+export function executionScopeMeta(chips: readonly ActionChip[], id: string): ExecutionScopeMeta {
   const statuses = chips.map((chip) => chip.status);
   const phase = executionScopePhase(statuses);
   const open = statuses.some(isScopeOpen);
+  const categories: string[] = [];
+  for (const chip of chips) {
+    const category = toolCategory(`${chip.envelope.verb}.${chip.envelope.action}`);
+    if (!categories.includes(category)) categories.push(category);
+  }
   return {
     id: id.trim() || 's1',
     state: open ? 'open' : 'sealed',
     phase,
+    summary: chips.length ? `Used ${chips.length} ${categories.join(', ')}` : 'Execution Scope',
     title: PHASE_TITLE[phase],
     footer: PHASE_FOOTER[phase],
-    steps: chips.length,
-    settled: statuses.filter((status) => !isScopeOpen(status)).length,
+    tasksDone: 0,
+    tasksTotal: 0,
   };
 }
 
-/**
- * Returns a new collapsed-id set with one scope flipped. Collapse state is keyed by
- * turn id so a scope keeps its open/closed state while chips settle or hydrate.
- */
+/** Returns a new collapsed-id set with one scope flipped. */
 export function toggleCollapsedScope(
   collapsed: ReadonlySet<number>,
   turnId: number
@@ -136,13 +165,7 @@ export function toggleCollapsedScope(
   return next;
 }
 
-/**
- * Derives one scope per assistant batch, in render order.
- *
- * The id is `s<assistantSeq>`, so `#s2` always belongs to reply `#m2` and never
- * renumbers when older turns are hidden or the drawer hydrates. A local turn that has
- * not been archived yet falls back to its ordinal for one render.
- */
+/** Derives one scope per assistant batch, in render order. */
 export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionScopeMeta> {
   const scopes = new Map<number, ExecutionScopeMeta>();
   let ordinal = 0;
@@ -159,12 +182,10 @@ export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionSc
         ? Math.trunc(turn.seq)
         : ordinal;
     const id = `s${seq}`;
-    scopes.set(
-      turn.id,
-      turn.actions?.length
-        ? executionScopeMeta(turn.actions, id)
-        : executionScopeEventMeta(turn.events ?? [], id)
-    );
+    const meta = turn.events?.length
+      ? executionScopeEventMeta(turn.events, id)
+      : executionScopeMeta(turn.actions ?? [], id);
+    scopes.set(turn.id, meta);
   }
   return scopes;
 }

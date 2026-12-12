@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Circle,
   Eraser,
+  FileText,
   KeyRound,
   Loader2,
   Lock,
@@ -28,7 +29,7 @@ import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, toggleCollapsedScope, type ExecutionScopeMeta } from './scopes';
-import { scopeEventSteps, scopePlan } from './agentEvents';
+import { scopeEventSteps, scopeTasks, type ScopeEventStep } from './agentEvents';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
@@ -126,6 +127,12 @@ export default function AssistantPanel({
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
   /** Scope step lists the user closed; keyed by turn id so a batch keeps its state. */
   const [collapsedScopes, setCollapsedScopes] = useState<ReadonlySet<number>>(() => new Set());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -223,10 +230,20 @@ export default function AssistantPanel({
   };
 
   /** One Execution Scope: a collapsible step list inside a sealed frame. */
+  const elapsedLabel = (step: ScopeEventStep): string => {
+    if (typeof step.durationMs === 'number') {
+      return `${Math.max(0, Math.round(step.durationMs / 1000))}s`;
+    }
+    if (step.state === 'working' && step.startedAt) {
+      return `${Math.max(0, Math.floor((nowMs - step.startedAt) / 1000))}s`;
+    }
+    return '';
+  };
+
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
-    const eventSteps = scopeEventSteps(turn.events);
-    const plan = scopePlan(turn.events);
+    const eventSteps = scopeEventSteps(turn.events, meta.state === 'sealed');
+    const tasks = scopeTasks(turn.events);
     const sealed = meta.state === 'sealed';
     const collapsed = collapsedScopes.has(turn.id);
     const stepsId = `scope-steps-${meta.id}`;
@@ -263,14 +280,28 @@ export default function AssistantPanel({
               <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
             )}
             <Wrench className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
-            <span className="min-w-0 flex-1 break-words text-[10px] font-medium uppercase tracking-[0.08em] text-muted">
-              {meta.title}
+            <span
+              className="min-w-0 flex-1 truncate text-[10px] font-medium text-muted"
+              title={meta.summary}
+            >
+              {meta.summary}
             </span>
             <span
-              className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint"
-              title={`${meta.settled} of ${meta.steps} steps settled`}
+              className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[8.5px] uppercase leading-3 ${
+                meta.phase === 'issues'
+                  ? 'border-err/40 bg-err/10 text-err'
+                  : meta.phase === 'needs-approval'
+                    ? 'border-warn/40 bg-warn/10 text-warn'
+                    : 'border-line bg-surface/60 text-faint'
+              }`}
             >
-              {meta.settled}/{meta.steps}
+              {meta.phase === 'needs-approval'
+                ? 'approval'
+                : meta.phase === 'issues'
+                  ? 'issues'
+                  : sealed
+                    ? 'sealed'
+                    : 'working'}
             </span>
             <span
               className="shrink-0 rounded border border-line bg-surface px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint"
@@ -280,16 +311,36 @@ export default function AssistantPanel({
             </span>
           </button>
         </header>
-        {plan.length ? (
+        {tasks.length ? (
           <div className="border-b border-line/60 bg-surface/40 px-2 py-1.5">
-            <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-faint">Plan</p>
-            <ol className="mt-0.5 list-decimal space-y-0.5 pl-4 text-[10px] leading-4 text-muted">
-              {plan.map((item, index) => (
-                <li key={`${index}-${item}`} className="min-w-0 break-words">
-                  {item}
+            <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-faint">
+              Tasks {tasks.filter((task) => task.status === 'completed').length}/{tasks.length}
+              {tasks.find((task) => task.status === 'in_progress')
+                ? ` \u00b7 ${tasks.find((task) => task.status === 'in_progress')?.title}`
+                : ''}
+            </p>
+            <ul className="mt-0.5 space-y-0.5">
+              {tasks.map((task) => (
+                <li key={task.id} className="flex min-w-0 items-start gap-1.5 text-[10px] leading-4">
+                  {task.status === 'completed' ? (
+                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                  ) : task.status === 'in_progress' ? (
+                    <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+                  ) : (
+                    <Square className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                  )}
+                  <span
+                    className={
+                      task.status === 'completed'
+                        ? 'min-w-0 break-words text-faint line-through'
+                        : 'min-w-0 break-words text-muted'
+                    }
+                  >
+                    {task.title}
+                  </span>
                 </li>
               ))}
-            </ol>
+            </ul>
           </div>
         ) : null}
         <ul
@@ -301,6 +352,27 @@ export default function AssistantPanel({
           {eventSteps.length
             ? eventSteps
                 .map((step) => {
+                if (step.kind === 'ThoughtStarted' || step.kind === 'ThoughtCompleted') {
+                  return (
+                    <li key={step.id} data-agent-event={step.kind} data-event-state={step.state}>
+                      <details className="px-1 py-0.5">
+                        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[10.5px] font-medium text-ink">
+                          {step.state === 'working' ? (
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
+                          ) : (
+                            <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                          )}
+                          Thought {elapsedLabel(step)}
+                        </summary>
+                        {step.detail ? (
+                          <p className="mt-1 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
+                            {step.detail}
+                          </p>
+                        ) : null}
+                      </details>
+                    </li>
+                  );
+                }
                 const icon =
                   step.state === 'done' ? (
                     <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
@@ -313,6 +385,7 @@ export default function AssistantPanel({
                   ) : (
                     <Circle className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
                   );
+                const duration = elapsedLabel(step);
                 return (
                   <li
                     key={step.id}
@@ -323,23 +396,46 @@ export default function AssistantPanel({
                     <div className="flex min-w-0 items-start gap-1.5">
                       <span className="mt-0.5 shrink-0">{icon}</span>
                       <div className="min-w-0 flex-1">
-                        <p className="min-w-0 break-words text-[10.5px] font-medium text-ink">
-                          {step.label}
-                          {step.simulated ? (
-                            <span className="ml-1.5 inline-flex items-center rounded border border-warn/40 bg-warn/10 px-1 py-px align-middle font-mono text-[8.5px] font-semibold tracking-wide text-warn">
-                              SIM
+                        <div className="flex min-w-0 items-baseline gap-1.5">
+                          <p className="min-w-0 break-words text-[10.5px] font-medium text-ink">
+                            {step.label}
+                            {step.simulated ? (
+                              <span className="ml-1.5 inline-flex items-center rounded border border-warn/40 bg-warn/10 px-1 py-px align-middle font-mono text-[8.5px] font-semibold tracking-wide text-warn">
+                                SIM
+                              </span>
+                            ) : null}
+                          </p>
+                          {duration ? (
+                            <span className="shrink-0 font-mono text-[9px] tabular-nums text-faint">
+                              {duration}
                             </span>
                           ) : null}
-                        </p>
-                        {step.detail ? (
-                          <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
+                        </div>
+                        {step.state === 'failed' && step.detail ? (
+                          <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-err">
                             {step.detail}
                           </p>
                         ) : null}
-                        {step.output ? (
+                        {step.file ? (
                           <details className="mt-1 rounded border border-line/70 bg-surface/50 px-2 py-1">
+                            <summary className="flex cursor-pointer select-none items-center gap-1.5 font-mono text-[9.5px] text-muted">
+                              <FileText className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                              <span className="min-w-0 break-words">{step.file.path}</span>
+                              <span className="shrink-0 text-ok">+{step.file.added}</span>
+                              <span className="shrink-0 text-err">-{step.file.removed}</span>
+                            </summary>
+                            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint">
+                              {step.file.diff}
+                            </pre>
+                          </details>
+                        ) : null}
+                        {step.output && !step.file ? (
+                          <details
+                            open={step.state === 'failed'}
+                            className="mt-1 rounded border border-line/70 bg-surface/50 px-2 py-1"
+                          >
                             <summary className="cursor-pointer select-none text-[9.5px] font-medium text-muted">
-                              Output
+                              Output {step.output.split('\n').length} lines
                             </summary>
                             <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint">
                               {step.output}
@@ -349,7 +445,7 @@ export default function AssistantPanel({
                         {step.childScopeId && turn.childScopes?.[step.childScopeId] ? (
                           <details className="mt-1.5 rounded border border-line/70 bg-surface/50 px-2 py-1">
                             <summary className="cursor-pointer select-none text-[9.5px] font-medium text-muted">
-                              Sub-scope {step.childScopeId}
+                              Execute {'\u00b7'} {step.childScopeId}
                             </summary>
                             <ul className="mt-1 space-y-0.5">
                               {scopeEventSteps(turn.childScopes[step.childScopeId]).map((child) => (
@@ -395,7 +491,7 @@ export default function AssistantPanel({
                 );
               })
             : null}
-          {actions.map((chip) => {
+          {!turn.events?.length && actions.map((chip) => {
             const terminalResult =
               chip.status === 'done' && chip.envelope.verb === 'terminal'
                 ? terminalChipData(chip.data)

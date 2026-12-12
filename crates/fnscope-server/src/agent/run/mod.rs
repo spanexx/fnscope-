@@ -1,0 +1,290 @@
+//! Server execution of one agent turn: scope, registry, model adapter, persistence.
+//!
+//! The loop wiring lives here; the event sink, the child harness and the tests
+//! live in sibling modules.
+
+mod child;
+mod sink;
+
+#[cfg(test)]
+mod tests;
+
+use child::ChildHarness;
+use sink::StoreSink;
+
+use crate::agent::diagnostics::CommandDiagnostics;
+use crate::agent::model::FenceModel;
+use crate::agent::permission::ServerPermission;
+use crate::agent::stream;
+use crate::agent::tools::blueprint::{
+    DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
+};
+use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
+use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
+use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
+use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
+use fnscope_agent::{
+    controller, AgentEvent, ControllerConfig, EventSink, ExternalHarness, SealingReason,
+    TaskOutcome, TaskRequest, TaskTool, ToolRegistry,
+};
+use fnscope_store::Store;
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Everything one turn needs from the already-built assistant layers.
+pub struct TurnInput {
+    /// Shared store that owns the scope and messages.
+    pub store: Arc<Store>,
+    /// Assistant session this turn belongs to.
+    pub session_id: String,
+    /// Assistant message seq, also the `s<N>` scope number.
+    pub assistant_seq: i64,
+    /// Project root the tools are confined to.
+    pub scan_root: PathBuf,
+    /// `plan` or `build`, applied to the tool policy.
+    pub mode: String,
+    /// Model backend shared with the archived layers.
+    pub backend: Arc<dyn AssistantBackend>,
+    /// System prompt built from the archived session.
+    pub system: String,
+    /// Prior turns sent to the model.
+    pub history: Vec<AssistantMessage>,
+    /// Rendered project context for this turn.
+    pub context: String,
+    /// Normalized user question.
+    pub question: String,
+    /// Optional viewport image for a vision model.
+    pub image: Option<String>,
+}
+
+/// Result handed back to the assistant response/archive.
+pub struct AgentTurnResult {
+    /// Durable scope id written to the response.
+    pub scope_id: String,
+    /// Final prose reply.
+    pub answer: String,
+    /// Deferred UI actions archived with the message.
+    pub actions: Vec<AssistantActionEnvelope>,
+    /// Final assistant message status.
+    pub status: String,
+    /// Sealing reason (`final`, `stuck`, ...).
+    pub reason: &'static str,
+    /// True when a write/patch tool changed the workspace.
+    /// True when a tool invalidated the workspace.
+    pub wrote: bool,
+}
+
+/// Runs one bounded ReAct turn and persists its scope, events and reply.
+pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
+    let scope_id = format!("s{}", input.assistant_seq);
+    input.store.open_agent_scope(
+        &scope_id,
+        &input.session_id,
+        input.assistant_seq,
+        None,
+        &input.mode,
+        "Execution Scope",
+    )?;
+
+    // The parent is the only scope that may delegate; children get no `task`
+    // tool, so delegation depth is exactly one.
+    let harness: Arc<dyn ExternalHarness> = Arc::new(ChildHarness {
+        store: Arc::clone(&input.store),
+        session_id: input.session_id.clone(),
+        parent_seq: input.assistant_seq,
+        root: input.scan_root.clone(),
+        backend: Arc::clone(&input.backend),
+        system: input.system.clone(),
+        context: input.context.clone(),
+        next_child: AtomicUsize::new(0),
+    });
+    let (outcome, wrote) = execute_scope(
+        &scope_id,
+        input.assistant_seq,
+        &input.mode,
+        &input.question,
+        &input.scan_root,
+        &input.store,
+        input.backend,
+        input.system,
+        input.history,
+        input.context,
+        input.image,
+        Some(harness),
+    )?;
+
+    let actions: Vec<AssistantActionEnvelope> = outcome
+        .actions
+        .iter()
+        .map(|call| {
+            let (verb, action) = call
+                .name
+                .rsplit_once('.')
+                .map(|(verb, action)| (verb.to_owned(), action.to_owned()))
+                .unwrap_or_else(|| ("workspace".to_owned(), call.name.clone()));
+            AssistantActionEnvelope {
+                verb,
+                action,
+                args: match &call.args {
+                    Value::Object(map) => map.clone(),
+                    _ => Map::new(),
+                },
+                reason: None,
+            }
+        })
+        .collect();
+    let actions_json = if actions.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&actions)?)
+    };
+    let status = match outcome.reason {
+        SealingReason::Final => "complete",
+        SealingReason::Stuck | SealingReason::MaxSteps | SealingReason::Interrupted => {
+            "interrupted"
+        }
+    };
+    input.store.update_assistant_message(
+        &input.session_id,
+        input.assistant_seq,
+        status,
+        Some(&outcome.answer),
+        actions_json.as_deref(),
+    )?;
+    input
+        .store
+        .seal_agent_scope(&scope_id, "sealed", outcome.reason.as_str())?;
+
+    Ok(AgentTurnResult {
+        scope_id,
+        answer: outcome.answer,
+        actions,
+        status: status.to_owned(),
+        reason: outcome.reason.as_str(),
+        wrote,
+    })
+}
+
+/// Everything one controller run needs, shared by the parent and its children.
+#[allow(clippy::too_many_arguments)]
+/// Runs the controller for one scope with the shared registry and sink wiring.
+fn execute_scope(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    question: &str,
+    root: &Path,
+    store: &Arc<Store>,
+    backend: Arc<dyn AssistantBackend>,
+    system: String,
+    history: Vec<AssistantMessage>,
+    context: String,
+    image: Option<String>,
+    harness: Option<Arc<dyn ExternalHarness>>,
+) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
+    let registry = build_registry(root, store, mode, harness);
+    let mut gate = ServerPermission::new(scope_id, mode);
+    let mut model = FenceModel::new(backend, system, history, context, image);
+    let mut sink = StoreSink {
+        store: Arc::clone(store),
+        scope_id: scope_id.to_owned(),
+        error: None,
+        wrote: false,
+    };
+    let outcome = controller::run(
+        scope_id,
+        assistant_seq,
+        mode,
+        question,
+        &mut model,
+        &registry,
+        &mut gate,
+        &mut sink,
+        &mut CommandDiagnostics::new(root.to_path_buf(), Arc::clone(store)),
+        &ControllerConfig::default(),
+    );
+    if let Some(error) = sink.error {
+        anyhow::bail!("could not persist an agent event: {error}");
+    }
+    Ok((outcome, sink.wrote))
+}
+
+/// Builds the tool registry for one scope; only the parent gets `task`.
+fn build_registry(
+    root: &Path,
+    store: &Arc<Store>,
+    mode: &str,
+    harness: Option<Arc<dyn ExternalHarness>>,
+) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    // Catalog first so its richer JSON Schemas win over the terse specs carried
+    // by the executable adapters.
+    for spec in crate::agent::catalog::tools_for_mode(mode) {
+        registry.register_spec(spec);
+    }
+    registry.register(Box::new(ReadFileTool::new(root.to_path_buf())));
+    registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
+    registry.register(Box::new(WriteFileTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(PatchFileTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(ScanTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(GenerateTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
+    registry.register(Box::new(UpsertSchemaTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(UpsertDraftTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(DeleteSchemaTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(DeleteDraftTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(EdgeTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(EdgeTool::upsert_alias(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(ListSchemasTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(SearchFunctionsTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(GetFunctionTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    if harness.is_some() {
+        // Only the parent spawns MCP children; nested scopes inherit nothing.
+        crate::agent::mcp::register_configured_mcp(&mut registry);
+    }
+    if let Some(harness) = harness {
+        registry.register(Box::new(TaskTool::new(harness)));
+    }
+    registry
+}

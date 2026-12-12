@@ -19,6 +19,6 @@ pub use delegation::{
     TaskTool,
 };
 pub use diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
-pub use events::AgentEvent;
+pub use events::{AgentEvent, TaskItem};
 pub use permission::{AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule};
 pub use tools::{Tool, ToolCall, ToolRegistry, ToolResult, ToolSpec};

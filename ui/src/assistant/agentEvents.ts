@@ -1,12 +1,27 @@
 /**
- * Pure mapping from the append-only agent event stream to Execution Scope step
- * rows. Kept DOM-free so the projection is testable and later SSE frames use the
- * same rendering rules as hydrated events.
+ * Pure projection from the append-only agent event stream to Execution Scope
+ * rows. Kept DOM-free so the trace, the task bar and the header summary are all
+ * testable without React.
  */
 import type { AgentEventView } from '../lib/types';
 
-/** Visual state of one event row. */
+/** Visual state of one timeline row. */
 export type ScopeEventStepState = 'working' | 'done' | 'failed' | 'approval' | 'info';
+
+/** One task in the agent's task manager. */
+export interface ScopeTask {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** One file change rendered as a diff pill. */
+export interface ScopeFileChange {
+  path: string;
+  added: number;
+  removed: number;
+  diff: string;
+}
 
 /** One rendered row inside an Execution Scope. */
 export interface ScopeEventStep {
@@ -21,8 +36,16 @@ export interface ScopeEventStep {
   simulated?: boolean;
   /** Child scope opened by this observation, when it delegated. */
   childScopeId?: string;
-  /** Full structured tool result, rendered in an expandable block. */
+  /** Full structured tool result, rendered in an expandable drawer. */
   output?: string;
+  /** Frozen elapsed milliseconds once the row finished. */
+  durationMs?: number;
+  /** Arrival time in milliseconds, used for a live timer while running. */
+  startedAt?: number;
+  /** File change carried by a write/patch/generate observation. */
+  file?: ScopeFileChange;
+  /** Tool name behind this row, when known. */
+  tool?: string;
 }
 
 function text(value: unknown): string {
@@ -35,38 +58,97 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** Converts one event to a row, or null when the event belongs in the header/footer. */
+function startedAt(event: AgentEventView): number | undefined {
+  const parsed = Date.parse(event.createdAt);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** Parses a file diff out of an observation output object. */
+function fileChange(output: string): ScopeFileChange | undefined {
+  if (!output) return undefined;
+  try {
+    const value = JSON.parse(output) as Record<string, unknown>;
+    if (Array.isArray(value.changes)) {
+      const first = record(value.changes[0]);
+      const path = text(first.path);
+      if (path) {
+        return {
+          path,
+          added: Number(first.linesAdded ?? 0),
+          removed: Number(first.linesRemoved ?? 0),
+          diff: text(first.diff),
+        };
+      }
+    }
+    const path = text(value.path);
+    const diff = text(value.diff);
+    if (path && (diff || value.linesAdded !== undefined)) {
+      return {
+        path,
+        added: Number(value.linesAdded ?? 0),
+        removed: Number(value.linesRemoved ?? 0),
+        diff,
+      };
+    }
+  } catch {
+    // Not a JSON object; no diff pill.
+  }
+  return undefined;
+}
+
+/** Converts one event to a row, or null when it belongs elsewhere. */
 export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
   const payload = record(event.payload);
   const id = `event-${event.seq}`;
   switch (event.kind) {
-    case 'StepStarted': {
+    case 'StepStarted':
+      // Internal turn boundary; never a spinner row.
+      return null;
+    case 'ThoughtStarted': {
       const step = Number(payload.step ?? 0);
-      const max = Number(payload.maxSteps ?? 0);
-      const label = max > 0 ? `Step ${step}/${max}` : `Step ${step}`;
-      return { id, kind: event.kind, label, state: 'working' };
+      return {
+        id: `thought-${step}`,
+        kind: event.kind,
+        label: 'Thought',
+        state: 'working',
+        ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
+      };
     }
+    case 'ThoughtCompleted': {
+      const step = Number(payload.step ?? 0);
+      const summary = text(payload.summary).trim();
+      return {
+        id: `thought-${step}`,
+        kind: event.kind,
+        label: 'Thought',
+        state: 'done',
+        ...(summary ? { detail: summary } : {}),
+        durationMs: Number(payload.durationMs ?? 0),
+      };
+    }
+    case 'TasksUpdated':
+    case 'WorkspaceInvalidated':
+      return null;
+    case 'PlanUpdated':
+      return null;
     case 'ThoughtSummary': {
       const summary = text(payload.summary).trim();
-      return summary ? { id, kind: event.kind, label: 'Thinking', detail: summary, state: 'info' } : null;
-    }
-    case 'PlanUpdated':
-      // The checklist renders above the rows, not as a row of its own.
-      return null;
-    case 'ActionStarted': {
-      const label = text(payload.label) || 'Running...';
-      return { id, kind: event.kind, label, state: 'working' };
+      return summary ? { id, kind: event.kind, label: 'Thought', detail: summary, state: 'info' } : null;
     }
     case 'ActionProposed': {
       const tool = text(payload.tool) || 'action';
-      const preview = text(payload.argsPreview);
       return {
         id,
         kind: event.kind,
         label: tool,
-        ...(preview ? { detail: preview } : {}),
         state: 'working',
+        tool,
+        ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
       };
+    }
+    case 'ActionStarted': {
+      const label = text(payload.label) || 'Running';
+      return { id, kind: event.kind, label, state: 'working' };
     }
     case 'PermissionAsked': {
       const action = text(payload.action) || 'Action';
@@ -86,7 +168,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       return {
         id,
         kind: event.kind,
-        label: `Approval: ${reply}`,
+        label: `Approval  ${reply}`,
         ...(feedback ? { detail: feedback } : {}),
         state: reply === 'reject' ? 'failed' : 'info',
       };
@@ -97,15 +179,18 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const simulated = payload.simulated === true;
       const childScopeId = text(payload.childScopeId);
       const output = text(payload.output);
+      const file = fileChange(output);
       return {
         id,
         kind: event.kind,
-        label: ok ? 'Observed' : 'Observation failed',
+        label: summary,
         detail: simulated ? `${summary} (simulated)` : summary,
         state: ok ? 'done' : 'failed',
+        durationMs: Number(payload.durationMs ?? 0),
         ...(simulated ? { simulated: true } : {}),
         ...(childScopeId ? { childScopeId } : {}),
         ...(output ? { output } : {}),
+        ...(file ? { file } : {}),
       };
     }
     case 'Diagnostics': {
@@ -117,9 +202,10 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       return {
         id,
         kind: event.kind,
-        label: ok ? `Diagnostics passed` : `Diagnostics failed`,
-        detail: errors.length ? `${command}: ${errors.join('; ')}` : command,
+        label: `Diagnostics  ${command}`,
+        detail: errors.length ? errors.join('\n') : command,
         state: ok ? 'done' : 'failed',
+        durationMs: 0,
       };
     }
     case 'ActionFailed': {
@@ -127,36 +213,52 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       return { id, kind: event.kind, label: 'Action failed', detail: error, state: 'failed' };
     }
     default:
-      // ScopeOpened, ScopeSealed and unknown events are not step rows.
+      // ScopeOpened, ScopeSealed, FinalReply and unknown events are not rows.
       return null;
   }
 }
 
-/** Maps a whole event list, preserving order and dropping header/footer events. */
-export function scopeEventSteps(events: readonly AgentEventView[] | undefined): ScopeEventStep[] {
-  if (!events?.length) return [];
+/**
+ * Maps a whole event list, merging one tool call into one row and one thought
+ * into one row. A sealed scope never leaves a spinner behind.
+ */
+export function scopeEventSteps(
+  events: readonly AgentEventView[] | undefined,
+  sealed = false
+): ScopeEventStep[] {
+  if (!Array.isArray(events) || !events.length) return [];
   const steps: ScopeEventStep[] = [];
   const byCall = new Map<string, number>();
+  const byId = new Map<string, number>();
   for (const event of events) {
     const step = scopeEventStep(event);
     if (!step) continue;
     const callId = event.callId ?? undefined;
-    const index = callId ? byCall.get(callId) : undefined;
+    const callIndex = callId ? byCall.get(callId) : undefined;
+    const idIndex = byId.get(step.id);
+    const index = callIndex ?? idIndex;
     if (index !== undefined) {
       const previous = steps[index];
       if (event.kind === 'ActionStarted') {
-        steps[index] = { ...previous, label: step.label, state: 'working' };
+        steps[index] = {
+          ...previous,
+          label: step.label,
+          state: 'working',
+          ...(previous.startedAt ? {} : step.startedAt ? { startedAt: step.startedAt } : {}),
+        };
         continue;
       }
       if (event.kind === 'Observation' || event.kind === 'ActionFailed') {
         steps[index] = {
           ...previous,
-          label: step.label,
+          label: step.state === 'failed' ? step.label : previous.label,
           state: step.state,
           ...(step.detail ? { detail: step.detail } : {}),
           ...(step.output ? { output: step.output } : {}),
+          ...(step.file ? { file: step.file } : {}),
           ...(step.simulated ? { simulated: true } : {}),
           ...(step.childScopeId ? { childScopeId: step.childScopeId } : {}),
+          durationMs: step.durationMs ?? previous.durationMs,
         };
         continue;
       }
@@ -164,7 +266,7 @@ export function scopeEventSteps(events: readonly AgentEventView[] | undefined): 
         steps[index] = {
           ...previous,
           kind: 'PermissionAsked',
-          label: step.label,
+          label: previous.label,
           state: 'approval',
           ...(step.detail ? { detail: step.detail } : {}),
           ...(step.callId ? { callId: step.callId } : {}),
@@ -175,29 +277,117 @@ export function scopeEventSteps(events: readonly AgentEventView[] | undefined): 
         steps[index] = {
           ...previous,
           kind: 'PermissionReplied',
-          label: step.label,
+          label: previous.label,
           state: step.state,
           callId: undefined,
           ...(step.detail ? { detail: step.detail } : {}),
         };
         continue;
       }
+      if (event.kind === 'ThoughtCompleted') {
+        steps[index] = {
+          ...previous,
+          state: 'done',
+          ...(step.detail ? { detail: step.detail } : {}),
+          durationMs: step.durationMs,
+        };
+        continue;
+      }
     }
     steps.push(step);
+    byId.set(step.id, steps.length - 1);
     if (callId) byCall.set(callId, steps.length - 1);
   }
-  return steps;
+  if (!sealed) return steps;
+  return steps.map((step) =>
+    step.state === 'working'
+      ? { ...step, state: 'done', callId: undefined }
+      : step.callId
+        ? { ...step, callId: undefined, state: step.state === 'approval' ? 'done' : step.state }
+        : step
+  );
 }
 
-/** Latest ordered plan rendered above the step rows. */
-export function scopePlan(events: readonly AgentEventView[] | undefined): string[] {
-  if (!events?.length) return [];
+/** Latest task list rendered above the timeline. */
+export function scopeTasks(events: readonly AgentEventView[] | undefined): ScopeTask[] {
+  if (!Array.isArray(events) || !events.length) return [];
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event.kind !== 'PlanUpdated') continue;
-    const steps = event.payload.steps;
-    if (!Array.isArray(steps)) return [];
-    return steps.map((step) => text(step)).filter(Boolean);
+    if (event.kind !== 'TasksUpdated') continue;
+    const tasks = event.payload.tasks;
+    if (!Array.isArray(tasks)) return [];
+    return tasks
+      .map((task) => {
+        const value = record(task);
+        const status = text(value.status);
+        return {
+          id: text(value.id),
+          title: text(value.title),
+          status:
+            status === 'completed' || status === 'in_progress' || status === 'pending'
+              ? status
+              : 'pending',
+        } as ScopeTask;
+      })
+      .filter((task) => task.id && task.title);
   }
   return [];
+}
+
+/** Maps a tool name to the word shown in the header summary. */
+export function toolCategory(tool: string): string {
+  if (tool === 'tools.discover') return 'Discover';
+  if (tool === 'todo_write') return 'Tasks';
+  if (tool.startsWith('blueprint.')) return 'Blueprint';
+  if (tool === 'workspace.searchFunctions' || tool === 'workspace.getFunction') return 'Search';
+  if (tool === 'workspace.read_file' || tool === 'workspace.list_dir') return 'Read';
+  if (tool === 'workspace.write_file' || tool === 'workspace.patch_file') return 'Write';
+  if (tool === 'workspace.generateCode') return 'Generate';
+  if (tool === 'workspace.invokeFn') return 'Invoke';
+  if (tool.startsWith('terminal.')) return 'Shell';
+  if (tool === 'task') return 'Task';
+  if (tool.startsWith('ui.')) return 'UI';
+  return 'Tool';
+}
+
+/** Header text: `Used 4 Discover, Blueprint, Search`. */
+export function scopeToolSummary(events: readonly AgentEventView[] | undefined): {
+  used: number;
+  categories: string;
+} {
+  if (!Array.isArray(events) || !events.length) return { used: 0, categories: '' };
+  const seenTools = new Set<string>();
+  const categories: string[] = [];
+  for (const event of events) {
+    if (event.kind !== 'ActionProposed') continue;
+    const tool = text(event.payload.tool);
+    if (!tool || seenTools.has(tool)) continue;
+    seenTools.add(tool);
+    const category = toolCategory(tool);
+    if (!categories.includes(category)) categories.push(category);
+  }
+  return { used: seenTools.size, categories: categories.join(', ') };
+}
+
+/** True when a failed call was never corrected by a later success of the same tool. */
+export function hasUnresolvedFailures(events: readonly AgentEventView[] | undefined): boolean {
+  if (!Array.isArray(events) || !events.length) return false;
+  const tools = new Map<string, string>();
+  for (const event of events) {
+    if (event.kind === 'ActionProposed' && event.callId) {
+      tools.set(event.callId, text(event.payload.tool));
+    }
+  }
+  const failed = new Set<string>();
+  const succeeded = new Set<string>();
+  for (const event of events) {
+    const tool = event.callId ? tools.get(event.callId) : undefined;
+    if (!tool) continue;
+    if (event.kind === 'ActionFailed') failed.add(tool);
+    if (event.kind === 'Observation' && event.payload.ok !== false) succeeded.add(tool);
+  }
+  for (const tool of failed) {
+    if (!succeeded.has(tool)) return true;
+  }
+  return false;
 }

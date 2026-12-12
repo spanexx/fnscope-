@@ -160,10 +160,13 @@ const {
   isScopeOpen,
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
-const { scopeEventStep, scopeEventSteps, scopePlan } = await bundle(
-  'src/assistant/agentEvents.ts',
-  'assistant-agent-events'
-);
+const {
+  hasUnresolvedFailures,
+  scopeEventStep,
+  scopeEventSteps,
+  scopeTasks,
+  scopeToolSummary,
+} = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
 const { composerContextLabel, latestArchivedSeq } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
@@ -675,27 +678,23 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(sealed.phase, 'complete');
   assert.equal(sealed.title, 'Execution Scope \u00b7 Task complete');
   assert.equal(sealed.footer, 'Scope sealed \u00b7 Exited');
-  assert.equal(sealed.steps, 1);
-  assert.equal(sealed.settled, 1);
+  assert.match(sealed.summary, /^Used 1 /);
 
   const working = scopes.get(3);
   assert.equal(working.state, 'open');
   assert.equal(working.phase, 'working');
   assert.equal(working.footer, 'Scope open \u00b7 Working');
-  assert.equal(working.settled, 0);
 
   // A pending approval keeps the scope open even though one step already finished.
   const gated = scopes.get(5);
   assert.equal(gated.state, 'open');
   assert.equal(gated.phase, 'needs-approval');
   assert.equal(gated.footer, 'Scope open \u00b7 Waiting for approval');
-  assert.equal(gated.settled, 1);
 
   const issues = scopes.get(6);
   assert.equal(issues.state, 'sealed');
   assert.equal(issues.phase, 'issues');
   assert.equal(issues.title, 'Execution Scope \u00b7 Issues');
-  assert.equal(issues.settled, 2);
 
   assert.equal(executionScopePhase(['running', 'confirmation-required']), 'needs-approval');
   assert.equal(executionScopePhase(['done', 'running']), 'working');
@@ -709,7 +708,6 @@ test('execution scopes number each tool batch and seal only when every step sett
   const alone = executionScopeMeta([chip('x', 'queued')], 's7');
   assert.equal(alone.id, 's7');
   assert.equal(alone.state, 'open');
-  assert.equal(alone.settled, 0);
   // A blank id still yields a renderable scope rather than an empty chip.
   assert.equal(executionScopeMeta([], '  ').id, 's1');
 
@@ -744,7 +742,7 @@ test('execution scopes number each tool batch and seal only when every step sett
   ]).get(10);
   assert.equal(eventScope.id, 's10');
   assert.equal(eventScope.state, 'sealed');
-  assert.equal(eventScope.steps, 2);
+  assert.equal(eventScope.summary, 'Used 1 Read');
 });
 
 test('a scope dropdown closes and reopens without mutating the previous set', () => {  const empty = new Set();
@@ -792,13 +790,12 @@ test('agent events project into clean scope rows and keep header events out', ()
   assert.deepEqual(
     steps.map((step) => [step.kind, step.state, step.label]),
     [
-      ['StepStarted', 'working', 'Step 1/10'],
-      ['ActionProposed', 'done', 'Observed'],
-      ['Diagnostics', 'failed', 'Diagnostics failed'],
+      ['ActionProposed', 'done', 'read_file'],
+      ['Diagnostics', 'failed', 'Diagnostics  tsc --noEmit'],
     ]
   );
-  assert.equal(steps[1].detail, '42 lines');
-  assert.equal(steps[2].detail, 'tsc --noEmit: TS2322 at greet.ts:8');
+  assert.equal(steps[0].detail, '42 lines');
+  assert.equal(steps[1].detail, 'TS2322 at greet.ts:8');
 
   assert.equal(scopeEventStep({ seq: 7, kind: 'ScopeOpened', payload: {}, createdAt: '' }), null);
   assert.equal(scopeEventStep({ seq: 8, kind: 'ScopeSealed', payload: {}, createdAt: '' }), null);
@@ -829,54 +826,150 @@ test('agent events merge one call into one live row and keep the plan', () => {
   const events = [
     {
       seq: 1,
-      kind: 'PlanUpdated',
-      payload: { steps: ['Create greet', 'Run it with Ada'] },
+      kind: 'ThoughtStarted',
+      payload: { step: 1 },
       createdAt: '',
     },
     {
       seq: 2,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 4000, summary: 'Load the schema tool, then write the file.' },
+      createdAt: '',
+    },
+    {
+      seq: 3,
       kind: 'ActionProposed',
       callId: 'c1',
       payload: { tool: 'workspace.write_file', argsPreview: '{"path":"src/greet.py"}' },
       createdAt: '',
     },
     {
-      seq: 3,
+      seq: 4,
       kind: 'ActionStarted',
       callId: 'c1',
-      payload: { label: 'Writing src/greet.py...' },
+      payload: { label: 'Write  src/greet.py' },
       createdAt: '',
     },
     {
-      seq: 4,
+      seq: 5,
       kind: 'PermissionAsked',
       callId: 'c1',
       payload: { action: 'workspace.write_file', preview: '{}' },
       createdAt: '',
     },
     {
-      seq: 5,
+      seq: 6,
       kind: 'PermissionReplied',
       callId: 'c1',
       payload: { reply: 'once' },
       createdAt: '',
     },
     {
-      seq: 6,
+      seq: 7,
       kind: 'Observation',
       callId: 'c1',
-      payload: { ok: true, summary: 'wrote src/greet.py', output: '{"bytes":42}' },
+      payload: { ok: true, summary: 'wrote src/greet.py', output: '{"bytes":42}', durationMs: 1000 },
       createdAt: '',
     },
   ];
-  assert.deepEqual(scopePlan(events), ['Create greet', 'Run it with Ada']);
-  assert.equal(scopeEventSteps(events.slice(1, 3))[0].label, 'Writing src/greet.py...');
-  const merged = scopeEventSteps(events.filter((event) => event.kind !== 'ActionStarted'));
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].state, 'done');
-  assert.equal(merged[0].output, '{"bytes":42}');
-  assert.equal(merged[0].callId, undefined);
-  assert.equal(scopePlan([]).length, 0);
+  const steps = scopeEventSteps(events);
+  assert.equal(steps[0].label, 'Thought');
+  assert.equal(steps[0].durationMs, 4000);
+  assert.match(steps[0].detail, /Load the schema tool/);
+  assert.equal(steps[1].label, 'Write  src/greet.py');
+  assert.equal(steps[1].state, 'done');
+  assert.equal(steps[1].output, '{"bytes":42}');
+  assert.equal(steps[1].callId, undefined);
+  assert.equal(steps[1].durationMs, 1000);
+  assert.equal(scopeEventSteps(events).length, 2);
+});
+
+test('a sealed scope leaves no spinner, step row or approval button', () => {
+  const working = [
+    { seq: 1, kind: 'StepStarted', payload: { step: 1, maxSteps: 10 }, createdAt: '' },
+    {
+      seq: 2,
+      kind: 'ActionProposed',
+      callId: 'c1',
+      payload: { tool: 'workspace.write_file' },
+      createdAt: '',
+    },
+    {
+      seq: 3,
+      kind: 'PermissionAsked',
+      callId: 'c1',
+      payload: { action: 'workspace.write_file', preview: '{}' },
+      createdAt: '',
+    },
+    { seq: 4, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
+  ];
+  const open = scopeEventSteps(working);
+  assert.equal(open.length, 1);
+  assert.equal(open[0].callId, 'c1');
+  assert.equal(open[0].state, 'approval');
+  const sealed = scopeEventSteps(working, true);
+  assert.equal(sealed.length, 1);
+  assert.equal(sealed[0].state, 'done');
+  assert.equal(sealed[0].callId, undefined);
+  assert.equal(sealed.some((step) => step.state === 'working'), false);
+});
+
+test('the task list updates live and a corrected failure is not an issue', () => {
+  const events = [
+    {
+      seq: 1,
+      kind: 'TasksUpdated',
+      payload: {
+        tasks: [
+          { id: 't1', title: 'Create schema', status: 'completed' },
+          { id: 't2', title: 'Create draft', status: 'in_progress' },
+        ],
+      },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'TasksUpdated',
+      payload: {
+        tasks: [
+          { id: 't1', title: 'Create schema', status: 'completed' },
+          { id: 't2', title: 'Create draft', status: 'completed' },
+        ],
+      },
+      createdAt: '',
+    },
+  ];
+  const tasks = scopeTasks(events);
+  assert.deepEqual(
+    tasks.map((task) => [task.id, task.status]),
+    [
+      ['t1', 'completed'],
+      ['t2', 'completed'],
+    ]
+  );
+  const failedThenFixed = [
+    {
+      seq: 1,
+      kind: 'ActionProposed',
+      callId: 'a',
+      payload: { tool: 'blueprint.upsertDraft' },
+      createdAt: '',
+    },
+    { seq: 2, kind: 'ActionFailed', callId: 'a', payload: { error: 'missing kind' }, createdAt: '' },
+    {
+      seq: 3,
+      kind: 'ActionProposed',
+      callId: 'b',
+      payload: { tool: 'blueprint.upsertDraft' },
+      createdAt: '',
+    },
+    { seq: 4, kind: 'Observation', callId: 'b', payload: { ok: true }, createdAt: '' },
+    { seq: 5, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
+  ];
+  assert.equal(hasUnresolvedFailures(failedThenFixed), false);
+  const summary = scopeToolSummary(failedThenFixed);
+  assert.equal(summary.used, 1);
+  assert.equal(summary.categories, 'Blueprint');
 });
 
 test('message references append to the shared composer without losing the draft', () => {

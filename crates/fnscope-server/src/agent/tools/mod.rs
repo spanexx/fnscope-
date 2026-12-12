@@ -1,4 +1,6 @@
 //! Workspace tool adapters exposed to the pure agent controller.
 
+pub mod blueprint;
 pub mod filesystem;
+pub mod graph;
 pub mod workspace;

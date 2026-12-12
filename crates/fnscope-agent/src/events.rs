@@ -3,8 +3,20 @@
 //! Kind names are PascalCase (`ScopeOpened`), matching the persisted `kind`
 //! column and the UI projection. Payload fields are camelCase JSON.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+/// One item in the agent's task manager.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItem {
+    /// Stable id chosen by the model.
+    pub id: String,
+    /// Short user-facing title.
+    pub title: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+}
 
 /// One event the controller emits. The server persists it and then broadcasts it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -25,8 +37,17 @@ pub enum AgentEvent {
         #[serde(rename = "maxSteps")]
         max_steps: usize,
     },
-    /// The model's ordered plan for this turn, rendered above the step rows.
-    PlanUpdated { steps: Vec<String> },
+    /// The model is thinking about this step.
+    ThoughtStarted { step: usize },
+    /// The model finished thinking; the summary is its reasoning or stated plan.
+    ThoughtCompleted {
+        step: usize,
+        #[serde(rename = "durationMs")]
+        duration_ms: u64,
+        summary: String,
+    },
+    /// The agent task manager changed.
+    TasksUpdated { tasks: Vec<TaskItem> },
     /// A short, user-facing plan summary; never raw hidden chain-of-thought.
     ThoughtSummary { summary: String },
     /// The model proposed one tool call.
@@ -106,7 +127,9 @@ impl AgentEvent {
         match self {
             Self::ScopeOpened { .. } => "ScopeOpened",
             Self::StepStarted { .. } => "StepStarted",
-            Self::PlanUpdated { .. } => "PlanUpdated",
+            Self::ThoughtStarted { .. } => "ThoughtStarted",
+            Self::ThoughtCompleted { .. } => "ThoughtCompleted",
+            Self::TasksUpdated { .. } => "TasksUpdated",
             Self::ThoughtSummary { .. } => "ThoughtSummary",
             Self::ActionProposed { .. } => "ActionProposed",
             Self::PermissionAsked { .. } => "PermissionAsked",

@@ -21,6 +21,7 @@ pub struct FenceModel {
     context: String,
     image: Option<String>,
     calls: usize,
+    last_reasoning: Option<String>,
 }
 
 impl FenceModel {
@@ -39,6 +40,7 @@ impl FenceModel {
             context,
             image,
             calls: 0,
+            last_reasoning: None,
         }
     }
 }
@@ -47,22 +49,32 @@ impl AgentModel for FenceModel {
     fn complete(
         &mut self,
         transcript: &[TranscriptMessage],
-        tools: &[ToolSpec],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
     ) -> Result<ModelReply, String> {
-        let tool_list = tools
+        let directory = capabilities
             .iter()
             .map(|tool| format!("- {}: {}", tool.name, tool.description))
             .collect::<Vec<_>>()
             .join("\n");
+        let active = advertised
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         let conversation = render_transcript(transcript);
         let prompt = format!(
-            "{}\n\nServer tools available:\n{}\n\n\
-             Start each turn with a short numbered plan (one line per step), then call the tools. \
-             Use exactly one ```fnscope-actions fence for calls. Use `workspace.read_file` or \
-             `workspace.list_dir` for those server tools; other actions are deferred to the UI. \
-             When you are done, reply without a fence.\n\n{}",
+            "{}\n\nCapability directory (call `tools.discover` with the names you need; only the \
+             loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
+             For multi-step requests, first call `todo_write` with a short task list, and update it \
+             (in_progress then completed) as you work. Before using a tool that is not in the \
+             callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use exactly one \
+             ```fnscope-actions fence for calls. The final answer must be only the answer; do not \
+             repeat the plan, numbered steps or internal notes in it. State results only from tool \
+             observations.\n\n{}",
             self.context.trim(),
-            tool_list,
+            directory,
+            active,
             clip(&conversation, MAX_TRANSCRIPT_CHARS)
         );
         let raw = self.backend.answer_with_tools(
@@ -70,11 +82,22 @@ impl AgentModel for FenceModel {
             &self.history,
             &prompt,
             self.image.as_deref(),
-            &tools.iter().map(ToolSpec::to_openai).collect::<Vec<_>>(),
+            &advertised
+                .iter()
+                .map(ToolSpec::to_openai)
+                .collect::<Vec<_>>(),
         )?;
         let (text, actions) = match raw {
-            BackendReply::Text(raw) => parse_action_block(&raw),
-            BackendReply::ToolCalls { text, calls } => {
+            BackendReply::Text { text, reasoning } => {
+                self.last_reasoning = reasoning;
+                parse_action_block(&text)
+            }
+            BackendReply::ToolCalls {
+                text,
+                reasoning,
+                calls,
+            } => {
+                self.last_reasoning = reasoning;
                 let actions = calls
                     .into_iter()
                     .map(|call| ToolCall {
@@ -100,6 +123,10 @@ impl AgentModel for FenceModel {
             .map(|action| self.tool_call(action))
             .collect::<Vec<_>>();
         Ok(ModelReply::ToolCalls { text, calls })
+    }
+
+    fn last_reasoning(&self) -> Option<String> {
+        self.last_reasoning.clone()
     }
 }
 

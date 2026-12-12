@@ -121,8 +121,11 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "upsertDraft",
             "deleteDraft",
             "wireEdge",
+            "upsertEdge",
+            "listSchemas",
         ],
     ),
+    ("tools", &["discover"]),
     (
         "workspace",
         &[
@@ -133,6 +136,8 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "invokeFn",
             "read_file",
             "list_dir",
+            "searchFunctions",
+            "getFunction",
         ],
     ),
     ("terminal", &["open", "run", "send", "read"]),
@@ -1006,14 +1011,18 @@ pub struct NativeToolCall {
     pub arguments: serde_json::Value,
 }
 
-/// Provider reply: either prose or native tool calls.
+/// Provider reply: prose plus optional reasoning, and optional tool calls.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BackendReply {
     /// Plain assistant text.
-    Text(String),
+    Text {
+        text: String,
+        reasoning: Option<String>,
+    },
     /// Prose plus tool calls, grouped from one model response.
     ToolCalls {
         text: String,
+        reasoning: Option<String>,
         calls: Vec<NativeToolCall>,
     },
 }
@@ -1041,7 +1050,10 @@ pub trait AssistantBackend: Send + Sync {
         _tools: &[serde_json::Value],
     ) -> Result<BackendReply, String> {
         self.answer(system, history, prompt, image)
-            .map(BackendReply::Text)
+            .map(|text| BackendReply::Text {
+                text,
+                reasoning: None,
+            })
     }
 }
 
@@ -1244,6 +1256,12 @@ impl AssistantBackend for OpenAiAssistant {
             .and_then(|content| content.as_str())
             .unwrap_or("")
             .to_owned();
+        let reasoning = ["reasoning_content", "reasoning", "thinking"]
+            .iter()
+            .find_map(|key| message.get(*key).and_then(|value| value.as_str()))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
         let mut calls = Vec::new();
         if let Some(raw_calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
             for (index, raw) in raw_calls.iter().enumerate() {
@@ -1276,9 +1294,16 @@ impl AssistantBackend for OpenAiAssistant {
             if prose.trim().is_empty() {
                 return Err("assistant returned an empty answer".to_owned());
             }
-            return Ok(BackendReply::Text(prose));
+            return Ok(BackendReply::Text {
+                text: prose,
+                reasoning,
+            });
         }
-        Ok(BackendReply::ToolCalls { text: prose, calls })
+        Ok(BackendReply::ToolCalls {
+            text: prose,
+            reasoning,
+            calls,
+        })
     }
 }
 

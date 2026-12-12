@@ -77,3 +77,25 @@ the stage; fix it on the branch, never stack on red.
   scope, and console errors stayed at zero.
 - Encoding: SQLite and the API round-trip `�`, `??`, `caf�` exactly; the earlier `??` was a console
   rendering artifact, now covered by a persistence test.
+
+### Modular refactor (2026-12-12)
+
+- `controller.rs` (1581 lines) split into `controller/mod.rs` (loop), `contract.rs`,
+  `discovery.rs`, `tasks.rs`, `labels.rs`, `guard.rs`, `tests.rs`.
+- `agent/run.rs` (1165 lines) split into `run/mod.rs`, `sink.rs`, `child.rs`, `tests.rs`.
+- Module docs and item comments added; no behavior change in the split. Decision 0002 records why.
+- A stale `workspace.generate_code` branch in the sink was removed; `WorkspaceInvalidated` is the
+  single write signal.
+- Sealed scopes now hydrate their event rows before first paint; the panel no longer depends on
+  actions-only history. A tuple/Map bug found in live verification was fixed.
+
+### Stage 2 live evidence (Customer + signup)
+
+- Prompt: create `Customer(id uuid required, email string required)`, create `signup` draft with
+  `email` input, step code `return email`, link `mutates` to Customer, report the draft id.
+- `#s30` opened with 5 tasks; task bar moved 0/5 -> 2/5 -> 3/5 -> 5/5.
+- Six `Thought` rows (5s, 6s, 2s, 3s, 2s, 4s) carried provider reasoning.
+- `Blueprint upsertDraft signup` failed once with `missing field kind`, was retried and succeeded;
+  `Blueprint wireEdge` returned edge id `fse_...`, kind `mutates`.
+- Header reads `Used 5 Tasks, Blueprint, Discover`, scope sealed, zero spinners, zero console errors;
+  `#m30` starts with the draft id and contains no numbered plan.

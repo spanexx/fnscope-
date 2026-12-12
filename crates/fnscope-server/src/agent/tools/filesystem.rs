@@ -189,9 +189,11 @@ impl Tool for WriteFileTool {
                 return ToolResult::failed(format!("could not create {path}: {error}"));
             }
         }
+        let previous = std::fs::read_to_string(&target).unwrap_or_default();
         if let Err(error) = std::fs::write(&target, content) {
             return ToolResult::failed(format!("could not write {path}: {error}"));
         }
+        let change = diff_summary(&previous, content);
         let functions = match rescan(&self.root, &self.store) {
             Ok(count) => count,
             Err(error) => {
@@ -200,7 +202,15 @@ impl Tool for WriteFileTool {
         };
         ToolResult::done(
             format!("wrote {path} and rescanned ({functions} functions)"),
-            json!({ "path": path, "bytes": content.len(), "functions": functions, "rescan": true }),
+            json!({
+                "path": path,
+                "bytes": content.len(),
+                "functions": functions,
+                "rescan": true,
+                "linesAdded": change.added,
+                "linesRemoved": change.removed,
+                "diff": change.preview,
+            }),
         )
     }
 }
@@ -265,7 +275,8 @@ impl Tool for PatchFileTool {
             return ToolResult::failed(format!("fragment not found in {path}"));
         }
         let next = current.replacen(find, replace, 1);
-        if let Err(error) = std::fs::write(&target, next) {
+        let change = diff_summary(&current, &next);
+        if let Err(error) = std::fs::write(&target, &next) {
             return ToolResult::failed(format!("could not write {path}: {error}"));
         }
         let functions = match rescan(&self.root, &self.store) {
@@ -276,8 +287,67 @@ impl Tool for PatchFileTool {
         };
         ToolResult::done(
             format!("patched {path} and rescanned ({functions} functions)"),
-            json!({ "path": path, "functions": functions, "rescan": true }),
+            json!({
+                "path": path,
+                "functions": functions,
+                "rescan": true,
+                "linesAdded": change.added,
+                "linesRemoved": change.removed,
+                "diff": change.preview,
+            }),
         )
+    }
+}
+
+/// One file change summary used by the UI diff pill.
+struct DiffSummary {
+    added: usize,
+    removed: usize,
+    preview: String,
+}
+
+/// Counts changed lines and builds a bounded unified-style preview.
+fn diff_summary(before: &str, after: &str) -> DiffSummary {
+    use std::collections::BTreeMap;
+    let mut balance: BTreeMap<&str, i64> = BTreeMap::new();
+    for line in before.lines() {
+        *balance.entry(line).or_default() -= 1;
+    }
+    for line in after.lines() {
+        *balance.entry(line).or_default() += 1;
+    }
+    let mut removed = 0usize;
+    let mut added = 0usize;
+    let mut preview = String::from("--- before\n+++ after\n");
+    let mut removed_lines = Vec::new();
+    let mut added_lines = Vec::new();
+    for (line, delta) in &balance {
+        if *delta < 0 {
+            removed += (-delta) as usize;
+            if removed_lines.len() < 20 {
+                removed_lines.push(*line);
+            }
+        } else if *delta > 0 {
+            added += *delta as usize;
+            if added_lines.len() < 20 {
+                added_lines.push(*line);
+            }
+        }
+    }
+    for line in removed_lines {
+        preview.push('-');
+        preview.push_str(line);
+        preview.push('\n');
+    }
+    for line in added_lines {
+        preview.push('+');
+        preview.push_str(line);
+        preview.push('\n');
+    }
+    DiffSummary {
+        added,
+        removed,
+        preview,
     }
 }
 
@@ -371,6 +441,47 @@ mod tests {
             args: json!({ "path": "../outside.txt" }),
         });
         assert!(!escaped.ok);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_and_patch_return_a_diff_summary_for_the_ui() {
+        let root = temp_root();
+        let store = std::sync::Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let writer = WriteFileTool::new(root.clone(), std::sync::Arc::clone(&store));
+        let result = writer.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({
+                "path": "src/greet.py",
+                "content": "def greet(name):\n    return f\"Hello, {name}!\"\n"
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["linesAdded"], 2);
+        assert_eq!(result.data["linesRemoved"], 0);
+        assert!(result.data["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("+def greet"));
+
+        let patcher = PatchFileTool::new(root.clone(), std::sync::Arc::clone(&store));
+        let result = patcher.execute(&ToolCall {
+            id: "call-2".to_owned(),
+            name: "workspace.patch_file".to_owned(),
+            args: json!({
+                "path": "src/greet.py",
+                "find": "Hello,",
+                "replace": "Hi,"
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["linesAdded"], 1);
+        assert_eq!(result.data["linesRemoved"], 1);
+        assert!(result.data["diff"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("+    return f\"Hi, {name}!\""));
         let _ = fs::remove_dir_all(root);
     }
 

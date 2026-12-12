@@ -1,0 +1,534 @@
+//! Bounded ReAct controller.
+//!
+//! This file owns only the loop orchestration. Contracts, discovery, tasks,
+//! labels and the loop guard live in sibling modules, one job each.
+
+mod contract;
+mod discovery;
+mod guard;
+mod labels;
+mod tasks;
+
+#[cfg(test)]
+mod tests;
+
+pub use contract::{
+    AgentModel, ControllerConfig, ControllerOutcome, EventSink, ModelReply, SealingReason,
+    TranscriptMessage,
+};
+pub use labels::describe_action;
+
+use crate::diagnostics::Diagnostics;
+use crate::events::{args_preview, AgentEvent, TaskItem};
+use crate::permission::{Effect, PermissionGate, PermissionReply};
+use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
+use discovery::{core_tools, discover_schemas};
+use guard::{alternating, trailing_repeat};
+use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
+use serde_json::json;
+use std::time::Instant;
+use tasks::{parse_tasks, with_tasks};
+
+pub fn run<M: AgentModel, S: EventSink>(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    question: &str,
+    model: &mut M,
+    registry: &ToolRegistry,
+    gate: &mut dyn PermissionGate,
+    sink: &mut S,
+    diagnostics: &mut dyn Diagnostics,
+    config: &ControllerConfig,
+) -> ControllerOutcome {
+    sink.emit(AgentEvent::ScopeOpened {
+        scope_id: scope_id.to_owned(),
+        assistant_seq,
+        mode: mode.to_owned(),
+        title: "Execution Scope".to_owned(),
+    });
+    let mut transcript = vec![TranscriptMessage::user(question)];
+    let mut deferred: Vec<ToolCall> = Vec::new();
+    let mut signatures: Vec<String> = Vec::new();
+    let mut nudged = false;
+    let mut last_text = String::new();
+    let mut advertised = core_tools(registry);
+    let mut tasks: Vec<TaskItem> = Vec::new();
+
+    for step in 1..=config.max_steps.max(1) {
+        sink.emit(AgentEvent::StepStarted {
+            step,
+            max_steps: config.max_steps,
+        });
+        sink.emit(AgentEvent::ThoughtStarted { step });
+        let thought_started = Instant::now();
+        let prompt_transcript = with_tasks(&transcript, &tasks);
+        let reply = match model.complete(&prompt_transcript, &registry.specs(), &advertised) {
+            Ok(reply) => reply,
+            Err(error) => {
+                sink.emit(AgentEvent::ThoughtCompleted {
+                    step,
+                    duration_ms: thought_started.elapsed().as_millis() as u64,
+                    summary: error.clone(),
+                });
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: format!("model-step-{step}"),
+                    error: error.clone(),
+                    retryable: true,
+                });
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: format!("The assistant could not continue: {error}"),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+        };
+        let reasoning = model.last_reasoning();
+        let (text, calls) = match reply {
+            ModelReply::Final(text) => {
+                sink.emit(AgentEvent::ThoughtCompleted {
+                    step,
+                    duration_ms: thought_started.elapsed().as_millis() as u64,
+                    summary: thought_summary(reasoning.as_deref(), &text),
+                });
+                sink.emit(AgentEvent::FinalReply {
+                    content: text.clone(),
+                });
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: text,
+                        actions: deferred,
+                        reason: SealingReason::Final,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            ModelReply::ToolCalls { text, calls } => (text, calls),
+        };
+        sink.emit(AgentEvent::ThoughtCompleted {
+            step,
+            duration_ms: thought_started.elapsed().as_millis() as u64,
+            summary: thought_summary(reasoning.as_deref(), &text),
+        });
+        last_text = text.clone();
+        if !text.trim().is_empty() {
+            transcript.push(TranscriptMessage::assistant(text.clone()));
+        }
+        if calls.is_empty() {
+            sink.emit(AgentEvent::FinalReply {
+                content: text.clone(),
+            });
+            return finish(
+                sink,
+                ControllerOutcome {
+                    answer: text,
+                    actions: deferred,
+                    reason: SealingReason::Final,
+                    steps: step,
+                    transcript,
+                },
+            );
+        }
+
+        let mut executed = false;
+        for call in calls {
+            sink.emit(AgentEvent::ActionProposed {
+                call_id: call.id.clone(),
+                tool: call.name.clone(),
+                args_preview: args_preview(&call.args, config.args_preview_chars),
+                risk: "unknown".to_owned(),
+                reason: None,
+            });
+            if call.name == "todo_write" {
+                executed = true;
+                let action_started = Instant::now();
+                match parse_tasks(&call.args) {
+                    Ok(updated) => {
+                        tasks = updated;
+                        let done = tasks
+                            .iter()
+                            .filter(|task| task.status == "completed")
+                            .count();
+                        let summary = format!("Tasks  {done}/{}", tasks.len());
+                        sink.emit(AgentEvent::ActionStarted {
+                            call_id: call.id.clone(),
+                            label: summary.clone(),
+                        });
+                        sink.emit(AgentEvent::TasksUpdated {
+                            tasks: tasks.clone(),
+                        });
+                        let output = json!({ "tasks": tasks }).to_string();
+                        sink.emit(AgentEvent::Observation {
+                            call_id: call.id.clone(),
+                            ok: true,
+                            summary: summary.clone(),
+                            simulated: false,
+                            duration_ms: Some(action_started.elapsed().as_millis() as u64),
+                            child_scope_id: None,
+                            output: Some(output.clone()),
+                        });
+                        transcript.push(TranscriptMessage::tool(format!(
+                            "todo_write: ok -> {summary} | data={output}"
+                        )));
+                        signatures.push(format!("{}:{}:true:{summary}", call.name, call.args));
+                    }
+                    Err(error) => {
+                        sink.emit(AgentEvent::ActionStarted {
+                            call_id: call.id.clone(),
+                            label: "Tasks  invalid".to_owned(),
+                        });
+                        sink.emit(AgentEvent::ActionFailed {
+                            call_id: call.id.clone(),
+                            error: error.clone(),
+                            retryable: true,
+                        });
+                        transcript.push(TranscriptMessage::tool(format!("todo_write: {error}")));
+                        signatures.push(format!("{}:{}:false:{error}", call.name, call.args));
+                    }
+                }
+                continue;
+            }
+            if call.name == "tools.discover" {
+                executed = true;
+                sink.emit(AgentEvent::ActionStarted {
+                    call_id: call.id.clone(),
+                    label: "Loading tool schemas...".to_owned(),
+                });
+                let discover_started = Instant::now();
+                let (found, missing) = discover_schemas(registry, &call.args, &mut advertised);
+                let summary = format!("loaded {} tool schema(s)", found.len());
+                let output = json!({ "tools": found, "missing": missing }).to_string();
+                sink.emit(AgentEvent::Observation {
+                    call_id: call.id.clone(),
+                    ok: true,
+                    summary: summary.clone(),
+                    simulated: false,
+                    duration_ms: Some(discover_started.elapsed().as_millis() as u64),
+                    child_scope_id: None,
+                    output: Some(output.clone()),
+                });
+                transcript.push(TranscriptMessage::tool(format!(
+                    "tools.discover: ok -> {summary} | data={output}"
+                )));
+                signatures.push(format!("{}:{}:true:{summary}", call.name, call.args));
+                continue;
+            }
+            if let Some(spec) = registry.spec(&call.name) {
+                if let Err(error) = validate_arguments(spec, &call.args) {
+                    executed = true;
+                    let message = format!("{}: {error}", call.name);
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: call.id.clone(),
+                        error: message.clone(),
+                        retryable: true,
+                    });
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
+            }
+            if registry.contains(&call.name)
+                && registry.is_executable(&call.name)
+                && !advertised.iter().any(|spec| spec.name == call.name)
+            {
+                executed = true;
+                let message = format!(
+                    "{} is not loaded in this turn; call tools.discover with that name first",
+                    call.name
+                );
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: call.id.clone(),
+                    error: message.clone(),
+                    retryable: true,
+                });
+                transcript.push(TranscriptMessage::tool(message));
+                signatures.push(format!("{}:{}:false:not-loaded", call.name, call.args));
+                continue;
+            }
+            if !registry.contains(&call.name) || !registry.is_executable(&call.name) {
+                match gate.check(&call) {
+                    Effect::Allow => deferred.push(call),
+                    Effect::Deny => {
+                        executed = true;
+                        let message = format!("permission denied: {}", call.name);
+                        sink.emit(AgentEvent::ActionFailed {
+                            call_id: call.id.clone(),
+                            error: message.clone(),
+                            retryable: false,
+                        });
+                        transcript.push(TranscriptMessage::tool(message));
+                    }
+                    Effect::Ask => {
+                        executed = true;
+                        sink.emit(AgentEvent::PermissionAsked {
+                            call_id: call.id.clone(),
+                            action: call.name.clone(),
+                            resources: Vec::new(),
+                            preview: args_preview(&call.args, config.args_preview_chars),
+                        });
+                        match gate.ask(&call) {
+                            PermissionReply::Once => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "once".to_owned(),
+                                    feedback: None,
+                                });
+                                deferred.push(call);
+                            }
+                            PermissionReply::Always => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "always".to_owned(),
+                                    feedback: None,
+                                });
+                                gate.remember(&call);
+                                deferred.push(call);
+                            }
+                            PermissionReply::Reject(feedback) => {
+                                sink.emit(AgentEvent::PermissionReplied {
+                                    call_id: call.id.clone(),
+                                    reply: "reject".to_owned(),
+                                    feedback: feedback.clone(),
+                                });
+                                let message = feedback
+                                    .filter(|text| !text.trim().is_empty())
+                                    .unwrap_or_else(|| "permission rejected".to_owned());
+                                sink.emit(AgentEvent::ActionFailed {
+                                    call_id: call.id.clone(),
+                                    error: message.clone(),
+                                    retryable: false,
+                                });
+                                transcript.push(TranscriptMessage::tool(message));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            match gate.check(&call) {
+                Effect::Allow => {}
+                Effect::Deny => {
+                    executed = true;
+                    let message = format!("permission denied: {}", call.name);
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: call.id.clone(),
+                        error: message.clone(),
+                        retryable: false,
+                    });
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
+                Effect::Ask => {
+                    executed = true;
+                    sink.emit(AgentEvent::PermissionAsked {
+                        call_id: call.id.clone(),
+                        action: call.name.clone(),
+                        resources: Vec::new(),
+                        preview: args_preview(&call.args, config.args_preview_chars),
+                    });
+                    match gate.ask(&call) {
+                        PermissionReply::Once => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "once".to_owned(),
+                                feedback: None,
+                            });
+                        }
+                        PermissionReply::Always => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "always".to_owned(),
+                                feedback: None,
+                            });
+                            gate.remember(&call);
+                        }
+                        PermissionReply::Reject(feedback) => {
+                            sink.emit(AgentEvent::PermissionReplied {
+                                call_id: call.id.clone(),
+                                reply: "reject".to_owned(),
+                                feedback: feedback.clone(),
+                            });
+                            let message = feedback
+                                .filter(|text| !text.trim().is_empty())
+                                .unwrap_or_else(|| "permission rejected".to_owned());
+                            sink.emit(AgentEvent::ActionFailed {
+                                call_id: call.id.clone(),
+                                error: message.clone(),
+                                retryable: false,
+                            });
+                            transcript.push(TranscriptMessage::tool(message));
+                            continue;
+                        }
+                    }
+                }
+            }
+            executed = true;
+            sink.emit(AgentEvent::ActionStarted {
+                call_id: call.id.clone(),
+                label: describe_action(&call),
+            });
+            let action_started = Instant::now();
+            let result = registry.execute(&call);
+            if result.ok {
+                sink.emit(AgentEvent::Observation {
+                    call_id: call.id.clone(),
+                    ok: true,
+                    summary: result.summary.clone(),
+                    simulated: result.simulated,
+                    duration_ms: Some(action_started.elapsed().as_millis() as u64),
+                    child_scope_id: result
+                        .data
+                        .get("childScopeId")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned),
+                    output: (!result.data.is_null()).then(|| result.data.to_string()),
+                });
+                if is_workspace_mutation(&call.name) {
+                    let paths = invalidated_paths(&call, &result.data);
+                    sink.emit(AgentEvent::WorkspaceInvalidated { paths });
+                }
+            } else {
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: call.id.clone(),
+                    error: result.summary.clone(),
+                    retryable: true,
+                });
+            }
+            let mut observed = format!(
+                "{}: {} -> {}",
+                call.name,
+                if result.ok { "ok" } else { "error" },
+                result.summary
+            );
+            if !result.data.is_null() {
+                observed.push_str(" | data=");
+                observed.push_str(&result.data.to_string());
+            }
+            transcript.push(TranscriptMessage::tool(observed));
+            if result.ok && crate::diagnostics::is_mutation(&call.name) {
+                if let Some(report) = diagnostics.after_mutation(&call) {
+                    sink.emit(AgentEvent::Diagnostics {
+                        command: report.command.clone(),
+                        ok: report.ok,
+                        errors: report.errors.clone(),
+                    });
+                    if !report.ok {
+                        let mut message = format!("{} reported errors", report.command);
+                        for line in &report.errors {
+                            message.push('\n');
+                            message.push_str(line);
+                        }
+                        transcript.push(TranscriptMessage::tool(message));
+                    }
+                }
+            }
+            signatures.push(format!(
+                "{}:{}:{}:{}",
+                call.name, call.args, result.ok, result.summary
+            ));
+            let repeat = trailing_repeat(&signatures);
+            if repeat >= config.repeat_threshold && !nudged {
+                nudged = true;
+                sink.emit(AgentEvent::ThoughtSummary {
+                    summary: format!(
+                        "You have repeated `{}` with the same arguments and result. Change the call or finish.",
+                        call.name
+                    ),
+                });
+            } else if repeat >= config.repeat_seal {
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: format!(
+                            "Stopped: `{}` repeated the same call and result {} times.",
+                            call.name, repeat
+                        ),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            if alternating(&signatures, config.alternating_threshold) {
+                if !nudged {
+                    nudged = true;
+                    sink.emit(AgentEvent::ThoughtSummary {
+                        summary:
+                            "You are alternating between the same two calls. Break the loop or finish."
+                                .to_owned(),
+                    });
+                } else {
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer: "Stopped: the assistant is alternating between the same calls."
+                                .to_owned(),
+                            actions: deferred,
+                            reason: SealingReason::Stuck,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
+            }
+        }
+        if !executed {
+            // Only calls the UI owns: seal now and let the existing chip runner
+            // execute them, preserving the historical action contract.
+            let answer = if last_text.trim().is_empty() {
+                "Deferred workspace actions.".to_owned()
+            } else {
+                last_text.clone()
+            };
+            sink.emit(AgentEvent::FinalReply {
+                content: answer.clone(),
+            });
+            return finish(
+                sink,
+                ControllerOutcome {
+                    answer,
+                    actions: deferred,
+                    reason: SealingReason::Final,
+                    steps: step,
+                    transcript,
+                },
+            );
+        }
+    }
+
+    let answer = if last_text.trim().is_empty() {
+        format!(
+            "Stopped after {} steps without a final reply.",
+            config.max_steps
+        )
+    } else {
+        last_text
+    };
+    sink.emit(AgentEvent::FinalReply {
+        content: answer.clone(),
+    });
+    finish(
+        sink,
+        ControllerOutcome {
+            answer,
+            actions: deferred,
+            reason: SealingReason::MaxSteps,
+            steps: config.max_steps,
+            transcript,
+        },
+    )
+}
+
+fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerOutcome {
+    sink.emit(AgentEvent::ScopeSealed {
+        reason: outcome.reason.as_str().to_owned(),
+    });
+    outcome
+}

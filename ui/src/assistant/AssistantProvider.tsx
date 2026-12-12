@@ -288,39 +288,45 @@ export function AssistantProvider({
     const controller = new AbortController();
     const generation = askGeneration.current;
     fetchAssistantSession(scope, controller.signal)
-      .then((session) => {
+      .then(async (session) => {
         if (controller.signal.aborted || askGeneration.current !== generation) return;
         const hydrated = hydrateConversation(session);
-        setTurns(hydrated.turns);
-        turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
-        // P0 projection: historical turns have actions but no event rows. The
-        // endpoint returns the same shape, so the panel can render either path.
-        const withActions = hydrated.turns.filter(
-          (turn) => turn.role === 'assistant' && turn.seq && turn.actions?.length
+        // A sealed scope is hydrated from its durable event rows before the first
+        // paint: the panel must never depend on the live stream for its history.
+        const archived = hydrated.turns.filter(
+          (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
         );
-        if (withActions.length) {
-          void Promise.all(
-            withActions.map(async (turn) => {
-              try {
-                const events = await fetchScopeEvents(scope, `s${turn.seq}`, controller.signal);
-                return [turn.id, events.events] as const;
-              } catch {
-                return null;
-              }
-            })
-          ).then((entries) => {
-            if (controller.signal.aborted || askGeneration.current !== generation) return;
-            const byTurn = new Map(
-              entries.filter((entry): entry is readonly [number, AgentEventView[]] => Boolean(entry))
-            );
-            if (!byTurn.size) return;
-            setTurns((previous) =>
-              previous.map((turn) =>
-                byTurn.has(turn.id) ? { ...turn, events: byTurn.get(turn.id) } : turn
-              )
-            );
-          });
+        const entries = await Promise.all(
+          archived.map(async (turn) => {
+            try {
+              const events = await fetchScopeEvents(scope, `s${turn.seq}`, controller.signal);
+              const childScopes = await fetchChildScopes(scope, events.events, controller.signal);
+              return [turn.seq as number, events.events, childScopes] as const;
+            } catch {
+              return null;
+            }
+          })
+        );
+        if (controller.signal.aborted || askGeneration.current !== generation) return;
+        const bySeq = new Map<
+          number,
+          readonly [number, AgentEventView[], Record<string, AgentEventView[]>]
+        >();
+        for (const entry of entries) {
+          if (entry) bySeq.set(entry[0], entry);
         }
+        const turns = hydrated.turns.map((turn) => {
+          if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+          const entry = bySeq.get(turn.seq);
+          if (!entry) return turn;
+          return {
+            ...turn,
+            events: Array.isArray(entry[1]) ? entry[1] : [],
+            ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
+          };
+        });
+        setTurns(turns);
+        turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
       })
       .catch(() => {
         // An older server has no session route; the drawer keeps its local turns.

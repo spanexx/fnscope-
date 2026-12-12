@@ -1,0 +1,142 @@
+//! Controller contracts: transcript, model adapter, sink, config and outcome.
+
+use crate::events::AgentEvent;
+use crate::tools::{ToolCall, ToolSpec};
+
+/// One message passed to the model adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptMessage {
+    /// `user`, `assistant` or `tool`.
+    pub role: String,
+    /// Rendered content.
+    pub content: String,
+}
+
+impl TranscriptMessage {
+    /// User question or tool observation written as a user-role tool result.
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_owned(),
+            content: content.into(),
+        }
+    }
+
+    /// Assistant text preceding tool calls.
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_owned(),
+            content: content.into(),
+        }
+    }
+
+    /// Tool observation.
+    pub fn tool(content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".to_owned(),
+            content: content.into(),
+        }
+    }
+
+    /// Dynamic tail message (task list, mode rules) for the next model call.
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_owned(),
+            content: content.into(),
+        }
+    }
+}
+
+/// One model response.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelReply {
+    /// The assistant is done; this text is the reply outside the scope.
+    Final(String),
+    /// The assistant wants tools; `text` is the prose before the calls.
+    ToolCalls { text: String, calls: Vec<ToolCall> },
+}
+
+/// Model adapter owned by the server.
+pub trait AgentModel {
+    /// Produces the next reply from the bounded transcript, the full capability
+    /// directory and the schemas currently loaded into this turn.
+    fn complete(
+        &mut self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
+    ) -> Result<ModelReply, String>;
+
+    /// Provider reasoning for the last completed model call, when it exposes one.
+    fn last_reasoning(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Event sink owned by the server; persistence happens before broadcast.
+pub trait EventSink {
+    /// Persists and/or broadcasts one event.
+    fn emit(&mut self, event: AgentEvent);
+}
+
+/// Controller limits.
+#[derive(Clone, Debug)]
+pub struct ControllerConfig {
+    /// Maximum model steps.
+    pub max_steps: usize,
+    /// Identical `(tool, args, result)` repeats that trigger one nudge.
+    pub repeat_threshold: usize,
+    /// Repeats after the nudge that seal the scope as stuck.
+    pub repeat_seal: usize,
+    /// A,B,A,B repeats that trigger one nudge.
+    pub alternating_threshold: usize,
+    /// Longest argument preview in an `ActionProposed` event.
+    pub args_preview_chars: usize,
+}
+
+impl Default for ControllerConfig {
+    fn default() -> Self {
+        Self {
+            max_steps: 10,
+            repeat_threshold: 3,
+            repeat_seal: 4,
+            alternating_threshold: 4,
+            args_preview_chars: 600,
+        }
+    }
+}
+
+/// Why the scope stopped changing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealingReason {
+    Final,
+    Stuck,
+    MaxSteps,
+    Interrupted,
+}
+
+impl SealingReason {
+    /// Store/UI value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Final => "final",
+            Self::Stuck => "stuck",
+            Self::MaxSteps => "stuck",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+/// What one controller run produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControllerOutcome {
+    /// Human-readable reply.
+    pub answer: String,
+    /// Calls the UI still owns (unknown to the server registry).
+    pub actions: Vec<ToolCall>,
+    /// Why the scope sealed.
+    pub reason: SealingReason,
+    /// Steps actually used.
+    pub steps: usize,
+    /// Transcript including observations.
+    pub transcript: Vec<TranscriptMessage>,
+}
