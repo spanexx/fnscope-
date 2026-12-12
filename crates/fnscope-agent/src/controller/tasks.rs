@@ -43,7 +43,6 @@ pub(super) fn parse_tasks(args: &Value) -> Result<Vec<TaskItem>, String> {
 }
 
 /// Adds the live task list to the model tail without persisting a duplicate.
-/// Adds the live task list to the model tail without persisting a duplicate.
 pub(super) fn with_tasks(
     transcript: &[TranscriptMessage],
     tasks: &[TaskItem],

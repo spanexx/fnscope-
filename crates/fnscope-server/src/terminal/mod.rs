@@ -12,7 +12,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use session::{CreateRequest, Owner, Session, SessionStatus, SessionView};
+use session::{CreateRequest, Session, SessionView};
+#[cfg(test)]
+use session::{Owner, SessionStatus};
 
 /// Most concurrent sessions one server allows.
 pub const MAX_SESSIONS: usize = 32;
@@ -101,6 +103,7 @@ impl SessionRegistry {
 }
 
 /// The lifecycle state of a session as text for tests and previews.
+#[cfg(test)]
 pub fn status_label(status: SessionStatus) -> &'static str {
     match status {
         SessionStatus::Idle => "idle",
@@ -111,6 +114,7 @@ pub fn status_label(status: SessionStatus) -> &'static str {
 }
 
 /// The owner of a session as text.
+#[cfg(test)]
 pub fn owner_label(owner: Owner) -> &'static str {
     match owner {
         Owner::User => "user",
