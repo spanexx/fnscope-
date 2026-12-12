@@ -53,3 +53,12 @@ source, per goal-stack-delivery §1.
 - `bash ui/build.sh` rebuilt dist.
 - `bash scripts/check-culture.sh` CULTURE_OK.
 - Commit and PR next; stack merge remains a human gate.
+
+### P1 � attempt 1
+
+- Added `crates/fnscope-agent` (events, registry, bounded controller) with 8 tests.
+- Added server adapters: fenced model, store sink, SSE stream, `workspace.read_file`,
+  `workspace.list_dir`; `agentLoop: true` branch, deferred actions, max_tokens 4096.
+- Server tests: 12 agent/route tests; focused route test proves a full HTTP loop.
+- UI: SSE subscription with buffered events, event rows plus chip fallback, post-ask event fetch.
+- Next: full gate count, culture, commit, PR.

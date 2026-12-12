@@ -152,9 +152,11 @@ const {
   stripActiveContext,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
 const {
+  executionScopeEventMeta,
   executionScopeMeta,
   executionScopePhase,
   executionScopes,
+  hasScopeWork,
   isScopeOpen,
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
@@ -710,6 +712,39 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(alone.settled, 0);
   // A blank id still yields a renderable scope rather than an empty chip.
   assert.equal(executionScopeMeta([], '  ').id, 's1');
+
+  // A one-step prose answer is not a work scope; a real tool observation is.
+  assert.equal(hasScopeWork([{ kind: 'StepStarted' }, { kind: 'FinalReply' }]), false);
+  assert.equal(hasScopeWork([{ kind: 'ActionProposed' }]), true);
+  assert.equal(hasScopeWork([{ kind: 'Observation' }]), true);
+  assert.deepEqual(
+    executionScopes([
+      {
+        id: 9,
+        seq: 9,
+        role: 'assistant',
+        content: 'plain',
+        events: [{ seq: 1, kind: 'FinalReply', payload: {}, createdAt: '' }],
+      },
+    ]).size,
+    0
+  );
+  const eventScope = executionScopes([
+    {
+      id: 10,
+      seq: 10,
+      role: 'assistant',
+      content: 'worked',
+      events: [
+        { seq: 1, kind: 'ActionProposed', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+        { seq: 2, kind: 'Observation', payload: { ok: true }, createdAt: '' },
+        { seq: 3, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
+      ],
+    },
+  ]).get(10);
+  assert.equal(eventScope.id, 's10');
+  assert.equal(eventScope.state, 'sealed');
+  assert.equal(eventScope.steps, 2);
 });
 
 test('a scope dropdown closes and reopens without mutating the previous set', () => {  const empty = new Set();

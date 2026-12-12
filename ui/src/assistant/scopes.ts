@@ -5,6 +5,8 @@
  */
 import type { ActionChip, ActionChipStatus } from './actions';
 import type { Turn } from './AssistantProvider';
+import type { AgentEventView } from '../lib/types';
+import { scopeEventSteps } from './agentEvents';
 
 /** Sealed scopes are immutable history; open scopes can still grow. */
 export type ExecutionScopeState = 'open' | 'sealed';
@@ -58,6 +60,49 @@ export function executionScopePhase(statuses: readonly ActionChipStatus[]): Exec
   return 'complete';
 }
 
+/** True when an event list contains actual work, not just a one-step prose answer. */
+export function hasScopeWork(events: readonly AgentEventView[] | undefined): boolean {
+  return Boolean(
+    events?.some((event) =>
+      ['ActionProposed', 'Observation', 'ActionFailed', 'PermissionAsked', 'Diagnostics'].includes(
+        event.kind
+      )
+    )
+  );
+}
+
+/** Builds one scope's metadata from its durable event rows. */
+export function executionScopeEventMeta(
+  events: readonly AgentEventView[],
+  id: string
+): ExecutionScopeMeta {
+  const steps = scopeEventSteps(events);
+  const sealed = events.some((event) => event.kind === 'ScopeSealed');
+  const asked = events.some((event) => event.kind === 'PermissionAsked');
+  const replied = events.some((event) => event.kind === 'PermissionReplied');
+  const failed = events.some(
+    (event) =>
+      event.kind === 'ActionFailed' ||
+      (event.kind === 'Diagnostics' && event.payload.ok === false)
+  );
+  const phase: ExecutionScopePhase = asked && !replied
+    ? 'needs-approval'
+    : !sealed
+      ? 'working'
+      : failed
+        ? 'issues'
+        : 'complete';
+  return {
+    id: id.trim() || 's1',
+    state: sealed ? 'sealed' : 'open',
+    phase,
+    title: PHASE_TITLE[phase],
+    footer: PHASE_FOOTER[phase],
+    steps: steps.length,
+    settled: sealed ? steps.length : steps.filter((step) => step.state === 'done').length,
+  };
+}
+
 /** Builds one scope's metadata from its steps and its durable id. */
 export function executionScopeMeta(
   chips: readonly ActionChip[],
@@ -102,13 +147,24 @@ export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionSc
   const scopes = new Map<number, ExecutionScopeMeta>();
   let ordinal = 0;
   for (const turn of turns) {
-    if (turn.role !== 'assistant' || !turn.actions?.length) continue;
+    if (
+      turn.role !== 'assistant' ||
+      (!turn.actions?.length && !hasScopeWork(turn.events))
+    ) {
+      continue;
+    }
     ordinal += 1;
     const seq =
       typeof turn.seq === 'number' && Number.isFinite(turn.seq) && turn.seq > 0
         ? Math.trunc(turn.seq)
         : ordinal;
-    scopes.set(turn.id, executionScopeMeta(turn.actions, `s${seq}`));
+    const id = `s${seq}`;
+    scopes.set(
+      turn.id,
+      turn.actions?.length
+        ? executionScopeMeta(turn.actions, id)
+        : executionScopeEventMeta(turn.events ?? [], id)
+    );
   }
   return scopes;
 }

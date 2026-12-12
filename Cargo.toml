@@ -4,6 +4,7 @@ members = [
     "crates/fnscope-parser",
     "crates/fnscope-core",
     "crates/fnscope-enrich",
+    "crates/fnscope-agent",
     "crates/fnscope-server",
     "crates/fnscope-cli",
     "crates/fnscope-store",
@@ -23,6 +24,7 @@ axum = "0.8"
 base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+fnscope-agent = { path = "crates/fnscope-agent" }
 globset = "0.4"
 hex = "0.4"
 portable-pty = "0.9"

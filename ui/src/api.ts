@@ -883,6 +883,14 @@ function assistantScopeEventsUrl(scope: ScopeDescriptor, scopeId: string): strin
   )}/events`;
 }
 
+/** URL of the live Execution Scope event feed. */
+export function assistantScopeStreamUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) {
+    throw new Error('assistant scope events are unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/stream`;
+}
+
 /**
  * Reads one scope's durable events. An older server has no route; the caller
  * keeps its action-chip fallback when this rejects.

@@ -74,6 +74,9 @@ pub struct AssistantRequest {
     /// Hidden mention/focus line; appended to the prompt tail and never archived.
     #[serde(default)]
     pub focus: Option<String>,
+    /// Opt into the server-owned ReAct loop (P1+). Older clients omit it.
+    #[serde(default)]
+    pub agent_loop: bool,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -125,6 +128,8 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "generateCode",
             "scanProject",
             "invokeFn",
+            "read_file",
+            "list_dir",
         ],
     ),
     ("terminal", &["open", "run", "send", "read"]),
@@ -981,6 +986,9 @@ pub(crate) fn build_messages(
     messages
 }
 
+/// Enough room for a prose answer plus a tool fence; the old 800 truncated plans.
+const MAX_ANSWER_TOKENS: u32 = 4096;
+
 /// One model backend; tests inject a fake.
 pub trait AssistantBackend: Send + Sync {
     /// Answers one question with the fixed system prompt, prior turns and an
@@ -1111,7 +1119,7 @@ impl AssistantBackend for OpenAiAssistant {
             "model": self.model,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 800,
+            "max_tokens": MAX_ANSWER_TOKENS,
         });
         let mut request = self
             .agent

@@ -477,6 +477,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnscope-agent"
+version = "0.16.4"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fnscope-core"
 version = "0.16.4"
 dependencies = [
@@ -541,6 +549,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "fnscope-agent",
  "fnscope-core",
  "fnscope-model",
  "fnscope-store",
