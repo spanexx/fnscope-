@@ -69,8 +69,39 @@ export interface Turn {
   actions?: ActionChip[];
   /** Durable or projected agent events for this turn's Execution Scope. */
   events?: AgentEventView[];
+  /** Events of child scopes, keyed by `s<parent>.<k>`. */
+  childScopes?: Record<string, AgentEventView[]>;
   /** True when a viewport image was attached to this user turn. */
   viewport?: boolean;
+}
+
+/** Fetches the events of every child scope referenced by a parent event list. */
+async function fetchChildScopes(
+  scope: ScopeDescriptor,
+  events: AgentEventView[],
+  signal: AbortSignal
+): Promise<Record<string, AgentEventView[]>> {
+  const ids = [
+    ...new Set(
+      events
+        .map((event) =>
+          typeof event.payload?.childScopeId === 'string' ? event.payload.childScopeId : ''
+        )
+        .filter((id) => id.length > 0)
+    ),
+  ];
+  const out: Record<string, AgentEventView[]> = {};
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const child = await fetchScopeEvents(scope, id, signal);
+        out[id] = child.events;
+      } catch {
+        // A child scope is additive; losing it must not hide the parent.
+      }
+    })
+  );
+  return out;
 }
 
 /**
@@ -607,11 +638,19 @@ export function AssistantProvider({
           }
           if (assistantSeq) {
             void fetchScopeEvents(scope, `s${assistantSeq}`, controller.signal)
-              .then((events) => {
+              .then(async (events) => {
+                if (controller.signal.aborted) return;
+                const childScopes = await fetchChildScopes(scope, events.events, controller.signal);
                 if (controller.signal.aborted) return;
                 setTurns((previous) =>
                   previous.map((turn) =>
-                    turn.id === assistantTurnId ? { ...turn, events: events.events } : turn
+                    turn.id === assistantTurnId
+                      ? {
+                          ...turn,
+                          events: events.events,
+                          ...(Object.keys(childScopes).length ? { childScopes } : {}),
+                        }
+                      : turn
                   )
                 );
               })

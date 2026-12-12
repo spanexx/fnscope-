@@ -324,6 +324,24 @@ export default function AssistantPanel({
                             {step.detail}
                           </p>
                         ) : null}
+                        {step.childScopeId && turn.childScopes?.[step.childScopeId] ? (
+                          <details className="mt-1.5 rounded border border-line/70 bg-surface/50 px-2 py-1">
+                            <summary className="cursor-pointer select-none text-[9.5px] font-medium text-muted">
+                              Sub-scope {step.childScopeId}
+                            </summary>
+                            <ul className="mt-1 space-y-0.5">
+                              {scopeEventSteps(turn.childScopes[step.childScopeId]).map((child) => (
+                                <li
+                                  key={child.id}
+                                  className="min-w-0 whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint"
+                                >
+                                  {child.label}
+                                  {child.detail ? ` - ${child.detail}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        ) : null}
                         {step.kind === 'PermissionAsked' && step.callId ? (
                           <div className="mt-1.5 flex gap-1.5">
                             <button

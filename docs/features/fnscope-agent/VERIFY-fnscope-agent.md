@@ -43,7 +43,7 @@
   `Observed read src/legacy/helpers.js (11 lines)`, `Step 2/10`, `SCOPE SEALED · EXITED`, then the
   reply `#m2` outside the scope. The user bubble is only the typed question; no Active context leak.
 
-## P2 � native tool schemas and validation repair
+## P2 - native tool schemas and validation repair
 
 - **Provider contract.** `AssistantBackend::answer_with_tools` advertises the catalog with
   `tools`/`tool_choice: auto`; the OpenAI adapter parses native `tool_calls`. The default trait
@@ -77,7 +77,7 @@
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
 
-## P3 � suspended permissions and plan/build modes
+## P3 - suspended permissions and plan/build modes
 
 - **Policy.** `fnscope-agent::permission` has ordered rules, last-match-wins, `*` globs and a
   `deny > ask > allow` evaluation; un-matched actions are `ask`, never silent allow. `build` asks for
@@ -103,7 +103,7 @@
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
 
-## P4 � real mutations, code bodies, live invoke and diagnostics
+## P4 - real mutations, code bodies, live invoke and diagnostics
 
 - **Code bodies.** `DraftFnStep.code` / `.language` persist through schema 10 and codegen emits real
   step code for TypeScript, Python, Rust and Go, keeping the visible stub only when no step has a
@@ -126,6 +126,32 @@
 
 - `cargo fmt --all -- --check` OK.
 - `cargo test --workspace` **623 passed, 0 failed**.
+- `npm --prefix ui test` **122 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.
+
+## P5 - sub-agent delegation and the MCP bridge
+
+- **Child scopes.** `task` spawns `s<parent>.<k>` with `parent_scope_id`, an isolated empty history,
+  the task prompt and the mode implied by `subagent_type` (`explore`/`plan` ? plan, `build` ? build).
+  Children do not receive `task`, so recursion stops at one level. The server test proves `s2.1`,
+  its parent link, plan mode, a `ScopeSealed` event, no recursive task call, and that the child does
+  not archive an assistant message.
+- **Task observation.** The parent sees `s2.1 sealed after 1 steps: <answer>` and an
+  `Observation.childScopeId`; the UI fetches the child events and renders a collapsible sub-scope.
+- **ExternalHarness.** `fnscope-agent::delegation` exposes the trait and the `task` tool; the local
+  child runner is one implementation, so an external runtime can be substituted.
+- **MCP.** `McpClient` + `register_mcp_tools` register `<server>_<tool>` with an intact JSON Schema and
+  the normal permission gate. `StdioMcpClient` speaks newline-delimited JSON-RPC (initialize,
+  initialized, tools/list, tools/call). Test: a Node fake MCP server lists `echo`, registers as
+  `fake_echo` and returns `echo:hi`. `FNSCOPE_MCP_SERVERS` configures servers; malformed config is
+  ignored.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **629 passed, 0 failed**.
 - `npm --prefix ui test` **122 passed**.
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.

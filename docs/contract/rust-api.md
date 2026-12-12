@@ -1776,7 +1776,7 @@ policy has a broad allow followed by `ask` rules; `plan` starts from deny and al
 check, scan, invoke, terminal read/open and all `ui.*`.
 
 When a server-owned tool evaluates to `ask`, the controller emits `PermissionAsked` and blocks on a
-reply channel inside the active tool task. The scope stays open (`Scope open � Waiting for
+reply channel inside the active tool task. The scope stays open (`Scope open - Waiting for
 approval`). The UI posts:
 
 `POST /api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}`
@@ -1800,12 +1800,12 @@ DEFAULT ''`). `DraftFnStep` gains `code` and `language` (empty on older rows). C
 
 New server-owned tools (all gated by the P3 policy):
 
-- `workspace.write_file { path, content }` � root-contained, rescan after writing.
-- `workspace.patch_file { path, find, replace }` � exact first occurrence, rescan after writing.
-- `workspace.scanProject { path? }` � re-parses the current root only; another path is rejected.
-- `workspace.generateCode { dryRun?, overwrite? }` � dry run by default; `dryRun:false` writes and
+- `workspace.write_file { path, content }` - root-contained, rescan after writing.
+- `workspace.patch_file { path, find, replace }` - exact first occurrence, rescan after writing.
+- `workspace.scanProject { path? }` - re-parses the current root only; another path is rejected.
+- `workspace.generateCode { dryRun?, overwrite? }` - dry run by default; `dryRun:false` writes and
   rescans. This tool is no longer deferred to the UI.
-- `workspace.invokeFn { fnId, args?, className?, receiverArgs?, live? }` � detects `node`, `python3`,
+- `workspace.invokeFn { fnId, args?, className?, receiverArgs?, live? }` - detects `node`, `python3`,
   `go` or `cargo` from the function's file extension. A live envelope carries `simulated:false`; when
   no runtime exists the call returns a simulated envelope with `simulated:true` and a `SIMULATED`
   summary, unless `live:true` was requested, which fails instead of pretending. The `Observation`
@@ -1821,3 +1821,29 @@ controller asks the stack for a check: `npx tsc --noEmit` (when `node_modules/.b
 `Diagnostics { command, ok, errors }` event and feeds the error lines back to the model as a tool
 observation so repair happens before sealing. `AssistantResponse.wrote` is true when the turn changed
 files; the UI reloads the graph and keyed views on that flag.
+
+## 34. Sub-agent delegation and MCP tools (2026-12-11, additive to 0.16.4)
+
+The parent scope gains one tool:
+
+`task { prompt, subagent_type?: "explore" | "plan" | "build", description? }`
+
+Each call opens a child scope `s<parentSeq>.<k>` (`k` starts at 1), stores `parent_scope_id`, and runs
+the same bounded controller with an empty history and the task prompt as the child question. `explore`
+and `plan` use the `plan` policy; `build` uses `build`. Child scopes never receive the `task` tool, so
+delegation depth is one. A child seal does not archive an assistant message; its result is the concise
+`TaskOutcome { scopeId, answer, steps, sealed }` returned to the parent.
+
+Successful `Observation` events gain an optional `childScopeId`. The parent transcript receives the
+child answer as the tool observation summary, and the UI fetches `s<parent>.<k>` events and renders
+them as a collapsible sub-scope under the `task` row.
+
+`fnscope-agent::delegation` defines `ExternalHarness` (`run(&TaskRequest) -> Result<TaskOutcome, String>`)
+and `TaskTool`; the local sub-agent is one implementation, so an external runtime can replace it.
+
+MCP bridge: `McpClient` lists and calls tools; `register_mcp_tools(registry, server, client)` registers
+each as `<server>_<tool>` with the server's JSON Schema, under the existing `allow`/`ask`/`deny`
+policy. The server ships `StdioMcpClient` (newline-delimited JSON-RPC, `initialize` +
+`notifications/initialized` + `tools/list` + `tools/call`). Servers are configured with
+`FNSCOPE_MCP_SERVERS` as a JSON array of `{ "name", "command", "args": [] }`; an absent or malformed
+value leaves the built-in catalog unchanged. Only the parent scope registers MCP tools.
