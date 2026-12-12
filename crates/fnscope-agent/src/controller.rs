@@ -8,6 +8,7 @@ use crate::diagnostics::{self, Diagnostics};
 use crate::events::{args_preview, AgentEvent};
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry, ToolSpec};
+use serde_json::Value;
 
 /// One message passed to the model adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +157,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut deferred: Vec<ToolCall> = Vec::new();
     let mut signatures: Vec<String> = Vec::new();
     let mut nudged = false;
+    let mut planned = false;
     let mut last_text = String::new();
 
     for step in 1..=config.max_steps.max(1) {
@@ -219,6 +221,13 @@ pub fn run<M: AgentModel, S: EventSink>(
                     transcript,
                 },
             );
+        }
+        if !planned {
+            planned = true;
+            let plan = extract_plan(&text);
+            if !plan.is_empty() {
+                sink.emit(AgentEvent::PlanUpdated { steps: plan });
+            }
         }
 
         let mut executed = false;
@@ -363,6 +372,7 @@ pub fn run<M: AgentModel, S: EventSink>(
             executed = true;
             sink.emit(AgentEvent::ActionStarted {
                 call_id: call.id.clone(),
+                label: describe_action(&call),
             });
             let result = registry.execute(&call);
             if result.ok {
@@ -377,7 +387,12 @@ pub fn run<M: AgentModel, S: EventSink>(
                         .get("childScopeId")
                         .and_then(|value| value.as_str())
                         .map(str::to_owned),
+                    output: (!result.data.is_null()).then(|| result.data.to_string()),
                 });
+                if diagnostics::is_mutation(&call.name) {
+                    let paths = invalidated_paths(&call, &result.data);
+                    sink.emit(AgentEvent::WorkspaceInvalidated { paths });
+                }
             } else {
                 sink.emit(AgentEvent::ActionFailed {
                     call_id: call.id.clone(),
@@ -385,12 +400,17 @@ pub fn run<M: AgentModel, S: EventSink>(
                     retryable: true,
                 });
             }
-            transcript.push(TranscriptMessage::tool(format!(
+            let mut observed = format!(
                 "{}: {} -> {}",
                 call.name,
                 if result.ok { "ok" } else { "error" },
                 result.summary
-            )));
+            );
+            if !result.data.is_null() {
+                observed.push_str(" | data=");
+                observed.push_str(&result.data.to_string());
+            }
+            transcript.push(TranscriptMessage::tool(observed));
             if result.ok && diagnostics::is_mutation(&call.name) {
                 if let Some(report) = diagnostics.after_mutation(&call) {
                     sink.emit(AgentEvent::Diagnostics {
@@ -532,6 +552,108 @@ fn alternating(signatures: &[String], threshold: usize) -> bool {
     (0..threshold.saturating_sub(2)).all(|index| tail[index] == tail[index + 2])
 }
 
+/// Pulls a short ordered plan out of the model's prose.
+///
+/// Providers are asked for numbered lines; bullets are accepted too. This is a
+/// display projection, never hidden reasoning.
+fn extract_plan(text: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let rest = if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            Some(rest)
+        } else {
+            let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+            if digits > 0 && digits <= 2 {
+                trimmed[digits..]
+                    .strip_prefix('.')
+                    .or_else(|| trimmed[digits..].strip_prefix(')'))
+                    .map(str::trim)
+            } else {
+                None
+            }
+        };
+        if let Some(rest) = rest {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                steps.push(rest.chars().take(160).collect());
+            }
+        }
+        if steps.len() == 8 {
+            break;
+        }
+    }
+    steps
+}
+
+/// Human-readable status for the active row, written from the actual call.
+pub fn describe_action(call: &ToolCall) -> String {
+    let arg = |key: &str| call.args.get(key).and_then(Value::as_str).unwrap_or("");
+    let nested = |key: &str| call.args.pointer(key).and_then(Value::as_str).unwrap_or("");
+    match call.name.as_str() {
+        "workspace.write_file" => format!("Writing {}...", arg("path")),
+        "workspace.patch_file" => format!("Patching {}...", arg("path")),
+        "workspace.read_file" => format!("Reading {}...", arg("path")),
+        "workspace.list_dir" => {
+            let path = arg("path");
+            format!("Listing {}...", if path.is_empty() { "." } else { path })
+        }
+        "workspace.scanProject" => "Rescanning the project...".to_owned(),
+        "workspace.generateCode" => "Generating files...".to_owned(),
+        "workspace.invokeFn" => format!("Running {}...", arg("fnId")),
+        "blueprint.upsertSchema" => {
+            let schema = nested("/schema/name");
+            format!(
+                "Saving {} schema...",
+                if schema.is_empty() { "the" } else { schema }
+            )
+        }
+        "blueprint.upsertDraft" => {
+            let draft = nested("/draft/name");
+            format!(
+                "Saving {} draft...",
+                if draft.is_empty() { "the" } else { draft }
+            )
+        }
+        "blueprint.deleteSchema" => "Deleting the schema...".to_owned(),
+        "blueprint.deleteDraft" => "Deleting the draft...".to_owned(),
+        "blueprint.upsertEdge" => "Linking the draft to its schema...".to_owned(),
+        "terminal.run" => format!("Running `{}`...", arg("command")),
+        "task" => {
+            let description = arg("description");
+            format!(
+                "Delegating: {}...",
+                if description.is_empty() {
+                    "subtask"
+                } else {
+                    description
+                }
+            )
+        }
+        other => format!("Running {other}..."),
+    }
+}
+
+/// Paths a mutation touched, for the UI's refresh event.
+fn invalidated_paths(call: &ToolCall, data: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(path) = data.get("path").and_then(Value::as_str) {
+        paths.push(path.to_owned());
+    }
+    if let Some(files) = data.get("files").and_then(Value::as_array) {
+        paths.extend(files.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
+    if paths.is_empty() {
+        if let Some(path) = call.args.get("path").and_then(Value::as_str) {
+            paths.push(path.to_owned());
+        }
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,6 +787,128 @@ mod tests {
         assert!(kinds.contains(&"PermissionAsked"));
         assert!(kinds.contains(&"PermissionReplied"));
         assert!(kinds.contains(&"Observation"));
+    }
+
+    #[test]
+    fn a_plan_and_the_full_data_payload_reach_the_ui_and_the_model() {
+        struct Lookup;
+        impl Tool for Lookup {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::object("lookup", "Look up", &[])
+            }
+            fn execute(&self, _call: &ToolCall) -> ToolResult {
+                ToolResult::done(
+                    "created the function",
+                    json!({ "fnId": "greet", "returned": "Hello, Ada!", "nested": { "ok": true } }),
+                )
+            }
+        }
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Lookup));
+        let mut model = Scripted::new(vec![
+            ModelReply::ToolCalls {
+                text: "1. Create greet\n2. Run it with Ada".to_owned(),
+                calls: vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "lookup".to_owned(),
+                    args: json!({}),
+                }],
+            },
+            ModelReply::Final("Done.".to_owned()),
+        ]);
+        let mut sink = Recorder::default();
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Create greet",
+            &mut model,
+            &registry,
+            &mut AllowAll,
+            &mut sink,
+            &mut NoDiagnostics,
+            &ControllerConfig::default(),
+        );
+        assert_eq!(outcome.answer, "Done.");
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::PlanUpdated { steps } if steps == &["Create greet", "Run it with Ada"]
+        )));
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ActionStarted { label, .. } if label == "Running lookup..."
+        )));
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Observation { output: Some(output), .. }
+                if output.contains("\"returned\":\"Hello, Ada!\"")
+                    && output.contains("\"nested\":{\"ok\":true}")
+        )));
+        assert!(model.transcripts[1].iter().any(|message| {
+            message.role == "tool"
+                && message.content.contains("\"fnId\":\"greet\"")
+                && message.content.contains("\"nested\":{\"ok\":true}")
+        }));
+    }
+
+    #[test]
+    fn a_successful_file_mutation_emits_workspace_invalidated() {
+        struct Writer;
+        impl Tool for Writer {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::object(
+                    "workspace.write_file",
+                    "Write",
+                    &[("path", "string", true), ("content", "string", true)],
+                )
+            }
+            fn execute(&self, call: &ToolCall) -> ToolResult {
+                let path = call
+                    .args
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                ToolResult::done("wrote", json!({ "path": path, "bytes": 12 }))
+            }
+        }
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(Writer));
+        let mut model = Scripted::new(vec![
+            ModelReply::ToolCalls {
+                text: "Writing.".to_owned(),
+                calls: vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "workspace.write_file".to_owned(),
+                    args: json!({ "path": "src/greet.py", "content": "x" }),
+                }],
+            },
+            ModelReply::Final("Done.".to_owned()),
+        ]);
+        let mut sink = Recorder::default();
+        let _ = run(
+            "s2",
+            2,
+            "build",
+            "Write it",
+            &mut model,
+            &registry,
+            &mut AllowAll,
+            &mut sink,
+            &mut NoDiagnostics,
+            &ControllerConfig::default(),
+        );
+        assert!(
+            sink.events.iter().any(|event| matches!(
+                event,
+                AgentEvent::WorkspaceInvalidated { paths } if paths == &["src/greet.py"]
+            )),
+            "{:?}",
+            sink.events
+        );
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ActionStarted { label, .. } if label == "Writing src/greet.py..."
+        )));
     }
 
     #[test]

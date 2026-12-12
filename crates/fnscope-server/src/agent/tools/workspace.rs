@@ -249,7 +249,20 @@ impl Tool for InvokeTool {
                     map.insert("simulated".to_owned(), Value::Bool(false));
                     map.insert("mode".to_owned(), Value::String(mode_word(mode).to_owned()));
                 }
-                ToolResult::done(format!("LIVE {} ({})", fn_id, mode_word(mode)), value)
+                let output = value
+                    .get("data")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+                    .to_string();
+                let output = if output.chars().count() > 400 {
+                    output.chars().take(400).collect::<String>() + "..."
+                } else {
+                    output
+                };
+                ToolResult::done(
+                    format!("LIVE {} ({}) returned {}", fn_id, mode_word(mode), output),
+                    value,
+                )
             }
             Err(failure) => {
                 let reason = runner::failure_message(mode, &failure);

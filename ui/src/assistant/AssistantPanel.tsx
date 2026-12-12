@@ -28,7 +28,7 @@ import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, toggleCollapsedScope, type ExecutionScopeMeta } from './scopes';
-import { scopeEventSteps } from './agentEvents';
+import { scopeEventSteps, scopePlan } from './agentEvents';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
@@ -226,6 +226,7 @@ export default function AssistantPanel({
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
     const eventSteps = scopeEventSteps(turn.events);
+    const plan = scopePlan(turn.events);
     const sealed = meta.state === 'sealed';
     const collapsed = collapsedScopes.has(turn.id);
     const stepsId = `scope-steps-${meta.id}`;
@@ -279,6 +280,18 @@ export default function AssistantPanel({
             </span>
           </button>
         </header>
+        {plan.length ? (
+          <div className="border-b border-line/60 bg-surface/40 px-2 py-1.5">
+            <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-faint">Plan</p>
+            <ol className="mt-0.5 list-decimal space-y-0.5 pl-4 text-[10px] leading-4 text-muted">
+              {plan.map((item, index) => (
+                <li key={`${index}-${item}`} className="min-w-0 break-words">
+                  {item}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
         <ul
           id={stepsId}
           hidden={collapsed}
@@ -287,7 +300,6 @@ export default function AssistantPanel({
         >
           {eventSteps.length
             ? eventSteps
-                .filter((step) => !(actions.length && step.kind === 'ActionProposed'))
                 .map((step) => {
                 const icon =
                   step.state === 'done' ? (
@@ -323,6 +335,16 @@ export default function AssistantPanel({
                           <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
                             {step.detail}
                           </p>
+                        ) : null}
+                        {step.output ? (
+                          <details className="mt-1 rounded border border-line/70 bg-surface/50 px-2 py-1">
+                            <summary className="cursor-pointer select-none text-[9.5px] font-medium text-muted">
+                              Output
+                            </summary>
+                            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint">
+                              {step.output}
+                            </pre>
+                          </details>
                         ) : null}
                         {step.childScopeId && turn.childScopes?.[step.childScopeId] ? (
                           <details className="mt-1.5 rounded border border-line/70 bg-surface/50 px-2 py-1">

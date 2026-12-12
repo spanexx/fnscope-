@@ -1,0 +1,79 @@
+# Goal: make the fnscope assistant an actual event-driven agent
+
+Status: in progress. Branch `feat/agent-lifecycle`, off `main` at v0.17.1.
+This contract is the source of truth for the four stages. No release, tag or
+version bump happens until Stage 4 is green.
+
+## Outcome
+
+A prompt sent to `#sN` starts a scope immediately and the UI draws it from one
+SSE stream, not from the HTTP response. The agent discovers tools and graph
+objects on its own, mutates schemas/drafts on the server, invokes functions with
+their real return values visible to the model, refuses forbidden actions in
+`plan`, and delegates when it decides to. Three live, zero-hand-holding prompts
+must succeed.
+
+## Evidence
+
+- Stage 1: Rust + UI tests, a UTF-8 persistence test, a full-tool-data
+  observation test, and a browser run where `#sN` appears on send and a
+  permission is answered before the POST returns.
+- Stage 2: automated test + browser run where the agent discovers a tool via
+  `tools.discover`, creates schema/draft server-side, the graph refreshes from
+  `WorkspaceInvalidated`, and `workspace.searchFunctions` returns the new fnId.
+- Stage 3: tests proving repeated/rejected calls seal `Stuck`, plan-mode system
+  rules, and real `py_compile` errors returned to the model.
+- Stage 4: the three live prompts in the request, with console/network logs and
+  screenshots under `.reports/agent-lifecycle/`.
+
+## Scope
+
+In: `crates/fnscope-agent`, `crates/fnscope-server/src/agent`, the assistant
+routes, `ui/src/assistant`, `ui/src/App.tsx`, contracts/docs for the feature.
+Out: new providers, non-stdio MCP transports, desktop packaging changes.
+
+## Authority and decisions
+
+- Decisions inside the contract are delegated. Locked API/schema changes are
+  noted in `docs/contract/rust-api.md`; irreversible or published changes wait
+  for the human gate.
+- Single source of truth: one `EventSource` per active session; the POST only
+  finalizes the turn.
+- Plan text comes from the provider as an optional `plan` array, not invented
+  from tool names.
+- `ActionStarted.label` is generated server-side from tool + args, so the UI
+  never guesses.
+- `WorkspaceInvalidated` replaces the `wrote` flag as the refresh trigger; the
+  flag stays as a fallback for older servers.
+- Full tool `data` goes to the model; event output is the same JSON, bounded only
+  for display.
+- No release notes or version bump before Stage 4.
+
+## Budget
+
+Four stages, one focused attempt each, then a blocker report. A red gate stops
+the stage; fix it on the branch, never stack on red.
+
+## Ledger
+
+- 2026-12-12: branch created from `main` (v0.17.1). v0.17.0/v0.17.1 marked
+  pre-release on GitHub with warnings. Parked live-scope and tool-data changes
+  carried onto this branch; `v0.17.2` notes deleted. Stage 1 starts.
+
+### Stage 1 - event-driven lifecycle: PASSED
+
+- Events: `PlanUpdated`, `ActionStarted { label }`, `Observation { output }`, `WorkspaceInvalidated`
+  added and persisted. The controller derives the plan from the model's numbered lines, writes the
+  action label from tool + args, keeps the full tool data in the model transcript and emits
+  invalidation for file mutations.
+- UI: a live assistant turn is created from the first SSE event, updated in place, merged per call id,
+  renders the plan checklist, expandable output, and dispatches `fnscope:workspace-changed` on
+  invalidation. The POST response replaces the live turn rather than appending a duplicate.
+- Tests: 632 Rust, 123 UI, `UI_CHECK_OK (141)`, `CULTURE_OK`. New tests: plan + full data transcript,
+  workspace invalidation, UTF-8 round trip.
+- Live: `#s18` appeared while the composer still showed Stop assistant; `PLAN` rendered three steps;
+  `Writing src/status.py...` and `Reading src/status.py...` rows updated live; `WorkspaceInvalidated`
+  fired; `#s24` showed NEEDS APPROVAL with Allow once/Always/Reject; Allow once resumed the same
+  scope, and console errors stayed at zero.
+- Encoding: SQLite and the API round-trip `�`, `??`, `caf�` exactly; the earlier `??` was a console
+  rendering artifact, now covered by a persistence test.

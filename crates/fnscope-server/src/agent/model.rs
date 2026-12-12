@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// Longest rendered transcript before the model prompt is clipped.
-const MAX_TRANSCRIPT_CHARS: usize = 24_000;
+const MAX_TRANSCRIPT_CHARS: usize = 60_000;
 
 /// Builds the next model reply through the existing assistant backend.
 pub struct FenceModel {
@@ -57,6 +57,7 @@ impl AgentModel for FenceModel {
         let conversation = render_transcript(transcript);
         let prompt = format!(
             "{}\n\nServer tools available:\n{}\n\n\
+             Start each turn with a short numbered plan (one line per step), then call the tools. \
              Use exactly one ```fnscope-actions fence for calls. Use `workspace.read_file` or \
              `workspace.list_dir` for those server tools; other actions are deferred to the UI. \
              When you are done, reply without a fence.\n\n{}",

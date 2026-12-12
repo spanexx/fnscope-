@@ -25,6 +25,8 @@ pub enum AgentEvent {
         #[serde(rename = "maxSteps")]
         max_steps: usize,
     },
+    /// The model's ordered plan for this turn, rendered above the step rows.
+    PlanUpdated { steps: Vec<String> },
     /// A short, user-facing plan summary; never raw hidden chain-of-thought.
     ThoughtSummary { summary: String },
     /// The model proposed one tool call.
@@ -58,6 +60,8 @@ pub enum AgentEvent {
     ActionStarted {
         #[serde(rename = "callId")]
         call_id: String,
+        /// Human-readable status, written server-side from tool and arguments.
+        label: String,
     },
     /// A tool call produced a result.
     Observation {
@@ -71,7 +75,12 @@ pub enum AgentEvent {
         /// Child scope opened by this call, when it delegated.
         #[serde(rename = "childScopeId", skip_serializing_if = "Option::is_none")]
         child_scope_id: Option<String>,
+        /// Full structured result, for the expandable output row.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
+    /// A tool changed the workspace; the UI must refresh its graph and views.
+    WorkspaceInvalidated { paths: Vec<String> },
     /// A stack diagnostic command ran.
     Diagnostics {
         command: String,
@@ -97,12 +106,14 @@ impl AgentEvent {
         match self {
             Self::ScopeOpened { .. } => "ScopeOpened",
             Self::StepStarted { .. } => "StepStarted",
+            Self::PlanUpdated { .. } => "PlanUpdated",
             Self::ThoughtSummary { .. } => "ThoughtSummary",
             Self::ActionProposed { .. } => "ActionProposed",
             Self::PermissionAsked { .. } => "PermissionAsked",
             Self::PermissionReplied { .. } => "PermissionReplied",
             Self::ActionStarted { .. } => "ActionStarted",
             Self::Observation { .. } => "Observation",
+            Self::WorkspaceInvalidated { .. } => "WorkspaceInvalidated",
             Self::Diagnostics { .. } => "Diagnostics",
             Self::ActionFailed { .. } => "ActionFailed",
             Self::ScopeSealed { .. } => "ScopeSealed",
@@ -125,7 +136,7 @@ impl AgentEvent {
             Self::ActionProposed { call_id, .. }
             | Self::PermissionAsked { call_id, .. }
             | Self::PermissionReplied { call_id, .. }
-            | Self::ActionStarted { call_id }
+            | Self::ActionStarted { call_id, .. }
             | Self::Observation { call_id, .. }
             | Self::ActionFailed { call_id, .. } => Some(call_id),
             _ => None,
@@ -164,6 +175,7 @@ mod tests {
             simulated: false,
             duration_ms: Some(4),
             child_scope_id: Some("s2.1".to_owned()),
+            output: Some("{\"lines\":42}".to_owned()),
         };
         assert_eq!(event.kind(), "Observation");
         assert_eq!(event.call_id(), Some("call-1"));

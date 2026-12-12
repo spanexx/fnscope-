@@ -60,6 +60,9 @@ impl EventSink for StoreSink {
         if let AgentEvent::ActionProposed { call_id, tool, .. } = &event {
             self.calls.insert(call_id.clone(), tool.clone());
         }
+        if let AgentEvent::WorkspaceInvalidated { .. } = &event {
+            self.wrote = true;
+        }
         if let AgentEvent::Observation {
             call_id, ok: true, ..
         } = &event
@@ -786,6 +789,11 @@ mod tests {
         let result = tool.execute(&call);
         assert!(result.ok, "{}", result.summary);
         assert!(result.summary.starts_with("LIVE"), "{}", result.summary);
+        assert!(
+            result.summary.contains("Hello, Ada!"),
+            "the transcript must carry the returned value: {}",
+            result.summary
+        );
         let simulated = result
             .data
             .get("simulated")
@@ -1013,6 +1021,25 @@ mod tests {
             .list_assistant_messages(&session.id, 50)
             .expect("messages");
         assert_eq!(messages.len(), 2, "the child must not archive a message");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn assistant_messages_round_trip_utf8_without_loss() {
+        let root = temp_root();
+        let store = Store::open(root.join("fnscope.db")).expect("store");
+        let session = store
+            .get_or_create_assistant_session("/project/utf8")
+            .expect("session");
+        let text = "It ran live — not simulated. 你好, café, naïve.";
+        store
+            .append_assistant_message(&session.id, "assistant", text, "complete", None, None)
+            .expect("append");
+        let messages = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, text);
         let _ = std::fs::remove_dir_all(root);
     }
 

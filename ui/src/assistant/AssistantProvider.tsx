@@ -236,6 +236,8 @@ export function AssistantProvider({
   const actionBus = useActionBus();
   /** Events received before the assistant turn exists, keyed by `s<seq>`. */
   const liveEvents = useRef<Map<string, AgentEventView[]>>(new Map());
+  /** Turns created from live events, keyed by `s<seq>`, so they update in place. */
+  const liveTurnIds = useRef<Map<string, number>>(new Map());
   const [vision, setVision] = useState(false);
   const [attachViewport, setAttachViewportState] = useState(false);
   const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
@@ -354,13 +356,36 @@ export function AssistantProvider({
         const list = liveEvents.current.get(scopeId) ?? [];
         list.push(event);
         liveEvents.current.set(scopeId, list);
-        setTurns((previous) =>
-          previous.map((turn) =>
-            typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
-              ? { ...turn, events: [...list] }
-              : turn
-          )
-        );
+        if (event.kind === 'WorkspaceInvalidated') {
+          window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
+        }
+        setTurns((previous) => {
+          const existing = previous.find(
+            (turn) => typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
+          );
+          if (existing) {
+            return previous.map((turn) =>
+              turn.id === existing.id ? { ...turn, events: [...list] } : turn
+            );
+          }
+          // A primary scope has no turn yet only while its request is running.
+          // Render it live so a suspended permission is answerable before the
+          // response lands; child scopes (`s2.1`) stay attached to the parent.
+          if (!/^s\d+$/.test(scopeId)) return previous;
+          const id = ++turnSeq.current;
+          liveTurnIds.current.set(scopeId, id);
+          return [
+            ...previous,
+            {
+              id,
+              role: 'assistant',
+              content: '',
+              status: 'streaming',
+              seq: Number(scopeId.slice(1)),
+              events: [...list],
+            },
+          ];
+        });
       } catch {
         // A malformed frame is ignored; the persisted route remains authoritative.
       }
@@ -611,25 +636,29 @@ export function AssistantProvider({
         const assistantStatus = response.assistantStatus;
         if (response.ok && response.answer) {
           const chips = hydrateActionChips(response.actions);
-          const assistantTurnId = ++turnSeq.current;
+          const liveKey = assistantSeq ? `s${assistantSeq}` : '';
+          const liveId = liveKey ? liveTurnIds.current.get(liveKey) : undefined;
+          if (liveKey) liveTurnIds.current.delete(liveKey);
+          const assistantTurnId = liveId ?? ++turnSeq.current;
           const buffered = assistantSeq ? liveEvents.current.get(`s${assistantSeq}`) : undefined;
           setTurns((previous) => {
             const withUser = userSeq
               ? previous.map((turn) => (turn.id === userTurnId ? { ...turn, seq: userSeq } : turn))
               : previous;
-            return [
-              ...withUser,
-              {
-                id: assistantTurnId,
-                role: 'assistant',
-                content: response.answer as string,
-                context: response.context,
-                ...(assistantSeq ? { seq: assistantSeq } : {}),
-                ...(assistantStatus ? { status: assistantStatus } : {}),
-                ...(chips.length ? { actions: chips } : {}),
-                ...(buffered?.length ? { events: buffered } : {}),
-              },
-            ];
+            const nextTurn: Turn = {
+              id: assistantTurnId,
+              role: 'assistant',
+              content: response.answer as string,
+              context: response.context,
+              ...(assistantSeq ? { seq: assistantSeq } : {}),
+              ...(assistantStatus ? { status: assistantStatus } : {}),
+              ...(chips.length ? { actions: chips } : {}),
+              ...(buffered?.length ? { events: buffered } : {}),
+            };
+            if (liveId && withUser.some((turn) => turn.id === liveId)) {
+              return withUser.map((turn) => (turn.id === liveId ? nextTurn : turn));
+            }
+            return [...withUser, nextTurn];
           });
           if (chips.length) void runChips(assistantTurnId, chips);
           if (response.wrote) {

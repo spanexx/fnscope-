@@ -21,6 +21,8 @@ export interface ScopeEventStep {
   simulated?: boolean;
   /** Child scope opened by this observation, when it delegated. */
   childScopeId?: string;
+  /** Full structured tool result, rendered in an expandable block. */
+  output?: string;
 }
 
 function text(value: unknown): string {
@@ -47,6 +49,13 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     case 'ThoughtSummary': {
       const summary = text(payload.summary).trim();
       return summary ? { id, kind: event.kind, label: 'Thinking', detail: summary, state: 'info' } : null;
+    }
+    case 'PlanUpdated':
+      // The checklist renders above the rows, not as a row of its own.
+      return null;
+    case 'ActionStarted': {
+      const label = text(payload.label) || 'Running...';
+      return { id, kind: event.kind, label, state: 'working' };
     }
     case 'ActionProposed': {
       const tool = text(payload.tool) || 'action';
@@ -87,6 +96,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const ok = payload.ok !== false;
       const simulated = payload.simulated === true;
       const childScopeId = text(payload.childScopeId);
+      const output = text(payload.output);
       return {
         id,
         kind: event.kind,
@@ -95,6 +105,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         state: ok ? 'done' : 'failed',
         ...(simulated ? { simulated: true } : {}),
         ...(childScopeId ? { childScopeId } : {}),
+        ...(output ? { output } : {}),
       };
     }
     case 'Diagnostics': {
@@ -125,9 +136,68 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
 export function scopeEventSteps(events: readonly AgentEventView[] | undefined): ScopeEventStep[] {
   if (!events?.length) return [];
   const steps: ScopeEventStep[] = [];
+  const byCall = new Map<string, number>();
   for (const event of events) {
     const step = scopeEventStep(event);
-    if (step) steps.push(step);
+    if (!step) continue;
+    const callId = event.callId ?? undefined;
+    const index = callId ? byCall.get(callId) : undefined;
+    if (index !== undefined) {
+      const previous = steps[index];
+      if (event.kind === 'ActionStarted') {
+        steps[index] = { ...previous, label: step.label, state: 'working' };
+        continue;
+      }
+      if (event.kind === 'Observation' || event.kind === 'ActionFailed') {
+        steps[index] = {
+          ...previous,
+          label: step.label,
+          state: step.state,
+          ...(step.detail ? { detail: step.detail } : {}),
+          ...(step.output ? { output: step.output } : {}),
+          ...(step.simulated ? { simulated: true } : {}),
+          ...(step.childScopeId ? { childScopeId: step.childScopeId } : {}),
+        };
+        continue;
+      }
+      if (event.kind === 'PermissionAsked') {
+        steps[index] = {
+          ...previous,
+          kind: 'PermissionAsked',
+          label: step.label,
+          state: 'approval',
+          ...(step.detail ? { detail: step.detail } : {}),
+          ...(step.callId ? { callId: step.callId } : {}),
+        };
+        continue;
+      }
+      if (event.kind === 'PermissionReplied') {
+        steps[index] = {
+          ...previous,
+          kind: 'PermissionReplied',
+          label: step.label,
+          state: step.state,
+          callId: undefined,
+          ...(step.detail ? { detail: step.detail } : {}),
+        };
+        continue;
+      }
+    }
+    steps.push(step);
+    if (callId) byCall.set(callId, steps.length - 1);
   }
   return steps;
+}
+
+/** Latest ordered plan rendered above the step rows. */
+export function scopePlan(events: readonly AgentEventView[] | undefined): string[] {
+  if (!events?.length) return [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event.kind !== 'PlanUpdated') continue;
+    const steps = event.payload.steps;
+    if (!Array.isArray(steps)) return [];
+    return steps.map((step) => text(step)).filter(Boolean);
+  }
+  return [];
 }

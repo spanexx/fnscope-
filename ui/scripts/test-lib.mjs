@@ -160,7 +160,7 @@ const {
   isScopeOpen,
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
-const { scopeEventStep, scopeEventSteps } = await bundle(
+const { scopeEventStep, scopeEventSteps, scopePlan } = await bundle(
   'src/assistant/agentEvents.ts',
   'assistant-agent-events'
 );
@@ -793,14 +793,12 @@ test('agent events project into clean scope rows and keep header events out', ()
     steps.map((step) => [step.kind, step.state, step.label]),
     [
       ['StepStarted', 'working', 'Step 1/10'],
-      ['ActionProposed', 'working', 'read_file'],
-      ['Observation', 'done', 'Observed'],
+      ['ActionProposed', 'done', 'Observed'],
       ['Diagnostics', 'failed', 'Diagnostics failed'],
     ]
   );
-  assert.equal(steps[1].detail, '{"path":"src/greet.ts"}');
-  assert.equal(steps[2].detail, '42 lines');
-  assert.equal(steps[3].detail, 'tsc --noEmit: TS2322 at greet.ts:8');
+  assert.equal(steps[1].detail, '42 lines');
+  assert.equal(steps[2].detail, 'tsc --noEmit: TS2322 at greet.ts:8');
 
   assert.equal(scopeEventStep({ seq: 7, kind: 'ScopeOpened', payload: {}, createdAt: '' }), null);
   assert.equal(scopeEventStep({ seq: 8, kind: 'ScopeSealed', payload: {}, createdAt: '' }), null);
@@ -825,6 +823,60 @@ test('a simulated observation is labelled with a SIM flag', () => {
     createdAt: '',
   });
   assert.equal(child.childScopeId, 's2.1');
+});
+
+test('agent events merge one call into one live row and keep the plan', () => {
+  const events = [
+    {
+      seq: 1,
+      kind: 'PlanUpdated',
+      payload: { steps: ['Create greet', 'Run it with Ada'] },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'ActionProposed',
+      callId: 'c1',
+      payload: { tool: 'workspace.write_file', argsPreview: '{"path":"src/greet.py"}' },
+      createdAt: '',
+    },
+    {
+      seq: 3,
+      kind: 'ActionStarted',
+      callId: 'c1',
+      payload: { label: 'Writing src/greet.py...' },
+      createdAt: '',
+    },
+    {
+      seq: 4,
+      kind: 'PermissionAsked',
+      callId: 'c1',
+      payload: { action: 'workspace.write_file', preview: '{}' },
+      createdAt: '',
+    },
+    {
+      seq: 5,
+      kind: 'PermissionReplied',
+      callId: 'c1',
+      payload: { reply: 'once' },
+      createdAt: '',
+    },
+    {
+      seq: 6,
+      kind: 'Observation',
+      callId: 'c1',
+      payload: { ok: true, summary: 'wrote src/greet.py', output: '{"bytes":42}' },
+      createdAt: '',
+    },
+  ];
+  assert.deepEqual(scopePlan(events), ['Create greet', 'Run it with Ada']);
+  assert.equal(scopeEventSteps(events.slice(1, 3))[0].label, 'Writing src/greet.py...');
+  const merged = scopeEventSteps(events.filter((event) => event.kind !== 'ActionStarted'));
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].state, 'done');
+  assert.equal(merged[0].output, '{"bytes":42}');
+  assert.equal(merged[0].callId, undefined);
+  assert.equal(scopePlan([]).length, 0);
 });
 
 test('message references append to the shared composer without losing the draft', () => {
