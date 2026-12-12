@@ -5,7 +5,7 @@
 //! and seals the scope with a final, stuck, max-step or interrupted reason.
 
 use crate::events::{args_preview, AgentEvent};
-use crate::tools::{ToolCall, ToolRegistry, ToolSpec};
+use crate::tools::{validate_arguments, ToolCall, ToolRegistry, ToolSpec};
 
 /// One message passed to the model adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +226,20 @@ pub fn run<M: AgentModel, S: EventSink>(
                 risk: "unknown".to_owned(),
                 reason: None,
             });
-            if !registry.contains(&call.name) {
+            if let Some(spec) = registry.spec(&call.name) {
+                if let Err(error) = validate_arguments(spec, &call.args) {
+                    executed = true;
+                    let message = format!("{}: {error}", call.name);
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: call.id.clone(),
+                        error: message.clone(),
+                        retryable: true,
+                    });
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
+            }
+            if !registry.contains(&call.name) || !registry.is_executable(&call.name) {
                 deferred.push(call);
                 continue;
             }
@@ -383,7 +396,7 @@ fn alternating(signatures: &[String], threshold: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Tool, ToolResult};
+    use crate::tools::{Tool, ToolResult, ToolSpec};
     use serde_json::json;
     use std::collections::VecDeque;
 
@@ -457,6 +470,49 @@ mod tests {
             name: name.to_owned(),
             args: json!({ "path": path }),
         }
+    }
+
+    #[test]
+    fn invalid_tool_arguments_are_fed_back_before_deferring() {
+        let mut registry = registry();
+        registry.register_spec(ToolSpec::object(
+            "blueprint.upsertSchema",
+            "Create a schema",
+            &[("schema", "object", true)],
+        ));
+        let mut model = Scripted::new(vec![
+            ModelReply::ToolCalls {
+                text: "Creating.".to_owned(),
+                calls: vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "blueprint.upsertSchema".to_owned(),
+                    args: json!({}),
+                }],
+            },
+            ModelReply::Final("Fixed.".to_owned()),
+        ]);
+        let mut sink = Recorder::default();
+        let outcome = run(
+            "s2",
+            2,
+            "build",
+            "Create a schema",
+            &mut model,
+            &registry,
+            &mut sink,
+            &ControllerConfig::default(),
+        );
+        assert_eq!(outcome.answer, "Fixed.");
+        assert!(outcome.actions.is_empty());
+        assert!(sink.events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ActionFailed { error, .. }
+                if error.contains("missing required field `schema`")
+        )));
+        assert!(model.transcripts[1]
+            .iter()
+            .any(|message| message.role == "tool"
+                && message.content.contains("missing required field")));
     }
 
     #[test]

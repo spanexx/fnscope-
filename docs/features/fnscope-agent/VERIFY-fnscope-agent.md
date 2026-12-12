@@ -42,3 +42,37 @@
   `#s2` with `Step 1/10`, `workspace.read_file`,
   `Observed read src/legacy/helpers.js (11 lines)`, `Step 2/10`, `SCOPE SEALED · EXITED`, then the
   reply `#m2` outside the scope. The user bubble is only the typed question; no Active context leak.
+
+## P2 � native tool schemas and validation repair
+
+- **Provider contract.** `AssistantBackend::answer_with_tools` advertises the catalog with
+  `tools`/`tool_choice: auto`; the OpenAI adapter parses native `tool_calls`. The default trait
+  implementation falls back to text, so all existing fakes and fenced clients keep working.
+- **Catalog.** `agent/catalog.rs` defines JSON Schemas for `ui.*`, `blueprint.*`, `workspace.*`
+  and `terminal.*`, including the nested `schema.fields` and `draft.{inputs,steps,edges}` shapes
+  and `generateCode.dryRun`. `ToolRegistry::register_spec` advertises deferred actions without
+  making them executable.
+- **Validation.** `validate_arguments` checks the object, required fields, primitive types, enums
+  and `additionalProperties: false`. A failure emits `ActionFailed` with the exact field and adds
+  a `role: tool` transcript entry; the next model step can self-correct.
+- **Tests.** Pure crate: native argument validation and a controller repair round. Server:
+  a native backend returns three validated blueprint/codegen calls without a fence; the turn
+  archives all three as deferred actions with zero `ActionFailed`. Full gate below.
+- **Prompt.** `max_tokens` rises from 800 to 4096 so prose plus a fence/native plan is not
+  truncated; the prompt lists the server tools and keeps the fenced fallback instructions.
+
+### Deviations
+
+- Blueprint/terminal mutations remain deferred to the UI chip runner in P2. P4 moves file mutation
+  and real codegen server-side; P3 adds the permission gate that must wrap them.
+- The schema validator covers the object surface used by these tools, not the full JSON Schema
+  specification.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **607 passed, 0 failed** (expected after the P2 tests).
+- `npm --prefix ui test` **121 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (141 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.

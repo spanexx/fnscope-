@@ -111,6 +111,7 @@ pub trait Tool: Send + Sync {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: Vec<Box<dyn Tool>>,
+    advertised: Vec<ToolSpec>,
 }
 
 impl ToolRegistry {
@@ -119,40 +120,123 @@ impl ToolRegistry {
         Self::default()
     }
 
-    /// Registers one tool; a later tool with the same name wins.
+    /// Registers one executable tool; a later tool with the same name wins.
     pub fn register(&mut self, tool: Box<dyn Tool>) {
+        let spec = tool.spec();
+        self.advertised
+            .retain(|existing| existing.name != spec.name);
+        self.advertised.push(spec);
         let name = tool.spec().name;
         self.tools.retain(|existing| existing.spec().name != name);
         self.tools.push(tool);
     }
 
-    /// Advertised specs in registration order.
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools.iter().map(|tool| tool.spec()).collect()
+    /// Advertises a tool the server does not execute (the UI owns it).
+    pub fn register_spec(&mut self, spec: ToolSpec) {
+        if self.contains(&spec.name) {
+            return;
+        }
+        self.advertised.push(spec);
     }
 
-    /// Executes a known tool, or returns a failed result when it is absent.
+    /// Advertised specs in registration order.
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.advertised.clone()
+    }
+
+    /// Returns one advertised spec by name.
+    pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
+        self.advertised.iter().find(|spec| spec.name == name)
+    }
+
+    /// Executes a known executable tool, or returns a failed result.
     pub fn execute(&self, call: &ToolCall) -> ToolResult {
         match self.tools.iter().find(|tool| tool.spec().name == call.name) {
             Some(tool) => tool.execute(call),
-            None => ToolResult::failed(format!("unknown tool: {}", call.name)),
+            None => ToolResult::failed(format!("tool is not server-executable: {}", call.name)),
         }
     }
 
-    /// True when the registry advertises this name.
+    /// True when the registry advertises this name (executable or deferred).
     pub fn contains(&self, name: &str) -> bool {
+        self.advertised.iter().any(|spec| spec.name == name)
+    }
+
+    /// True when the server owns execution for this name.
+    pub fn is_executable(&self, name: &str) -> bool {
         self.tools.iter().any(|tool| tool.spec().name == name)
     }
 
-    /// Number of registered tools.
+    /// Number of executable tools.
     pub fn len(&self) -> usize {
         self.tools.len()
     }
 
-    /// True when no tool is registered.
+    /// True when no executable tool is registered.
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
     }
+}
+
+/// Minimal JSON Schema validation for the object-shaped tool arguments.
+pub fn validate_arguments(spec: &ToolSpec, args: &Value) -> Result<(), String> {
+    let Some(object) = args.as_object() else {
+        return Err("arguments must be a JSON object".to_owned());
+    };
+    let properties = spec.parameters.get("properties").and_then(Value::as_object);
+    let required = spec
+        .parameters
+        .get("required")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for name in required.iter().filter_map(Value::as_str) {
+        if object.get(name).is_none() {
+            return Err(format!("missing required field `{name}`"));
+        }
+    }
+    if let Some(properties) = properties {
+        for (key, value) in object {
+            let Some(rule) = properties.get(key) else {
+                if spec
+                    .parameters
+                    .get("additionalProperties")
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    return Err(format!("unexpected field `{key}`"));
+                }
+                continue;
+            };
+            if let Some(kind) = rule.get("type").and_then(Value::as_str) {
+                let matches = match kind {
+                    "string" => value.is_string(),
+                    "boolean" => value.is_boolean(),
+                    "number" => value.is_number(),
+                    "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    _ => true,
+                };
+                if !matches {
+                    return Err(format!("field `{key}` must be a {kind}"));
+                }
+            }
+            if let Some(values) = rule.get("enum").and_then(Value::as_array) {
+                if !values.contains(value) {
+                    return Err(format!(
+                        "field `{key}` must be one of {}",
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -194,6 +278,28 @@ mod tests {
     }
 
     #[test]
+    fn argument_validation_reports_the_exact_mismatch() {
+        let spec = ToolSpec::object(
+            "demo",
+            "Demo",
+            &[("name", "string", true), ("count", "number", false)],
+        );
+        assert!(validate_arguments(&spec, &json!({ "name": "ok" })).is_ok());
+        assert!(validate_arguments(&spec, &json!({ "name": 3 }))
+            .unwrap_err()
+            .contains("field `name` must be a string"));
+        assert!(validate_arguments(&spec, &json!({}))
+            .unwrap_err()
+            .contains("missing required field `name`"));
+        assert!(
+            validate_arguments(&spec, &json!({ "name": "ok", "extra": 1 }))
+                .unwrap_err()
+                .contains("unexpected field `extra`")
+        );
+        assert!(validate_arguments(&spec, &json!(["not", "an", "object"])).is_err());
+    }
+
+    #[test]
     fn unknown_tool_is_a_failed_observation() {
         let registry = ToolRegistry::new();
         let result = registry.execute(&ToolCall {
@@ -202,6 +308,6 @@ mod tests {
             args: json!({}),
         });
         assert!(!result.ok);
-        assert!(result.summary.contains("unknown tool"));
+        assert!(result.summary.contains("not server-executable"));
     }
 }

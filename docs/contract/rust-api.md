@@ -1737,3 +1737,30 @@ it rehydrates with the per-scope events route. The existing POST response keeps 
 
 The UI opens the stream while a real scope is selected, buffers events by `s<seq>`, and renders
 rows inside the existing `#sN` scope. Historical turns keep the `actions_json` projection fallback.
+
+## 31. Native tool schemas and validation repair (2026-12-11, additive to 0.16.4)
+
+`AssistantBackend` gains an optional `answer_with_tools(system, history, prompt, image, tools)`
+method. Its default calls `answer` and returns `BackendReply::Text`, so every existing fake and
+older provider keeps working. The OpenAI-compatible adapter sends the advertised tools with
+`tool_choice: "auto"` and parses `choices[0].message.tool_calls` into
+`BackendReply::ToolCalls { text, calls }`.
+
+The server advertises the full legacy action catalog as JSON Schema, including the nested shapes
+the model previously had to guess:
+
+- `blueprint.upsertSchema`: `schema` with `name`, optional `id`/`description`, `fields[{name,
+  fieldType, required, constraints}]`, `relations`.
+- `blueprint.upsertDraft`: `draft` with `name`, `kind`, `module`, `inputs[{name, fieldType,
+  required, default}]`, `steps[{title, detail, code, language}]`, `returns`, `errors`, `edges`.
+- `workspace.generateCode`: optional `dryRun` (defaults true) and `overwrite`.
+- `ui.*`, `terminal.*`, `workspace.*` and `blueprint.delete*`/`wireEdge` as catalogued.
+
+Every model tool call is validated against its advertised schema at the controller boundary. A
+missing/wrong field emits an `ActionFailed` observation with the exact message and appends a
+`role: "tool"` transcript entry; the model gets the next step to correct it. At most the normal
+step budget applies.
+
+Tools the server does not execute are deferred to `actions_json` only after their arguments pass
+validation. The fenced `fnscope-actions` fallback is parsed through the same validator, so a
+provider without native tool calling gets the same schema errors.

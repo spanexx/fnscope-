@@ -4,7 +4,7 @@
 //! P2 replaces this with native tool calls behind the same `AgentModel` trait.
 
 use crate::assistant::{
-    parse_action_block, AssistantActionEnvelope, AssistantBackend, AssistantMessage,
+    parse_action_block, AssistantActionEnvelope, AssistantBackend, AssistantMessage, BackendReply,
 };
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolSpec, TranscriptMessage};
 use serde_json::Value;
@@ -64,10 +64,33 @@ impl AgentModel for FenceModel {
             tool_list,
             clip(&conversation, MAX_TRANSCRIPT_CHARS)
         );
-        let raw =
-            self.backend
-                .answer(&self.system, &self.history, &prompt, self.image.as_deref())?;
-        let (text, actions) = parse_action_block(&raw);
+        let raw = self.backend.answer_with_tools(
+            &self.system,
+            &self.history,
+            &prompt,
+            self.image.as_deref(),
+            &tools.iter().map(ToolSpec::to_openai).collect::<Vec<_>>(),
+        )?;
+        let (text, actions) = match raw {
+            BackendReply::Text(raw) => parse_action_block(&raw),
+            BackendReply::ToolCalls { text, calls } => {
+                let actions = calls
+                    .into_iter()
+                    .map(|call| ToolCall {
+                        id: call.id,
+                        name: call.name,
+                        args: call.arguments,
+                    })
+                    .collect::<Vec<_>>();
+                if actions.is_empty() {
+                    return Ok(ModelReply::Final(text));
+                }
+                return Ok(ModelReply::ToolCalls {
+                    text,
+                    calls: actions,
+                });
+            }
+        };
         if actions.is_empty() {
             return Ok(ModelReply::Final(text));
         }

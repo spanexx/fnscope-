@@ -3,6 +3,7 @@
 //! P0 ships the durable scope/event projection. P1 adds the pure controller,
 //! the fenced-model adapter, read-only filesystem tools and the live stream.
 
+pub mod catalog;
 pub mod model;
 pub mod run;
 pub mod store;
