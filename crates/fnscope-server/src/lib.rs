@@ -2072,6 +2072,7 @@ async fn answer_in_scope(
                 session_id: archived.session_id.clone(),
                 assistant_seq: archived.assistant_seq,
                 scan_root: scope.scan_root.clone(),
+                terminal: Arc::clone(&state.terminal),
                 backend: Arc::clone(&backend),
                 system: system.clone(),
                 history: history.clone(),

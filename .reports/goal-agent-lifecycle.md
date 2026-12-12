@@ -99,3 +99,17 @@ the stage; fix it on the branch, never stack on red.
   `Blueprint wireEdge` returned edge id `fse_...`, kind `mutates`.
 - Header reads `Used 5 Tasks, Blueprint, Discover`, scope sealed, zero spinners, zero console errors;
   `#m30` starts with the draft id and contains no numbered plan.
+
+### Server shell + acceptance (2026-12-12)
+
+- `terminal.run` was still deferred to the UI chip runner, so shell calls sealed without running. It now
+  executes in the shared PTY `SessionRegistry`; the observation carries `shellId`, command, output and
+  exit code. Test: `echo fnscope-shell` returns a non-empty shell id and output; a non-zero exit keeps
+  stderr.
+- Acceptance Three (`mathx.py`, `test_mathx.py`): the agent wrote the files, discovered the shell,
+  paused on `terminal.run`, resumed on Allow once, and reported exact stdout
+  `all assertions passed` with exit 0 in 52 ms.
+- Scope ids are per session, so `open_agent_scope` now resets stale events for a reused `s<N>`; a store
+  test covers two sessions using `s2`.
+- Default step budget is 16 and the controller nudges the model when every task is completed, after a
+  10-step run sealed `Stuck` despite finishing the work.

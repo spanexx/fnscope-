@@ -1847,3 +1847,49 @@ policy. The server ships `StdioMcpClient` (newline-delimited JSON-RPC, `initiali
 `notifications/initialized` + `tools/list` + `tools/call`). Servers are configured with
 `FNSCOPE_MCP_SERVERS` as a JSON array of `{ "name", "command", "args": [] }`; an absent or malformed
 value leaves the built-in catalog unchanged. Only the parent scope registers MCP tools.
+
+## 35. Live trace, task manager, server shell and progressive tools (2026-12-12)
+
+### Events
+
+- `ThoughtStarted { step }` / `ThoughtCompleted { step, durationMs, summary }` wrap every model
+  call. `summary` is the provider's `reasoning_content` when present, otherwise its stated prose.
+- `TasksUpdated { tasks: [{ id, title, status }] }` carries the whole task list; `status` is
+  `pending`, `in_progress` or `completed`.
+- `ActionStarted` carries a server-written `label` (`Write  src/a.py`, `Shell  pytest -q`,
+  `Blueprint  upsertDraft signup`). `Observation` carries `durationMs` and a full `output` JSON
+  string. `WorkspaceInvalidated { paths }` replaces the `wrote` flag as the refresh trigger.
+- `StepStarted` stays persisted as an internal boundary and is not rendered as a row.
+
+### Control tools
+
+- `tools.discover { tools }` loads full JSON Schemas into the active turn. Only core tools
+  (`tools.discover`, `todo_write`, `workspace.read_file`, `workspace.list_dir`,
+  `workspace.searchFunctions`, `workspace.getFunction`, `blueprint.listSchemas`, `task`) are callable
+  before discovery; calling an executable tool that is not loaded fails with a repair observation.
+- `todo_write { tasks }` replaces the task list, emits `TasksUpdated`, and injects the live list into
+  the model tail. When every task is completed the controller appends one system nudge to finish.
+
+### Graph and blueprint tools
+
+- `workspace.searchFunctions { query?, module? }` and `workspace.getFunction { fnId }` read the stored
+  graph so the model can find the id `workspace.invokeFn` needs.
+- `blueprint.upsertSchema`, `upsertDraft`, `deleteSchema`, `deleteDraft`, `wireEdge` and the
+  `upsertEdge` alias are server-executed. `upsertSchema`/`upsertDraft` return the full saved record;
+  `wireEdge` returns `{ id, fnId, target, kind, label }`.
+- `terminal.run { command, timeoutMs? }` executes in the shared PTY registry, so the assistant panel
+  and terminal dock see the same shell id, command and output. Non-zero exits keep stdout/stderr in
+  the observation.
+
+### Policy, loop control and diagnostics
+
+- The model adapter receives the mode (`plan`/`build`) and states the allowed/denied boundary.
+- The doom guard counts deferred, denied, rejected and failed calls with normalized arguments. One
+  nudge at three repeats, `Stuck` at four; alternating calls nudge then seal at the configured
+  threshold. The default step budget is 16.
+- Diagnostics select a command whose binary and target exist. Python uses pytest only when it is
+  installed and tests exist, otherwise `py_compile` on changed files; TypeScript uses `tsc` only with
+  a tsconfig and local tsc, otherwise `node --check` for JS; Go/Rust check their manifests. A failed
+  command always returns non-empty error lines.
+- `open_agent_scope` resets a reused scope id: scope ids are per session (`s2` in every project), so a
+  new turn must not inherit another session's events.

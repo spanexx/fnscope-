@@ -1,29 +1,37 @@
 //! Server-owned shell execution for `terminal.run`.
 //!
-//! Commands run in the project root with the same bounded process limits as the
-//! invoke runners. The permission gate decides whether a command may start.
+//! The command runs in the shared PTY registry, so the assistant panel and the
+//! terminal dock show the same shell id and output. The permission gate decides
+//! whether a command may start.
 
-use crate::runner::RunLimits;
+use crate::terminal::session::{CreateRequest, SessionStatus};
+use crate::terminal::SessionRegistry;
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Longest a terminal command may run when the call omits `timeoutMs`.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
-/// Most stdout/stderr characters kept for the model and the drawer.
-const MAX_OUTPUT_CHARS: usize = 12_000;
+/// Poll interval while the PTY runs.
+const POLL: Duration = Duration::from_millis(25);
+/// Lines kept from the shell buffer.
+const TAIL_LINES: usize = 400;
 
-/// Runs one shell command inside the project root.
+/// Runs one shell command in a visible agent PTY session.
 pub struct TerminalRunTool {
     root: PathBuf,
+    terminal: Arc<SessionRegistry>,
 }
 
 impl TerminalRunTool {
-    /// Builds the tool for one project root.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+    /// Builds the tool for one project root and the shared shell registry.
+    pub fn new(root: impl Into<PathBuf>, terminal: Arc<SessionRegistry>) -> Self {
+        Self {
+            root: root.into(),
+            terminal,
+        }
     }
 }
 
@@ -31,7 +39,7 @@ impl Tool for TerminalRunTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "terminal.run",
-            "Run one shell command in the project root. Approval-gated; returns stdout, stderr and the exit code.",
+            "Run one shell command in a visible agent shell. Approval-gated; returns the shell id, output and exit code.",
             &[("command", "string", true), ("timeoutMs", "number", false)],
         )
     }
@@ -54,67 +62,70 @@ impl Tool for TerminalRunTool {
             .map(Duration::from_millis)
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(Duration::from_secs(300));
-        let mut command = shell_command(command_text);
-        command.current_dir(&self.root);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let started = std::time::Instant::now();
-        let output = match crate::runner::execute_bounded(
-            command,
-            &RunLimits {
-                timeout,
-                ..Default::default()
-            },
-        ) {
-            Ok(output) => output,
-            Err(error) => return ToolResult::failed(format!("could not start the shell: {error}")),
+        let title = format!(
+            "agent: {}",
+            command_text.chars().take(50).collect::<String>()
+        );
+        let view = match self.terminal.create(CreateRequest {
+            owner: "agent".to_owned(),
+            title: Some(title),
+            command: Some(command_text.to_owned()),
+            cwd: Some(self.root.to_string_lossy().into_owned()),
+            rows: Some(40),
+            cols: Some(120),
+        }) {
+            Ok(view) => view,
+            Err(error) => {
+                return ToolResult::failed(format!("could not open an agent shell: {error}"))
+            }
         };
-        let stdout = clip(&String::from_utf8_lossy(&output.stdout));
-        let stderr = clip(&String::from_utf8_lossy(&output.stderr));
-        let exit_code = output.status.code().unwrap_or(-1);
+        let Some(session) = self.terminal.get(&view.id) else {
+            return ToolResult::failed("the agent shell disappeared after it was created");
+        };
+        let started = Instant::now();
+        while session.status() != SessionStatus::Exited {
+            if started.elapsed() >= timeout {
+                return ToolResult::done(
+                    format!("`{command_text}` timed out after {}s", timeout.as_secs()),
+                    json!({
+                        "shellId": view.id,
+                        "command": command_text,
+                        "output": session.tail(TAIL_LINES),
+                        "exitCode": Value::Null,
+                        "timedOut": true,
+                    }),
+                );
+            }
+            std::thread::sleep(POLL);
+        }
+        let output = session.tail(TAIL_LINES);
+        let exit_code = session.exit_code().unwrap_or(-1);
         let duration_ms = started.elapsed().as_millis() as u64;
-        let summary = if output.status.success() {
-            format!("`{command_text}` exited 0 in {duration_ms}ms")
+        let summary = if exit_code == 0 {
+            format!(
+                "shell {} finished `{command_text}` in {duration_ms}ms",
+                view.id
+            )
         } else {
-            format!("`{command_text}` exited {exit_code} in {duration_ms}ms")
+            format!(
+                "shell {} exited {exit_code} for `{command_text}` in {duration_ms}ms",
+                view.id
+            )
         };
         let data = json!({
+            "shellId": view.id,
             "command": command_text,
+            "output": output,
             "exitCode": exit_code,
-            "stdout": stdout,
-            "stderr": stderr,
             "durationMs": duration_ms,
-            "ok": output.status.success(),
+            "ok": exit_code == 0,
         });
-        if output.status.success() {
+        if exit_code == 0 {
             ToolResult::done(summary, data)
         } else {
             ToolResult::failed_with(summary, data)
         }
     }
-}
-
-/// Platform shell wrapper for one command line.
-fn shell_command(command_text: &str) -> Command {
-    #[cfg(windows)]
-    {
-        let mut command = Command::new("cmd");
-        command.args(["/C", command_text]);
-        command
-    }
-    #[cfg(not(windows))]
-    {
-        let mut command = Command::new("sh");
-        command.args(["-c", command_text]);
-        command
-    }
-}
-
-/// Keeps a drawer-sized preview without splitting a UTF-8 boundary.
-fn clip(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
-        return text.to_owned();
-    }
-    text.chars().take(MAX_OUTPUT_CHARS).collect::<String>() + "…"
 }
 
 #[cfg(test)]
@@ -131,36 +142,41 @@ mod tests {
         path
     }
 
+    fn tool(root: &PathBuf) -> TerminalRunTool {
+        TerminalRunTool::new(root.clone(), Arc::new(SessionRegistry::new()))
+    }
+
     #[test]
-    fn a_successful_command_returns_stdout_and_exit_zero() {
+    fn a_successful_command_returns_a_shell_id_and_output() {
         let root = root();
-        let tool = TerminalRunTool::new(&root);
-        let result = tool.execute(&ToolCall {
+        let result = tool(&root).execute(&ToolCall {
             id: "c".to_owned(),
             name: "terminal.run".to_owned(),
-            args: json!({ "command": "echo fnscope-shell" }),
+            args: json!({ "command": "echo fnscope-shell", "timeoutMs": 5000 }),
         });
         assert!(result.ok, "{}", result.summary);
-        assert_eq!(result.data["exitCode"], 0);
-        assert!(result.data["stdout"]
+        assert!(result.data["shellId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert!(result.data["output"]
             .as_str()
             .unwrap_or_default()
             .contains("fnscope-shell"));
+        assert_eq!(result.data["exitCode"], 0);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn a_failing_command_keeps_output_for_the_model() {
+    fn a_failing_command_keeps_output_and_exit_code() {
         let root = root();
-        let tool = TerminalRunTool::new(&root);
-        let result = tool.execute(&ToolCall {
+        let result = tool(&root).execute(&ToolCall {
             id: "c".to_owned(),
             name: "terminal.run".to_owned(),
-            args: json!({ "command": "echo broken >&2; exit 3" }),
+            args: json!({ "command": "echo broken >&2; exit 3", "timeoutMs": 5000 }),
         });
         assert!(!result.ok);
         assert_eq!(result.data["exitCode"], 3);
-        assert!(result.data["stderr"]
+        assert!(result.data["output"]
             .as_str()
             .unwrap_or_default()
             .contains("broken"));

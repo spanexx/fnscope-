@@ -15,6 +15,8 @@ pub(super) struct ChildHarness {
     pub(super) parent_seq: i64,
     /// Project root the child may read and mutate.
     pub(super) root: PathBuf,
+    /// Shared shell registry for child commands.
+    pub(super) terminal: Arc<crate::terminal::SessionRegistry>,
     /// Same model backend as the parent.
     pub(super) backend: Arc<dyn AssistantBackend>,
     /// System prompt inherited from the parent.
@@ -51,6 +53,7 @@ impl ExternalHarness for ChildHarness {
             mode,
             &request.prompt,
             &self.root,
+            &self.terminal,
             &self.store,
             Arc::clone(&self.backend),
             self.system.clone(),

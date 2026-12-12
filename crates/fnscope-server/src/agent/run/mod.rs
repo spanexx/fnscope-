@@ -44,6 +44,8 @@ pub struct TurnInput {
     pub assistant_seq: i64,
     /// Project root the tools are confined to.
     pub scan_root: PathBuf,
+    /// Shared shell registry used by `terminal.run`.
+    pub terminal: Arc<crate::terminal::SessionRegistry>,
     /// `plan` or `build`, applied to the tool policy.
     pub mode: String,
     /// Model backend shared with the archived layers.
@@ -96,6 +98,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         session_id: input.session_id.clone(),
         parent_seq: input.assistant_seq,
         root: input.scan_root.clone(),
+        terminal: Arc::clone(&input.terminal),
         backend: Arc::clone(&input.backend),
         system: input.system.clone(),
         context: input.context.clone(),
@@ -107,6 +110,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         &input.mode,
         &input.question,
         &input.scan_root,
+        &input.terminal,
         &input.store,
         input.backend,
         input.system,
@@ -177,6 +181,7 @@ fn execute_scope(
     mode: &str,
     question: &str,
     root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
     store: &Arc<Store>,
     backend: Arc<dyn AssistantBackend>,
     system: String,
@@ -185,7 +190,7 @@ fn execute_scope(
     image: Option<String>,
     harness: Option<Arc<dyn ExternalHarness>>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let registry = build_registry(root, store, mode, harness);
+    let registry = build_registry(root, terminal, store, mode, harness);
     let mut gate = ServerPermission::new(scope_id, mode);
     let mut model = FenceModel::new(backend, system, history, context, image);
     let mut sink = StoreSink {
@@ -215,6 +220,7 @@ fn execute_scope(
 /// Builds the tool registry for one scope; only the parent gets `task`.
 fn build_registry(
     root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
     store: &Arc<Store>,
     mode: &str,
     harness: Option<Arc<dyn ExternalHarness>>,
@@ -244,7 +250,10 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
-    registry.register(Box::new(TerminalRunTool::new(root.to_path_buf())));
+    registry.register(Box::new(TerminalRunTool::new(
+        root.to_path_buf(),
+        Arc::clone(terminal),
+    )));
     registry.register(Box::new(UpsertSchemaTool::new(
         root.to_path_buf(),
         Arc::clone(store),
