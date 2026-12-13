@@ -278,3 +278,32 @@
   `app.focus` ack arrived in 280 ms. Browser console: zero errors.
 - **Gates.** 669 Rust tests, 0 failed; 135 UI tests, 0 failed; `UI_CHECK_OK (148 source files)`;
   `cargo fmt --all -- --check` clean.
+
+## Pre-seal impact, TypeScript and stateful runs (Stage 4, 2026-12-13)
+
+- **Pre-seal impact check.** `CommandDiagnostics` runs `cargo check --quiet --all-targets
+  --message-format=short`, `npx tsc --noEmit`, `go vet ./...` or Python `pytest`/`py_compile`,
+  records same-root external callers and mapped tests from `symbol_breadcrumbs` in
+  `DiagnosticsReport.checked`, and emits them on the `Diagnostics` event. A red report sets a
+  controller gate: a final reply cannot seal clean, the real compiler/test lines are fed back, and
+  two repair turns are allowed before sealing `stuck`.
+- **Live TypeScript.** `runner::node::resolve_node` probes `FNSCOPE_NODE`, `node`, `nodejs` and the
+  Windows Node path under WSL, choosing the first Node 22+ binary. `workspace.invokeFn` runs
+  `tsc --noEmit` first when `tsconfig.json` and a local `tsc` exist, then executes with
+  `--experimental-strip-types`; only a Node without type stripping falls back to labelled simulation.
+- **Stateful calls.** `InvokeRequest.calls` carries `{method,args}` rows. The Node harness constructs
+  the class once and returns `{steps:[{method,ok,data,error}], finalState}`.
+- **Acceptance A.** Stage1 Agent scope, `validate_arguments`: the agent traced 9 external callers,
+  read the untrusted HTTP caller at `server/src/handler.rs:4`, navigated code/graph, opened the
+  breadcrumbs panel, highlighted `src/lib.rs:5` with the empty-args reason, and reported the
+  bypass, first/last-character-only check and `.expect("valid")` panic on attacker input. Acks
+  258-279 ms.
+- **Acceptance B.** `stage4-kickback`, narrow `format_price` scope: after changing the signature the
+  impact check emitted `src/handler.rs:5:5: error[E0061]` with checked
+  `src/handler.rs, tests/price.rs [test]`; after fixing the caller it emitted
+  `tests/price.rs:5:16: error[E0061]`; after fixing the test it passed and `#s8` sealed final.
+- **Acceptance C.** `stage4-ts`: the agent created `src/userService.ts`, `npx tsc --noEmit` exited 0,
+  and one live `workspace.invokeFn` run returned `simulated:false`, `steps` createUser/getUser both
+  `{id:"u1",name:"Ada"}`, and `finalState.store.u1` persisted.
+- **Gates.** 674 Rust tests, 0 failed; 135 UI tests, 0 failed; `UI_CHECK_OK (148 source files)`;
+  `cargo fmt --all -- --check` clean.

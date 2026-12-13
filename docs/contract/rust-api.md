@@ -2069,3 +2069,38 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
   callers/callees collapse into `? N external callers` / `? M external callees` pins. A pin opens a
   compact popover grouped by external module with `caller ? target @ file:line`, source peek and a
   Focus jump back into the external function.
+
+## 40. Pre-seal impact checks and stateful live runs (2026-12-13, Stage 4)
+
+### Pre-seal impact check
+
+- After every successful `workspace.write_file`, `workspace.patch_file` or writing
+  `workspace.generateCode`, the server runs the stack check for the project:
+  `cargo check --quiet --all-targets`, `npx tsc --noEmit`, `go vet ./...`, Python
+  `pytest -q`/`py_compile`, or `node --check`.
+- `CommandDiagnostics` reads `symbol_breadcrumbs` for the changed file and records every external
+  caller and mapped test file in `DiagnosticsReport.checked`; that list is emitted on the
+  `Diagnostics` event.
+- A failed report sets a controller gate: a final model reply cannot seal `#sN` while the gate is
+  red. The controller feeds the compiler/test lines back into the transcript, gives the model two
+  repair turns, and seals `stuck` (not clean) if the errors remain.
+
+### Live TypeScript execution
+
+- `runner::node::resolve_node` probes `FNSCOPE_NODE`, `node`, `nodejs` and, under WSL,
+  the Windows Node install exposed through interop, choosing the first Node 22+ binary. The node
+  runner always passes `--experimental-strip-types`.
+- `workspace.invokeFn` runs one TypeScript function live when Node 22+ is available. If
+  `tsconfig.json` and a local `tsc` exist, it runs `npx --no-install tsc --noEmit` first and returns
+  the real file:line errors instead of executing. Only a Node without type-stripping support falls
+  back to `simulated: true`.
+
+### Stateful class / controller calls
+
+- `InvokeRequest.calls` is an optional array of `InvokeCall { method, args }`.
+- `workspace.invokeFn` accepts `className`, `receiverArgs`, `live` and `calls`. The Node harness
+  constructs the class once, runs each method in order against the same receiver, and returns
+  `{ steps: [{ method, ok, data, error }], finalState }`.
+- Multi-step sequences are supported for TypeScript/JavaScript classes; other runtimes reject them
+  with an explicit reason. `live:false` simulates each step, and a missing runtime returns a
+  labelled simulation.

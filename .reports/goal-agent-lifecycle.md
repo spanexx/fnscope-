@@ -246,3 +246,26 @@ the stage; fix it on the branch, never stack on red.
   280 ms; browser console zero errors.
 - Gates: `cargo fmt --all -- --check`; 669 Rust tests passed; 135 UI tests passed;
   `UI_CHECK_OK (148 source files)`.
+
+### Pre-seal impact, live TypeScript and stateful runs, Stage 4 (2026-12-13)
+
+- `CommandDiagnostics` now captures stdout/stderr (it previously inherited them), augments PATH with
+  `$HOME/.cargo/bin` and `.local/bin`, runs `cargo check --quiet --all-targets
+  --message-format=short`, and records same-root external caller/test files from
+  `symbol_breadcrumbs` in the `Diagnostics` event. The controller blocks a clean final seal while
+  impact errors remain, feeds the real lines back, and allows two repairs.
+- `runner::node::resolve_node` picks the first Node 22+ candidate (including the Windows binary under
+  WSL). `workspace.invokeFn` runs `tsc --noEmit` when available and sets `--experimental-strip-types`.
+  `InvokeRequest.calls` runs a class sequence on one instance and returns steps plus `finalState`.
+- Acceptance A (Stage1 Agent, `validate_arguments`): traced 9 external callers, read the untrusted
+  HTTP caller `server/src/handler.rs:4`, moved the UI via app.navigate/openPanel/highlight, and
+  reported the empty-args bypass, weak first/last-character check and `.expect` panic. Acks
+  258-279 ms.
+- Acceptance B (stage4-kickback, `format_price`): first impact check caught
+  `src/handler.rs:5:5: error[E0061]` with checked `src/handler.rs, tests/price.rs [test]`; after the
+  caller fix it caught `tests/price.rs:5:16: error[E0061]`; after the test fix it passed and the
+  scope sealed final.
+- Acceptance C (stage4-ts): created `src/userService.ts`, `npx tsc --noEmit` exited 0, and one live
+  `workspace.invokeFn` run returned `simulated:false` with createUser/getUser both
+  `{id:"u1",name:"Ada"}` and `finalState.store.u1` persisted across the two methods.
+- Gates: `cargo fmt --all -- --check`; 674 Rust tests; 135 UI tests; `UI_CHECK_OK (148 source files)`.
