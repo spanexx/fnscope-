@@ -209,3 +209,18 @@ the stage; fix it on the branch, never stack on red.
 - Full-repo refresh on the fnscope checkout dropped from a timeout (>5 min) to 2m20 and now indexes
   2741 functions in 305 authored files. The remaining time is parser/store work on authored files,
   not ignored-directory traversal.
+
+### Embodied app control, Stage 2 (2026-12-13)
+
+- `screenSnapshot` rides on every ask and is injected into the context tail every step. Live turns
+  reported the current view, focused function, selected node, open panels, highlight and invoke
+  mode back to the user.
+- `UiCommand` + `ui-ack` round-trips: live `app.navigate` (graph), `app.focus`
+  `validate_arguments`, `app.highlight` (file and edge), `app.openPanel` diff, and
+  `app.setInvokeMode` live each acknowledged in 270-450 ms. A missing ack returns `timedOut:true`
+  after six seconds (tested).
+- Edge highlight live: `execute-scope:step-1` showed the banner
+  "Highlighted: execute_scope calls build_registry (edges execute-scope:step-1)", one `<g>`
+  highlighted on the Node canvas, and the final answer repeated the snapshot exactly.
+- `app.setInvokeMode` set the drawer to Live (`aria-pressed=true`) and the snapshot reported
+  `invokeMode:"live"`; `InvokeRequest.live` is the real server override.

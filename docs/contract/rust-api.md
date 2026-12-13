@@ -2005,3 +2005,31 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
   and the system prompt tells the agent to trace the highest-risk caller with
   `workspace.traceSymbol` plus `workspace.read_file` before judging loopholes,
   exploitability or dead code.
+
+## 38. Embodied app control (2026-12-13, Stage 2)
+
+### Screen snapshot
+
+- `AssistantRequest` gains optional `screenSnapshot`: `view` (`graph`, `blueprint`, `code`,
+  `diff`, `terminal`), `scope` (`level`, `kind`, `id`, `name`, `file`), `selection`
+  (`nodeIds`, `edgeIds`), `panels` (`assistant`, `terminal`, `inspector`, `diff`, `breadcrumbs`),
+  `invokeMode` (`simulate`/`live`), optional `highlight`, and an optional visible `error`.
+- The server appends the compact JSON snapshot to the dynamic context for every step; it is
+  prompt-only and never archived.
+
+### UI commands
+
+- `UiCommand { commandId, action, params }` is persisted and broadcast over the existing SSE feed.
+- `POST /api/scopes/{id}/assistant/ui-ack/{command_id}` resolves the pending command with the
+  refreshed snapshot. The tool waits up to six seconds; a timeout is an `ok:false` observation with
+  `timedOut:true`, never a hung turn.
+- Six core tools, advertised in Plan and Build and allowed by the plan policy and both access
+  levels: `app.navigate`, `app.focus`, `app.openPanel`, `app.highlight`, `app.selectNode` and
+  `app.setInvokeMode`. Their observation carries the acknowledged snapshot.
+- The UI applies each command before acknowledging: views (`graph` is the Node canvas,
+  `blueprint` the data map, `code` Story, `diff` Split, `terminal` the dock), focus by function,
+  class, file, module or project, panel visibility, node/edge highlights on the canvas and the
+  selected node.
+- `app.setInvokeMode` sets a per-run override. `InvokeRequest.live` (`true`/`false`) forces a live
+  runner or simulation; when true and the scope is configured for simulation, the server picks a
+  runner from the target file extension (Node/Python/Go/Rust) and falls back honestly.

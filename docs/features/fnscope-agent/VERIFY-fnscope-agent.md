@@ -236,3 +236,19 @@
   `workspace.traceSymbol` + `workspace.read_file`, then named the empty-args bypass, the brace-only
   check and the `.expect` panic reachable from the HTTP body.
 - **Gates.** 662 Rust tests, 133 UI tests, `UI_CHECK_OK (144 source files)`, `CULTURE_OK`.
+
+## Embodied app control (Stage 2, 2026-12-13)
+
+- **Snapshot.** `AssistantRequest.screenSnapshot` is built from the live view, focused function,
+  selection, open panels, run mode, highlight and visible error; the server injects it into the
+  dynamic context on every step.
+- **Round-trip.** `UiCommand` is persisted and streamed; `ui-ack` resolves the pending tool. The
+  bridge test covers delivery and the six-second timeout. Six core `app.*` tools are in the catalog,
+  the Plan filter and both access policies.
+- **UI.** Applies navigate/focus/openPanel/highlight/selectNode/setInvokeMode, then acknowledges the
+  refreshed snapshot. Node/edge highlights ring the canvas and show a banner; `setInvokeMode` changes
+  the drawer to Live and sends `InvokeRequest.live`.
+- **Live.** On the fnscope repo: navigate graph, focus `validate_arguments`, open diff, highlight the
+  external caller; then focus `execute_scope` and highlight edge `execute-scope:step-1` (banner and
+  one highlighted edge), and set run mode Live (`aria-pressed=true`, snapshot `invokeMode:"live"`).
+  Acks arrived in 270-450 ms.
