@@ -252,3 +252,29 @@
   external caller; then focus `execute_scope` and highlight edge `execute-scope:step-1` (banner and
   one highlighted edge), and set run mode Live (`aria-pressed=true`, snapshot `invokeMode:"live"`).
   Acks arrived in 270-450 ms.
+
+## Five-level scope boundaries (Stage 3, 2026-12-13)
+
+- **Core.** `ScopeLevel` and `resolve_boundary` cover `function`, `class`, `file`, `module` and
+  `project`; `boundary_prompt` renders internal symbols plus module-grouped inbound/outbound rows.
+  Bare module tokens canonicalize to their full path (`fnscope-agent` -> `crates/fnscope-agent`).
+- **Server.** `workspace.setFocus` accepts all five levels and returns internal/edge/pin counts;
+  `app.focus` resolves the same levels; the assistant context appends the boundary block whenever
+  `ScreenSnapshot.scope.level` is not `project`.
+- **Snapshot.** `scope` carries `path`, `internalNodes`, `inboundPins` and `outboundPins`;
+  `panels.breadcrumbs` is true while the scope bar is mounted.
+- **UI.** The scope bar renders `Project > crates/fnscope-agent > events.rs > AgentEvent` and
+  one-step Zoom Out / Zoom In. The Node canvas hides schema/draft blocks at a boundary, draws
+  internal functions and edges, and collapses external edges into `? N external callers` /
+  `? M external callees` pins with grouped `caller -> target @ file:line`, source peek and Focus.
+- **Live fnscope evidence.** Function `validate_arguments` -> 1 internal, 0 inbound, 1 outbound;
+  file `tests.rs` -> 22 internal, 452 inbound, 50 outbound; module `crates/fnscope-agent` -> 99
+  internal, 865 inbound, 34 outbound; project -> 2,741 internal; class `AgentEvent` -> 3 internal,
+  108 inbound, 0 outbound, three method cards at 160% with the schema wall hidden. Pin peek read
+  `crates/fnscope-server/src/agent/run/child.rs:33`; pin Focus jumped through
+  `validate_arguments -> get @ crates/fnscope-server/src/terminal/mod.rs:81` to a `get` function
+  boundary with 110 inbound pins. Assistant turns `s12`, `s14`, `s16`/`s18` and `s20` reported the
+  matching snapshot (`level`, `id`, `path`, `internalNodes`, `inboundPins`, `outboundPins`) and the
+  `app.focus` ack arrived in 280 ms. Browser console: zero errors.
+- **Gates.** 669 Rust tests, 0 failed; 135 UI tests, 0 failed; `UI_CHECK_OK (148 source files)`;
+  `cargo fmt --all -- --check` clean.

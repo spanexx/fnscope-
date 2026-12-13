@@ -2033,3 +2033,39 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
 - `app.setInvokeMode` sets a per-run override. `InvokeRequest.live` (`true`/`false`) forces a live
   runner or simulation; when true and the scope is configured for simulation, the server picks a
   runner from the target file extension (Node/Python/Go/Rust) and falls back honestly.
+
+## 39. Five-level scope boundaries (2026-12-13, Stage 3)
+
+### Core
+
+- `fnscope_core::ScopeLevel` is `function`, `class`, `file`, `module`, `project`.
+- `resolve_boundary(graph, level, target)` resolves a name, symbol id or path and returns a
+  `ScopeBoundary`: the internal function ids, internal call edges, inbound/outbound
+  `BoundaryEdge` rows and the same rows grouped by external module.
+- `boundary_prompt(boundary)` renders the compact prompt block: full internal symbol list and
+  module-grouped inbound/outbound lines. It never dumps the whole repository.
+
+### Server
+
+- `workspace.setFocus` accepts `kind` `function`|`class`|`file`|`module`|`project` (plus draft and
+  schema) and returns `kind`, `id`, `name`, `file`/`path`, `level`, `internalNodes`,
+  `internalEdges`, `inboundPins` and `outboundPins`.
+- Every ask whose `screenSnapshot.scope.level` is not `project` appends the matching
+  `boundary_prompt` to the dynamic context before the snapshot JSON. An unknown or stale target is
+  ignored; the snapshot is untrusted and only shapes prompt wording.
+- `app.focus` accepts the same five `kind` values and resolves them in the browser graph.
+
+### ScreenSnapshot
+
+- `scope` gains `path`, `internalNodes`, `inboundPins` and `outboundPins`; `panels.breadcrumbs`
+  is true while the scope bar is mounted.
+
+### UI
+
+- The workspace header renders a clickable `Project > module > file > class > function` trail and
+  one-step Zoom Out / Zoom In controls. Every breadcrumb segment and zoom button changes the
+  active boundary and clears any function selection that falls outside it.
+- Narrow boundaries render internal functions and internal edges on the Node canvas; external
+  callers/callees collapse into `? N external callers` / `? M external callees` pins. A pin opens a
+  compact popover grouped by external module with `caller ? target @ file:line`, source peek and a
+  Focus jump back into the external function.

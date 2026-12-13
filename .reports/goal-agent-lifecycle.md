@@ -224,3 +224,25 @@ the stage; fix it on the branch, never stack on red.
   highlighted on the Node canvas, and the final answer repeated the snapshot exactly.
 - `app.setInvokeMode` set the drawer to Live (`aria-pressed=true`) and the snapshot reported
   `invokeMode:"live"`; `InvokeRequest.live` is the real server override.
+
+### Five-level scope boundaries, Stage 3 (2026-12-13)
+
+- `fnscope-core::scope_boundary` resolves `function`, `class`, `file`, `module`, `project` by name,
+  id or path, aggregates internal edges and deduplicates inbound/outbound edges into module groups,
+  and renders `boundary_prompt`. Bare module tokens canonicalize to full paths. Core tests cover all
+  five levels, unknown targets and the prompt block.
+- `workspace.setFocus` accepts all five levels and returns `kind/id/name/file/path/level` plus
+  `internalNodes`, `internalEdges`, `inboundPins`, `outboundPins`. `app.focus` accepts the same
+  levels; the assistant context appends the boundary block for any non-project snapshot.
+- UI adds the header scope trail and Zoom Out/In; `ScreenSnapshot.scope` now reports level, path,
+  internal node count and pin counts. NodeView hides schema/draft blocks at a boundary so the
+  internal method cards stay readable (class `AgentEvent` fits at 160% instead of 10%), and renders
+  inbound/outbound pins with grouped edge rows, source peek and Focus jump.
+- Live fnscope: function `validate_arguments` (1 internal, 0 in, 1 out); file `tests.rs`
+  (22 / 452 / 50); module `crates/fnscope-agent` (99 / 865 / 34); project (2,741 internal);
+  class `AgentEvent` (3 internal, 108 inbound, 3 cards visible). Pin peek read `child.rs:33`; pin
+  Focus jumped `validate_arguments -> get @ terminal/mod.rs:81` to a `get` boundary with 110
+  inbound. Assistant turns s12/s14/s16/s18/s20 reported the matching snapshot; `app.focus` ack
+  280 ms; browser console zero errors.
+- Gates: `cargo fmt --all -- --check`; 669 Rust tests passed; 135 UI tests passed;
+  `UI_CHECK_OK (148 source files)`.
