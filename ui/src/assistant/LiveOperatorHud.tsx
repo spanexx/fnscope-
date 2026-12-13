@@ -17,8 +17,10 @@ import {
   COMPOSER_EXPANDED_ROWS,
   COMPOSER_LINE_HEIGHT,
   COMPOSER_MAX_ROWS,
+  COMPOSER_PADDING_Y,
   HUD_SIZE,
   clampHudPosition,
+  composerContentHeight,
   composerRows,
   composerWide,
   defaultHudPosition,
@@ -188,18 +190,20 @@ export default function LiveOperatorHud({
   }, [expanded]);
 
   // Grow the textarea with its content: one row at rest, six before scrolling,
-  // sixteen when the explicit expand toggle is on.
+  // sixteen when the explicit expand toggle is on. `scrollHeight` includes the
+  // composer's vertical padding, which must not count as a text line.
   useLayoutEffect(() => {
     const element = textareaRef.current;
     if (!element) return;
     element.style.height = 'auto';
-    const natural = element.scrollHeight;
+    const padding = COMPOSER_PADDING_Y;
+    const content = composerContentHeight(element.scrollHeight);
     const maxRows = inputExpanded ? COMPOSER_EXPANDED_ROWS : COMPOSER_MAX_ROWS;
-    const wanted = Math.min(natural, maxRows * COMPOSER_LINE_HEIGHT);
+    const wanted = Math.min(content + padding, maxRows * COMPOSER_LINE_HEIGHT);
     element.style.height = `${Math.max(COMPOSER_LINE_HEIGHT, wanted)}px`;
-    element.style.overflowY = natural > maxRows * COMPOSER_LINE_HEIGHT ? 'auto' : 'hidden';
-    setRows(composerRows(natural, inputExpanded));
-    setContentRows(composerRows(natural, true));
+    element.style.overflowY = content > maxRows * COMPOSER_LINE_HEIGHT ? 'auto' : 'hidden';
+    setRows(composerRows(content, inputExpanded));
+    setContentRows(composerRows(content, true));
   }, [assistant.question, inputExpanded, expanded]);
 
   // A pending consent card never times out on its own; resolving it starts the

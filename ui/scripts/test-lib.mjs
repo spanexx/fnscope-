@@ -152,6 +152,7 @@ const {
   latestReply,
   latestReplySeq,
   composerRows,
+  composerContentHeight,
   composerWide,
   pendingChips,
   showsComposerToggle,
@@ -4187,4 +4188,13 @@ test('an empty assistant reply renders no bubble under a working scope', () => {
   assert.equal(showsReplyBubble(''), false);
   assert.equal(showsReplyBubble('   \n\t'), false);
   assert.equal(showsReplyBubble('Here is the result.'), true);
+});
+
+test('the composer padding is not counted as an extra text row', () => {
+  assert.equal(composerContentHeight(24), 20);
+  assert.equal(composerContentHeight(164), 160);
+  assert.equal(composerContentHeight(0), 0);
+  assert.equal(composerRows(composerContentHeight(24), false), 1);
+  assert.equal(composerRows(composerContentHeight(164), false), 6);
+  assert.equal(composerWide('short', composerRows(composerContentHeight(24), false)), false);
 });
