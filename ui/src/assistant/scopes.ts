@@ -165,8 +165,12 @@ export function toggleCollapsedScope(
   return next;
 }
 
-/** Derives one scope per assistant batch, in render order. */
-export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionScopeMeta> {
+/** A reply bubble renders only once it has text; an empty working turn stays scope-only. */
+export function showsReplyBubble(content: string): boolean {
+  return content.trim().length > 0;
+}
+
+/** Derives one scope per assistant batch, in render order. */export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionScopeMeta> {
   const scopes = new Map<number, ExecutionScopeMeta>();
   let ordinal = 0;
   for (const turn of turns) {

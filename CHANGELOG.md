@@ -17,6 +17,12 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
 - The served UI now carries a `fnscope-build` stamp derived from `ui/src` and `ui/index.html`, so
   the browser bundle, the installed CLI and the installed Tauri desktop app can be checked against
   the working tree with `scripts/check-surfaces.sh`.
+- The floating Live Operator composer is a multi-line textarea that grows to six rows, widens for
+  wrapped prompts and expands on demand; the floating bar and the collapsed circular button show a
+  live `#sN` status ticker with a task/event mini-peek, and a sealed turn shows `Done` or
+  `Needs attention` before returning to idle.
+- The assistant drawer reads at 14.5 px prose and 13 px thoughts/tools, with 11.5-12 px badges, and
+  no empty `#mN` message card renders under a working `#sN`.
 
 ### Fixed
 

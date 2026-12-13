@@ -72,3 +72,30 @@ export function latestReplySeq(turns: Turn[]): number | null {
 export function hudVisible(enabled: boolean, drawerOpen: boolean): boolean {
   return enabled && !drawerOpen;
 }
+
+/** Height of one composer text line; 13 px at 1.5 line-height, rounded up. */
+export const COMPOSER_LINE_HEIGHT = 20;
+/** Rows a pasted prompt shows before it scrolls internally. */
+export const COMPOSER_MAX_ROWS = 6;
+/** Rows the explicit expand toggle exposes for a very long prompt. */
+export const COMPOSER_EXPANDED_ROWS = 16;
+
+/**
+ * Rows the textarea needs for `scrollHeight`, clamped so a long paste scrolls
+ * instead of pushing the composer over the canvas.
+ */
+export function composerRows(scrollHeight: number, expanded: boolean): number {
+  const max = expanded ? COMPOSER_EXPANDED_ROWS : COMPOSER_MAX_ROWS;
+  const raw = Number.isFinite(scrollHeight) ? Math.ceil(scrollHeight / COMPOSER_LINE_HEIGHT) : 1;
+  return Math.max(1, Math.min(max, raw));
+}
+
+/** A wrapped or multi-line prompt widens the floating card so every line is readable. */
+export function composerWide(value: string, rows: number): boolean {
+  return rows > 1 || value.includes('\n');
+}
+
+/** The expand/collapse control appears only when the prompt exceeds the six-row window. */
+export function showsComposerToggle(contentRows: number): boolean {
+  return contentRows > COMPOSER_MAX_ROWS;
+}

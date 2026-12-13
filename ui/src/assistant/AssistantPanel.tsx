@@ -33,7 +33,7 @@ import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
-import { executionScopes, type ExecutionScopeMeta } from './scopes';
+import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
 import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
 import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
@@ -377,7 +377,7 @@ export default function AssistantPanel({
           data-message-action="copy"
           aria-label={`Copy ${ref}`}
           onClick={() => void copyMessage(turn)}
-          className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[9.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[11.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           {copiedId === turn.id ? (
             <Check className="h-2.5 w-2.5 text-ok" aria-hidden="true" />
@@ -392,7 +392,7 @@ export default function AssistantPanel({
             data-message-action="reply"
             aria-label={`Reply to ${ref}`}
             onClick={() => startReply(turn)}
-            className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[9.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[11.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <Reply className="h-2.5 w-2.5" aria-hidden="true" />
             Reply
@@ -415,7 +415,7 @@ export default function AssistantPanel({
         }}
         aria-label={`Insert @m${seq} in the question`}
         title={`Insert @m${seq} in the question`}
-        className="inline-flex shrink-0 items-center rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[9.5px] leading-3 text-faint transition-colors hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        className="inline-flex shrink-0 items-center rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[11.5px] leading-4 text-faint transition-colors hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
         #m{seq}
       </button>
@@ -490,7 +490,7 @@ export default function AssistantPanel({
         {tasks.length ? (
           <div className="mb-2 space-y-1">
             <p
-              className={`text-[9.5px] font-semibold uppercase tracking-[0.08em] ${
+              className={`text-[11.5px] font-semibold uppercase tracking-[0.08em] ${
                 sealed && tasks.some((task) => task.status !== 'completed') ? 'text-warn' : 'text-faint'
               }`}
             >
@@ -503,7 +503,7 @@ export default function AssistantPanel({
             </p>
             <ul className="space-y-0.5">
               {tasks.map((task) => (
-                <li key={task.id} className="flex min-w-0 items-start gap-1.5 text-[10.5px] leading-4">
+                <li key={task.id} className="flex min-w-0 items-start gap-1.5 text-[12px] leading-[1.5]">
                   {task.status === 'completed' ? (
                     <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
                   ) : task.status === 'in_progress' ? (
@@ -540,7 +540,7 @@ export default function AssistantPanel({
                       className="my-2 flex min-w-0 items-start gap-2"
                     >
                       <OperatorMark size={12} className="mt-1 shrink-0 text-accent" />
-                      <div className="assistant-markdown min-w-0 break-words text-[12px]">
+                      <div className="assistant-markdown min-w-0 break-words text-[14px]">
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>
                           {unit.content}
                         </ReactMarkdown>
@@ -574,13 +574,13 @@ export default function AssistantPanel({
                         ) : (
                           <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
                         )}
-                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-muted transition-colors group-hover:text-ink">
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-muted transition-colors group-hover:text-ink">
                           {label}
                         </span>
                         {last ? (
                           <>
                             <span
-                              className={`shrink-0 font-mono text-[9.5px] uppercase tracking-[0.08em] ${
+                              className={`shrink-0 font-mono text-[11.5px] uppercase tracking-[0.08em] ${
                                 meta.phase === 'issues'
                                   ? 'text-err'
                                   : meta.phase === 'needs-approval'
@@ -599,7 +599,7 @@ export default function AssistantPanel({
                                     : 'working'}
                             </span>
                             <span
-                              className="shrink-0 font-mono text-[9.5px] text-faint"
+                              className="shrink-0 font-mono text-[11.5px] text-faint"
                               title={`Execution scope ${meta.id}`}
                             >
                               #{meta.id}
@@ -615,14 +615,14 @@ export default function AssistantPanel({
                   return (
                     <li key={step.id} data-agent-event={step.kind} data-event-state={step.state} className="py-0.5 pl-5">
                       <details open={step.state === 'working'} className="py-0.5">
-                        <summary className="flex cursor-pointer list-none select-none items-center gap-2 text-[12px] font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                        <summary className="flex cursor-pointer list-none select-none items-center gap-2 text-[13px] font-semibold text-ink [&::-webkit-details-marker]:hidden">
                           {step.state === 'working' ? (
                             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
                           ) : (
                             <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
                           )}
                           <span>Thought</span>
-                          <span className="font-mono text-[10px] font-normal tabular-nums text-faint">
+                          <span className="font-mono text-[11.5px] font-normal tabular-nums text-faint">
                             {elapsedLabel(step)}
                           </span>
                         </summary>
@@ -630,7 +630,7 @@ export default function AssistantPanel({
                           <div className="mt-0.5 max-h-56 overflow-y-auto overscroll-contain">
                             <p
                               data-thought-text={step.state === 'working' ? 'streaming' : 'frozen'}
-                              className="min-w-0 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-muted"
+                              className="min-w-0 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-muted"
                             >
                               {step.detail}
                             </p>
@@ -670,10 +670,10 @@ export default function AssistantPanel({
                       <span className="mt-0.5 shrink-0">{icon}</span>
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-baseline gap-2">
-                          <p className="min-w-0 break-words text-[11.5px] leading-5 text-muted">
+                          <p className="min-w-0 break-words text-[13px] leading-[1.5] text-muted">
                             <span className="font-semibold text-ink">{shellHead}</span>
                             {shellTail ? (
-                              <span className="ml-1.5 break-all font-mono text-[10.5px] text-muted">
+                              <span className="ml-1.5 break-all font-mono text-[12.5px] text-muted">
                                 {shellTail}
                               </span>
                             ) : null}
@@ -684,25 +684,25 @@ export default function AssistantPanel({
                             ) : null}
                           </p>
                           {duration ? (
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-faint">
+                            <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-faint">
                               {duration}
                             </span>
                           ) : null}
                         </div>
                         {step.state === 'failed' && step.detail ? (
-                          <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[10px] leading-4 text-err">
+                          <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-err">
                             {step.detail}
                           </p>
                         ) : null}
                         {step.file ? (
                           <details className="mt-1 rounded-md border border-line/60 bg-surface/30 px-2 py-1.5">
-                            <summary className="flex cursor-pointer select-none items-center gap-2 font-mono text-[10.5px] text-muted">
+                            <summary className="flex cursor-pointer select-none items-center gap-2 font-mono text-[12.5px] text-muted">
                               <FileText className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
                               <span className="min-w-0 break-words text-ink">{step.file.path}</span>
                               <span className="ml-auto shrink-0 text-ok">+{step.file.added}</span>
                               <span className="shrink-0 text-err">-{step.file.removed}</span>
                             </summary>
-                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words border-l border-line/60 pl-2 font-mono text-[10px] leading-4 text-faint">
+                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words border-l border-line/60 pl-2 font-mono text-[11.5px] leading-4 text-faint">
                               {step.file.diff}
                             </pre>
                           </details>
@@ -713,7 +713,7 @@ export default function AssistantPanel({
                             open={step.state === 'failed'}
                             className="group mt-1"
                           >
-                            <summary className="flex cursor-pointer list-none select-none items-center gap-2 font-mono text-[10px] text-faint [&::-webkit-details-marker]:hidden">
+                            <summary className="flex cursor-pointer list-none select-none items-center gap-2 font-mono text-[11.5px] text-faint [&::-webkit-details-marker]:hidden">
                               <ChevronRight
                                 className="h-2.5 w-2.5 shrink-0 transition-transform group-open:rotate-90"
                                 aria-hidden="true"
@@ -751,7 +751,7 @@ export default function AssistantPanel({
                             </summary>
                             <pre
                               data-shell-command
-                              className="mt-1 max-h-24 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/60 bg-bg/40 px-2 py-1 font-mono text-[10px] leading-4 text-ink"
+                              className="mt-1 max-h-24 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/60 bg-bg/40 px-2 py-1 font-mono text-[11.5px] leading-4 text-ink"
                             >
                               <span className="select-none text-faint">$ </span>
                               {step.shell.command}
@@ -759,12 +759,12 @@ export default function AssistantPanel({
                             {step.shell.output ? (
                               <pre
                                 data-shell-output
-                                className="mt-1 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/60 px-2 font-mono text-[10px] leading-4 text-faint"
+                                className="mt-1 max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-words border-l border-line/60 px-2 font-mono text-[11.5px] leading-4 text-faint"
                               >
                                 {step.shell.output}
                               </pre>
                             ) : (
-                              <p className="mt-1 font-mono text-[10px] leading-4 text-faint">
+                              <p className="mt-1 font-mono text-[11.5px] leading-4 text-faint">
                                 No output
                               </p>
                             )}
@@ -775,14 +775,14 @@ export default function AssistantPanel({
                             open={step.state === 'failed'}
                             className="group mt-1"
                           >
-                            <summary className="flex cursor-pointer list-none select-none items-center gap-2 text-[10px] font-medium text-faint [&::-webkit-details-marker]:hidden">
+                            <summary className="flex cursor-pointer list-none select-none items-center gap-2 text-[11.5px] font-medium text-faint [&::-webkit-details-marker]:hidden">
                               <ChevronRight
                                 className="h-2.5 w-2.5 shrink-0 transition-transform group-open:rotate-90"
                                 aria-hidden="true"
                               />
                               Output {step.output.split('\n').length} lines
                             </summary>
-                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words border-l border-line/60 pl-2 font-mono text-[10px] leading-4 text-faint">
+                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words border-l border-line/60 pl-2 font-mono text-[11.5px] leading-4 text-faint">
                               {step.output}
                             </pre>
                           </details>
@@ -796,7 +796,7 @@ export default function AssistantPanel({
                               {scopeEventSteps(turn.childScopes[step.childScopeId]).map((child) => (
                                 <li
                                   key={child.id}
-                                  className="min-w-0 whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-faint"
+                                  className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-faint"
                                 >
                                   {child.label}
                                   {child.detail ? ` - ${child.detail}` : ''}
@@ -816,7 +816,7 @@ export default function AssistantPanel({
                             {step.detail ? (
                               <pre
                                 data-permission-preview
-                                className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[9.5px] leading-4 text-ink"
+                                className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[11.5px] leading-4 text-ink"
                               >
                                 {step.detail}
                               </pre>
@@ -826,7 +826,7 @@ export default function AssistantPanel({
                                 {step.resources.map((resource) => (
                                   <span
                                     key={resource}
-                                    className="min-w-0 break-all rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[9px] text-muted"
+                                    className="min-w-0 break-all rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[11px] text-muted"
                                   >
                                     {resource}
                                   </span>
@@ -897,17 +897,17 @@ export default function AssistantPanel({
                   <span className="mt-0.5 shrink-0">{icon}</span>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span className="shrink-0 text-[10.5px] font-medium text-ink">
+                      <span className="shrink-0 text-[12px] font-medium text-ink">
                         {ACTION_STATUS[chip.status]}
                       </span>
-                      <span className="shrink-0 text-[9.5px] text-faint">{'\u00b7'}</span>
+                      <span className="shrink-0 text-[11.5px] text-faint">{'\u00b7'}</span>
                       <span className="min-w-0 break-words font-mono text-[9.5px] text-muted">
                         {chip.envelope.verb}.{chip.envelope.action}
                       </span>
                     </div>
                     {gated ? null : (
                       <p
-                        className="mt-0.5 min-w-0 whitespace-pre-wrap break-words text-[10.5px] leading-4 text-faint"
+                        className="mt-0.5 min-w-0 whitespace-pre-wrap break-words text-[12px] leading-4 text-faint"
                         title={[chip.error, chip.envelope.reason, chip.message]
                           .filter(Boolean)
                           .join(' \u00b7 ')}
@@ -918,11 +918,11 @@ export default function AssistantPanel({
                     {gated ? (
                       <div className="mt-1.5">
                         {chip.envelope.reason ? (
-                          <p className="mb-1 break-words text-[10.5px] leading-4 text-muted">
+                          <p className="mb-1 break-words text-[12px] leading-4 text-muted">
                             {chip.envelope.reason}
                           </p>
                         ) : null}
-                        <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[10.5px] leading-4 text-ink">
+                        <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[12px] leading-4 text-ink">
                           {chip.preview ?? chip.message}
                         </p>
                         <div className="mt-1.5 flex gap-1.5">
@@ -965,7 +965,7 @@ export default function AssistantPanel({
                         {terminalResult.digest ? (
                           <pre
                             data-terminal-part="digest"
-                            className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted"
+                            className="max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[12px] leading-4 text-muted"
                           >
                             {terminalResult.digest}
                           </pre>
@@ -973,7 +973,7 @@ export default function AssistantPanel({
                         {terminalResult.tail ? (
                           <pre
                             data-terminal-part="tail"
-                            className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-muted ${
+                            className={`max-h-32 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[12px] leading-4 text-muted ${
                               terminalResult.digest ? 'mt-1 border-t border-line/60 pt-1' : ''
                             }`}
                           >
@@ -1147,7 +1147,7 @@ export default function AssistantPanel({
 
           {blueprint ? (
             <>
-              <p className="mt-1.5 font-mono text-[10px] tabular-nums text-faint">
+              <p className="mt-1.5 font-mono text-[11.5px] tabular-nums text-faint">
                 {severityCounts.error} errors {'\u00b7'} {severityCounts.warning} warnings{' '}
                 {'\u00b7'} {severityCounts.info} info {'\u00b7'} checked{' '}
                 {blueprint.checked.schemas} schemas {'\u00b7'} {blueprint.checked.drafts} drafts{' '}
@@ -1168,7 +1168,7 @@ export default function AssistantPanel({
                           {finding.severity}
                         </span>
                         <span
-                          className="min-w-0 flex-1 truncate font-mono text-[10px] text-faint"
+                          className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint"
                           title={`${finding.rule} \u00b7 ${finding.targetKind}:${finding.targetId}`}
                         >
                           {finding.rule} {'\u00b7'} {finding.targetKind}:{finding.targetId}
@@ -1215,7 +1215,7 @@ export default function AssistantPanel({
           aria-live="polite"
         >
           {configured === false ? (
-            <div className="rounded-md border border-warn/35 bg-warn/10 p-2.5 text-[12px] leading-5 text-ink">
+            <div className="rounded-md border border-warn/35 bg-warn/10 p-2.5 text-[13.5px] leading-[1.55] text-ink">
               <div className="mb-1 flex items-center gap-1.5 font-medium">
                 <KeyRound className="h-3.5 w-3.5 text-warn" aria-hidden="true" />
                 Assistant setup
@@ -1252,7 +1252,7 @@ export default function AssistantPanel({
               <div
                 key={turn.id}
                 data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[12.5px] leading-5 text-ink [overflow-wrap:anywhere]${
+                className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[14.5px] leading-[1.55] text-ink [overflow-wrap:anywhere]${
                   flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
                 }`}
               >
@@ -1260,7 +1260,7 @@ export default function AssistantPanel({
                 {turn.replyTo ? (
                   <p
                     data-reply-ref={turn.replyTo.seq}
-                    className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[9.5px] text-faint"
+                    className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[11.5px] text-faint"
                   >
                     {'\u21b3'} Replying to #m{turn.replyTo.seq}
                     {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
@@ -1297,34 +1297,38 @@ export default function AssistantPanel({
             ) : (
               (() => {
                 const scopeMeta = scopes.get(turn.id);
+                // The scope carries the live trace; an empty reply bubble under a
+                // working scope is noise, so the message card appears with its text.
+                const hasReply = showsReplyBubble(turn.content);
                 return (
-                  <div
-                    key={turn.id}
-                    data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                    className={`mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
-                  >
+                  <React.Fragment key={turn.id}>
                     {scopeMeta ? renderScope(turn, scopeMeta) : null}
-                    <div className="mb-1 flex min-w-0 items-center gap-1.5">
-                      <OperatorMark size={12} className="shrink-0 text-accent" />
-                      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                        {renderSeqRef(turn)}
-                        {turn.context ? (
-                          <span
-                            className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[9.5px] text-faint"
-                            title={assistantContextLine(turn.context)}
-                          >
-                            {assistantContextBadge(turn.context)}
+                    {hasReply ? (
+                      <div
+                        data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+                        className={`mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+                      >
+                        <div className="mb-1 flex min-w-0 items-center gap-1.5">
+                          <OperatorMark size={12} className="shrink-0 text-accent" />
+                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                            {renderSeqRef(turn)}
+                            {turn.context ? (
+                              <span
+                                className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
+                                title={assistantContextLine(turn.context)}
+                              >
+                                {assistantContextBadge(turn.context)}
+                              </span>
+                            ) : null}
                           </span>
-                        ) : null}
-                      </span>
-                    </div>
-                    <div className="assistant-markdown min-w-0 break-words">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
-                    </div>
-                    {turn.content.trim() && turn.status !== 'streaming'
-                      ? renderMessageActions(turn)
-                      : null}
-                  </div>
+                        </div>
+                        <div className="assistant-markdown min-w-0 break-words">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+                        </div>
+                        {turn.status !== 'streaming' ? renderMessageActions(turn) : null}
+                      </div>
+                    ) : null}
+                  </React.Fragment>
                 );
               })()
             )
@@ -1339,7 +1343,7 @@ export default function AssistantPanel({
           ) ? (
             <div
               data-agent-idle
-              className="ml-1 flex items-center gap-2 py-2 text-[11.5px] text-muted"
+              className="ml-1 flex items-center gap-2 py-2 text-[12.5px] text-muted"
               aria-label="The assistant is starting"
             >
               <span className="flex items-center gap-1" aria-hidden="true">
@@ -1356,7 +1360,7 @@ export default function AssistantPanel({
           ) : null}
 
           {error ? (
-            <div className="rounded-md border border-err/35 bg-err/10 p-2.5 text-[12px] leading-5 text-ink" role="alert">
+            <div className="rounded-md border border-err/35 bg-err/10 p-2.5 text-[13.5px] leading-[1.55] text-ink" role="alert">
               <p className="whitespace-pre-wrap">{error}</p>
               {lastQuestion ? (
                 <button
@@ -1475,7 +1479,7 @@ export default function AssistantPanel({
                     : 'Tell fnscope what to change\u2026'
               }
               aria-label={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
-              className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[12.5px] leading-5 text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
+              className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[14.5px] leading-[1.55] text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
             />
             <div className="mt-1 flex items-center gap-1.5">
               <button
