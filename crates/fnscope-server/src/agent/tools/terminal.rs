@@ -152,7 +152,10 @@ mod tests {
         let result = tool(&root).execute(&ToolCall {
             id: "c".to_owned(),
             name: "terminal.run".to_owned(),
-            args: json!({ "command": "echo fnscope-shell", "timeoutMs": 5000 }),
+            // ConPTY plus a cold PowerShell start on a loaded CI runner can spend
+            // several seconds before the command even runs; the product default is
+            // 60 s, so the test must not use a 5 s budget.
+            args: json!({ "command": "echo fnscope-shell", "timeoutMs": 30000 }),
         });
         assert!(result.ok, "{}", result.summary);
         assert!(result.data["shellId"]
