@@ -132,6 +132,13 @@ pub enum AgentEvent {
         #[serde(rename = "scopeId")]
         scope_id: String,
     },
+    /// A UI command the browser must execute and acknowledge.
+    UiCommand {
+        #[serde(rename = "commandId")]
+        command_id: String,
+        action: String,
+        params: Value,
+    },
     /// The scope can no longer change.
     ScopeSealed { reason: String },
     /// The assistant's human-readable reply, outside the scope.
@@ -159,6 +166,7 @@ impl AgentEvent {
             Self::Diagnostics { .. } => "Diagnostics",
             Self::ActionFailed { .. } => "ActionFailed",
             Self::FocusChanged { .. } => "FocusChanged",
+            Self::UiCommand { .. } => "UiCommand",
             Self::ScopeSealed { .. } => "ScopeSealed",
             Self::FinalReply { .. } => "FinalReply",
         }

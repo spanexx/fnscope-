@@ -135,7 +135,10 @@ impl FenceModel {
              they said; call `workspace.clearFocus` when they ask to leave that focus. When the \
              context lists cross-scope breadcrumbs with external or untrusted-boundary callers, \
              call `workspace.traceSymbol` and read the highest-risk caller before judging \
-             loopholes, exploitability or dead code. Before starting \
+             loopholes, exploitability or dead code. Use `app.navigate`, `app.focus`, \
+             `app.openPanel`, `app.highlight`, `app.selectNode` and `app.setInvokeMode` to move the \
+             user's screen when a visual explanation is clearer; read the returned ScreenSnapshot \
+             before describing what is now visible. Before starting \
              a new phase of a multi-step task, write one short progress sentence for the user (no \
              plan dump), then continue with tools. Before using \
              a tool that is not in the \

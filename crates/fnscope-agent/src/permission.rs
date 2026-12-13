@@ -85,6 +85,7 @@ impl Policy {
             Rule::new("terminal.read", "*", Effect::Allow),
             Rule::new("terminal.open", "*", Effect::Allow),
             Rule::new("ui.*", "*", Effect::Allow),
+            Rule::new("app.*", "*", Effect::Allow),
         ])
     }
 

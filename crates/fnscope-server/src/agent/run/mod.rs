@@ -16,6 +16,7 @@ use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
+use crate::agent::tools::app::app_tools;
 use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool,
     UpsertDraftTool, UpsertSchemaTool,
@@ -26,6 +27,7 @@ use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
 use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::trace::TraceSymbolTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
+use crate::agent::ui_bridge::UiBridge;
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
     controller, AgentEvent, ControllerConfig, EventSink, ExternalHarness, SealingReason,
@@ -200,7 +202,8 @@ fn execute_scope(
     image: Option<String>,
     harness: Option<Arc<dyn ExternalHarness>>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let registry = build_registry(root, terminal, store, mode, harness);
+    let ui = Arc::new(UiBridge::new(Arc::clone(store), scope_id));
+    let registry = build_registry(root, terminal, store, mode, harness, ui);
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let mut model = FenceModel::new(backend, system, history, context, image);
@@ -235,6 +238,7 @@ fn build_registry(
     store: &Arc<Store>,
     mode: &str,
     harness: Option<Arc<dyn ExternalHarness>>,
+    ui: Arc<UiBridge>,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     // Catalog first so its richer JSON Schemas win over the terse specs carried
@@ -308,6 +312,9 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(TraceSymbolTool::new(Arc::clone(store))));
+    for tool in app_tools(ui) {
+        registry.register(tool);
+    }
     registry.register(Box::new(SetFocusTool::new(
         root.to_path_buf(),
         Arc::clone(store),

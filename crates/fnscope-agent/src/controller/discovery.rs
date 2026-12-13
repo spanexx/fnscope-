@@ -4,7 +4,7 @@ use crate::tools::{ToolRegistry, ToolSpec};
 use serde_json::{json, Value};
 
 /// Tools every turn can call without discovery: read-only or control tools.
-const CORE_TOOLS: [&str; 11] = [
+const CORE_TOOLS: [&str; 17] = [
     "tools.discover",
     "todo_write",
     "workspace.searchFunctions",
@@ -15,6 +15,12 @@ const CORE_TOOLS: [&str; 11] = [
     "workspace.setFocus",
     "workspace.clearFocus",
     "blueprint.listSchemas",
+    "app.navigate",
+    "app.focus",
+    "app.openPanel",
+    "app.highlight",
+    "app.selectNode",
+    "app.setInvokeMode",
     "task",
 ];
 

@@ -245,6 +245,7 @@ impl Tool for InvokeTool {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             receiver_args: call.args.get("receiverArgs").cloned(),
+            live: None,
         };
         let mode = match detect_mode(&graph, fn_id) {
             Some(mode) => mode,

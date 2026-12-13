@@ -234,6 +234,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             post(scoped_agent_permission_reply),
         )
         .route(
+            "/api/scopes/{id}/assistant/ui-ack/{command_id}",
+            post(scoped_ui_ack),
+        )
+        .route(
             "/api/scopes/{id}/assistant/stream",
             get(scoped_agent_stream),
         )
@@ -1792,7 +1796,13 @@ async fn invoke_result(
     send_stage(progress, "preparing").await;
 
     let simulated = simulate(&graph, &request);
-    let mode = state.registry.invoke_mode(&scope);
+    let configured = state.registry.invoke_mode(&scope);
+    let mode = match request.live {
+        Some(false) => InvokeMode::Simulate,
+        Some(true) if configured == InvokeMode::Simulate => live_mode_for(&graph, &request),
+        Some(true) => configured,
+        None => configured,
+    };
     let mut response = match mode {
         InvokeMode::Simulate => simulated.clone(),
         mode => {
@@ -2190,6 +2200,10 @@ async fn answer_in_scope(
                 }
             }
         }
+    }
+    if let Some(snapshot) = request.screen_snapshot.as_ref() {
+        context.push_str("\n\nScreen snapshot:\n");
+        context.push_str(&serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_owned()));
     }
     let archived = match store.as_ref() {
         Some(store) => {
@@ -2969,6 +2983,37 @@ async fn scoped_agent_permission_reply(
     }
 }
 
+/// Body of one UI acknowledgement.
+#[derive(Deserialize)]
+struct UiAckRequest {
+    /// Refreshed screen snapshot; missing is still an acknowledgement.
+    #[serde(default)]
+    snapshot: Option<serde_json::Value>,
+}
+
+/// POST /api/scopes/{id}/assistant/ui-ack/{command_id}.
+async fn scoped_ui_ack(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, command_id)): AxumPath<(String, String)>,
+    Json(body): Json<UiAckRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let snapshot = body.snapshot.unwrap_or_else(|| json!({}));
+    if agent::ui_bridge::reply(command_id.trim(), snapshot) {
+        Json(json!({ "ok": true, "acked": true })).into_response()
+    } else {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "no pending UI command for this id".to_owned(),
+        )
+    }
+}
+
 /// Reads one session and its archive, optionally advancing the focus first.
 async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) -> Response {
     let Some(store) = state.registry.store() else {
@@ -3426,6 +3471,31 @@ async fn terminal_session_stream(
 }
 
 /// Builds a deterministic trace from the manifest's steps without executing code.
+/// Picks a live runner for a per-run `live: true` override.
+fn live_mode_for(graph: &FnGraph, request: &InvokeRequest) -> InvokeMode {
+    let Some(function) = graph
+        .functions
+        .iter()
+        .find(|function| function.id == request.fn_id)
+    else {
+        return InvokeMode::Simulate;
+    };
+    match function
+        .file_path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "ts" | "tsx" | "js" | "jsx" => InvokeMode::Node,
+        "py" => InvokeMode::Python,
+        "go" => InvokeMode::Go,
+        "rs" => InvokeMode::Rust,
+        _ => InvokeMode::Simulate,
+    }
+}
+
 fn simulate(graph: &FnGraph, request: &InvokeRequest) -> InvokeResponse {
     let mut response = InvokeResponse {
         fn_id: Some(request.fn_id.clone()),

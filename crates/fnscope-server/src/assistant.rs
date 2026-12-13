@@ -89,6 +89,9 @@ pub struct AssistantRequest {
     /// Browser-side excerpt of the replied-to message, used when the archive is absent.
     #[serde(default)]
     pub reply_snippet: Option<String>,
+    /// Compact snapshot of the active screen; prompt-only, never archived.
+    #[serde(default)]
+    pub screen_snapshot: Option<serde_json::Value>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -614,7 +617,9 @@ pub fn system_prompt() -> &'static str {
      overlap questions. When cross-scope breadcrumbs list external or untrusted-boundary \
      callers, trace at least the highest-risk caller with workspace.traceSymbol and \
      workspace.read_file before judging loopholes, exploitability or dead code. State a grounded \
-     verdict only from those traces."
+     verdict only from those traces. Use app.navigate, app.focus, app.openPanel, app.highlight, \
+     app.selectNode and app.setInvokeMode to move the user's screen when a visual explanation is \
+     clearer, and read the returned ScreenSnapshot before describing what is visible."
 }
 
 /// Renders the selected context as a compact markdown prompt.

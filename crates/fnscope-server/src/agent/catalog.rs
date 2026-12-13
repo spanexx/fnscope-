@@ -55,6 +55,7 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "terminal.read"
                     | "terminal.open"
             ) || spec.name.starts_with("ui.")
+                || spec.name.starts_with("app.")
         })
         .collect()
 }
@@ -322,6 +323,63 @@ fn all_tools() -> Vec<ToolSpec> {
                     "file": { "type": "string" }
                 }),
                 &["symbol"],
+            ),
+        ),
+        def(
+            "app.navigate",
+            "Switch the workspace view.",
+            object(
+                json!({ "view": { "type": "string", "enum": ["graph", "blueprint", "code", "diff", "terminal"] } }),
+                &["view"],
+            ),
+        ),
+        def(
+            "app.focus",
+            "Focus a function, class, file, module or the project.",
+            object(
+                json!({
+                    "kind": { "type": "string", "enum": ["function", "class", "file", "module", "project"] },
+                    "target": { "type": "string" }
+                }),
+                &["target"],
+            ),
+        ),
+        def(
+            "app.openPanel",
+            "Open or close a workspace panel.",
+            object(
+                json!({
+                    "panel": { "type": "string", "enum": ["assistant", "terminal", "inspector", "diff", "breadcrumbs"] },
+                    "open": { "type": "boolean" }
+                }),
+                &["panel"],
+            ),
+        ),
+        def(
+            "app.highlight",
+            "Highlight nodes, edges or a source line on the canvas.",
+            object(
+                json!({
+                    "nodeIds": { "type": "array", "items": { "type": "string" } },
+                    "edgeIds": { "type": "array", "items": { "type": "string" } },
+                    "file": { "type": "string" },
+                    "line": { "type": "integer" },
+                    "reason": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "app.selectNode",
+            "Select one node on the canvas.",
+            object(json!({ "nodeId": { "type": "string" } }), &["nodeId"]),
+        ),
+        def(
+            "app.setInvokeMode",
+            "Switch the next invoke between simulate and live.",
+            object(
+                json!({ "mode": { "type": "string", "enum": ["simulate", "live"] } }),
+                &["mode"],
             ),
         ),
         def(

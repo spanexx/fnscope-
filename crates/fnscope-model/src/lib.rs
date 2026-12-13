@@ -527,6 +527,9 @@ pub struct InvokeRequest {
     /// Optional constructor arguments for an instance method receiver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver_args: Option<serde_json::Value>,
+    /// Optional per-run override: false forces simulation, true asks for a live runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
 }
 
 /// Response body of `POST /api/invoke`, carrying data, trace and timing.
@@ -1603,6 +1606,7 @@ mod tests {
             args: json!({ "input": "hello" }),
             class_name: Some("Grader".to_owned()),
             receiver_args: Some(json!({ "factor": 2 })),
+            live: None,
         };
         let request_json = serde_json::to_value(&request).expect("request must serialize");
         assert_eq!(request_json["fnId"], "src-grades-evaluateGrammarRole");
