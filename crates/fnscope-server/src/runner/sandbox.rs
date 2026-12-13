@@ -418,6 +418,7 @@ mod tests {
             receiver_args: None,
             param_names: Vec::new(),
             args: json!({}),
+            calls: None,
         }
     }
 

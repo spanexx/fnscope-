@@ -642,7 +642,13 @@ pub fn system_prompt() -> &'static str {
      clearer, and read the returned ScreenSnapshot before describing what is visible. app.focus \
      accepts a level (`function`, `class`, `file`, `module`, `project`) and a target name, id or \
      path; the active scope breadcrumb shows the same five levels, and the snapshot reports the \
-     internal node count plus inbound and outbound pin counts."
+     internal node count plus inbound and outbound pin counts. When showing where a function is \
+     exposed, pass the external caller's file and line from the breadcrumb to app.highlight so the \
+     highlighted location is the call site. After a file mutation, a pre-seal \
+     impact check runs against external callers and tests; if it reports errors, repair those \
+     callers before finishing. For a stateful TypeScript or JavaScript class, workspace.invokeFn \
+     accepts className, receiverArgs and a calls array of {method,args} rows and runs them live \
+     when live:true."
 }
 
 /// Renders the selected context as a compact markdown prompt.

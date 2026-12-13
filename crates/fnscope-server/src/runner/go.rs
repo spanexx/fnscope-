@@ -886,6 +886,7 @@ mod tests {
             receiver_args: None,
             param_names: params.iter().map(|name| (*name).to_owned()).collect(),
             args,
+            calls: None,
         }
     }
 

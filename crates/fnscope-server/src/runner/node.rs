@@ -24,7 +24,7 @@ impl Runner for NodeRunner {
             Err(reason) => return Preflight::refused(reason),
             Ok(false) => {}
         }
-        let node = node_executable();
+        let node = resolve_node();
         let label = node.to_string_lossy().into_owned();
         match node_major_version(&node) {
             Some(major) if major >= 22 => Preflight::ready(),
@@ -46,11 +46,19 @@ impl Runner for NodeRunner {
         let args_path = scratch.join("args.json");
         let runner_path = scratch.join("runner.mjs");
         let receiver_path = scratch.join("receiver.json");
+        let calls_path = scratch.join("calls.json");
 
         let args_bytes =
             serde_json::to_vec(&target.args).map_err(|err| format!("cannot encode args: {err}"))?;
         std::fs::write(&args_path, args_bytes)
             .map_err(|err| format!("cannot write args.json: {err}"))?;
+
+        if let Some(calls) = &target.calls {
+            let bytes =
+                serde_json::to_vec(calls).map_err(|err| format!("cannot encode calls: {err}"))?;
+            std::fs::write(&calls_path, bytes)
+                .map_err(|err| format!("cannot write calls.json: {err}"))?;
+        }
 
         let mut has_receiver = false;
         if let Some(receiver) = &target.receiver_args {
@@ -75,7 +83,7 @@ impl Runner for NodeRunner {
         std::fs::write(&runner_path, runner)
             .map_err(|err| format!("cannot write runner.mjs: {err}"))?;
 
-        let node = node_executable();
+        let node = resolve_node();
         let shown = node.to_string_lossy().into_owned();
         let heap_mb = (limits.max_memory_bytes / (1024 * 1024)).max(64);
         // A Windows Node launched from WSL cannot read `/mnt/c/...` or `/tmp/...` argv
@@ -89,6 +97,11 @@ impl Runner for NodeRunner {
         } else {
             OsString::new()
         };
+        let calls_arg = if target.calls.is_some() {
+            native_path(&calls_path, windows_node)
+        } else {
+            OsString::new()
+        };
         let mut command = Command::new(&node);
         command
             .arg("--experimental-strip-types")
@@ -97,6 +110,7 @@ impl Runner for NodeRunner {
             .arg(&args_arg)
             .arg(&module_arg)
             .arg(&receiver_arg)
+            .arg(&calls_arg)
             // The Unix side must chdir to a Unix path; interop translates it for the
             // Windows child. Only argv paths need the Windows form.
             .current_dir(scratch)
@@ -143,17 +157,53 @@ impl Runner for NodeRunner {
     }
 }
 
-/// Prefers an explicit Node override so a local tool can target another Node without hardcoding a path.
-fn node_executable() -> OsString {
-    match std::env::var_os("FNSCOPE_NODE") {
-        Some(value) if !value.is_empty() => value,
-        _ => OsString::from("node"),
+/// Candidate Node binaries in preference order.
+///
+/// WSL often ships Node 20 while the Windows install is 22+, and the runner can
+/// launch a Windows binary through interop. Probe versions instead of trusting
+/// the first `node` on PATH.
+pub(crate) fn resolve_node() -> OsString {
+    let mut candidates: Vec<OsString> = Vec::new();
+    if let Some(value) = std::env::var_os("FNSCOPE_NODE") {
+        if !value.is_empty() {
+            candidates.push(value);
+        }
     }
+    candidates.push(OsString::from("node"));
+    candidates.push(OsString::from("nodejs"));
+    #[cfg(unix)]
+    {
+        candidates.push(OsString::from("/mnt/c/Program Files/nodejs/node.exe"));
+    }
+    let mut fallback: Option<OsString> = None;
+    for candidate in candidates {
+        let path = Path::new(&candidate);
+        if path.is_absolute() && !path.is_file() {
+            continue;
+        }
+        match node_major_version(&candidate) {
+            Some(major) => {
+                if major >= 22 {
+                    return candidate;
+                }
+                if fallback.is_none() {
+                    fallback = Some(candidate);
+                }
+            }
+            None => continue,
+        }
+    }
+    fallback.unwrap_or_else(|| OsString::from("node"))
+}
+
+/// True when a Node binary with type-stripping support is available.
+pub(crate) fn node_available() -> bool {
+    node_major_version(&resolve_node()).is_some_and(|major| major >= 22)
 }
 
 /// Name used in fallback messages and tests.
 pub(crate) fn executable_label() -> String {
-    node_executable().to_string_lossy().into_owned()
+    resolve_node().to_string_lossy().into_owned()
 }
 
 /// True when a Unix host is asked to launch a Windows executable.
@@ -201,7 +251,7 @@ fn wsl_windows_path(path: &Path) -> Option<OsString> {
 }
 
 /// Returns the major version reported by a Node executable, if it answers.
-fn node_major_version(node: &OsString) -> Option<u32> {
+pub(crate) fn node_major_version(node: &OsString) -> Option<u32> {
     let limits = RunLimits {
         timeout: Duration::from_secs(3),
         ..RunLimits::default()
@@ -240,6 +290,7 @@ const FN_NAME = __FN_NAME__;
 const CLASS_NAME = __CLASS_NAME__;
 const ARGS_PATH = process.argv[2];
 const RECEIVER_PATH = process.argv[4] || '';
+const CALLS_PATH = process.argv[5] || '';
 const PARAM_NAMES = __PARAM_NAMES__;
 
 // Keep stdout reserved for the result envelope. Console output and direct
@@ -271,6 +322,121 @@ function readReceiver() {
     const message = error && error.message ? String(error.message) : String(error);
     throw new Error('invalid receiver JSON: ' + message);
   }
+}
+
+function readCalls() {
+  if (!CALLS_PATH) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(CALLS_PATH, 'utf8'));
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error('calls must be a non-empty array');
+    }
+    return parsed;
+  } catch (error) {
+    const message = error && error.message ? String(error.message) : String(error);
+    throw new Error('invalid calls JSON: ' + message);
+  }
+}
+
+function functionParamNames(fn) {
+  const source = Function.prototype.toString.call(fn);
+  const match = source.match(/^[^(]*\(([\s\S]*?)\)\s*\{/);
+  if (!match) return [];
+  return splitParamNames(match[1]);
+}
+
+function splitParamNames(innerText) {
+  const inner = innerText.trim();
+  if (!inner) return [];
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = '';
+  for (let index = 0; index < inner.length; index += 1) {
+    const char = inner[index];
+    if (quote) {
+      if (char === '\\') index += 1;
+      else if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (char === ',' && depth === 0) {
+      parts.push(inner.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+
+  const names = [];
+  for (const part of parts) {
+    let text = part.trim();
+    if (text.startsWith('...')) text = text.slice(3).trim();
+    let cut = text.length;
+    let localDepth = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index];
+      if ('([{'.includes(char)) localDepth += 1;
+      else if (')]}'.includes(char)) localDepth -= 1;
+      else if (char === '=' && localDepth === 0) {
+        cut = index;
+        break;
+      }
+    }
+    const name = text.slice(0, cut).trim();
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return [];
+    names.push(name);
+  }
+  return names;
+}
+
+function methodArguments(fn, args) {
+  if (Array.isArray(args)) return args;
+  const names = functionParamNames(fn);
+  if (args === undefined || args === null) return [];
+  if (typeof args !== 'object') return [args];
+  if (names.length === 0) return [];
+  if (names.length === 1 && !(names[0] in args)) return [args];
+  if (names.every((name) => name in args)) return names.map((name) => args[name]);
+  return Object.values(args);
+}
+
+function finalState(receiver) {
+  if (!receiver || typeof receiver !== 'object') return {};
+  const state = {};
+  for (const key of Object.keys(receiver)) {
+    const value = receiver[key];
+    if (value instanceof Map) state[key] = Object.fromEntries(value);
+    else if (value instanceof Set) state[key] = [...value];
+    else if (value === undefined) state[key] = null;
+    else state[key] = value;
+  }
+  return state;
+}
+
+function resolveClass(imported, calls) {
+  if (CLASS_NAME) {
+    const ctor = imported[CLASS_NAME] ?? imported.default?.[CLASS_NAME];
+    if (typeof ctor === 'function') return ctor;
+    throw new Error('class export not found: ' + CLASS_NAME);
+  }
+  if (FN_NAME.includes('.')) {
+    const className = FN_NAME.slice(0, FN_NAME.lastIndexOf('.'));
+    const ctor = imported[className] ?? imported.default?.[className];
+    if (typeof ctor === 'function') return ctor;
+    throw new Error('class export not found: ' + className);
+  }
+  const method = calls[0]?.method;
+  for (const [name, ctor] of exportedClasses(imported)) {
+    if (typeof ctor[method] === 'function' || typeof ctor.prototype?.[method] === 'function') {
+      return ctor;
+    }
+  }
+  throw new Error('class export not found for method: ' + method);
 }
 
 function exportedClasses(imported) {
@@ -417,20 +583,53 @@ try {
   const args = JSON.parse(readFileSync(ARGS_PATH, 'utf8'));
   const imported = await import(pathToFileURL(MODULE_PATH).href);
   const receiverArgs = readReceiver();
-  const resolved = resolveCallable(imported, receiverArgs);
-  const fn = resolved.fn;
-  const receiver = resolved.receiver;
-  const values = PARAM_NAMES.map(name => (args && typeof args === 'object') ? args[name] : undefined);
-  let result;
-  if (PARAM_NAMES.length === 1) {
-    const single = values[0] !== undefined ? values[0] : args;
-    result = await fn.call(receiver, single);
-  } else if (PARAM_NAMES.length > 1 && values.every(v => v !== undefined)) {
-    result = await fn.apply(receiver, values);
+  const calls = readCalls();
+  if (calls) {
+    const ctor = resolveClass(imported, calls);
+    const receiver = construct(ctor, receiverArgs, ctor.name || 'class');
+    const steps = [];
+    for (const call of calls) {
+      const method = String(call.method || '').trim();
+      if (!method) throw new Error('every call needs a method');
+      const instanceFn = ctor.prototype?.[method];
+      const staticFn = ctor[method];
+      const fn = typeof instanceFn === 'function' ? instanceFn : staticFn;
+      if (typeof fn !== 'function') {
+        throw new Error(`class '${ctor.name}' has no method '${method}'`);
+      }
+      const target = typeof instanceFn === 'function' ? receiver : ctor;
+      const values = methodArguments(fn, call.args ?? {});
+      try {
+        const result = await fn.apply(target, values);
+        steps.push({ method, ok: true, data: result === undefined ? null : result });
+      } catch (error) {
+        const message = error && error.message ? String(error.message) : String(error);
+        steps.push({ method, ok: false, error: message });
+        break;
+      }
+    }
+    emit({
+      ok: steps.every((step) => step.ok),
+      data: { steps, finalState: finalState(receiver) },
+      error: steps.find((step) => !step.ok)?.error ?? null,
+      trace: {},
+    });
   } else {
-    result = await fn.call(receiver, args);
+    const resolved = resolveCallable(imported, receiverArgs);
+    const fn = resolved.fn;
+    const receiver = resolved.receiver;
+    const values = PARAM_NAMES.map(name => (args && typeof args === 'object') ? args[name] : undefined);
+    let result;
+    if (PARAM_NAMES.length === 1) {
+      const single = values[0] !== undefined ? values[0] : args;
+      result = await fn.call(receiver, single);
+    } else if (PARAM_NAMES.length > 1 && values.every(v => v !== undefined)) {
+      result = await fn.apply(receiver, values);
+    } else {
+      result = await fn.call(receiver, args);
+    }
+    emit({ ok: true, data: result === undefined ? null : result, error: null, trace: {} });
   }
-  emit({ ok: true, data: result === undefined ? null : result, error: null, trace: {} });
 } catch (error) {
   const message = error && error.message ? String(error.message) : String(error);
   emit({ ok: false, data: null, error: message, trace: {} });
@@ -458,10 +657,10 @@ mod tests {
         if sandbox::active().is_some() {
             return true;
         }
-        if node_major_version(&node_executable()).unwrap_or(0) >= 22 {
+        if node_major_version(&resolve_node()).unwrap_or(0) >= 22 {
             true
         } else {
-            eprintln!("SKIP node runner tests: Node < 22 and FNSCOPE_NODE unset");
+            eprintln!("SKIP node runner tests: no Node 22+ candidate and FNSCOPE_NODE unset");
             false
         }
     }
@@ -483,6 +682,7 @@ mod tests {
             receiver_args,
             param_names: params.iter().map(|name| (*name).to_owned()).collect(),
             args,
+            calls: None,
         }
     }
 
@@ -511,6 +711,31 @@ mod tests {
         .expect("stateful method must run");
         assert!(envelope.ok, "error: {:?}", envelope.error);
         assert_eq!(envelope.data, Some(json!(15)));
+    }
+
+    #[test]
+    fn a_stateful_class_sequence_reuses_one_instance() {
+        if !require_node() {
+            return;
+        }
+        let mut sequence = target("create", Some("Store"), None, &["id", "value"], json!({}));
+        sequence.calls = Some(vec![
+            fnscope_model::InvokeCall {
+                method: "create".to_owned(),
+                args: json!({ "id": "u1", "value": 7 }),
+            },
+            fnscope_model::InvokeCall {
+                method: "get".to_owned(),
+                args: json!({ "id": "u1" }),
+            },
+        ]);
+        let envelope = run(&sequence).expect("stateful sequence must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        let data = envelope.data.expect("sequence data");
+        assert_eq!(data["steps"][0]["data"], "u1");
+        assert_eq!(data["steps"][1]["data"], 7);
+        assert_eq!(data["finalState"]["count"], 1);
+        assert_eq!(data["finalState"]["values"]["u1"], 7);
     }
 
     #[test]

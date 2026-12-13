@@ -7,7 +7,7 @@
 
 mod exec;
 mod go;
-mod node;
+pub(crate) mod node;
 mod python;
 mod rust;
 mod sandbox;
@@ -18,7 +18,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fnscope_model::{FnGraph, InvokeRequest, InvokeResponse, TraceEntry};
+use fnscope_model::{FnGraph, InvokeCall, InvokeRequest, InvokeResponse, TraceEntry};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -49,6 +49,8 @@ pub(crate) struct RunTarget {
     pub(crate) param_names: Vec<String>,
     /// Parsed JSON arguments from the request.
     pub(crate) args: Value,
+    /// Optional stateful method sequence run on one constructed instance.
+    pub(crate) calls: Option<Vec<InvokeCall>>,
 }
 
 impl RunTarget {
@@ -75,6 +77,7 @@ impl RunTarget {
             receiver_args: request.receiver_args.clone(),
             param_names: function.parameters.iter().map(|p| p.name.clone()).collect(),
             args: request.args.clone(),
+            calls: request.calls.clone(),
         })
     }
 }

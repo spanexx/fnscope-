@@ -46,6 +46,23 @@ export class Alpha {
   }
 }
 
+export class Store {
+  constructor() {
+    this.values = new Map();
+    this.count = 0;
+  }
+
+  create(id, value) {
+    this.values.set(id, value);
+    this.count += 1;
+    return id;
+  }
+
+  get(id) {
+    return this.values.get(id) ?? null;
+  }
+}
+
 export class Beta {
   run() {
     return 'beta';

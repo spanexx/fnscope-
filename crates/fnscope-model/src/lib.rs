@@ -512,6 +512,17 @@ pub struct EnrichEntry {
     pub tags: Vec<String>,
 }
 
+/// One method in a stateful instance sequence.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InvokeCall {
+    /// Method name on the class, e.g. `createUser`.
+    pub method: String,
+    /// Named arguments for this method.
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
 /// Request body of `POST /api/invoke`, naming the function and its arguments.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -530,6 +541,9 @@ pub struct InvokeRequest {
     /// Optional per-run override: false forces simulation, true asks for a live runner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<bool>,
+    /// Optional stateful sequence; the class is constructed once and reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<Vec<InvokeCall>>,
 }
 
 /// Response body of `POST /api/invoke`, carrying data, trace and timing.
@@ -1607,6 +1621,7 @@ mod tests {
             class_name: Some("Grader".to_owned()),
             receiver_args: Some(json!({ "factor": 2 })),
             live: None,
+            calls: None,
         };
         let request_json = serde_json::to_value(&request).expect("request must serialize");
         assert_eq!(request_json["fnId"], "src-grades-evaluateGrammarRole");

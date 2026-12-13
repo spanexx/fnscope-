@@ -426,13 +426,26 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.invokeFn",
-            "Invoke one function; live when a runtime exists, simulated runs are labelled.",
+            "Invoke one function, or instantiate a class once and run a stateful method sequence; live when a runtime exists, simulated runs are labelled.",
             object(
                 json!({
                     "fnId": { "type": "string" },
                     "args": { "type": "object" },
                     "className": { "type": "string" },
-                    "receiverArgs": { "type": "object" }
+                    "receiverArgs": { "type": "object" },
+                    "live": { "type": "boolean" },
+                    "calls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "method": { "type": "string" },
+                                "args": { "type": "object" }
+                            },
+                            "required": ["method"],
+                            "additionalProperties": false
+                        }
+                    }
                 }),
                 &["fnId"],
             ),

@@ -139,7 +139,14 @@ impl FenceModel {
              loopholes, exploitability or dead code. Use `app.navigate`, `app.focus`, \
              `app.openPanel`, `app.highlight`, `app.selectNode` and `app.setInvokeMode` to move the \
              user's screen when a visual explanation is clearer; read the returned ScreenSnapshot \
-             before describing what is now visible. Before starting \
+             before describing what is now visible. When showing where a function is exposed, pass \
+             the external caller's file and line from the breadcrumb to `app.highlight` so the \
+             highlighted location is the call site. After any file mutation, a pre-seal impact \
+             check runs automatically; if a `Diagnostics` event or tool observation lists external \
+             caller or test errors, fix those callers before finishing, because the scope cannot \
+             seal clean while they fail. For a stateful class in TypeScript or JavaScript, call \
+             `workspace.invokeFn` with `className`, `receiverArgs` and a `calls` array of \
+             `{{method,args}}` rows; use `live:true` when the user asks for real execution. Before starting \
              a new phase of a multi-step task, write one short progress sentence for the user (no \
              plan dump), then continue with tools. Before using \
              a tool that is not in the \

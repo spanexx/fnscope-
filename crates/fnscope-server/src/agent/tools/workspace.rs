@@ -10,7 +10,9 @@ use fnscope_model::{FnGraph, InvokeRequest};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Scans one project root from disk and replaces its stored graph.
 pub(crate) struct ScanTool {
@@ -204,13 +206,14 @@ impl Tool for InvokeTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "workspace.invokeFn",
-            "Invoke one function. Uses the installed runtime when present; simulated runs are labelled.",
+            "Invoke one function, or instantiate a class once and run a stateful method sequence. Uses the installed runtime when present; simulated runs are labelled.",
             &[
                 ("fnId", "string", true),
                 ("args", "object", false),
                 ("className", "string", false),
                 ("receiverArgs", "object", false),
                 ("live", "boolean", false),
+                ("calls", "array", false),
             ],
         )
     }
@@ -225,11 +228,19 @@ impl Tool for InvokeTool {
         if fn_id.is_empty() {
             return ToolResult::failed("fnId is required");
         }
-        let live_requested = call
-            .args
-            .get("live")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let live_arg = call.args.get("live").and_then(Value::as_bool);
+        let calls = match call.args.get("calls") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                match serde_json::from_value::<Vec<fnscope_model::InvokeCall>>(value.clone()) {
+                    Ok(calls) if calls.is_empty() => {
+                        return ToolResult::failed("calls must contain at least one method")
+                    }
+                    Ok(calls) => Some(calls),
+                    Err(error) => return ToolResult::failed(format!("invalid calls: {error}")),
+                }
+            }
+        };
         let graph = match scan_graph(&self.root) {
             Ok(graph) => graph,
             Err(error) => {
@@ -245,23 +256,50 @@ impl Tool for InvokeTool {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             receiver_args: call.args.get("receiverArgs").cloned(),
-            live: None,
+            live: live_arg,
+            calls,
         };
+        let type_script = is_typescript_target(&graph, fn_id);
+        if live_arg == Some(false) {
+            return simulated_result(&graph, &request, "SIMULATED (forced)");
+        }
         let mode = match detect_mode(&graph, fn_id) {
             Some(mode) => mode,
-            None if live_requested => {
+            None if request.calls.is_some() => {
+                return simulated_result(&graph, &request, "SIMULATED (no runtime for sequence)")
+            }
+            None if live_arg == Some(true) && type_script => {
+                return simulated_result(
+                    &graph,
+                    &request,
+                    "SIMULATED (Node without TypeScript type stripping)",
+                )
+            }
+            None if live_arg == Some(true) => {
                 return ToolResult::failed(
                     "live execution was requested, but no supported runtime (node, python, go, cargo) is installed",
                 )
             }
-            None => {
-                let simulated = crate::simulate(&graph, &request);
-                return ToolResult::simulated(
-                    format!("SIMULATED {}", simulated_label(&simulated)),
-                    with_simulated(simulated, true),
+            None => return simulated_result(&graph, &request, "SIMULATED"),
+        };
+        if request.calls.is_some() && !matches!(mode, InvokeMode::Node) {
+            return ToolResult::failed(
+                "stateful call sequences require a TypeScript or JavaScript class target",
+            );
+        }
+        if type_script && live_arg != Some(false) {
+            if let Some(errors) = typescript_errors(&self.root) {
+                return ToolResult::failed_with(
+                    "npx tsc --noEmit reported errors",
+                    json!({
+                        "simulated": false,
+                        "command": "npx tsc --noEmit",
+                        "errors": errors,
+                        "checked": ["tsconfig.json"],
+                    }),
                 );
             }
-        };
+        }
         let target = match RunTarget::from_graph(&graph, &request, &self.root) {
             Ok(target) => target,
             Err(error) => return ToolResult::failed(error),
@@ -284,24 +322,107 @@ impl Tool for InvokeTool {
                 } else {
                     output
                 };
+                let label = request
+                    .calls
+                    .as_ref()
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .map(|call| call.method.clone())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_else(|| fn_id.to_owned());
                 ToolResult::done(
-                    format!("LIVE {} ({}) returned {}", fn_id, mode_word(mode), output),
+                    format!("LIVE {} ({}) returned {}", label, mode_word(mode), output),
                     value,
                 )
             }
             Err(failure) => {
                 let reason = runner::failure_message(mode, &failure);
-                if live_requested {
+                if live_arg == Some(true) {
                     return ToolResult::failed(reason);
                 }
-                let simulated = crate::simulate(&graph, &request);
-                ToolResult::simulated(
-                    format!("SIMULATED after {reason}"),
-                    with_simulated(simulated, true),
-                )
+                simulated_result(&graph, &request, &format!("SIMULATED after {reason}"))
             }
         }
     }
+}
+
+/// True when the target file is a TypeScript or JavaScript module.
+fn is_typescript_target(graph: &FnGraph, fn_id: &str) -> bool {
+    graph
+        .functions
+        .iter()
+        .find(|function| function.id == fn_id)
+        .and_then(|function| {
+            Path::new(&function.file_path)
+                .extension()
+                .and_then(|value| value.to_str())
+        })
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "js" | "jsx"))
+}
+
+/// Runs a single call or a stateful sequence in deterministic simulation.
+fn simulated_result(graph: &FnGraph, request: &InvokeRequest, label: &str) -> ToolResult {
+    let value = match request.calls.as_ref() {
+        Some(calls) => simulate_sequence(graph, request, calls),
+        None => with_simulated(crate::simulate(graph, request), true),
+    };
+    ToolResult::simulated(label.to_owned(), value)
+}
+
+/// Simulates each method against the same logical receiver.
+fn simulate_sequence(
+    graph: &FnGraph,
+    request: &InvokeRequest,
+    calls: &[fnscope_model::InvokeCall],
+) -> Value {
+    let mut steps = Vec::new();
+    for call in calls {
+        let function = graph.functions.iter().find(|function| {
+            function.name.eq_ignore_ascii_case(&call.method)
+                && request
+                    .class_name
+                    .as_deref()
+                    .is_none_or(|class| function.class_name.as_deref() == Some(class))
+        });
+        match function {
+            Some(function) => {
+                let step_request = InvokeRequest {
+                    fn_id: function.id.clone(),
+                    args: call.args.clone(),
+                    class_name: request.class_name.clone(),
+                    receiver_args: request.receiver_args.clone(),
+                    live: None,
+                    calls: None,
+                };
+                let response = crate::simulate(graph, &step_request);
+                steps.push(json!({
+                    "method": call.method,
+                    "ok": response.ok,
+                    "data": response.data,
+                    "error": response.error,
+                }));
+            }
+            None => steps.push(json!({
+                "method": call.method,
+                "ok": false,
+                "data": Value::Null,
+                "error": "method is not present in the scanned graph",
+            })),
+        }
+    }
+    let ok = steps
+        .iter()
+        .all(|step| step.get("ok").and_then(Value::as_bool).unwrap_or(false));
+    json!({
+        "ok": ok,
+        "data": { "steps": steps, "finalState": {} },
+        "error": if ok { Value::Null } else { Value::String("one simulated step failed".to_owned()) },
+        "trace": {},
+        "simulated": true,
+    })
 }
 
 /// Attaches the `simulated` flag to a simulated response.
@@ -311,16 +432,6 @@ fn with_simulated(response: fnscope_model::InvokeResponse, simulated: bool) -> V
         map.insert("simulated".to_owned(), Value::Bool(simulated));
     }
     value
-}
-
-fn simulated_label(response: &fnscope_model::InvokeResponse) -> String {
-    match response.data.as_ref() {
-        Some(data) => data.to_string(),
-        None => response
-            .error
-            .clone()
-            .unwrap_or_else(|| "no runtime installed".to_owned()),
-    }
 }
 
 /// Scans without touching the store, used by live invoke.
@@ -333,6 +444,59 @@ fn scan_graph(root: &Path) -> Result<FnGraph, String> {
         fnscope_core::scan(&options, Path::new("."), chrono::Utc::now().to_rfc3339())
             .map_err(|error| error.to_string())?;
     Ok(graph)
+}
+
+/// Runs `tsc --noEmit` when the TypeScript project can typecheck itself.
+fn typescript_errors(root: &Path) -> Option<Vec<String>> {
+    if !root.join("tsconfig.json").is_file()
+        || !root.join("node_modules/.bin/tsc").is_file()
+        || !which("npx")
+    {
+        return None;
+    }
+    let mut command = Command::new("npx");
+    command
+        .args(["--no-install", "tsc", "--noEmit"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let limits = RunLimits {
+        timeout: Duration::from_secs(60),
+        ..RunLimits::default()
+    };
+    let output = match runner::execute_bounded(command, &limits) {
+        Ok(output) => output,
+        Err(error) => return Some(vec![error]),
+    };
+    if output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = if stderr.trim().is_empty() {
+        stdout.into_owned()
+    } else {
+        stderr.into_owned()
+    };
+    let mut errors: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("error") || line.starts_with(' ')
+        })
+        .map(str::to_owned)
+        .collect();
+    if errors.is_empty() {
+        errors = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    errors.truncate(40);
+    Some(errors)
 }
 
 /// Picks a runtime that is actually installed for this function's file.
@@ -360,6 +524,9 @@ fn detect_mode(graph: &FnGraph, fn_id: &str) -> Option<InvokeMode> {
 }
 
 fn runtime_available(mode: InvokeMode) -> bool {
+    if mode == InvokeMode::Node {
+        return crate::runner::node::node_available();
+    }
     let binary = match mode {
         InvokeMode::Node => "node",
         InvokeMode::Python => "python3",
@@ -374,8 +541,15 @@ fn runtime_available(mode: InvokeMode) -> bool {
 }
 
 fn which(binary: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".local/bin"));
+    }
+    dirs.into_iter().any(|dir| {
         let candidate = dir.join(binary);
         candidate.is_file()
             || dir.join(format!("{binary}.exe")).is_file()
@@ -397,8 +571,58 @@ fn mode_word(mode: InvokeMode) -> &'static str {
 mod tests {
     use super::*;
 
+    fn temp_root(label: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fnscope-{label}-{stamp}"));
+        std::fs::create_dir_all(&root).expect("root");
+        root
+    }
+
     #[test]
     fn runtime_detection_never_claims_simulate() {
         assert!(!runtime_available(InvokeMode::Simulate));
+    }
+
+    #[test]
+    fn a_stateful_typescript_sequence_runs_live_when_node_supports_stripping() {
+        if !crate::runner::node::node_available() {
+            eprintln!("SKIP: no Node 22+ candidate for type stripping");
+            return;
+        }
+        let root = temp_root("ts-sequence");
+        std::fs::write(
+            root.join("service.ts"),
+            "export class UserService {\n  private users = new Map<string, string>();\n  createUser(id: string, name: string): string {\n    this.users.set(id, name);\n    return id;\n  }\n  getUser(id: string): string | null {\n    return this.users.get(id) ?? null;\n  }\n}\n",
+        )
+        .expect("service");
+        let graph = scan_graph(&root).expect("scan");
+        let create = graph
+            .functions
+            .iter()
+            .find(|function| function.name == "createUser")
+            .expect("createUser");
+        let tool = InvokeTool::new(root.clone());
+        let result = tool.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "workspace.invokeFn".to_owned(),
+            args: json!({
+                "fnId": create.id,
+                "className": "UserService",
+                "live": true,
+                "calls": [
+                    { "method": "createUser", "args": { "id": "u1", "name": "Ada" } },
+                    { "method": "getUser", "args": { "id": "u1" } }
+                ]
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["simulated"], false);
+        assert_eq!(result.data["data"]["steps"][0]["data"], "u1");
+        assert_eq!(result.data["data"]["steps"][1]["data"], "Ada");
+        assert_eq!(result.data["data"]["finalState"]["users"]["u1"], "Ada");
+        let _ = std::fs::remove_dir_all(root);
     }
 }
