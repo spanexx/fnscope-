@@ -3,10 +3,13 @@
  * rows. Kept DOM-free so the trace, the task bar and the header summary are all
  * testable without React.
  */
-import type { AgentEventView } from '../lib/types';
+import type { AgentEventView, AgentFocus, AgentFocusKind } from '../lib/types';
 
 /** Visual state of one timeline row. */
 export type ScopeEventStepState = 'working' | 'done' | 'failed' | 'approval' | 'info';
+
+/** Longest live thought kept in memory; completed summaries replace it anyway. */
+const MAX_THOUGHT_CHARS = 12_000;
 
 /** One task in the agent's task manager. */
 export interface ScopeTask {
@@ -56,6 +59,8 @@ export interface ScopeEventStep {
   file?: ScopeFileChange;
   /** Shell call carried by a `terminal.run` observation. */
   shell?: ScopeShellRun;
+  /** Files or commands named by an approval request. */
+  resources?: string[];
   /** Tool name behind this row, when known. */
   tool?: string;
 }
@@ -146,6 +151,18 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
       };
     }
+    case 'ThoughtDelta': {
+      const step = Number(payload.step ?? 0);
+      const chunk = text(payload.text);
+      return {
+        id: `thought-${step}`,
+        kind: 'ThoughtStarted',
+        label: 'Thought',
+        state: 'working',
+        ...(chunk ? { detail: chunk } : {}),
+        ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
+      };
+    }
     case 'ThoughtCompleted': {
       const step = Number(payload.step ?? 0);
       const summary = text(payload.summary).trim();
@@ -185,11 +202,15 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     case 'PermissionAsked': {
       const action = text(payload.action) || 'Action';
       const preview = text(payload.preview);
+      const resources = Array.isArray(payload.resources)
+        ? payload.resources.map((entry) => text(entry)).filter(Boolean)
+        : [];
       return {
         id,
         kind: event.kind,
         label: `${action} needs approval`,
         ...(preview ? { detail: preview } : {}),
+        ...(resources.length ? { resources } : {}),
         state: 'approval',
         ...(event.callId ? { callId: event.callId } : {}),
       };
@@ -306,6 +327,7 @@ export function scopeEventSteps(
           label: previous.label,
           state: 'approval',
           ...(step.detail ? { detail: step.detail } : {}),
+          ...(step.resources ? { resources: step.resources } : {}),
           ...(step.callId ? { callId: step.callId } : {}),
         };
         continue;
@@ -327,6 +349,18 @@ export function scopeEventSteps(
           state: 'done',
           ...(step.detail ? { detail: step.detail } : {}),
           durationMs: step.durationMs,
+        };
+        continue;
+      }
+      if (event.kind === 'ThoughtDelta') {
+        // Streaming fragments append to the same thought row; the completed
+        // summary replaces them so a long trace never grows without bound.
+        const merged = `${previous.detail ?? ''}${step.detail ?? ''}`;
+        steps[index] = {
+          ...previous,
+          kind: 'ThoughtStarted',
+          state: 'working',
+          ...(merged ? { detail: merged.slice(-MAX_THOUGHT_CHARS) } : {}),
         };
         continue;
       }
@@ -389,18 +423,44 @@ export function toolCategory(tool: string): string {
   if (tool === 'workspace.write_file' || tool === 'workspace.patch_file') return 'Write';
   if (tool === 'workspace.generateCode') return 'Generate';
   if (tool === 'workspace.invokeFn') return 'Invoke';
+  if (tool === 'workspace.setFocus' || tool === 'workspace.clearFocus') return 'Focus';
   if (tool.startsWith('terminal.')) return 'Shell';
   if (tool === 'task') return 'Task';
   if (tool.startsWith('ui.')) return 'UI';
   return 'Tool';
 }
 
+/** The last resolved focus across one event list; `none` clears it. */
+export function scopeFocus(
+  events: readonly AgentEventView[] | undefined
+): AgentFocus | null {
+  if (!Array.isArray(events) || !events.length) return null;
+  let focus: AgentFocus | null = null;
+  for (const event of events) {
+    if (event.kind !== 'FocusChanged') continue;
+    const payload = record(event.payload);
+    const kind = text(payload.targetKind);
+    const id = text(payload.id);
+    if (kind === 'none' || !id) {
+      focus = null;
+      continue;
+    }
+    if (!['function', 'draft', 'schema', 'file'].includes(kind)) continue;
+    focus = {
+      kind: kind as AgentFocusKind,
+      id,
+      name: text(payload.name) || id,
+      ...(text(payload.file) ? { file: text(payload.file) } : {}),
+    };
+  }
+  return focus;
+}
+
 /** Header text: `Used 4 Discover, Blueprint, Search`. */
 export function scopeToolSummary(events: readonly AgentEventView[] | undefined): {
   used: number;
   categories: string;
-} {
-  if (!Array.isArray(events) || !events.length) return { used: 0, categories: '' };
+} {  if (!Array.isArray(events) || !events.length) return { used: 0, categories: '' };
   const seenTools = new Set<string>();
   const categories: string[] = [];
   for (const event of events) {

@@ -138,6 +138,14 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
       seq: message.seq,
       status: message.status,
       ...(actions.length ? { actions } : {}),
+      ...(message.role === 'user' && message.replyToSeq
+        ? {
+            replyTo: {
+              seq: message.replyToSeq,
+              snippet: message.replySnippet ?? '',
+            },
+          }
+        : {}),
     });
   }
   return { turns, nextId, focusSeq };

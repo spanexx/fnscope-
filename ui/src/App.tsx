@@ -1849,6 +1849,44 @@ function WorkspaceApp() {
       readTerminalTail(terminalAgentApi, String(args.sessionId), args.lines),
   };
 
+  /** The agent isolated a target; apply it to the canvas without another ask. */
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ kind?: string; id?: string; file?: string }>
+      ).detail;
+      const kind = detail?.kind ?? 'none';
+      const id = detail?.id ?? '';
+      if (kind === 'none' || !id) return;
+      if (kind === 'function') {
+        selectFunction(id);
+        setView('story');
+        return;
+      }
+      if (kind === 'schema') {
+        selectSchema(id, false);
+        setView('map');
+        return;
+      }
+      if (kind === 'draft') {
+        selectDraft(id, false);
+        setView('map');
+        return;
+      }
+      if (kind === 'file') {
+        const path = detail.file || id;
+        const inFile =
+          graph?.functions.filter((entry) => entry.filePath === path) ?? [];
+        if (inFile.length) {
+          selectFunction(inFile[0].id);
+          setView('story');
+        }
+      }
+    };
+    window.addEventListener('fnscope:focus-target', handler);
+    return () => window.removeEventListener('fnscope:focus-target', handler);
+  }, [selectFunction, selectSchema, selectDraft, graph]);
+
   const visibleBlockIds = useMemo(
     () => [
       ...(graph?.functions.map((fn) => fn.id) ?? []),

@@ -8,14 +8,17 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
+  Copy,
   Eraser,
   ExternalLink,
   FileText,
+  Focus,
   KeyRound,
   Loader2,
   Lock,
   Mic,
   MicOff,
+  Reply,
   Settings2,
   ShieldAlert,
   Sparkles,
@@ -35,7 +38,8 @@ import { insertMessageRef } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
-import { composerContextLabel, latestArchivedSeq } from './composer';
+import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';
+import { isNearBottom } from './scroll';
 
 export interface AssistantPanelProps {
   /** Whether the persistent right dock is visible. */
@@ -122,12 +126,19 @@ export default function AssistantPanel({
     applyFinding,
     clearWorkingFocus,
     showTerminal,
+    agentFocus,
+    clearAgentFocus,
+    replyTo,
+    setReplyTo,
   } = useAssistant();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const wasListening = useRef(false);
   const highlightedRef = useRef<number | null>(null);
+  const stickToBottom = useRef(true);
+  const copiedTimer = useRef<number | null>(null);
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   /** Scope step lists the user closed; keyed by turn id so a batch keeps its state. */
   const [collapsedScopes, setCollapsedScopes] = useState<ReadonlySet<number>>(() => new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -136,6 +147,39 @@ export default function AssistantPanel({
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  /** Keeps the newest row visible after layout and markdown hydration. */
+  const scrollToBottom = React.useCallback((smooth = false) => {
+    const list = listRef.current;
+    if (!list) return;
+    const apply = () => {
+      if (!listRef.current) return;
+      if (smooth) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
+      else list.scrollTop = list.scrollHeight;
+    };
+    apply();
+    window.requestAnimationFrame(apply);
+    window.requestAnimationFrame(() => window.requestAnimationFrame(apply));
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+    },
+    []
+  );
+
+  // Opening the drawer, refreshing or switching projects always starts at the
+  // newest turn, including when hydration lands after the first paint.
+  useEffect(() => {
+    if (!open) return undefined;
+    stickToBottom.current = true;
+    scrollToBottom();
+    const timer = window.setTimeout(() => {
+      if (stickToBottom.current) scrollToBottom();
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [open, scope?.id, scrollToBottom]);
 
   useEffect(() => {
     if (!open) return;
@@ -172,8 +216,12 @@ export default function AssistantPanel({
 
   useEffect(() => {
     const list = listRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
-  }, [turns, busy]);
+    if (!list) return;
+    // Sending is an explicit intent to follow the new turn even if the user had
+    // scrolled up; streaming updates only follow when they were already at the bottom.
+    if (turns[turns.length - 1]?.role === 'user') stickToBottom.current = true;
+    if (stickToBottom.current) scrollToBottom();
+  }, [turns, busy, scrollToBottom]);
 
   // The HUD expands to the latest reply without touching terminal focus. Hydration
   // may finish after the drawer opens, so wait for the data-seq node to exist.
@@ -188,6 +236,8 @@ export default function AssistantPanel({
     );
     if (!node) return;
     highlightedRef.current = highlightSeq;
+    // Revealing older history is an intentional move away from the bottom.
+    stickToBottom.current = false;
     node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     setFlashedSeq(highlightSeq);
     const timer = window.setTimeout(() => {
@@ -211,6 +261,69 @@ export default function AssistantPanel({
           ? `Issues \u00b7 ${findings.length}`
           : 'Ready'
         : 'Not run';
+
+  /** Clipboard write with a legacy fallback for insecure contexts. */
+  const copyMessage = async (turn: Turn) => {
+    const copy = async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+    };
+    await copy(turn.content);
+    setCopiedId(turn.id);
+    if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedId(null), 1400);
+  };
+
+  /** Reply targets one archived message; the provider persists the reference. */
+  const startReply = (turn: Turn) => {
+    if (typeof turn.seq !== 'number') return;
+    setReplyTo({ seq: turn.seq, content: turn.content });
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const renderMessageActions = (turn: Turn) => {
+    const ref = typeof turn.seq === 'number' ? `#m${turn.seq}` : 'this message';
+    return (
+      <div className="mt-1 flex items-center gap-1">
+        <button
+          type="button"
+          data-message-action="copy"
+          aria-label={`Copy ${ref}`}
+          onClick={() => void copyMessage(turn)}
+          className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[9.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {copiedId === turn.id ? (
+            <Check className="h-2.5 w-2.5 text-ok" aria-hidden="true" />
+          ) : (
+            <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+          )}
+          {copiedId === turn.id ? 'Copied' : 'Copy'}
+        </button>
+        {typeof turn.seq === 'number' ? (
+          <button
+            type="button"
+            data-message-action="reply"
+            aria-label={`Reply to ${ref}`}
+            onClick={() => startReply(turn)}
+            className="inline-flex items-center gap-1 rounded border border-transparent px-1 py-0.5 text-[9.5px] text-faint transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Reply className="h-2.5 w-2.5" aria-hidden="true" />
+            Reply
+          </button>
+        ) : null}
+      </div>
+    );
+  };
 
   /** Subtle archive reference: clicking appends the `@m<N>` mention to the composer. */
   const renderSeqRef = (turn: Turn) => {
@@ -364,7 +477,7 @@ export default function AssistantPanel({
                 if (step.kind === 'ThoughtStarted' || step.kind === 'ThoughtCompleted') {
                   return (
                     <li key={step.id} data-agent-event={step.kind} data-event-state={step.state}>
-                      <details className="px-1 py-0.5">
+                      <details open={step.state === 'working'} className="px-1 py-0.5">
                         <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[10.5px] font-medium text-ink">
                           {step.state === 'working' ? (
                             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
@@ -374,9 +487,14 @@ export default function AssistantPanel({
                           Thought {elapsedLabel(step)}
                         </summary>
                         {step.detail ? (
-                          <p className="mt-1 min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint">
-                            {step.detail}
-                          </p>
+                          <div className="mt-1 max-h-44 overflow-y-auto overscroll-contain">
+                            <p
+                              data-thought-text={step.state === 'working' ? 'streaming' : 'frozen'}
+                              className="min-w-0 whitespace-pre-wrap break-words font-mono text-[9.5px] leading-4 text-faint"
+                            >
+                              {step.detail}
+                            </p>
+                          </div>
                         ) : null}
                       </details>
                     </li>
@@ -535,28 +653,56 @@ export default function AssistantPanel({
                           </details>
                         ) : null}
                         {step.kind === 'PermissionAsked' && step.callId ? (
-                          <div className="mt-1.5 flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void replyPermission(meta.id, step.callId as string, 'once')}
-                              className="rounded border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                            >
-                              Allow once
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void replyPermission(meta.id, step.callId as string, 'always')}
-                              className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                            >
-                              Always
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void replyPermission(meta.id, step.callId as string, 'reject')}
-                              className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                            >
-                              Reject
-                            </button>
+                          <div
+                            data-permission-card
+                            className="mt-1.5 rounded border border-warn/40 bg-warn/10 px-2 py-1.5"
+                          >
+                            <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-warn">
+                              Approval needed
+                            </p>
+                            {step.detail ? (
+                              <pre
+                                data-permission-preview
+                                className="mt-1 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[9.5px] leading-4 text-ink"
+                              >
+                                {step.detail}
+                              </pre>
+                            ) : null}
+                            {step.resources?.length ? (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {step.resources.map((resource) => (
+                                  <span
+                                    key={resource}
+                                    className="min-w-0 break-all rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[9px] text-muted"
+                                  >
+                                    {resource}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                            <div className="mt-1.5 flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void replyPermission(meta.id, step.callId as string, 'once')}
+                                className="rounded border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                              >
+                                Allow once
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void replyPermission(meta.id, step.callId as string, 'always')}
+                                className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                              >
+                                Always
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void replyPermission(meta.id, step.callId as string, 'reject')}
+                                className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                              >
+                                Reject
+                              </button>
+                            </div>
                           </div>
                         ) : null}
                       </div>
@@ -864,7 +1010,13 @@ export default function AssistantPanel({
 
         <div
           ref={listRef}
-          className="min-h-[170px] flex-1 space-y-3 overflow-y-auto px-3 py-3"
+          onScroll={() => {
+            const list = listRef.current;
+            if (!list) return;
+            stickToBottom.current = isNearBottom(list);
+          }}
+          data-thread-scroll
+          className="min-h-[170px] flex-1 space-y-3 overflow-y-auto px-3 py-3 pb-16"
           aria-live="polite"
         >
           {configured === false ? (
@@ -910,6 +1062,15 @@ export default function AssistantPanel({
                 }`}
               >
                 <span className="sr-only">You asked</span>
+                {turn.replyTo ? (
+                  <p
+                    data-reply-ref={turn.replyTo.seq}
+                    className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[9.5px] text-faint"
+                  >
+                    {'\u21b3'} Replying to #m{turn.replyTo.seq}
+                    {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
+                  </p>
+                ) : null}
                 <div className="flex min-w-0 items-start gap-2">
                   <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                     {turn.content}
@@ -936,6 +1097,7 @@ export default function AssistantPanel({
                     Viewport attached
                   </span>
                 ) : null}
+                {renderMessageActions(turn)}
               </div>
             ) : (
               (() => {
@@ -964,18 +1126,14 @@ export default function AssistantPanel({
                     <div className="assistant-markdown min-w-0 break-words">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
                     </div>
+                    {turn.content.trim() && turn.status !== 'streaming'
+                      ? renderMessageActions(turn)
+                      : null}
                   </div>
                 );
               })()
             )
           )}
-
-          {busy ? (
-            <div className="mr-2 flex items-center gap-2 rounded-md border border-line bg-bg px-2.5 py-2 text-[12px] text-muted">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
-              Reading the selected context…
-            </div>
-          ) : null}
 
           {error ? (
             <div className="rounded-md border border-err/35 bg-err/10 p-2.5 text-[12px] leading-5 text-ink" role="alert">
@@ -1056,6 +1214,26 @@ export default function AssistantPanel({
           }}
         >
           <div className="rounded-xl border border-line bg-panel/80 px-3 pb-2 pt-2.5 focus-within:border-accent/60">
+            {replyTo ? (
+              <div
+                data-reply-bar={replyTo.seq}
+                className="mb-1.5 flex min-w-0 items-center gap-1.5 rounded border border-accent/30 bg-accent/[0.07] px-2 py-1"
+              >
+                <Reply className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-[10px] text-muted">
+                  Replying to #m{replyTo.seq} {'\u00b7'} {replySnippet(replyTo.content)}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Cancel reply"
+                  title="Cancel reply"
+                  onClick={() => setReplyTo(null)}
+                  className="shrink-0 rounded p-0.5 text-faint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
             <textarea
               ref={inputRef}
               value={question}
@@ -1118,10 +1296,31 @@ export default function AssistantPanel({
               </button>
               <span
                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-raised/60 px-2 py-0.5 text-[10.5px] text-muted"
-                title="Only the selected context is sent"
+                title={
+                  agentFocus
+                    ? `${agentFocus.kind} ${agentFocus.id}`
+                    : 'Only the selected context is sent'
+                }
               >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-                <span className="truncate">{composerLabel}</span>
+                {agentFocus ? (
+                  <Focus className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
+                ) : (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {agentFocus ? `${agentFocus.name} \u00b7 selected` : composerLabel}
+                </span>
+                {agentFocus ? (
+                  <button
+                    type="button"
+                    aria-label="Clear agent focus"
+                    title="Clear focus"
+                    onClick={clearAgentFocus}
+                    className="shrink-0 rounded p-0.5 text-faint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                  >
+                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                ) : null}
               </span>
               <button
                 type="button"

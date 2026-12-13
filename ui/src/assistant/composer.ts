@@ -22,3 +22,13 @@ export function latestArchivedSeq(turns: readonly { seq?: number }[]): number | 
   }
   return null;
 }
+
+/** Longest quoted excerpt kept for a reply chip. */
+export const REPLY_SNIPPET_CHARS = 140;
+
+/** One-line excerpt of a replied-to message, with a hard character cap. */
+export function replySnippet(text: string, limit = REPLY_SNIPPET_CHARS): string {
+  const single = text.replace(/\s+/g, ' ').trim();
+  if ([...single].length <= limit) return single;
+  return `${[...single].slice(0, limit - 1).join('')}\u2026`;
+}

@@ -43,6 +43,7 @@ import {
 } from '../lib/blueprintCheck';
 import type {
   AgentEventView,
+  AgentFocus,
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
@@ -51,6 +52,8 @@ import type {
   ScopeDescriptor,
 } from '../lib/types';
 import { assistantNeighbours } from './context';
+import { scopeFocus } from './agentEvents';
+import { replySnippet } from './composer';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
 import { subscribeTakeover } from '../terminal/takeover';
@@ -74,6 +77,8 @@ export interface Turn {
   childScopes?: Record<string, AgentEventView[]>;
   /** True when a viewport image was attached to this user turn. */
   viewport?: boolean;
+  /** Message this user turn replies to, with its frozen excerpt. */
+  replyTo?: { seq: number; snippet: string };
 }
 
 /** Fetches the events of every child scope referenced by a parent event list. */
@@ -161,6 +166,14 @@ export interface AssistantRuntime {
   clearWorkingFocus(): Promise<void>;
   /** Selects a terminal session from a chip result; never focuses the xterm. */
   showTerminal(sessionId: string): void;
+  /** Last target the agent isolated with `workspace.setFocus`. */
+  agentFocus: AgentFocus | null;
+  /** Clears the composer focus chip without touching the canvas selection. */
+  clearAgentFocus(): void;
+  /** Message the next question replies to, when the user clicked Reply. */
+  replyTo: { seq: number; content: string } | null;
+  /** Sets or clears the reply target shown above the composer. */
+  setReplyTo(value: { seq: number; content: string } | null): void;
 }
 
 export interface AssistantProviderProps {
@@ -246,6 +259,8 @@ export function AssistantProvider({
   const [attachViewport, setAttachViewportState] = useState(false);
   const [voicePlugin, setVoicePlugin] = useState<VoicePlugin | null>(null);
   const [listening, setListening] = useState(false);
+  const [agentFocus, setAgentFocus] = useState<AgentFocus | null>(null);
+  const [replyTo, setReplyToState] = useState<{ seq: number; content: string } | null>(null);
 
   const findings = useMemo(
     () => (blueprint ? sortFindings(blueprint.findings) : []),
@@ -295,6 +310,8 @@ export function AssistantProvider({
     setChecking(false);
     setBlueprintError(null);
     setApplyingFix(null);
+    setAgentFocus(null);
+    setReplyToState(null);
   }, [projectKey]);
 
   // One continuous session per real scanned scope. The legacy compatibility lane
@@ -343,6 +360,15 @@ export function AssistantProvider({
           };
         });
         setTurns(turns);
+        // Focus is part of the trace: replay the last FocusChanged so a reload
+        // keeps the composer chip on the target the agent isolated.
+        let hydratedFocus: AgentFocus | null = null;
+        for (const turn of turns) {
+          for (const event of turn.events ?? []) {
+            if (event.kind === 'FocusChanged') hydratedFocus = scopeFocus([event]);
+          }
+        }
+        setAgentFocus(hydratedFocus);
         turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
       })
       .catch(() => {
@@ -381,6 +407,16 @@ export function AssistantProvider({
         liveEvents.current.set(scopeId, list);
         if (event.kind === 'WorkspaceInvalidated') {
           window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
+        }
+        if (event.kind === 'FocusChanged') {
+          const focus = scopeFocus([event]);
+          setAgentFocus(focus);
+          // App applies the selection on the canvas; the chip is local state.
+          window.dispatchEvent(
+            new CustomEvent('fnscope:focus-target', {
+              detail: focus ?? { kind: 'none' },
+            })
+          );
         }
         setTurns((previous) => {
           const existing = previous.find(
@@ -587,11 +623,20 @@ export function AssistantProvider({
       const trimmed = text.trim();
       if (!trimmed || busy || configured === false || !scope) return;
       const activeMentions = mentions;
-      const focus = activeMentions.length
-        ? `The user explicitly mentioned: ${activeMentions
+      const focusParts: string[] = [];
+      if (activeMentions.length) {
+        focusParts.push(
+          `The user explicitly mentioned: ${activeMentions
             .map((entry) => `${entry.label}${entry.detail ? ` (${entry.detail})` : ''}`)
             .join('; ')}. Treat these as the focus of the question.`
-        : '';
+        );
+      }
+      if (agentFocus) {
+        focusParts.push(
+          `The user's active workspace focus is ${agentFocus.kind} "${agentFocus.name}" (${agentFocus.id}). Treat it as the subject unless the question says otherwise.`
+        );
+      }
+      const focus = focusParts.join('\n');
       const note = contextNote(actionBus?.contextHeader ?? null);
       // Only `trimmed` is archived and rendered; the focus/context blocks ride in
       // the hidden prompt tail, so a saved user bubble can never contain context JSON.
@@ -619,6 +664,7 @@ export function AssistantProvider({
       askGeneration.current += 1;
 
       const userTurnId = ++turnSeq.current;
+      const reply = replyTo;
       setTurns((previous) => [
         ...previous,
         {
@@ -626,11 +672,15 @@ export function AssistantProvider({
           role: 'user',
           content: trimmed,
           mentions: activeMentions,
+          ...(reply
+            ? { replyTo: { seq: reply.seq, snippet: replySnippet(reply.content, 400) } }
+            : {}),
           ...(image ? { viewport: true } : {}),
         },
       ]);
       setQuestion('');
       setMentions([]);
+      setReplyToState(null);
       setBusy(true);
       setError(null);
       try {
@@ -650,6 +700,8 @@ export function AssistantProvider({
             access,
             ...(image ? { image } : {}),
             ...(terminalDigest ? { terminalDigest } : {}),
+            ...(reply ? { replyToSeq: reply.seq } : {}),
+            ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
           },
           controller.signal
         );
@@ -754,6 +806,8 @@ export function AssistantProvider({
       mode,
       access,
       setAutoSpeak,
+      agentFocus,
+      replyTo,
     ]
   );
 
@@ -856,6 +910,9 @@ export function AssistantProvider({
     [onShowTerminal]
   );
 
+  /** Drops the composer focus chip; the canvas selection is left alone. */
+  const clearAgentFocus = useCallback(() => setAgentFocus(null), []);
+
   /** Clear Working Focus advances the server boundary; the archive stays intact. */
   const clearWorkingFocus = useCallback(async () => {
     if (!scope || scope.compatibility) return;
@@ -866,6 +923,8 @@ export function AssistantProvider({
     setError(null);
     setQuestion('');
     setMentions([]);
+    setAgentFocus(null);
+    setReplyToState(null);
     try {
       const session = await resetAssistantSession(scope);
       const hydrated = hydrateConversation(session);
@@ -920,6 +979,10 @@ export function AssistantProvider({
       applyFinding,
       clearWorkingFocus,
       showTerminal,
+      agentFocus,
+      clearAgentFocus,
+      replyTo,
+      setReplyTo: setReplyToState,
     }),
     [
       scope,
@@ -962,6 +1025,9 @@ export function AssistantProvider({
       applyFinding,
       clearWorkingFocus,
       showTerminal,
+      agentFocus,
+      clearAgentFocus,
+      replyTo,
     ]
   );
 

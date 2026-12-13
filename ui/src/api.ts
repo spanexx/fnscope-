@@ -979,6 +979,7 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
   const status = normalizeAssistantMessageStatus(raw.status);
   if (!id || seq <= 0 || !role || !status) return null;
   const actions = normalizeAssistantActions(raw.actions);
+  const replySeq = asNumber(raw.replyToSeq, 0);
   return {
     id,
     seq,
@@ -987,6 +988,10 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
     content: asString(raw.content),
     status,
     ...(actions ? { actions } : {}),
+    ...(replySeq > 0 ? { replyToSeq: replySeq } : {}),
+    ...(replySeq > 0 && typeof raw.replySnippet === 'string'
+      ? { replySnippet: raw.replySnippet }
+      : {}),
     createdAt: asString(raw.createdAt),
   };
 }

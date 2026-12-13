@@ -170,15 +170,20 @@ const {
   scopeEventSteps,
   scopeTasks,
   scopeToolSummary,
+  scopeFocus,
   toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
 const { agentAccessKey, normalizeAgentAccess } = await bundle(
   'src/assistant/access.ts',
   'assistant-access'
 );
-const { composerContextLabel, latestArchivedSeq } = await bundle(
+const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
+);
+const { distanceFromBottom, isNearBottom } = await bundle(
+  'src/assistant/scroll.ts',
+  'assistant-scroll'
 );
 const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
@@ -1115,6 +1120,75 @@ test('the composer pill names only the selected context and tracks the newest ar
   assert.equal(latestArchivedSeq([{ seq: 2 }, { seq: 5 }, { seq: 3 }]), 3);
   assert.equal(latestArchivedSeq([{ seq: 4 }, { seq: Number.NaN }]), 4);
   assert.equal(latestArchivedSeq([{ seq: 7 }, { seq: -1 }]), 7);
+
+  assert.equal(replySnippet('  a  long\nquote  '), 'a long quote');
+  const long = replySnippet('word '.repeat(60), 20);
+  assert.equal([...long].length, 20);
+  assert.ok(long.endsWith('\u2026'));
+});
+
+test('thought deltas stream into one row and freeze when completed', () => {
+  const events = [
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    { seq: 2, kind: 'ThoughtDelta', payload: { step: 1, text: 'We need ' }, createdAt: '' },
+    { seq: 3, kind: 'ThoughtDelta', payload: { step: 1, text: 'to build.' }, createdAt: '' },
+    {
+      seq: 4,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 1500, summary: 'We need to build.' },
+      createdAt: '',
+    },
+  ];
+  const live = scopeEventSteps(events.slice(0, 3));
+  assert.equal(live.length, 1);
+  assert.equal(live[0].state, 'working');
+  assert.equal(live[0].detail, 'We need to build.');
+  assert.equal(live[0].durationMs, undefined);
+
+  const frozen = scopeEventSteps(events);
+  assert.equal(frozen.length, 1);
+  assert.equal(frozen[0].state, 'done');
+  assert.equal(frozen[0].durationMs, 1500);
+  assert.equal(frozen[0].detail, 'We need to build.');
+});
+
+test('focus events resolve the last target and clearing removes it', () => {
+  const functionFocus = {
+    seq: 1,
+    kind: 'FocusChanged',
+    payload: { targetKind: 'function', id: 'create_order', name: 'create_order', file: 'app.py' },
+    createdAt: '',
+  };
+  const draftFocus = {
+    seq: 2,
+    kind: 'FocusChanged',
+    payload: { targetKind: 'draft', id: 'fn_apply', name: 'apply_discount' },
+    createdAt: '',
+  };
+  const cleared = {
+    seq: 3,
+    kind: 'FocusChanged',
+    payload: { targetKind: 'none', id: '', name: '' },
+    createdAt: '',
+  };
+  assert.deepEqual(scopeFocus([functionFocus]), {
+    kind: 'function',
+    id: 'create_order',
+    name: 'create_order',
+    file: 'app.py',
+  });
+  assert.equal(scopeFocus([functionFocus, draftFocus]).name, 'apply_discount');
+  assert.equal(scopeFocus([functionFocus, draftFocus, cleared]), null);
+  assert.equal(scopeFocus([]), null);
+  assert.equal(toolCategory('workspace.setFocus'), 'Focus');
+  assert.equal(toolCategory('workspace.clearFocus'), 'Focus');
+});
+
+test('thread scroll follows only near the bottom', () => {
+  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);
+  assert.equal(isNearBottom({ scrollTop: 800, scrollHeight: 1000, clientHeight: 100 }), false);
+  assert.equal(distanceFromBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), 0);
+  assert.equal(distanceFromBottom({ scrollTop: 10, scrollHeight: 1000, clientHeight: 100 }), 890);
 });
 
 test('the AI header pill collapses the old badges into one honest state', () => {

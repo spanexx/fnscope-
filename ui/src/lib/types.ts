@@ -298,9 +298,19 @@ export interface AssistantMessage {
   content: string;
 }
 
+/** What a `FocusChanged` event points at. */
+export type AgentFocusKind = 'function' | 'draft' | 'schema' | 'file';
+
+/** The resolved workspace target the agent isolated. */
+export interface AgentFocus {
+  kind: AgentFocusKind;
+  id: string;
+  name: string;
+  file?: string;
+}
+
 /** One persisted or projected Execution Scope event. */
-export interface AgentEventView {
-  seq: number;
+export interface AgentEventView {  seq: number;
   kind: string;
   callId?: string | null;
   payload: Record<string, unknown>;
@@ -346,6 +356,10 @@ export interface AssistantRequest {
   mode?: 'plan' | 'build';
   /** Tool access level; full is the default. */
   access?: 'full' | 'limited';
+  /** Archived `#mN` this question replies to. */
+  replyToSeq?: number;
+  /** Frozen excerpt of the replied-to message, used when the archive is absent. */
+  replySnippet?: string;
 }
 
 /** Prompt budget the server enforces for one scope's session. */
@@ -385,6 +399,10 @@ export interface AssistantArchiveMessage {
   status: AssistantMessageStatus;
   /** Parsed action envelopes, present only when one was stored. */
   actions?: AssistantAction[];
+  /** `#mN` this user turn replies to, when any. */
+  replyToSeq?: number;
+  /** Frozen excerpt of the replied-to message. */
+  replySnippet?: string;
   createdAt: string;
 }
 
