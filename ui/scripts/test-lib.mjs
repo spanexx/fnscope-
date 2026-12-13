@@ -171,6 +171,7 @@ const {
   scopeTasks,
   scopeToolSummary,
   scopeFocus,
+  scopeGroups,
   toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
 const { agentAccessKey, normalizeAgentAccess } = await bundle(
@@ -1182,6 +1183,30 @@ test('focus events resolve the last target and clearing removes it', () => {
   assert.equal(scopeFocus([]), null);
   assert.equal(toolCategory('workspace.setFocus'), 'Focus');
   assert.equal(toolCategory('workspace.clearFocus'), 'Focus');
+});
+
+test('an interim message closes one scope group and opens the next', () => {
+  const events = [
+    { seq: 1, kind: 'ActionProposed', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+    {
+      seq: 2,
+      kind: 'InterimMessage',
+      payload: { step: 1, content: 'I found the entry point.' },
+      createdAt: '',
+    },
+    { seq: 3, kind: 'ActionProposed', payload: { tool: 'terminal.run' }, createdAt: '' },
+    { seq: 4, kind: 'ActionProposed', payload: { tool: 'workspace.write_file' }, createdAt: '' },
+  ];
+  const groups = scopeGroups(events);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].steps.map((step) => step.kind), ['ActionProposed']);
+  assert.deepEqual(groups[0].used, { used: 1, categories: 'Read' });
+  assert.deepEqual(groups[1].messages, ['I found the entry point.']);
+  assert.deepEqual(
+    groups[1].steps.map((step) => step.kind),
+    ['ActionProposed', 'ActionProposed']
+  );
+  assert.deepEqual(groups[1].used, { used: 2, categories: 'Shell, Write' });
 });
 
 test('thread scroll follows only near the bottom', () => {

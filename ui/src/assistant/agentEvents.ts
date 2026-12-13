@@ -379,6 +379,61 @@ export function scopeEventSteps(
   );
 }
 
+/** One work group inside a turn, split by the model's interim messages. */
+export interface ScopeGroup {
+  /** Stable id within the turn. */
+  id: string;
+  /** Tools used by this group, for its own `Used N ...` line. */
+  used: { used: number; categories: string };
+  /** Rows in this group. */
+  steps: ScopeEventStep[];
+  /** Assistant prose that introduced this group, rendered outside the rows. */
+  messages: string[];
+}
+
+/**
+ * Splits a turn's events into work groups at each `InterimMessage`.
+ *
+ * OpenCode shows several `Used ...` blocks per turn with the model's prose
+ * between them; splitting keeps our trace equally incremental instead of one
+ * monolithic scope.
+ */
+export function scopeGroups(
+  events: readonly AgentEventView[] | undefined,
+  sealed = false
+): ScopeGroup[] {
+  if (!Array.isArray(events) || !events.length) return [];
+  const groups: ScopeGroup[] = [];
+  let buffer: AgentEventView[] = [];
+  let messages: string[] = [];
+  const flush = () => {
+    if (!buffer.length && !messages.length) return;
+    const steps = scopeEventSteps(buffer, sealed);
+    const used = scopeToolSummary(buffer);
+    if (steps.length || messages.length) {
+      groups.push({
+        id: `group-${groups.length}`,
+        used,
+        steps,
+        messages,
+      });
+    }
+    buffer = [];
+    messages = [];
+  };
+  for (const event of events) {
+    if (event.kind === 'InterimMessage') {
+      const content = text(record(event.payload).content).trim();
+      flush();
+      if (content) messages.push(content);
+      continue;
+    }
+    buffer.push(event);
+  }
+  flush();
+  return groups;
+}
+
 /** Latest task list rendered above the timeline. */
 export function scopeTasks(
   events: readonly AgentEventView[] | undefined,
