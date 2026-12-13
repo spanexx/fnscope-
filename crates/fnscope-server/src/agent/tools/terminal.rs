@@ -169,10 +169,16 @@ mod tests {
     #[test]
     fn a_failing_command_keeps_output_and_exit_code() {
         let root = root();
+        // PowerShell has no `>&2`; write to the error stream explicitly.
+        let command = if cfg!(windows) {
+            "[Console]::Error.WriteLine('broken'); exit 3"
+        } else {
+            "echo broken >&2; exit 3"
+        };
         let result = tool(&root).execute(&ToolCall {
             id: "c".to_owned(),
             name: "terminal.run".to_owned(),
-            args: json!({ "command": "echo broken >&2; exit 3", "timeoutMs": 5000 }),
+            args: json!({ "command": command, "timeoutMs": 5000 }),
         });
         assert!(!result.ok);
         assert_eq!(result.data["exitCode"], 3);
