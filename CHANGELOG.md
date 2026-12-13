@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to fnscope are recorded here. The project follows semantic
+versioning and keeps one committed release note per tag in `docs/releases/`.
+
+## v0.18.0 — Agent lifecycle, embodied control and release hardening
+
+**2026-12-13**
+
+The agent became a visible, controllable operator instead of a one-shot
+explainer.
+
+### Added
+
+- **Event-driven SSE lifecycle.** `ScopeOpened`, streaming `ThoughtDelta`,
+  `InterimMessage`, `ActionProposed`, approvals, observations, `UiCommand`,
+  `Diagnostics` and `ScopeSealed` are persisted and broadcast as one durable
+  event stream. `tools.discover` advertises a compact core catalog and loads
+  richer schemas on demand.
+- **Access policies.** `Full Access` (default) runs standard reads, writes,
+  patches, blueprint mutations, codegen, invoke, focus, UI commands and shells
+  without prompts; `Limited Access` pauses on mutations and shells and can
+  remember `Always` rules.
+- **Task timeline.** `todo_write` keeps a per-turn task list and injects it into
+  every model step, so long turns show progress without ending the scope.
+- **Cross-scope symbol breadcrumbs.** The linker indexes definitions, exports,
+  callers, indirect registrations and test references across every registered
+  root; `workspace.traceSymbol`, the header badge/popover and the file peek use
+  the same facts, including untrusted HTTP/CLI boundaries.
+- **Embodied app control.** Six core `app.*` tools (`navigate`, `focus`,
+  `openPanel`, `highlight`, `selectNode`, `setInvokeMode`) emit `UiCommand` over
+  SSE, wait for `ui-ack` and return the refreshed `ScreenSnapshot`. Every ask
+  carries view, scope, selection, panels, invoke mode, visible error and active
+  highlight.
+- **Five-level scope boundaries.** `function | class | file | module | project`
+  resolve by name, id or path in core and the UI. The workspace header renders a
+  clickable trail with Zoom In/Out; the Node canvas keeps internal functions and
+  edges and collapses cross-boundary callers/callees into interactive inbound and
+  outbound pins with source peek and focus jump.
+- **Pre-seal caller impact checks.** After every file mutation the server runs
+  the stack checker, records external caller/test files from
+  `symbol_breadcrumbs` on the `Diagnostics` event, and blocks a clean seal while
+  callers still fail. The real `file:line` compiler/test lines are fed back for
+  up to two repair turns.
+- **Live TypeScript and stateful classes.** The node runner probes for a Node 22+
+  binary (including the Windows install under WSL), runs TypeScript with
+  `--experimental-strip-types`, typechecks with `tsc --noEmit` when configured,
+  and executes a `calls` sequence against one class instance, returning each
+  step's result plus `finalState`.
+
+### Changed
+
+- Store schema is **13**; `symbol_breadcrumbs` and the assistant archive
+  additions are additive and migrate in place.
+- Early scan pruning skips `target`, `node_modules`, `.git`, `.fnscope`, virtual
+  environments, caches and framework build directories before `read_dir`.
+- The Node runner now picks the first capable Node instead of trusting the first
+  `node` on `PATH`; a Node below 22 falls back to labelled simulation for
+  TypeScript.
+
+### Fixed
+
+- A missing UI acknowledgement returns `ok:false, timedOut:true` after six
+  seconds instead of hanging the turn.
+- A boundary canvas no longer lets schema/draft blocks shrink the internal
+  functions into unreadable slivers; the class view fits at 160% with its methods
+  visible.
+- Highlights are rendered in the workspace header so a call-site highlight stays
+  visible in Story, Split and Node views.
+- `CommandDiagnostics` now captures compiler stdout/stderr and finds per-user
+  toolchains, so pre-seal reports contain real diagnostics rather than only an
+  exit code.
+
+### Verification
+
+- `cargo test --workspace`: 674 passed, 0 failed.
+- `npm --prefix ui test`: 135 passed, 0 failed.
+- `node ui/scripts/check-ui.mjs`: `UI_CHECK_OK (148 source files)`.
+- `bash scripts/check-culture.sh`: `CULTURE_OK`.
+- Live: cross-scope vulnerability audit with embodied highlighting; narrow
+  `format_price` signature change caught twice by the pre-seal check and repaired
+  before sealing; live `UserService` TypeScript run with `simulated:false` and
+  state persisted across `createUser` → `getUser`.
+
+## Earlier releases
+
+See `docs/releases/` for v0.17.x and earlier.

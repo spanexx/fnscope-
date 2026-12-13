@@ -34,9 +34,11 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
   exit 1
 fi
 
-# A release tag without published notes is not allowed. The file must be committed
-# before this runs (the clean-tree check above already enforced that).
+# A release tag without published notes and a changelog entry is not allowed.
+# The files must be committed before this runs (the clean-tree check above
+# already enforced that).
 bash "$script_dir/check-release-notes.sh" "v$version"
+bash "$script_dir/check-changelog.sh" "v$version"
 
 current="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
 if [[ -z "$current" ]]; then

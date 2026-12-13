@@ -73,6 +73,9 @@ jobs:
       - name: Release notes format
         run: bash scripts/check-release-notes.sh --all
 
+      - name: Changelog format
+        run: bash scripts/check-changelog.sh --all
+
   desktop-check:
     name: Desktop check
     needs: verify

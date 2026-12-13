@@ -1,4 +1,24 @@
-# fnscope — Current state (updated 2026-12-08)
+# fnscope — Current state (updated 2026-12-13)
+
+> **v0.18.0 — Agent lifecycle, embodied control and release hardening (2026-12-13).**
+> The agent is now a visible, controllable operator. The turn lifecycle streams over SSE
+> (`ThoughtDelta`, `InterimMessage`, `ActionProposed`, observations, `UiCommand`, `Diagnostics`,
+> `ScopeSealed`), `tools.discover` loads the core catalog and richer schemas on demand,
+> `Full/Limited Access` policies gate mutations and shells, and `todo_write` keeps a live task
+> timeline. Cross-scope symbol breadcrumbs link definitions, exports, callers, indirect
+> registrations and test references across every root; `workspace.traceSymbol` and the header
+> badge/popover expose them. Six embodied `app.*` tools drive the UI over SSE and return the
+> refreshed `ScreenSnapshot` (view, scope, selection, panels, invoke mode, error, highlight).
+> Five-level scope boundaries (`function | class | file | module | project`) drive a clickable
+> header trail, Zoom In/Out, and Node-canvas inbound/outbound pins with source peek and focus jump.
+> A pre-seal impact check runs the stack checker after each mutation, records external caller/test
+> files on `Diagnostics`, and refuses a clean seal while callers still fail. `workspace.invokeFn`
+> runs live TypeScript through a probed Node 22+ binary with `--experimental-strip-types`, checks
+> `tsc --noEmit` when configured, and executes a `calls` sequence against one class instance,
+> returning per-step results and `finalState`. Evidence: 674 Rust tests, 135 UI tests,
+> `UI_CHECK_OK (148 source files)`, `CULTURE_OK`, and three live acceptance tests (vulnerability
+> audit with embodied UI, no-kickbacks signature edit, live stateful TypeScript run).
+
 
 > **Unified runners update (2026-12-06, 0.9.0).** `--invoke` now accepts
 > `simulate | node | python | go | rust`. Every live mode goes through one `Runner` contract:

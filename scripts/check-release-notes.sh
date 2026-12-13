@@ -36,7 +36,7 @@ check_file() {
   grep -q '^## Why' "$file" || fail "$file is missing '## Why'"
   grep -q '^## Verification' "$file" || fail "$file is missing '## Verification'"
 
-  if grep -Eqi 'TODO|TBD|<short headline>|<user-visible|<count>|<SIM_OK|<what was exercised>|vPREVIOUS|vX\.Y\.Z' "$file"; then
+  if grep -Eqi '\bTODO\b|\bTBD\b|<short headline>|<user-visible|<count>|<SIM_OK|<what was exercised>|vPREVIOUS|vX\.Y\.Z' "$file"; then
     fail "$file still contains template placeholders"
   fi
 

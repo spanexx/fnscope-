@@ -1,8 +1,9 @@
 # fnscope vX.Y.Z — <short headline>
 
 <!-- Copy this file to docs/releases/vX.Y.Z.md before running scripts/release.sh.
-     The release notes are mandatory: release.sh refuses to tag without this file,
-     CI validates its shape, and the Release/Desktop publish jobs fail if it is missing. -->
+     The release notes and the matching CHANGELOG.md entry are mandatory:
+     release.sh refuses to tag without both, CI validates their shape, and the
+     Release/Desktop publish jobs fail if either is missing. -->
 
 ## What changed
 
