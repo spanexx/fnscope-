@@ -2,6 +2,48 @@
 
 use crate::events::AgentEvent;
 use crate::tools::{ToolCall, ToolSpec};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Cooperative stop flag shared by the server and one controller turn.
+///
+/// It is checked at step boundaries and before every tool call, so a cancelled
+/// turn stops without waiting for another model round trip while an in-flight
+/// call is allowed to finish.
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    /// Creates a token that is not cancelled yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks the turn cancelled; every clone observes the same flag.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// True once `cancel` was called on this turn.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// True when both handles share one flag; used to retire only our own run.
+    pub fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl fmt::Debug for CancelToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("CancelToken")
+            .field(&self.is_cancelled())
+            .finish()
+    }
+}
 
 /// One message passed to the model adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +147,8 @@ pub struct ControllerConfig {
     pub alternating_threshold: usize,
     /// Longest argument preview in an `ActionProposed` event.
     pub args_preview_chars: usize,
+    /// Stop flag for this turn; checked between steps and before each call.
+    pub cancel: CancelToken,
 }
 
 impl Default for ControllerConfig {
@@ -115,6 +159,7 @@ impl Default for ControllerConfig {
             repeat_seal: 4,
             alternating_threshold: 4,
             args_preview_chars: 600,
+            cancel: CancelToken::new(),
         }
     }
 }

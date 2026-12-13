@@ -18,6 +18,14 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   the browser bundle, the installed CLI and the installed Tauri desktop app can be checked against
   the working tree with `scripts/check-surfaces.sh`.
 
+### Fixed
+
+- Stop, a project switch with a live ask, Clear Working Focus and removing a project now cancel
+  the server-side agent turn instead of only closing the browser connection; a cancelled turn
+  seals as `interrupted` and a deleted project can no longer be re-registered by its own scan.
+- With no project open, the Live Operator card and composer state that a project is required
+  instead of greying out with no explanation.
+
 ## v0.18.0 — Agent lifecycle, embodied control and release hardening
 
 **2026-12-13**

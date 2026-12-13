@@ -227,9 +227,14 @@ export default function LiveOperatorHud({
   const send = () => {
     const text = assistant.question.trim();
     if (!text || assistant.busy || assistant.configured === false) return;
+    if (!assistant.scope) return;
     dismissReply();
     void assistant.ask(text);
   };
+
+  // With no project open the server has no scope to run against; say so instead
+  // of leaving a disabled composer with no reason.
+  const noScope = !assistant.scope;
 
   if (!hudVisible(enabled, drawerOpen)) return null;
 
@@ -256,6 +261,11 @@ export default function LiveOperatorHud({
           {assistant.configured === false ? (
             <p className="text-[12px] leading-5 text-ink">
               No AI provider is configured yet. Set the API URL, model and key in the drawer.
+            </p>
+          ) : null}
+          {noScope ? (
+            <p role="status" className="text-[12px] leading-5 text-ink">
+              No project open. Add or select a project to use the Live Operator.
             </p>
           ) : null}
           {replyText ? (
@@ -350,13 +360,15 @@ export default function LiveOperatorHud({
               }
             }}
             maxLength={2000}
-            disabled={assistant.busy || assistant.configured === false}
+            disabled={assistant.busy || assistant.configured === false || noScope}
             placeholder={
-              assistant.configured === false
-                ? 'Configure a model backend first'
-                : assistant.fn
-                  ? `Ask about ${assistant.fn.name}()…`
-                  : 'Tell fnscope what to change…'
+              noScope
+                ? 'Open a project first'
+                : assistant.configured === false
+                  ? 'Configure a model backend first'
+                  : assistant.fn
+                    ? `Ask about ${assistant.fn.name}()…`
+                    : 'Tell fnscope what to change…'
             }
             aria-label={assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
             className="h-8 w-[168px] min-w-0 flex-1 rounded-full bg-bg px-2.5 text-[12px] leading-5 text-ink placeholder:text-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-60 sm:w-[220px]"

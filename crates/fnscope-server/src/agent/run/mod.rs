@@ -67,6 +67,8 @@ pub struct TurnInput {
     pub question: String,
     /// Optional viewport image for a vision model.
     pub image: Option<String>,
+    /// Stop flag shared with the registry, so a stop request ends this turn.
+    pub cancel: fnscope_agent::CancelToken,
 }
 
 /// Result handed back to the assistant response/archive.
@@ -111,6 +113,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         access: input.access.clone(),
         context: input.context.clone(),
         next_child: AtomicUsize::new(0),
+        cancel: input.cancel.clone(),
     });
     let (outcome, wrote) = execute_scope(
         &scope_id,
@@ -128,6 +131,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         input.context,
         input.image,
         Some(harness),
+        input.cancel.clone(),
     )?;
 
     let actions: Vec<AssistantActionEnvelope> = outcome
@@ -201,9 +205,10 @@ fn execute_scope(
     context: String,
     image: Option<String>,
     harness: Option<Arc<dyn ExternalHarness>>,
+    cancel: fnscope_agent::CancelToken,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
     let ui = Arc::new(UiBridge::new(Arc::clone(store), scope_id));
-    let registry = build_registry(root, terminal, store, mode, harness, ui);
+    let registry = build_registry(root, terminal, store, mode, harness, ui, &cancel);
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let mut model = FenceModel::new(backend, system, history, context, image);
@@ -223,7 +228,10 @@ fn execute_scope(
         &mut gate,
         &mut sink,
         &mut CommandDiagnostics::new(root.to_path_buf(), Arc::clone(store)),
-        &ControllerConfig::default(),
+        &ControllerConfig {
+            cancel,
+            ..ControllerConfig::default()
+        },
     );
     if let Some(error) = sink.error {
         anyhow::bail!("could not persist an agent event: {error}");
@@ -239,6 +247,7 @@ fn build_registry(
     mode: &str,
     harness: Option<Arc<dyn ExternalHarness>>,
     ui: Arc<UiBridge>,
+    cancel: &fnscope_agent::CancelToken,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     // Catalog first so its richer JSON Schemas win over the terse specs carried
@@ -261,10 +270,12 @@ fn build_registry(
     registry.register(Box::new(ScanTool::new(
         root.to_path_buf(),
         Arc::clone(store),
+        cancel.clone(),
     )));
     registry.register(Box::new(GenerateTool::new(
         root.to_path_buf(),
         Arc::clone(store),
+        cancel.clone(),
     )));
     registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
     registry.register(Box::new(TerminalRunTool::new(

@@ -113,6 +113,8 @@ pub(crate) struct AppState {
     ai_config_path: PathBuf,
     /// Detached PTY sessions shared by the browser and desktop shells.
     terminal: Arc<terminal::SessionRegistry>,
+    /// Live agent turns, so a stop or a project delete can cancel them.
+    runs: Arc<agent::runs::AgentRuns>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -138,6 +140,7 @@ impl AppState {
             ai: RwLock::new(ai),
             ai_config_path,
             terminal: Arc::new(terminal::SessionRegistry::new()),
+            runs: Arc::new(agent::runs::AgentRuns::new()),
         }
     }
 }
@@ -217,6 +220,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/invoke", post(scoped_invoke))
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
+        .route(
+            "/api/scopes/{id}/assistant/cancel",
+            post(cancel_scoped_assistant),
+        )
         .route(
             "/api/scopes/{id}/assistant/session",
             get(scoped_assistant_session),
@@ -1599,6 +1606,17 @@ async fn workspace_blueprint(
     }
 }
 
+/// Longest a project delete waits for a cancelled turn to leave the loop.
+const DELETE_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Polls until no turn for `root` is live, or the bounded budget expires.
+async fn wait_for_idle(runs: &agent::runs::AgentRuns, root: &str, budget: std::time::Duration) {
+    let deadline = tokio::time::Instant::now() + budget;
+    while runs.active_for_root(root) > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Removes one scanned project from the store; source files are untouched.
 async fn remove_scope(
     State(state): State<Arc<AppState>>,
@@ -1622,6 +1640,14 @@ async fn remove_scope(
             "the system store is unavailable".to_owned(),
         );
     };
+    // A live turn keeps stepping and writing; its own rescan would re-register the
+    // project we are about to forget. Cancel first, then wait a bounded moment so
+    // the loop observes the token before the rows disappear.
+    let root_key = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
+    if !root_key.is_empty() {
+        state.runs.cancel_root(&root_key);
+        wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
+    }
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
         Ok(Ok(true)) => Json(json!({ "ok": true, "removed": id })).into_response(),
@@ -1644,6 +1670,30 @@ async fn remove_scope(
 async fn fn_graph(State(state): State<Arc<AppState>>) -> Response {
     let default_scope = state.registry.default_scope();
     graph_for_scope(&state, &default_scope).await
+}
+
+/// Cancels every live turn for one project scope and reports how many were live.
+///
+/// The browser cannot stop the blocking loop by aborting its fetch, so Stop posts
+/// here first; the controller then seals the scope as `interrupted`.
+async fn cancel_scoped_assistant(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Ok(root) = fnscope_store::canonical_root(&scope.scan_root) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "the project root could not be resolved".to_owned(),
+        );
+    };
+    let cancelled = state.runs.cancel_root(&root);
+    Json(json!({ "ok": true, "cancelled": cancelled })).into_response()
 }
 
 /// Additive route: serves one whitelisted scope's validated graph.
@@ -2343,6 +2393,13 @@ async fn answer_in_scope(
             } else {
                 format!("{context}\n\n{hidden_context}")
             };
+            let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
+            let run_scope = format!("s{}", archived.assistant_seq);
+            let cancel = if run_root.is_empty() {
+                fnscope_agent::CancelToken::new()
+            } else {
+                state.runs.begin(&run_root, &run_scope)
+            };
             let turn = agent::run::TurnInput {
                 store: Arc::clone(store),
                 session_id: archived.session_id.clone(),
@@ -2357,8 +2414,14 @@ async fn answer_in_scope(
                 image: image.clone(),
                 mode: mode.to_owned(),
                 access: access.to_owned(),
+                cancel: cancel.clone(),
             };
             let ran = tokio::task::spawn_blocking(move || agent::run::run_turn(turn)).await;
+            // Retire the entry before replying, so a delete that observes the
+            // response never waits on a turn that has already sealed.
+            if !run_root.is_empty() {
+                state.runs.end(&run_root, &run_scope, &cancel);
+            }
             return match ran {
                 Ok(Ok(result)) => Json(assistant::AssistantResponse {
                     ok: true,
@@ -4398,9 +4461,9 @@ mod tests {
     }
 
     /// Builds a store-backed assistant router plus the canonical root and its temp dir.
-    fn assistant_store_router(
+    fn assistant_store_state(
         backend: Option<Arc<dyn assistant::AssistantBackend>>,
-    ) -> (Router, String, PathBuf) {
+    ) -> (Arc<AppState>, String, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "fnscope-assistant-store-{}-{}",
             std::process::id(),
@@ -4441,7 +4504,14 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .backend = Some(backend);
         }
-        (build_router(Arc::new(state)), summary.root, dir)
+        (Arc::new(state), summary.root, dir)
+    }
+
+    fn assistant_store_router(
+        backend: Option<Arc<dyn assistant::AssistantBackend>>,
+    ) -> (Router, String, PathBuf) {
+        let (state, root, dir) = assistant_store_state(backend);
+        (build_router(state), root, dir)
     }
 
     /// Percent-encodes a query value so a Windows or Linux root both round-trip.
@@ -6657,6 +6727,59 @@ mod tests {
             let response = call(app.clone(), request).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn cancel_route_reports_and_cancels_live_turns_for_the_scope() {
+        let (state, root, dir) = assistant_store_state(None);
+        let id = state.registry.default_scope();
+        let token = state.runs.begin(&root, "s1");
+
+        let response =
+            cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cancelled"], 1);
+        assert!(token.is_cancelled());
+
+        state.runs.end(&root, "s1", &token);
+        let response = cancel_scoped_assistant(State(Arc::clone(&state)), AxumPath(id)).await;
+        let body = body_json(response).await;
+        assert_eq!(body["cancelled"], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_project_cancels_its_live_turn_before_forgetting() {
+        let (state, root, dir) = assistant_store_state(None);
+        let id = state.registry.default_scope();
+        let token = state.runs.begin(&root, "s1");
+
+        // Stand in for the loop observing the token and retiring its own entry,
+        // so the delete does not sit out the full bounded wait.
+        let runs = Arc::clone(&state.runs);
+        let watched = token.clone();
+        let watched_root = root.clone();
+        let watcher = tokio::spawn(async move {
+            while !watched.is_cancelled() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            runs.end(&watched_root, "s1", &watched);
+        });
+
+        let response = remove_scope(State(Arc::clone(&state)), AxumPath(id)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        watcher.await.expect("watcher");
+        assert!(token.is_cancelled());
+        let store = state.registry.store().expect("store");
+        assert!(store
+            .blueprint(std::path::Path::new(&root))
+            .expect("blueprint")
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

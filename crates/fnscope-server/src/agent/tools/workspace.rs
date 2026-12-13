@@ -18,14 +18,20 @@ use std::time::Duration;
 pub(crate) struct ScanTool {
     root: PathBuf,
     store: Arc<Store>,
+    cancel: fnscope_agent::CancelToken,
 }
 
 impl ScanTool {
-    /// Builds the tool for one root and its store.
-    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+    /// Builds the tool for one root and the turn's stop flag.
+    pub fn new(
+        root: impl Into<PathBuf>,
+        store: Arc<Store>,
+        cancel: fnscope_agent::CancelToken,
+    ) -> Self {
         Self {
             root: root.into(),
             store,
+            cancel,
         }
     }
 }
@@ -40,6 +46,9 @@ impl Tool for ScanTool {
     }
 
     fn execute(&self, call: &ToolCall) -> ToolResult {
+        if self.cancel.is_cancelled() {
+            return ToolResult::failed("the turn was cancelled before the rescan wrote anything");
+        }
         if let Some(path) = call.args.get("path").and_then(|value| value.as_str()) {
             let requested = PathBuf::from(path);
             if requested.canonicalize().ok() != self.root.canonicalize().ok() {
@@ -63,14 +72,20 @@ impl Tool for ScanTool {
 pub(crate) struct GenerateTool {
     root: PathBuf,
     store: Arc<Store>,
+    cancel: fnscope_agent::CancelToken,
 }
 
 impl GenerateTool {
-    /// Builds the tool for one root and its store.
-    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+    /// Builds the tool for one root and the turn's stop flag.
+    pub fn new(
+        root: impl Into<PathBuf>,
+        store: Arc<Store>,
+        cancel: fnscope_agent::CancelToken,
+    ) -> Self {
         Self {
             root: root.into(),
             store,
+            cancel,
         }
     }
 }
@@ -88,6 +103,9 @@ impl Tool for GenerateTool {
     }
 
     fn execute(&self, call: &ToolCall) -> ToolResult {
+        if self.cancel.is_cancelled() {
+            return ToolResult::failed("the turn was cancelled before codegen wrote anything");
+        }
         let dry_run = call
             .args
             .get("dryRun")
@@ -138,6 +156,9 @@ impl Tool for GenerateTool {
                     "blocked": plan.blocked,
                 }),
             );
+        }
+        if self.cancel.is_cancelled() {
+            return ToolResult::failed("the turn was cancelled before codegen wrote anything");
         }
         if let Err(error) = fnscope_core::apply_generation(&input, &plan) {
             return ToolResult::failed(format!("could not write generated files: {error}"));

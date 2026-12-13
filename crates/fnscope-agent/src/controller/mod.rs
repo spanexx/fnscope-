@@ -13,8 +13,8 @@ mod tasks;
 mod tests;
 
 pub use contract::{
-    AgentModel, ControllerConfig, ControllerOutcome, EventSink, ModelReply, SealingReason,
-    TranscriptMessage,
+    AgentModel, CancelToken, ControllerConfig, ControllerOutcome, EventSink, ModelReply,
+    SealingReason, TranscriptMessage,
 };
 pub use labels::describe_action;
 
@@ -64,6 +64,10 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut impact_retries = 0usize;
 
     for step in 1..=config.max_steps.max(1) {
+        // A cancel between steps must stop before another model call is paid for.
+        if config.cancel.is_cancelled() {
+            return finish(sink, interrupted(deferred, transcript, step - 1));
+        }
         sink.emit(AgentEvent::StepStarted {
             step,
             max_steps: config.max_steps,
@@ -293,6 +297,10 @@ pub fn run<M: AgentModel, S: EventSink>(
 
         let mut executed = false;
         for call in calls {
+            // Cancellation between calls stops the batch without proposing more work.
+            if config.cancel.is_cancelled() {
+                return finish(sink, interrupted(deferred, transcript, step));
+            }
             sink.emit(AgentEvent::ActionProposed {
                 call_id: call.id.clone(),
                 tool: call.name.clone(),
@@ -703,4 +711,22 @@ fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerO
         reason: outcome.reason.as_str().to_owned(),
     });
     outcome
+}
+
+/// Seals the turn as `interrupted`, keeping whatever the model already said.
+///
+/// The answer is deliberately plain: the UI shows it under a sealed scope and
+/// the archived message status, not a provider error, tells the user why.
+fn interrupted(
+    deferred: Vec<ToolCall>,
+    transcript: Vec<TranscriptMessage>,
+    steps: usize,
+) -> ControllerOutcome {
+    ControllerOutcome {
+        answer: "Stopped: the turn was cancelled.".to_owned(),
+        actions: deferred,
+        reason: SealingReason::Interrupted,
+        steps,
+        transcript,
+    }
 }

@@ -104,6 +104,8 @@ const { nextTabIndex, panelDomId, planFirstTerminalOpen, tabDomId, shouldFocusAc
   'terminal-tabs'
 );
 const {
+  cancelAssistantTurn,
+  cancelAssistantTurnOnUnload,
   decodeTerminalBytes,
   normalizeTerminalOutput,
   normalizeTerminalSession,
@@ -1995,6 +1997,60 @@ test('terminal gap frames expose the missed count and ignore junk', () => {
   assert.equal(parseTerminalGap('{"missed":"seven"}'), null);
   assert.equal(parseTerminalGap('not json'), null);
   assert.equal(parseTerminalGap('null'), null);
+});
+
+test('cancelling a turn posts to the scope route and reports the live count', async () => {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, method: options?.method });
+    return new Response(JSON.stringify({ ok: true, cancelled: 2 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const cancelled = await cancelAssistantTurn({ id: 'project-abc', compatibility: false });
+    assert.equal(cancelled, 2);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/api/scopes/project-abc/assistant/cancel');
+    assert.equal(calls[0].method, 'POST');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a legacy compatibility scope has no server turn to cancel', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('compatibility scopes must not call the cancel route');
+  };
+  try {
+    assert.equal(await cancelAssistantTurn({ id: 'default', compatibility: true }), 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a page hide cancels through a beacon on the scope route', () => {
+  const beacons = [];
+  const original = globalThis.navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      sendBeacon: (url) => {
+        beacons.push(url);
+        return true;
+      },
+    },
+  });
+  try {
+    cancelAssistantTurnOnUnload({ id: 'project-xyz', compatibility: false });
+    cancelAssistantTurnOnUnload({ id: 'default', compatibility: true });
+    assert.deepEqual(beacons, ['/api/scopes/project-xyz/assistant/cancel']);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: original });
+  }
 });
 
 test('terminal stream forwards gap events to the gap handler', () => {

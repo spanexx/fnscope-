@@ -217,6 +217,12 @@ D-32 is the reason the first empty-project acceptance run stopped at `#s2` with 
 
 **D-32 -> Resolved 2026-12-12.** Verified by: the blueprint tool test (`checked.data["checked"]["schemas"] == 1`), the acceptance re-run where `#s2` observed `2 finding(s) across 1 schemas and 3 drafts` and sealed `final`, and `scopeToolSummary` classifying it as `Blueprint` (UI helper test).
 
+    D-33 | 2026-12-13 | docs/contract/rust-api.md:1674 allows the `interrupted` and `cancelled` seal reasons, and `SealingReason::Interrupted` exists in `crates/fnscope-agent/src/controller/contract.rs:128` | No code path produced either: `POST /api/scopes/{id}/assistant` ran the whole loop inside the request (lib.rs:2361) and `DELETE /api/scopes/{id}` called `Store::forget` without stopping a live turn (lib.rs:1603), so a deleted project kept stepping, writing and re-registering itself through `Store::upsert_graph` | Resolved | turn-cancellation
+
+D-33 is the orphaned-run incident: Stop and project delete only affected the browser. The controller now asks a `CancelToken` at every step boundary and before every tool call, `AgentRuns` lets the cancel route and the delete reach the turn, the delete waits for it before forgetting, and a cancelled turn seals as `interrupted`.
+
+**D-33 -> Resolved 2026-12-13.** Verified by: the two agent cancellation tests (`a_cancelled_turn_seals_before_any_model_call`, `a_cancel_during_the_model_reply_stops_before_the_tool_runs`), the `AgentRuns` unit tests, the cancel-route and delete tests in `crates/fnscope-server/src/lib.rs`, and the UI cancel-route tests.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry
