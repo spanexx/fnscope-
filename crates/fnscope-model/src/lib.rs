@@ -159,6 +159,118 @@ impl FnGraph {
     }
 }
 
+/// One cross-scope pointer to a symbol: an export hop, an external call site,
+/// an indirect registration or a test/boundary reference.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolBreadcrumb {
+    /// Project root that owns the definition.
+    pub root: String,
+    /// Registry scope id that owns the definition.
+    pub scope_id: String,
+    /// Bare symbol name.
+    pub symbol: String,
+    /// Definition file relative to the root.
+    pub def_file: String,
+    /// 1-based definition line.
+    pub def_line: usize,
+    /// `private`, `internal` or `exported`.
+    pub visibility: String,
+    /// `export`, `caller`, `indirect` or `test`.
+    pub kind: String,
+    /// Caller/registration file relative to its root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_file: Option<String>,
+    /// Registry scope id that owns the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_scope_id: Option<String>,
+    /// Absolute root that owns the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_root: Option<String>,
+    /// 1-based caller line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_line: Option<usize>,
+    /// Enclosing function or registration name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_name: Option<String>,
+    /// Enclosing function id when the caller is in the scanned graph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_id: Option<String>,
+    /// One-line source preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Re-export chain, registration kind or boundary explanation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// True when an external trace reaches this symbol from an untrusted input.
+    pub untrusted_boundary: bool,
+    /// `http`, `mcp`, `cli` or `parser` when `untrusted_boundary`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary_kind: Option<String>,
+}
+
+/// One aggregated `workspace.traceSymbol` answer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolTrace {
+    /// Symbol that was traced.
+    pub symbol: String,
+    /// Definition rows with scope, file, line and visibility.
+    pub definitions: Vec<SymbolBreadcrumb>,
+    /// Export/re-export rows, ordered by chain depth.
+    pub exports: Vec<SymbolBreadcrumb>,
+    /// Out-of-scope or indirect call sites.
+    pub callers: Vec<SymbolBreadcrumb>,
+    /// Direct external call-site count.
+    pub external: usize,
+    /// Indirect/test reference count.
+    pub indirect: usize,
+    /// True when any caller carries an untrusted boundary.
+    pub untrusted: bool,
+}
+
+impl SymbolTrace {
+    /// Builds the aggregate from raw breadcrumb rows.
+    pub fn from_rows(symbol: &str, rows: Vec<SymbolBreadcrumb>) -> Self {
+        let mut definitions = Vec::new();
+        let mut exports = Vec::new();
+        let mut callers = Vec::new();
+        for row in rows {
+            match row.kind.as_str() {
+                "export" => exports.push(row),
+                "caller" | "indirect" | "test" => callers.push(row),
+                _ => definitions.push(row),
+            }
+        }
+        let external = callers.iter().filter(|row| row.kind == "caller").count();
+        let indirect = callers
+            .iter()
+            .filter(|row| row.kind == "indirect" || row.kind == "test")
+            .count();
+        let untrusted = callers.iter().any(|row| row.untrusted_boundary);
+        Self {
+            symbol: symbol.to_owned(),
+            definitions,
+            exports,
+            callers,
+            external,
+            indirect,
+            untrusted,
+        }
+    }
+}
+
+/// One root plus its scanned graph, fed to the workspace-wide linker.
+#[derive(Clone, Debug)]
+pub struct BreadcrumbInput {
+    /// Registry scope id.
+    pub scope_id: String,
+    /// Absolute project root.
+    pub root: String,
+    /// Graph produced by the scanner for this root.
+    pub graph: FnGraph,
+}
+
 /// One discovered function with its call edges, body steps and source slice.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

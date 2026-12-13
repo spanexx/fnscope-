@@ -21,12 +21,12 @@ use fnscope_model::{
     BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache,
     EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink, Parameter,
     ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
-    SchemaRelation, Step, StepKind,
+    SchemaRelation, Step, StepKind, SymbolBreadcrumb,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 12;
+pub const STORE_SCHEMA_VERSION: i64 = 13;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -559,6 +559,31 @@ impl Store {
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (session_id, tool, pattern)
             );
+            CREATE TABLE IF NOT EXISTS symbol_breadcrumbs (
+                root TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                symbol_name TEXT NOT NULL,
+                def_file TEXT NOT NULL,
+                def_line INTEGER NOT NULL,
+                visibility TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                caller_file TEXT,
+                caller_scope_id TEXT,
+                caller_root TEXT,
+                caller_line INTEGER,
+                caller_name TEXT,
+                caller_id TEXT,
+                preview TEXT,
+                detail TEXT,
+                untrusted_boundary INTEGER NOT NULL DEFAULT 0,
+                boundary_kind TEXT
+            );
+            CREATE INDEX IF NOT EXISTS symbol_breadcrumbs_symbol_name
+                ON symbol_breadcrumbs(symbol_name);
+            CREATE INDEX IF NOT EXISTS symbol_breadcrumbs_def_file
+                ON symbol_breadcrumbs(def_file);
+            CREATE INDEX IF NOT EXISTS symbol_breadcrumbs_caller_file
+                ON symbol_breadcrumbs(caller_file);
             "#,
         )?;
         // Add the ID columns in place so existing project history survives the upgrade.
@@ -2523,6 +2548,102 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces the workspace-wide breadcrumb index after one linking pass.
+    pub fn replace_symbol_breadcrumbs(&self, rows: &[SymbolBreadcrumb]) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM symbol_breadcrumbs", [])?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO symbol_breadcrumbs
+                     (root, scope_id, symbol_name, def_file, def_line, visibility, kind,
+                      caller_file, caller_scope_id, caller_root, caller_line, caller_name,
+                      caller_id, preview, detail, untrusted_boundary, boundary_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            )?;
+            for row in rows {
+                statement.execute(params![
+                    &row.root,
+                    &row.scope_id,
+                    &row.symbol,
+                    &row.def_file,
+                    row.def_line as i64,
+                    &row.visibility,
+                    &row.kind,
+                    row.caller_file.as_deref(),
+                    row.caller_scope_id.as_deref(),
+                    row.caller_root.as_deref(),
+                    row.caller_line.map(|line| line as i64),
+                    row.caller_name.as_deref(),
+                    row.caller_id.as_deref(),
+                    row.preview.as_deref(),
+                    row.detail.as_deref(),
+                    i64::from(row.untrusted_boundary),
+                    row.boundary_kind.as_deref(),
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Reads breadcrumbs for one symbol, optionally narrowed to a file.
+    pub fn symbol_breadcrumbs(
+        &self,
+        symbol: &str,
+        file: Option<&str>,
+    ) -> Result<Vec<SymbolBreadcrumb>> {
+        let connection = self.lock();
+        let mut rows = Vec::new();
+        if let Some(file) = file.filter(|value| !value.trim().is_empty()) {
+            let mut statement = connection.prepare(
+                "SELECT root, scope_id, symbol_name, def_file, def_line, visibility, kind,
+                        caller_file, caller_scope_id, caller_root, caller_line, caller_name,
+                        caller_id, preview, detail, untrusted_boundary, boundary_kind
+                 FROM symbol_breadcrumbs
+                 WHERE symbol_name = ?1 AND (def_file = ?2 OR caller_file = ?2)
+                 ORDER BY kind, caller_file, caller_line
+                 LIMIT 400",
+            )?;
+            for row in statement.query_map(params![symbol, file], map_symbol_breadcrumb)? {
+                rows.push(row?);
+            }
+        } else {
+            let mut statement = connection.prepare(
+                "SELECT root, scope_id, symbol_name, def_file, def_line, visibility, kind,
+                        caller_file, caller_scope_id, caller_root, caller_line, caller_name,
+                        caller_id, preview, detail, untrusted_boundary, boundary_kind
+                 FROM symbol_breadcrumbs
+                 WHERE symbol_name = ?1
+                 ORDER BY kind, caller_file, caller_line
+                 LIMIT 400",
+            )?;
+            for row in statement.query_map([symbol], map_symbol_breadcrumb)? {
+                rows.push(row?);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Every inbound caller for a definition file, used by the impact check.
+    pub fn inbound_breadcrumbs(&self, file: &str) -> Result<Vec<SymbolBreadcrumb>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT root, scope_id, symbol_name, def_file, def_line, visibility, kind,
+                    caller_file, caller_scope_id, caller_root, caller_line, caller_name,
+                    caller_id, preview, detail, untrusted_boundary, boundary_kind
+             FROM symbol_breadcrumbs
+             WHERE def_file = ?1 AND kind IN ('caller', 'indirect', 'test')
+             ORDER BY symbol_name, caller_file, caller_line
+             LIMIT 400",
+        )?;
+        let mut rows = Vec::new();
+        for row in statement.query_map([file], map_symbol_breadcrumb)? {
+            rows.push(row?);
+        }
+        Ok(rows)
+    }
+
     /// Reads one scope by id.
     pub fn get_agent_scope(&self, scope_id: &str) -> Result<Option<AgentScope>> {
         let connection = self.lock();
@@ -3426,6 +3547,29 @@ fn map_agent_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentEvent> {
     })
 }
 
+/// Maps one `symbol_breadcrumbs` row in the shared column order.
+fn map_symbol_breadcrumb(row: &rusqlite::Row<'_>) -> rusqlite::Result<SymbolBreadcrumb> {
+    Ok(SymbolBreadcrumb {
+        root: row.get(0)?,
+        scope_id: row.get(1)?,
+        symbol: row.get(2)?,
+        def_file: row.get(3)?,
+        def_line: row.get::<_, i64>(4)? as usize,
+        visibility: row.get(5)?,
+        kind: row.get(6)?,
+        caller_file: row.get(7)?,
+        caller_scope_id: row.get(8)?,
+        caller_root: row.get(9)?,
+        caller_line: row.get::<_, Option<i64>>(10)?.map(|line| line as usize),
+        caller_name: row.get(11)?,
+        caller_id: row.get(12)?,
+        preview: row.get(13)?,
+        detail: row.get(14)?,
+        untrusted_boundary: row.get::<_, i64>(15)? != 0,
+        boundary_kind: row.get(16)?,
+    })
+}
+
 /// Selects one inclusive seq window oldest-first for a recall lookup.
 fn select_assistant_range(
     connection: &Connection,
@@ -3939,7 +4083,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "12", "the schema version must bump to 12");
+        assert_eq!(version, "13", "the schema version must bump to 13");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4303,7 +4447,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "12", "the schema version must bump to 12");
+        assert_eq!(version, "13", "the schema version must bump to 13");
         drop(connection);
 
         let blueprint = store
@@ -4685,7 +4829,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "12", "the schema version must bump to 12");
+        assert_eq!(version, "13", "the schema version must bump to 13");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -4771,7 +4915,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "12", "the schema version must bump to 12");
+        assert_eq!(version, "13", "the schema version must bump to 13");
         drop(connection);
 
         assert_eq!(
@@ -5914,5 +6058,70 @@ mod tests {
             .expect("read columns");
         assert!(columns.iter().any(|name| name == "reply_to_seq"));
         assert!(columns.iter().any(|name| name == "reply_snippet"));
+    }
+
+    #[test]
+    fn symbol_breadcrumbs_replace_and_filter_by_file() {
+        let dir = TestDir::new("symbol-breadcrumbs");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let definition = SymbolBreadcrumb {
+            root: "/workspace/agent".to_owned(),
+            scope_id: "agent".to_owned(),
+            symbol: "validate".to_owned(),
+            def_file: "src/lib.rs".to_owned(),
+            def_line: 3,
+            visibility: "exported".to_owned(),
+            kind: "definition".to_owned(),
+            caller_file: None,
+            caller_scope_id: None,
+            caller_root: None,
+            caller_line: None,
+            caller_name: None,
+            caller_id: None,
+            preview: None,
+            detail: None,
+            untrusted_boundary: false,
+            boundary_kind: None,
+        };
+        let mut caller = definition.clone();
+        caller.kind = "caller".to_owned();
+        caller.caller_file = Some("src/handler.rs".to_owned());
+        caller.caller_scope_id = Some("server".to_owned());
+        caller.caller_root = Some("/workspace/server".to_owned());
+        caller.caller_line = Some(42);
+        caller.caller_name = Some("handle_request".to_owned());
+        caller.preview = Some("validate(input)".to_owned());
+        caller.untrusted_boundary = true;
+        caller.boundary_kind = Some("http".to_owned());
+        store
+            .replace_symbol_breadcrumbs(&[definition, caller])
+            .expect("replace");
+
+        assert_eq!(
+            store
+                .symbol_breadcrumbs("validate", None)
+                .expect("all")
+                .len(),
+            2
+        );
+        let narrowed = store
+            .symbol_breadcrumbs("validate", Some("src/handler.rs"))
+            .expect("file");
+        assert_eq!(narrowed.len(), 1);
+        assert!(narrowed[0].untrusted_boundary);
+        assert_eq!(narrowed[0].boundary_kind.as_deref(), Some("http"));
+        assert_eq!(
+            store
+                .inbound_breadcrumbs("src/lib.rs")
+                .expect("inbound")
+                .len(),
+            1
+        );
+
+        store.replace_symbol_breadcrumbs(&[]).expect("clear");
+        assert!(store
+            .symbol_breadcrumbs("validate", None)
+            .expect("empty")
+            .is_empty());
     }
 }

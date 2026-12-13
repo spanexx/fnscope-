@@ -5,12 +5,14 @@
 //! changing any id or content hash.
 
 pub mod blueprint_check;
+pub mod breadcrumbs;
 pub mod codegen;
 pub mod manifest;
 pub mod normalize;
 pub mod scan;
 
 pub use blueprint_check::check_blueprint;
+pub use breadcrumbs::link_breadcrumbs;
 pub use codegen::{apply_generation, plan_generation, safe_join, GenerateInput};
 pub use manifest::{read_manifest, write_manifest};
 pub use normalize::{ast_hash, make_id, normalize_source};
