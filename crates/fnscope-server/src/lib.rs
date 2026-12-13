@@ -2202,6 +2202,10 @@ async fn answer_in_scope(
         }
     }
     if let Some(snapshot) = request.screen_snapshot.as_ref() {
+        if let Some(boundary) = assistant::snapshot_boundary(&graph, snapshot) {
+            context.push_str("\n\n");
+            context.push_str(&fnscope_core::boundary_prompt(&boundary));
+        }
         context.push_str("\n\nScreen snapshot:\n");
         context.push_str(&serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_owned()));
     }

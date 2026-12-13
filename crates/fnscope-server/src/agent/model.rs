@@ -131,8 +131,9 @@ impl FenceModel {
              only the loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. When the user asks to focus on, isolate or \
-             switch to a function, draft, schema or file, call `workspace.setFocus` with the name \
-             they said; call `workspace.clearFocus` when they ask to leave that focus. When the \
+             switch to a function, class, file, module or the whole project, call `workspace.setFocus` \
+             with the name they said and the matching kind (`function`, `class`, `file`, `module`, \
+             `project`); call `workspace.clearFocus` when they ask to leave that focus. When the \
              context lists cross-scope breadcrumbs with external or untrusted-boundary callers, \
              call `workspace.traceSymbol` and read the highest-risk caller before judging \
              loopholes, exploitability or dead code. Use `app.navigate`, `app.focus`, \

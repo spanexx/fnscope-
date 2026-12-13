@@ -12,6 +12,7 @@ use std::{
 
 use fnscope_model::{FnGraph, FnRecord, Parameter, Step};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Source is always included, but a very large function is trimmed from the middle.
 pub const MAX_SOURCE_CHARS: usize = 12_000;
@@ -587,6 +588,25 @@ pub fn build_scope_context(
     (prompt, summary)
 }
 
+/// Resolves the boundary named by a screen snapshot.
+///
+/// The snapshot comes from the browser and is untrusted, but it only shapes
+/// prompt wording here: resolution still runs against the server's scanned
+/// graph and a miss is simply ignored.
+pub fn snapshot_boundary(graph: &FnGraph, snapshot: &Value) -> Option<fnscope_core::ScopeBoundary> {
+    let scope = snapshot.get("scope")?.as_object()?;
+    let level = scope.get("level")?.as_str()?;
+    let level = fnscope_core::ScopeLevel::parse(level)?;
+    if level == fnscope_core::ScopeLevel::Project {
+        return None;
+    }
+    let target = ["id", "name", "file", "path"]
+        .iter()
+        .find_map(|key| scope.get(*key).and_then(Value::as_str))
+        .filter(|target| !target.trim().is_empty())?;
+    fnscope_core::resolve_boundary(graph, level, target).ok()
+}
+
 /// Builds the first system message; it is never user-editable.
 pub fn system_prompt() -> &'static str {
     "You are fnscope's local function explainer and workspace operator. Use only the supplied \
@@ -619,7 +639,10 @@ pub fn system_prompt() -> &'static str {
      workspace.read_file before judging loopholes, exploitability or dead code. State a grounded \
      verdict only from those traces. Use app.navigate, app.focus, app.openPanel, app.highlight, \
      app.selectNode and app.setInvokeMode to move the user's screen when a visual explanation is \
-     clearer, and read the returned ScreenSnapshot before describing what is visible."
+     clearer, and read the returned ScreenSnapshot before describing what is visible. app.focus \
+     accepts a level (`function`, `class`, `file`, `module`, `project`) and a target name, id or \
+     path; the active scope breadcrumb shows the same five levels, and the snapshot reports the \
+     internal node count plus inbound and outbound pin counts."
 }
 
 /// Renders the selected context as a compact markdown prompt.
@@ -2052,5 +2075,32 @@ mod tests {
                 reasoning: None,
             }
         );
+    }
+
+    #[test]
+    fn a_screen_snapshot_resolves_to_a_boundary_and_project_is_ignored() {
+        let graph = graph();
+        let snapshot = serde_json::json!({
+            "scope": {
+                "level": "file",
+                "id": "src/target.ts",
+                "name": "target.ts",
+                "file": "src/target.ts"
+            }
+        });
+        let boundary = snapshot_boundary(&graph, &snapshot).expect("file boundary");
+        assert_eq!(boundary.level, fnscope_core::ScopeLevel::File);
+        assert_eq!(boundary.name, "target.ts");
+        assert_eq!(boundary.inbound.len(), 1);
+        assert!(snapshot_boundary(
+            &graph,
+            &serde_json::json!({ "scope": { "level": "project" } })
+        )
+        .is_none());
+        assert!(snapshot_boundary(
+            &graph,
+            &serde_json::json!({ "scope": { "level": "file", "id": "nope.ts" } })
+        )
+        .is_none());
     }
 }

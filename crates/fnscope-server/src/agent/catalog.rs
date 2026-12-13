@@ -384,13 +384,13 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.setFocus",
-            "Isolate one function, draft, schema or file in the workspace and make it the active focus.",
+            "Isolate one function, class, file, module or project in the workspace and make it the active scope focus.",
             object(
                 json!({
-                    "kind": { "type": "string", "enum": ["function", "draft", "schema", "file"] },
+                    "kind": { "type": "string", "enum": ["function", "class", "file", "module", "project", "draft", "schema"] },
                     "target": { "type": "string" }
                 }),
-                &["target"],
+                &[],
             ),
         ),
         def(

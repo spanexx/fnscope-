@@ -4,6 +4,7 @@
 //! blueprint and the files at once; the UI only applies the resolved record.
 
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_core::{resolve_boundary, ScopeBoundary, ScopeLevel};
 use fnscope_model::BlueprintSnapshot;
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -43,8 +44,8 @@ impl Tool for SetFocusTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "workspace.setFocus",
-            "Isolate one function, draft, schema or file and make it the active focus.",
-            &[("kind", "string", false), ("target", "string", true)],
+            "Isolate one function, class, file, module or project (or a draft/schema) and make it the active focus.",
+            &[("kind", "string", false), ("target", "string", false)],
         )
     }
 
@@ -55,9 +56,6 @@ impl Tool for SetFocusTool {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        if target.is_empty() {
-            return ToolResult::failed("target is required");
-        }
         let requested = call
             .args
             .get("kind")
@@ -65,6 +63,17 @@ impl Tool for SetFocusTool {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        if target.is_empty() && requested != "project" {
+            return ToolResult::failed("target is required");
+        }
+        if let Some(level) = ScopeLevel::parse(&requested) {
+            if matches!(
+                level,
+                ScopeLevel::Class | ScopeLevel::Module | ScopeLevel::Project
+            ) {
+                return self.boundary_focus(level, target);
+            }
+        }
         let needle = target.to_ascii_lowercase();
 
         if requested.is_empty() || requested == "function" {
@@ -102,6 +111,17 @@ impl Tool for SetFocusTool {
 }
 
 impl SetFocusTool {
+    /// Resolves a class, file, module or project boundary and reports its counts.
+    fn boundary_focus(&self, level: ScopeLevel, target: &str) -> ToolResult {
+        let Some(graph) = self.store.load_graph(&self.root).ok().flatten() else {
+            return ToolResult::failed("scan this project before focusing a scope boundary");
+        };
+        match resolve_boundary(&graph, level, target) {
+            Ok(boundary) => ok(boundary_value(&boundary)),
+            Err(message) => ToolResult::failed(message),
+        }
+    }
+
     fn find_function(&self, needle: &str) -> Option<Value> {
         let graph = self.store.load_graph(&self.root).ok().flatten()?;
         let mut best: Option<(usize, &fnscope_model::FnRecord)> = None;
@@ -127,6 +147,8 @@ impl SetFocusTool {
                 "id": function.id,
                 "name": function.name,
                 "file": function.file_path,
+                "path": function.file_path,
+                "level": "function",
             })
         })
     }
@@ -164,6 +186,26 @@ fn ok(found: Value) -> ToolResult {
         .unwrap_or("")
         .to_owned();
     ToolResult::done(format!("focused {kind} {name}"), found)
+}
+
+/// Uniform focus payload for every boundary level; the UI reads the counts.
+fn boundary_value(boundary: &ScopeBoundary) -> Value {
+    json!({
+        "kind": boundary.level.as_str(),
+        "id": boundary.id,
+        "name": boundary.name,
+        "file": if boundary.path.is_empty() {
+            Value::Null
+        } else {
+            Value::String(boundary.path.clone())
+        },
+        "path": boundary.path,
+        "level": boundary.level.as_str(),
+        "internalNodes": boundary.internal_count(),
+        "internalEdges": boundary.internal_edges.len(),
+        "inboundPins": boundary.inbound.len(),
+        "outboundPins": boundary.outbound.len(),
+    })
 }
 
 fn find_draft(snapshot: &BlueprintSnapshot, needle: &str) -> Option<Value> {
@@ -237,6 +279,8 @@ fn find_file(root: &Path, needle: &str) -> Option<Value> {
             "id": path,
             "name": name,
             "file": path,
+            "path": path,
+            "level": "file",
         })
     })
 }
@@ -296,7 +340,7 @@ mod tests {
         std::fs::create_dir_all(root.join("app/orders")).expect("root");
         std::fs::write(
             root.join("app/orders/create_order.py"),
-            "def create_order(email, amount):\n    return {'email': email, 'amount': amount}\n",
+            "def create_order(email, amount):\n    return {'email': email, 'amount': amount}\n\n\nclass OrderService:\n    def charge(self, amount):\n        return amount > 0\n",
         )
         .expect("write");
         let store = test_store(&root);
@@ -357,6 +401,32 @@ mod tests {
         ));
         assert!(file.ok, "{}", file.summary);
         assert_eq!(file.data["id"], "app/orders/create_order.py");
+        assert_eq!(file.data["level"], "file");
+
+        let class = tool.execute(&call(
+            "workspace.setFocus",
+            json!({ "kind": "class", "target": "OrderService" }),
+        ));
+        assert!(class.ok, "{}", class.summary);
+        assert_eq!(class.data["kind"], "class");
+        assert_eq!(class.data["name"], "OrderService");
+        assert!(class.data["internalNodes"].as_u64().unwrap_or(0) >= 1);
+
+        let module = tool.execute(&call(
+            "workspace.setFocus",
+            json!({ "kind": "module", "target": "app/orders" }),
+        ));
+        assert!(module.ok, "{}", module.summary);
+        assert_eq!(module.data["kind"], "module");
+        assert!(module.data["internalNodes"].as_u64().unwrap_or(0) >= 2);
+
+        let project = tool.execute(&call(
+            "workspace.setFocus",
+            json!({ "kind": "project", "target": "" }),
+        ));
+        assert!(project.ok, "{}", project.summary);
+        assert_eq!(project.data["kind"], "project");
+        assert!(project.data["internalNodes"].as_u64().unwrap_or(0) >= 2);
 
         assert!(
             !tool
