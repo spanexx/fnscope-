@@ -24,6 +24,7 @@ use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, 
 use crate::agent::tools::focus::{ClearFocusTool, SetFocusTool};
 use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
 use crate::agent::tools::terminal::TerminalRunTool;
+use crate::agent::tools::trace::TraceSymbolTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
@@ -241,7 +242,9 @@ fn build_registry(
     for spec in crate::agent::catalog::tools_for_mode(mode) {
         registry.register_spec(spec);
     }
-    registry.register(Box::new(ReadFileTool::new(root.to_path_buf())));
+    registry.register(Box::new(
+        ReadFileTool::new(root.to_path_buf()).with_store(Arc::clone(store)),
+    ));
     registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
     registry.register(Box::new(WriteFileTool::new(
         root.to_path_buf(),
@@ -304,6 +307,7 @@ fn build_registry(
         root.to_path_buf(),
         Arc::clone(store),
     )));
+    registry.register(Box::new(TraceSymbolTool::new(Arc::clone(store))));
     registry.register(Box::new(SetFocusTool::new(
         root.to_path_buf(),
         Arc::clone(store),

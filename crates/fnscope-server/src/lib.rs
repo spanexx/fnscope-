@@ -46,6 +46,7 @@ pub mod assistant;
 pub mod assistant_memory;
 pub mod env_probe;
 mod runner;
+mod symbols;
 mod terminal;
 mod voice;
 mod workspace;
@@ -203,6 +204,8 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             put(update_scoped_schema).delete(delete_scoped_schema),
         )
         .route("/api/scopes/{id}/schema-links", get(scoped_schema_links))
+        .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
+        .route("/api/scopes/{id}/file", get(scoped_file))
         .route(
             "/api/scopes/{id}/drafts",
             get(scoped_drafts).post(create_scoped_draft),
@@ -469,7 +472,19 @@ async fn refresh_workspace(State(state): State<Arc<AppState>>) -> Response {
         for scope in state.registry.scopes() {
             crate::agent::tools::filesystem::rescan(&scope.scan_root, &store)?;
         }
-        state.registry.refresh_from_store()
+        let count = state.registry.refresh_from_store()?;
+        let roots: Vec<symbols::RootScope> = state
+            .registry
+            .scopes()
+            .into_iter()
+            .filter_map(|scope| {
+                scope
+                    .project_root
+                    .map(|root| (scope.id, PathBuf::from(root)))
+            })
+            .collect();
+        symbols::relink_roots(&roots, &store).map_err(|error| error.to_string())?;
+        Ok(count)
     })
     .await;
     match refresh {
@@ -532,6 +547,7 @@ async fn open_workspace(
         );
     };
     let scan_target = target.clone();
+    let relink_store = Arc::clone(&store);
     let scanned = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let options = fnscope_core::ScanOptions {
             target_dir: scan_target.clone(),
@@ -567,6 +583,31 @@ async fn open_workspace(
     }
     if let Err(message) = state.registry.refresh_from_store() {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+    let roots: Vec<symbols::RootScope> = state
+        .registry
+        .scopes()
+        .into_iter()
+        .filter_map(|scope| {
+            scope
+                .project_root
+                .map(|root| (scope.id, PathBuf::from(root)))
+        })
+        .collect();
+    match tokio::task::spawn_blocking(move || symbols::relink_roots(&roots, &relink_store)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("breadcrumb linking failed: {error}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("breadcrumb task failed: {error}"),
+            )
+        }
     }
     let scope_id = fnscope_store::canonical_root(&target)
         .ok()
@@ -877,6 +918,8 @@ async fn scoped_generate(
             .to_owned();
         store.upsert_graph(&root_path, &display_root, "", "", &graph)?;
         store.upsert_scanned_schemas(&root_path, &report.schemas, &report.schema_links)?;
+        let roots = crate::symbols::roots_from_store(&store)?;
+        crate::symbols::relink_roots(&roots, &store)?;
         Ok(GenerateOutcome {
             plan,
             conflict: false,
@@ -997,6 +1040,118 @@ async fn scoped_schema_links(
             format!("schema link task failed: {error}"),
         ),
     }
+}
+
+/// Query for `GET /api/scopes/{id}/breadcrumbs`.
+#[derive(Deserialize)]
+struct BreadcrumbQuery {
+    symbol: String,
+    #[serde(default)]
+    file: Option<String>,
+}
+
+/// Returns the aggregated cross-scope trace for one symbol.
+async fn scoped_breadcrumbs(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<BreadcrumbQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let symbol = query.symbol.trim().to_owned();
+    if symbol.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "symbol is required".to_owned());
+    }
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let file = query.file.filter(|value| !value.trim().is_empty());
+    let loaded =
+        tokio::task::spawn_blocking(move || store.symbol_breadcrumbs(&symbol, file.as_deref()))
+            .await;
+    match loaded {
+        Ok(Ok(rows)) => {
+            let trace = fnscope_model::SymbolTrace::from_rows(&query.symbol, rows);
+            Json(json!({
+                "ok": true,
+                "symbol": trace.symbol,
+                "definitions": trace.definitions,
+                "exports": trace.exports,
+                "callers": trace.callers,
+                "external": trace.external,
+                "indirect": trace.indirect,
+                "untrusted": trace.untrusted,
+            }))
+            .into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read breadcrumbs: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("breadcrumb task failed: {error}"),
+        ),
+    }
+}
+
+/// Query for `GET /api/scopes/{id}/file`.
+#[derive(Deserialize)]
+struct FilePeekQuery {
+    path: String,
+    #[serde(default)]
+    line: Option<usize>,
+    #[serde(default)]
+    root: Option<String>,
+}
+
+/// Reads one file from any registered root for the breadcrumb popover.
+async fn scoped_file(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<FilePeekQuery>,
+) -> Response {
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let path = query.path.trim().to_owned();
+    if path.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "path is required".to_owned());
+    }
+    let tool = crate::agent::tools::filesystem::ReadFileTool::new(
+        query
+            .root
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| scope.scan_root.clone()),
+    )
+    .with_store(store);
+    let call = fnscope_agent::ToolCall {
+        id: "file-peek".to_owned(),
+        name: "workspace.read_file".to_owned(),
+        args: json!({ "path": path }),
+    };
+    let result = fnscope_agent::Tool::execute(&tool, &call);
+    if !result.ok {
+        return error_response(StatusCode::NOT_FOUND, result.summary);
+    }
+    Json(json!({
+        "ok": true,
+        "path": result.data["path"],
+        "root": result.data["root"],
+        "text": result.data["text"],
+        "line": query.line.unwrap_or(1).max(1),
+    }))
+    .into_response()
 }
 
 /// Lists every schema in one store-backed scope.
@@ -1964,7 +2119,7 @@ async fn answer_in_scope(
     } else {
         scope.label.clone()
     };
-    let (context, summary) = if request.fn_id.trim().is_empty() {
+    let (mut context, summary) = if request.fn_id.trim().is_empty() {
         assistant::build_scope_context(&graph, &label)
     } else {
         match assistant::build_context(&graph, &label, &request.fn_id, &request.include) {
@@ -1984,6 +2139,58 @@ async fn answer_in_scope(
         .collect();
 
     let store = state.registry.store();
+    // A symbol's local graph can show zero callers while a breadcrumb points at
+    // another root. Put the compact trace in the prompt so the agent knows what
+    // to read before judging dead code or exploitability.
+    if let (Some(store), Some(function)) = (
+        store.as_ref(),
+        graph
+            .functions
+            .iter()
+            .find(|function| function.id == request.fn_id),
+    ) {
+        if let Ok(rows) = store.symbol_breadcrumbs(&function.name, None) {
+            let trace = fnscope_model::SymbolTrace::from_rows(&function.name, rows);
+            if trace.external > 0
+                || trace.indirect > 0
+                || !trace.exports.is_empty()
+                || trace.untrusted
+            {
+                context.push_str("\n\nCross-scope breadcrumbs for `");
+                context.push_str(&function.name);
+                context.push_str("`:\n");
+                for export in trace.exports.iter().take(4) {
+                    context.push_str(&format!(
+                        "- export via {} ({})\n",
+                        export.caller_file.as_deref().unwrap_or(&export.def_file),
+                        export.detail.as_deref().unwrap_or("exported")
+                    ));
+                }
+                for caller in trace.callers.iter().take(8) {
+                    let file = caller.caller_file.as_deref().unwrap_or("?");
+                    let line = caller.caller_line.unwrap_or(0);
+                    let name = caller.caller_name.as_deref().unwrap_or("external");
+                    let boundary = caller
+                        .boundary_kind
+                        .as_deref()
+                        .map(|kind| format!(" [untrusted {kind}]"))
+                        .unwrap_or_default();
+                    let kind = if caller.kind == "caller" {
+                        "caller"
+                    } else {
+                        caller.kind.as_str()
+                    };
+                    context.push_str(&format!(
+                        "- {kind} {file}:{line} {name} — {}{boundary}\n",
+                        caller.preview.as_deref().unwrap_or("")
+                    ));
+                }
+                if trace.external + trace.indirect > 8 {
+                    context.push_str("- …more breadcrumbs in workspace.traceSymbol\n");
+                }
+            }
+        }
+    }
     let archived = match store.as_ref() {
         Some(store) => {
             let store = Arc::clone(store);

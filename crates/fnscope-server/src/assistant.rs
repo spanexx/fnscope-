@@ -611,7 +611,10 @@ pub fn system_prompt() -> &'static str {
      Never put prose inside the block. A destructive action still waits for the user's \
      confirmation, so do not claim it succeeded until the workspace reports it. If a viewport \
      image is attached, describe only what is visible in it and use it for layout, clipping or \
-     overlap questions."
+     overlap questions. When cross-scope breadcrumbs list external or untrusted-boundary \
+     callers, trace at least the highest-risk caller with workspace.traceSymbol and \
+     workspace.read_file before judging loopholes, exploitability or dead code. State a grounded \
+     verdict only from those traces."
 }
 
 /// Renders the selected context as a compact markdown prompt.

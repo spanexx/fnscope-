@@ -17,12 +17,22 @@ const MAX_READ_LINES: usize = 600;
 /// Reads one UTF-8 file with line numbers.
 pub struct ReadFileTool {
     root: PathBuf,
+    store: Option<Arc<Store>>,
 }
 
 impl ReadFileTool {
     /// Builds the tool for one scanned root.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            store: None,
+        }
+    }
+
+    /// Allows reads from any root registered in the shared store.
+    pub fn with_store(mut self, store: Arc<Store>) -> Self {
+        self.store = Some(store);
+        self
     }
 }
 
@@ -43,41 +53,67 @@ impl Tool for ReadFileTool {
         if path.is_empty() {
             return ToolResult::failed("path is required");
         }
-        let Some(target) = contained(&self.root, path) else {
-            return ToolResult::failed(format!("path is outside the project: {path}"));
-        };
-        if !target.is_file() {
+        if let Some(target) = contained(&self.root, path).filter(|target| target.is_file()) {
+            return read_target(&target, path, None);
+        }
+        // The active scope is only one root. The agent may need to read the
+        // external caller a breadcrumb pointed at, so try every registered
+        // project root before refusing.
+        let Some(store) = self.store.as_ref() else {
             return ToolResult::failed(format!("not a file: {path}"));
-        }
-        let metadata = match std::fs::metadata(&target) {
-            Ok(metadata) => metadata,
-            Err(error) => return ToolResult::failed(format!("could not stat {path}: {error}")),
         };
-        if metadata.len() > MAX_READ_BYTES {
-            return ToolResult::failed(format!(
-                "{path} is larger than {} KB",
-                MAX_READ_BYTES / 1024
-            ));
-        }
-        let text = match std::fs::read_to_string(&target) {
-            Ok(text) => text,
-            Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
-        };
-        let mut rendered = String::new();
-        let mut lines = 0usize;
-        for (index, line) in text.lines().enumerate() {
-            if lines >= MAX_READ_LINES {
-                rendered.push_str("… more lines omitted\n");
-                break;
+        let roots = store.list_projects().unwrap_or_default();
+        for project in &roots {
+            if let Some(candidate) =
+                contained(Path::new(&project.root), path).filter(|target| target.is_file())
+            {
+                return read_target(&candidate, path, Some(&project.root));
             }
-            rendered.push_str(&format!("{:>4}  {}\n", index + 1, line));
-            lines += 1;
         }
-        ToolResult::done(
-            format!("read {path} ({lines} lines)"),
-            json!({ "path": path, "lines": lines, "text": rendered }),
-        )
+        ToolResult::failed(format!(
+            "path is outside every registered workspace root or not a file: {path}"
+        ))
     }
+}
+
+/// Reads a resolved file and renders its line-numbered body.
+fn read_target(target: &Path, path: &str, root: Option<&str>) -> ToolResult {
+    if !target.is_file() {
+        return ToolResult::failed(format!("not a file: {path}"));
+    }
+    let metadata = match std::fs::metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) => return ToolResult::failed(format!("could not stat {path}: {error}")),
+    };
+    if metadata.len() > MAX_READ_BYTES {
+        return ToolResult::failed(format!(
+            "{path} is larger than {} KB",
+            MAX_READ_BYTES / 1024
+        ));
+    }
+    let text = match std::fs::read_to_string(target) {
+        Ok(text) => text,
+        Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
+    };
+    let mut rendered = String::new();
+    let mut lines = 0usize;
+    for (index, line) in text.lines().enumerate() {
+        if lines >= MAX_READ_LINES {
+            rendered.push_str("… more lines omitted\n");
+            break;
+        }
+        rendered.push_str(&format!("{:>4}  {}\n", index + 1, line));
+        lines += 1;
+    }
+    ToolResult::done(
+        format!("read {path} ({lines} lines)"),
+        json!({
+            "path": path,
+            "lines": lines,
+            "text": rendered,
+            "root": root,
+        }),
+    )
 }
 
 /// Lists one directory inside the project.
@@ -507,5 +543,45 @@ mod tests {
         });
         assert!(!escaped.ok);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_file_reaches_another_registered_root() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let active = std::env::temp_dir().join(format!("fnscope-read-active-{stamp}"));
+        let other = std::env::temp_dir().join(format!("fnscope-read-other-{stamp}"));
+        fs::create_dir_all(&active).expect("active root");
+        fs::create_dir_all(&other).expect("other root");
+        fs::write(other.join("caller.rs"), "fn caller() {}\n").expect("caller file");
+        let store = Arc::new(Store::open(active.join("fnscope.db")).expect("store"));
+        store
+            .create_project(
+                &other,
+                &fnscope_model::ProjectBlueprint {
+                    name: "other".to_owned(),
+                    language: "Rust".to_owned(),
+                    framework: None,
+                    database: None,
+                    notes: None,
+                },
+            )
+            .expect("register other root");
+        let tool = ReadFileTool::new(active.clone()).with_store(Arc::clone(&store));
+        let result = tool.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": "caller.rs" }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert!(result.data["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fn caller"));
+        assert!(result.data["root"].as_str().is_some());
+        let _ = fs::remove_dir_all(active);
+        let _ = fs::remove_dir_all(other);
     }
 }

@@ -46,6 +46,7 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.invokeFn"
                     | "workspace.searchFunctions"
                     | "workspace.getFunction"
+                    | "workspace.traceSymbol"
                     | "workspace.setFocus"
                     | "workspace.clearFocus"
                     | "blueprint.listSchemas"
@@ -311,6 +312,17 @@ fn all_tools() -> Vec<ToolSpec> {
             "workspace.getFunction",
             "Read one full function record (signature, steps, callers) by fnId.",
             object(json!({ "fnId": { "type": "string" } }), &["fnId"]),
+        ),
+        def(
+            "workspace.traceSymbol",
+            "Trace a symbol across the workspace: export chain, external call sites, indirect registrations and untrusted boundaries.",
+            object(
+                json!({
+                    "symbol": { "type": "string" },
+                    "file": { "type": "string" }
+                }),
+                &["symbol"],
+            ),
         ),
         def(
             "workspace.setFocus",

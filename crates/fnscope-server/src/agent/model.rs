@@ -132,7 +132,10 @@ impl FenceModel {
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. When the user asks to focus on, isolate or \
              switch to a function, draft, schema or file, call `workspace.setFocus` with the name \
-             they said; call `workspace.clearFocus` when they ask to leave that focus. Before starting \
+             they said; call `workspace.clearFocus` when they ask to leave that focus. When the \
+             context lists cross-scope breadcrumbs with external or untrusted-boundary callers, \
+             call `workspace.traceSymbol` and read the highest-risk caller before judging \
+             loopholes, exploitability or dead code. Before starting \
              a new phase of a multi-step task, write one short progress sentence for the user (no \
              plan dump), then continue with tools. Before using \
              a tool that is not in the \

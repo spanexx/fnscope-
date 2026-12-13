@@ -5,4 +5,5 @@ pub mod filesystem;
 pub mod focus;
 pub mod graph;
 pub mod terminal;
+pub mod trace;
 pub mod workspace;
