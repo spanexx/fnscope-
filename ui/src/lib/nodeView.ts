@@ -1,4 +1,5 @@
 import type { FnGraph, FnRecord } from './types';
+import type { ScopeBoundaryView } from './scopeBoundary';
 
 /** Which way the node canvas walks from the selected function. */
 export type NodeDirection = 'forward' | 'backward';
@@ -333,6 +334,71 @@ export function buildNodeView(
     edges,
     layers,
     truncated,
+  };
+}
+
+/**
+ * Builds the boundary canvas: every internal function and internal edge, with
+ * callers/callees across the boundary left to the pin overlay.
+ */
+export function buildBoundaryView(
+  graph: FnGraph,
+  boundary: ScopeBoundaryView,
+  limit = NODE_LIMIT
+): NodeGraphView {
+  const index = new Map((graph.functions || []).map((fn) => [fn.id, fn]));
+  const nodes = boundary.functions
+    .map((id) => index.get(id))
+    .filter((fn): fn is FnRecord => Boolean(fn))
+    .slice(0, limit);
+  const selected = new Set(nodes.map((fn) => fn.id));
+  const edges: NodeEdge[] = boundary.internalEdges
+    .filter((edge) => selected.has(edge.from) && selected.has(edge.to))
+    .map((edge) => ({
+      from: edge.from,
+      to: edge.to,
+      stepId: edge.stepId,
+      fnId: edge.from,
+    }));
+  const incoming = new Set(edges.map((edge) => edge.to));
+  let roots = nodes.filter((fn) => !incoming.has(fn.id)).map((fn) => fn.id);
+  if (!roots.length && nodes.length) roots = [nodes[0].id];
+  const forward = new Map<string, string[]>();
+  for (const edge of edges) {
+    const next = forward.get(edge.from) ?? [];
+    next.push(edge.to);
+    forward.set(edge.from, next);
+  }
+  const depthOf = new Map<string, number>();
+  const queue = roots.map((id) => ({ id, depth: 0 }));
+  for (const root of queue) depthOf.set(root.id, 0);
+  while (queue.length) {
+    const current = queue.shift() as { id: string; depth: number };
+    for (const next of forward.get(current.id) ?? []) {
+      if (depthOf.has(next)) continue;
+      depthOf.set(next, current.depth + 1);
+      queue.push({ id: next, depth: current.depth + 1 });
+    }
+  }
+  for (const fn of nodes) {
+    if (!depthOf.has(fn.id)) depthOf.set(fn.id, 0);
+  }
+  const layersById = new Map<number, FnRecord[]>();
+  for (const fn of nodes) {
+    const depth = depthOf.get(fn.id) ?? 0;
+    const layer = layersById.get(depth) ?? [];
+    layer.push(fn);
+    layersById.set(depth, layer);
+  }
+  return {
+    rootId: boundary.id,
+    direction: 'forward',
+    nodes,
+    edges,
+    layers: [...layersById.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([depth, layerNodes]) => ({ depth, nodes: layerNodes })),
+    truncated: boundary.functions.length > limit,
   };
 }
 

@@ -3,6 +3,7 @@ import { BookOpen, FileCode2, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import {
+  buildBoundaryView,
   buildNodeView,
   clampZoom,
   fitCanvas,
@@ -27,6 +28,7 @@ import {
 } from '../lib/schemaLinks';
 import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
 import RunStatus from './RunStatus';
+import BoundaryPins from './BoundaryPins';
 import SchemaLayer from './schema/SchemaLayer';
 import DraftLayer from './drafts/DraftLayer';
 import type { CanvasViewProps } from './props';
@@ -156,8 +158,11 @@ function NodeCard({
 /** Node canvas: schema blocks plus anchored reachability as compact blocks and edges. */
 export default function NodeView({
   graph,
+  scope,
   fn,
   highlight,
+  boundary,
+  onBoundaryFocus,
   run,
   onSelect,
   onOpenStory,
@@ -215,16 +220,22 @@ export default function NodeView({
     centerY: number;
   } | null>(null);
   const markerId = useId().replace(/:/g, '');
+  const boundaryActive =
+    Boolean(boundary) && boundary?.level !== 'project' && (boundary?.functions.length ?? 0) > 0;
+  // A boundary canvas is about internal call structure; the data model would
+  // dominate the fit and shrink the functions into unreadable slivers.
+  const visibleSchemas = boundaryActive ? [] : schemas;
+  const visibleDrafts = boundaryActive ? [] : drafts;
   const schemaLayout = useMemo(
-    () => layoutSchemaBlocks(schemas, schemaPositions, schemaSizes),
-    [schemas, schemaPositions, schemaSizes]
+    () => layoutSchemaBlocks(visibleSchemas, schemaPositions, schemaSizes),
+    [visibleSchemas, schemaPositions, schemaSizes]
   );
   const draftLayout = useMemo(
-    () => layoutDraftBlocks(drafts, draftPositions, draftSizes),
-    [drafts, draftPositions, draftSizes]
+    () => layoutDraftBlocks(visibleDrafts, draftPositions, draftSizes),
+    [visibleDrafts, draftPositions, draftSizes]
   );
-  const hasSchemas = schemas.length > 0;
-  const hasDrafts = drafts.length > 0;
+  const hasSchemas = visibleSchemas.length > 0;
+  const hasDrafts = visibleDrafts.length > 0;
   const schemaNames = useMemo(
     () => new Map(schemas.map((schema) => [schema.id, schema.name])),
     [schemas]
@@ -242,18 +253,22 @@ export default function NodeView({
   const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
   const view = useMemo(
     () =>
-      fn
-        ? buildNodeView(graph, fn.id, direction)
-        : { rootId: '', direction, nodes: [], edges: [], layers: [], truncated: false },
-    [graph, fn, direction]
+      boundaryActive && boundary
+        ? buildBoundaryView(graph, boundary)
+        : fn
+          ? buildNodeView(graph, fn.id, direction)
+          : { rootId: '', direction, nodes: [], edges: [], layers: [], truncated: false },
+    [graph, fn, direction, boundaryActive, boundary]
   );
-  if (!fn && !hasSchemas && !hasDrafts) return null;
+  const showGraph = Boolean(fn) || boundaryActive;
+  if (!showGraph && !hasSchemas && !hasDrafts) return null;
 
   const maxDepth = view.layers.length ? view.layers[view.layers.length - 1].depth : 0;
   const maxRows = Math.max(1, ...view.layers.map((layer) => layer.nodes.length));
+  const layoutDirection = boundaryActive ? 'forward' : direction;
   const positions = new Map<string, { x: number; y: number }>();
   for (const layer of view.layers) {
-    const column = direction === 'forward' ? layer.depth : maxDepth - layer.depth;
+    const column = layoutDirection === 'forward' ? layer.depth : maxDepth - layer.depth;
     const offset = ((maxRows - layer.nodes.length) * (CARD_H + ROW_GAP)) / 2;
     layer.nodes.forEach((node, index) => {
       positions.set(node.id, {
@@ -511,15 +526,33 @@ export default function NodeView({
               Node view
             </span>
             <Badge tone="neutral">
-              {fn ? (direction === 'forward' ? 'Downstream' : 'Callers') : 'Data model'}
+              {boundaryActive && boundary
+                ? `${boundary.level} boundary`
+                : fn
+                  ? direction === 'forward'
+                    ? 'Downstream'
+                    : 'Callers'
+                  : 'Data model'}
             </Badge>
             {fn ? <RunStatus run={run} fn={fn} /> : null}
           </div>
           <div className="mt-1 font-mono text-[18px] text-ink">
-            {fn ? `${fn.name}()` : 'Data model'}
+            {boundaryActive && boundary
+              ? boundary.name
+              : fn
+                ? `${fn.name}()`
+                : 'Data model'}
           </div>
           <p className="mt-1 font-mono text-[11.5px] text-faint">
-            {fn ? (
+            {boundaryActive && boundary ? (
+              <>
+                {boundary.level} boundary {'\u00b7'} {view.nodes.length} internal nodes {'\u00b7'}{' '}
+                {view.edges.length} edges {'\u00b7'} {'\u2190'} {boundary.inbound.length} in{' '}
+                {'\u00b7'} {'\u2192'} {boundary.outbound.length} out
+                {hasSchemas ? ` \u00b7 ${schemas.length} schemas` : ''}
+                {hasDrafts ? ` \u00b7 ${drafts.length} drafts` : ''}
+              </>
+            ) : fn ? (
               <>
                 Anchored on {fn.id} · {view.nodes.length} blocks · {view.edges.length} edges ·
                 depth {NODE_DEPTH} · max {NODE_LIMIT}
@@ -537,7 +570,7 @@ export default function NodeView({
         </div>
 
         <div className="flex items-center gap-2">
-          {schemaEnabled ? (
+          {schemaEnabled && !boundaryActive ? (
             <>
               <Button size="sm" variant="secondary" onClick={onAddSchema}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -560,7 +593,7 @@ export default function NodeView({
               ) : null}
             </>
           ) : null}
-          {fn ? (
+          {fn && !boundaryActive ? (
             <>
               <span className="text-[10.5px] uppercase tracking-[0.12em] text-faint">
                 Direction
@@ -596,10 +629,11 @@ export default function NodeView({
         </div>
       </div>
 
-      {fn && view.truncated ? (
+      {showGraph && view.truncated ? (
         <p className="mt-2 shrink-0 border border-warn/35 bg-warn/10 px-2 py-1 text-[11.5px] text-warn">
-          Showing the first {NODE_LIMIT} reachable functions or {NODE_DEPTH} hops. Narrow the
-          selection to see the rest.
+          {boundaryActive
+            ? `Showing the first ${NODE_LIMIT} internal functions in this boundary. Zoom in to see the rest.`
+            : `Showing the first ${NODE_LIMIT} reachable functions or ${NODE_DEPTH} hops. Narrow the selection to see the rest.`}
         </p>
       ) : null}
 
@@ -655,7 +689,7 @@ export default function NodeView({
           ) : null}
 
           {schemaLinks.length
-            ? schemas.map((schema) => {
+            ? visibleSchemas.map((schema) => {
                 const position = schemaLayout.positions.get(schema.id);
                 const kinds = summarizeKinds(linksForSchema(schemaLinks, schema.id));
                 if (!position || !kinds) return null;
@@ -700,7 +734,7 @@ export default function NodeView({
             />
           ) : null}
 
-          {fn ? (
+          {showGraph ? (
             <>
           <svg
             className="pointer-events-none absolute inset-0"
@@ -781,7 +815,7 @@ export default function NodeView({
               >
                 <NodeCard
                   fn={node}
-                  selected={node.id === fn.id}
+                  selected={node.id === fn?.id}
                   active={Boolean(
                     run &&
                       run.fnId === node.id &&
@@ -802,6 +836,10 @@ export default function NodeView({
             </>
           ) : null}
         </div>
+
+        {boundaryActive && boundary ? (
+          <BoundaryPins boundary={boundary} scope={scope} onFocus={onBoundaryFocus} />
+        ) : null}
 
         {hover ? (
           <div
@@ -909,11 +947,13 @@ export default function NodeView({
           </button>
         </div>
 
-        {fn && view.nodes.length <= 1 ? (
+        {showGraph && view.nodes.length <= 1 ? (
           <p className="pointer-events-none absolute bottom-3 left-3 max-w-[420px] bg-bg/90 px-2 py-1 text-[12px] text-muted">
-            {direction === 'forward'
-              ? 'No resolved downstream calls in this scan. Double-click this leaf to open its Story.'
-              : 'No resolved callers in this scan.'}
+            {boundaryActive
+              ? 'This boundary contains one function; pins show its cross-boundary callers and callees.'
+              : direction === 'forward'
+                ? 'No resolved downstream calls in this scan. Double-click this leaf to open its Story.'
+                : 'No resolved callers in this scan.'}
           </p>
         ) : null}
       </div>

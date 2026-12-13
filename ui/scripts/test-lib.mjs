@@ -48,7 +48,17 @@ const {
   setAt,
   treeRowsFor,
 } = await bundle('src/lib/jsonTree.ts', 'json-tree');
-const { buildNodeView, globalStepId } = await bundle('src/lib/nodeView.ts', 'node-view');
+const { buildBoundaryView, buildNodeView, globalStepId } = await bundle(
+  'src/lib/nodeView.ts',
+  'node-view'
+);
+const {
+  boundaryTrail,
+  moduleOfFile,
+  resolveScopeBoundary,
+  zoomInBoundary,
+  zoomOutBoundary,
+} = await bundle('src/lib/scopeBoundary.ts', 'scope-boundary');
 const {
   clampZoom,
   fitCanvas,
@@ -1275,6 +1285,122 @@ test('screen snapshot describes view, focus, selection, panels and mode', () => 
   assert.equal(project.view, 'blueprint');
   assert.equal(project.scope.level, 'project');
   assert.equal(project.error, 'graph failed');
+});
+
+test('scope boundaries resolve five levels, collapse pins and zoom in order', () => {
+  const graph = {
+    functions: [
+      {
+        id: 'validate-arguments',
+        name: 'validate_arguments',
+        module: 'crates/fnscope-agent/src',
+        className: undefined,
+        filePath: 'crates/fnscope-agent/src/controller.rs',
+        line: 10,
+        steps: [{ id: 'step-1', callsFnId: 'build-registry' }],
+        calledBy: [
+          {
+            fnId: 'handler',
+            name: 'handler',
+            module: 'crates/fnscope-server',
+            callSite: 'crates/fnscope-server/src/lib.rs:42',
+          },
+        ],
+      },
+      {
+        id: 'build-registry',
+        name: 'build_registry',
+        module: 'crates/fnscope-agent/src',
+        className: 'Controller',
+        filePath: 'crates/fnscope-agent/src/controller.rs',
+        line: 50,
+        steps: [{ id: 'step-1', callsFnId: 'handler' }],
+        calledBy: [],
+      },
+      {
+        id: 'handler',
+        name: 'handler',
+        module: 'crates/fnscope-server/src',
+        className: undefined,
+        filePath: 'crates/fnscope-server/src/lib.rs',
+        line: 20,
+        steps: [],
+        calledBy: [],
+      },
+    ],
+  };
+  const fn = resolveScopeBoundary(graph, 'function', 'validate_arguments');
+  assert.equal(fn.level, 'function');
+  assert.equal(fn.id, 'validate-arguments');
+  assert.equal(fn.inbound.length, 1);
+  assert.equal(fn.outbound.length, 1);
+  assert.equal(fn.outboundGroups[0].module, 'crates/fnscope-agent/src');
+
+  const cls = resolveScopeBoundary(graph, 'class', 'Controller');
+  assert.equal(cls.level, 'class');
+  assert.deepEqual(cls.functions, ['build-registry']);
+
+  const file = resolveScopeBoundary(graph, 'file', 'controller.rs');
+  assert.equal(file.level, 'file');
+  assert.equal(file.functions.length, 2);
+  assert.equal(file.internalEdges.length, 1);
+
+  const module = resolveScopeBoundary(graph, 'module', 'crates/fnscope-agent');
+  assert.equal(module.level, 'module');
+  assert.equal(module.name, 'fnscope-agent');
+  assert.equal(module.path, 'crates/fnscope-agent');
+  const bare = resolveScopeBoundary(graph, 'module', 'fnscope-agent');
+  assert.equal(bare.id, 'crates/fnscope-agent');
+  assert.equal(bare.path, 'crates/fnscope-agent');
+
+  const project = resolveScopeBoundary(graph, 'project', '');
+  assert.equal(project.level, 'project');
+  assert.equal(project.functions.length, 3);
+
+  assert.deepEqual(
+    boundaryTrail(fn).map((crumb) => crumb.level),
+    ['project', 'module', 'file', 'function']
+  );
+  assert.equal(boundaryTrail(cls).at(-1).level, 'class');
+  const zoomFile = resolveScopeBoundary(graph, 'file', 'controller.rs');
+  assert.ok(zoomFile, 'file boundary must resolve');
+  assert.equal(zoomOutBoundary(graph, zoomFile).level, 'module');
+  assert.equal(
+    zoomOutBoundary(graph, resolveScopeBoundary(graph, 'module', 'crates/fnscope-agent')).level,
+    'project'
+  );
+  assert.equal(zoomInBoundary(graph, project).level, 'module');
+  assert.equal(zoomInBoundary(graph, module).level, 'file');
+  assert.equal(zoomInBoundary(graph, resolveScopeBoundary(graph, 'file', 'controller.rs')).level, 'function');
+
+  const view = buildBoundaryView(graph, file);
+  assert.equal(view.nodes.length, 2);
+  assert.equal(view.edges.length, 1);
+  assert.equal(view.truncated, false);
+
+  const snapshot = buildScreenSnapshot({
+    view: 'node',
+    terminalOpen: false,
+    fn: null,
+    schemaIds: [],
+    draftIds: [],
+    assistantOpen: true,
+    drawerOpen: false,
+    inspectorOpen: false,
+    invokeMode: 'simulate',
+    boundary: file,
+  });
+  assert.equal(snapshot.scope.level, 'file');
+  assert.equal(snapshot.scope.path, 'crates/fnscope-agent/src/controller.rs');
+  assert.equal(snapshot.scope.internalNodes, 2);
+  assert.equal(snapshot.scope.inboundPins, 1);
+  assert.equal(snapshot.scope.outboundPins, 1);
+  assert.equal(snapshot.panels.breadcrumbs, true);
+  const line = screenSnapshotLine(snapshot);
+  assert.match(line, /scope=file:crates\/fnscope-agent\/src\/controller.rs/);
+  assert.match(line, /internal=2/);
+  assert.match(line, /inbound=1/);
+  assert.match(line, /outbound=1/);
 });
 
 test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);

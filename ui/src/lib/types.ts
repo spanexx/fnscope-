@@ -301,7 +301,14 @@ export interface AssistantMessage {
 }
 
 /** What a `FocusChanged` event points at. */
-export type AgentFocusKind = 'function' | 'draft' | 'schema' | 'file';
+export type AgentFocusKind =
+  | 'function'
+  | 'class'
+  | 'file'
+  | 'module'
+  | 'project'
+  | 'draft'
+  | 'schema';
 
 /** Coarse screen view the agent can see and switch to. */
 export type ScreenView = 'graph' | 'blueprint' | 'code' | 'diff' | 'terminal';
@@ -315,6 +322,13 @@ export interface ScreenSnapshot {
     id?: string;
     name?: string;
     file?: string;
+    path?: string;
+    /** Functions drawn in full detail inside the active boundary. */
+    internalNodes?: number;
+    /** Cross-boundary caller edges collapsed into inbound pins. */
+    inboundPins?: number;
+    /** Cross-boundary callee edges collapsed into outbound pins. */
+    outboundPins?: number;
   };
   selection: { nodeIds: string[]; edgeIds: string[] };
   panels: {

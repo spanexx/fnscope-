@@ -500,7 +500,7 @@ export function scopeFocus(
       focus = null;
       continue;
     }
-    if (!['function', 'draft', 'schema', 'file'].includes(kind)) continue;
+    if (!['function', 'class', 'file', 'module', 'project', 'draft', 'schema'].includes(kind)) continue;
     focus = {
       kind: kind as AgentFocusKind,
       id,

@@ -22,6 +22,7 @@ import { ErrorState, LoadingState } from './components/StatusState';
 import { ThemeProvider } from './components/ThemeProvider';
 import { ToastProvider, useToast } from './components/Toast';
 import TopBar from './components/TopBar';
+import ScopeTrailBar from './components/ScopeTrailBar';
 import { Explorer } from './explorer';
 import type { ExplorerError } from './explorer';
 import {
@@ -33,6 +34,14 @@ import {
   startTrail,
   truncateTrail,
 } from './explorer/trail';
+import {
+  boundaryTrail,
+  resolveScopeBoundary,
+  zoomInBoundary,
+  zoomOutBoundary,
+  type ScopeBoundaryView,
+  type ScopeLevel,
+} from './lib/scopeBoundary';
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
@@ -176,6 +185,9 @@ function WorkspaceApp() {
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [trail, setTrail] = useState<Crumb[]>([]);
+  /** Explicit five-level boundary chosen by a click, zoom control or agent. */
+  const [scopeLevel, setScopeLevel] = useState<ScopeLevel>('project');
+  const [scopeTarget, setScopeTarget] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     if (typeof window === 'undefined') return true;
     return getUiState().sidebarOpen ?? window.innerWidth >= 980;
@@ -944,6 +956,19 @@ function WorkspaceApp() {
 
   const graphIndex = useMemo(() => (graph ? indexFunctions(graph) : null), [graph]);
   const selectedFn = selectedId && graphIndex ? (graphIndex.get(selectedId) ?? null) : null;
+  /** The active boundary is explicit; a stale target falls back to project. */
+  const scopeBoundary = useMemo<ScopeBoundaryView | null>(() => {
+    if (!graph) return null;
+    try {
+      return resolveScopeBoundary(graph, scopeLevel, scopeTarget);
+    } catch {
+      return resolveScopeBoundary(graph, 'project', '');
+    }
+  }, [graph, scopeLevel, scopeTarget]);
+  const scopeTrail = useMemo(
+    () => (scopeBoundary ? boundaryTrail(scopeBoundary) : []),
+    [scopeBoundary]
+  );
   const editorSchema = schemaEditor?.schemaId
     ? schemas.find((schema) => schema.id === schemaEditor.schemaId) ?? null
     : null;
@@ -989,6 +1014,8 @@ function WorkspaceApp() {
     if (!graph) {
       setSelectedId(null);
       setTrail([]);
+      setScopeLevel('project');
+      setScopeTarget('');
       return;
     }
     const preferred = getUiState().selectedFnId;
@@ -998,6 +1025,8 @@ function WorkspaceApp() {
     const fn = id ? (graph.functions.find((entry) => entry.id === id) ?? null) : null;
     setSelectedId(id);
     setTrail(fn ? startTrail(crumbFor(fn)) : []);
+    setScopeLevel(fn ? 'function' : 'project');
+    setScopeTarget(fn ? fn.id : '');
   }, [graph, scope?.defaultFunctionId]);
 
   let status: ShellStatus = 'loading';
@@ -1033,6 +1062,7 @@ function WorkspaceApp() {
         drawerOpen,
         inspectorOpen: Boolean(schemaEditor || draftEditor),
         invokeMode: effectiveInvokeMode,
+        boundary: scopeBoundary,
         highlight: appHighlight,
         error: error?.message ?? null,
       }),
@@ -1047,6 +1077,7 @@ function WorkspaceApp() {
       schemaEditor,
       draftEditor,
       effectiveInvokeMode,
+      scopeBoundary,
       appHighlight,
       error?.message,
     ]
@@ -1075,6 +1106,8 @@ function WorkspaceApp() {
   const clearSelection = useCallback(() => {
     setSelectedId(null);
     setTrail([]);
+    setScopeLevel('project');
+    setScopeTarget('');
     clearBlockSelection();
   }, [clearBlockSelection]);
 
@@ -1084,17 +1117,83 @@ function WorkspaceApp() {
       if (!fn) return;
       setSelectedId(id);
       setTrail(startTrail(crumbFor(fn)));
+      setScopeLevel('function');
+      setScopeTarget(id);
       clearBlockSelection();
     },
     [graphIndex, clearBlockSelection]
   );
 
+  /**
+   * Move to an explicit five-level boundary. The resolver canonicalizes names,
+   * ids and paths, then the canvas shows internal symbols with boundary pins.
+   */
+  const applyScopeFocus = useCallback(
+    (level: ScopeLevel, target: string) => {
+      if (!graph) return false;
+      let next: ScopeBoundaryView;
+      try {
+        next = resolveScopeBoundary(graph, level, target);
+      } catch {
+        return false;
+      }
+      setScopeLevel(next.level);
+      setScopeTarget(next.level === 'project' ? '' : next.id);
+      if (next.level === 'project') {
+        setSelectedId(null);
+        setTrail([]);
+        clearBlockSelection();
+        setView('map');
+        return true;
+      }
+      if (next.level === 'function') {
+        const fn = graphIndex?.get(next.id);
+        if (fn) {
+          setSelectedId(fn.id);
+          setTrail(startTrail(crumbFor(fn)));
+          clearBlockSelection();
+        }
+        setView('node');
+        return true;
+      }
+      if (selectedId && !next.functions.includes(selectedId)) {
+        setSelectedId(null);
+        setTrail([]);
+      }
+      setView('node');
+      return true;
+    },
+    [graph, graphIndex, selectedId, clearBlockSelection]
+  );
+
+  const zoomScope = useCallback(
+    (direction: 'in' | 'out') => {
+      if (!graph || !scopeBoundary) return;
+      const next =
+        direction === 'out'
+          ? zoomOutBoundary(graph, scopeBoundary)
+          : zoomInBoundary(graph, scopeBoundary, selectedId);
+      setScopeLevel(next.level);
+      setScopeTarget(next.level === 'project' ? '' : next.id);
+      if (next.level === 'project') {
+        setSelectedId(null);
+        setTrail([]);
+        clearBlockSelection();
+        setView('map');
+      } else {
+        setView('node');
+      }
+    },
+    [graph, scopeBoundary, selectedId, clearBlockSelection]
+  );
   const followCaller = useCallback(
     (id: string) => {
       const fn = graphIndex?.get(id);
       if (!fn) return;
       setSelectedId(id);
       setTrail((prev) => prependCrumb(prev, crumbFor(fn)));
+      setScopeLevel('function');
+      setScopeTarget(id);
       clearBlockSelection();
     },
     [graphIndex, clearBlockSelection]
@@ -1106,6 +1205,8 @@ function WorkspaceApp() {
       if (!fn) return;
       setSelectedId(id);
       setTrail((prev) => appendCrumb(prev, crumbFor(fn)));
+      setScopeLevel('function');
+      setScopeTarget(id);
       clearBlockSelection();
     },
     [graphIndex, clearBlockSelection]
@@ -1124,7 +1225,10 @@ function WorkspaceApp() {
       const trimmed = truncateTrail(trail, index);
       if (trimmed === trail) return;
       setTrail(trimmed);
-      setSelectedId(currentCrumb(trimmed)?.id ?? null);
+      const current = currentCrumb(trimmed);
+      setSelectedId(current?.id ?? null);
+      setScopeLevel(current ? 'function' : 'project');
+      setScopeTarget(current?.id ?? '');
       clearBlockSelection();
     },
     [trail, clearBlockSelection]
@@ -1134,7 +1238,10 @@ function WorkspaceApp() {
     if (trail.length <= 1) return;
     const next = backTrail(trail);
     setTrail(next);
-    setSelectedId(currentCrumb(next)?.id ?? null);
+    const current = currentCrumb(next);
+    setSelectedId(current?.id ?? null);
+    setScopeLevel(current ? 'function' : 'project');
+    setScopeTarget(current?.id ?? '');
     clearBlockSelection();
   }, [trail, clearBlockSelection]);
 
@@ -1914,8 +2021,7 @@ function WorkspaceApp() {
       const id = detail?.id ?? '';
       if (kind === 'none' || !id) return;
       if (kind === 'function') {
-        selectFunction(id);
-        setView('story');
+        applyScopeFocus('function', id);
         return;
       }
       if (kind === 'schema') {
@@ -1928,19 +2034,16 @@ function WorkspaceApp() {
         setView('map');
         return;
       }
-      if (kind === 'file') {
-        const path = detail.file || id;
-        const inFile =
-          graph?.functions.filter((entry) => entry.filePath === path) ?? [];
-        if (inFile.length) {
-          selectFunction(inFile[0].id);
-          setView('story');
-        }
+      if (kind === 'file' || kind === 'class' || kind === 'module' || kind === 'project') {
+        applyScopeFocus(
+          kind,
+          kind === 'project' ? '' : kind === 'file' ? detail.file || id : id
+        );
       }
     };
     window.addEventListener('fnscope:focus-target', handler);
     return () => window.removeEventListener('fnscope:focus-target', handler);
-  }, [selectFunction, selectSchema, selectDraft, graph]);
+  }, [selectFunction, selectSchema, selectDraft, applyScopeFocus]);
 
   // Server-routed app.* commands: apply the action, then acknowledge with the
   // refreshed snapshot so the tool observes what the user now sees.
@@ -1972,23 +2075,11 @@ function WorkspaceApp() {
         case 'app.focus': {
           const kind = String(params.kind ?? 'function');
           if (kind === 'project') {
-            clearSelection();
-            setView('map');
+            applyScopeFocus('project', '');
             break;
           }
-          const fn = graph?.functions.find((candidate) => {
-            if (kind === 'class') return candidate.className === target;
-            if (kind === 'file')
-              return (
-                candidate.filePath === target ||
-                candidate.filePath.endsWith(`/${target}`)
-              );
-            if (kind === 'module') return candidate.module === target;
-            return candidate.id === target || candidate.name === target;
-          });
-          if (fn) {
-            selectFunction(fn.id);
-            setView('story');
+          if (['function', 'class', 'file', 'module'].includes(kind)) {
+            applyScopeFocus(kind as ScopeLevel, target);
           }
           break;
         }
@@ -2061,6 +2152,7 @@ function WorkspaceApp() {
     selectFunction,
     selectSchema,
     selectDraft,
+    applyScopeFocus,
     clearSelection,
   ]);
 
@@ -2180,12 +2272,25 @@ function WorkspaceApp() {
         />
       }
       canvas={
-        graph && (graph.functions.length > 0 || schemas.length > 0 || drafts.length > 0) ? (
+        <div data-workspace-canvas className="flex h-full min-h-0 flex-col">
+          <ScopeTrailBar
+            boundary={scopeBoundary}
+            trail={scopeTrail}
+            onSelect={(level, id) => applyScopeFocus(level, level === 'project' ? '' : id)}
+            onZoomOut={() => zoomScope('out')}
+            onZoomIn={() => zoomScope('in')}
+            canZoomOut={Boolean(scopeBoundary && scopeBoundary.level !== 'project')}
+            canZoomIn={Boolean(scopeBoundary && scopeBoundary.level !== 'function')}
+          />
+          <div className="flex min-h-0 flex-1 flex-col">
+        {graph && (graph.functions.length > 0 || schemas.length > 0 || drafts.length > 0) ? (
           <CanvasViews
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
             scope={scope}
             highlight={appHighlight}
+            boundary={scopeBoundary}
+            onBoundaryFocus={(level, id) => applyScopeFocus(level, id)}
             fn={selectedFn}
             selection={selection}
             blueprint={scope?.blueprint}
@@ -2250,7 +2355,9 @@ function WorkspaceApp() {
             onAddSchema={scope && !scope.compatibility ? addSchema : undefined}
             onAddDraft={scope && !scope.compatibility ? addDraft : undefined}
           />
-        )
+        )}
+          </div>
+        </div>
       }
       assistant={
         scope && graph ? (

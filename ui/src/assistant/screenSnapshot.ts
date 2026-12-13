@@ -4,6 +4,7 @@
  * invoke mode and any visible error banner.
  */
 import type { ScreenSnapshot, ScreenView, ViewId } from '../lib/types';
+import type { ScopeBoundaryView } from '../lib/scopeBoundary';
 
 /** What the workspace currently has open; raw state, not React nodes. */
 export interface ScreenSnapshotInput {
@@ -16,6 +17,7 @@ export interface ScreenSnapshotInput {
   drawerOpen: boolean;
   inspectorOpen: boolean;
   invokeMode: 'simulate' | 'live';
+  boundary?: ScopeBoundaryView | null;
   highlight?: {
     nodeIds: string[];
     edgeIds: string[];
@@ -44,15 +46,26 @@ export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot 
     ]),
   ];
   const view = screenViewFor(input.view, input.terminalOpen);
-  const focus = input.fn
+  const focus = input.boundary
     ? {
-        level: 'function' as const,
-        kind: 'function',
-        id: input.fn.id,
-        name: input.fn.name,
-        file: input.fn.filePath,
+        level: input.boundary.level,
+        kind: input.boundary.level,
+        id: input.boundary.id,
+        name: input.boundary.name,
+        ...(input.boundary.path ? { file: input.boundary.path, path: input.boundary.path } : {}),
+        internalNodes: input.boundary.functions.length,
+        inboundPins: input.boundary.inbound.length,
+        outboundPins: input.boundary.outbound.length,
       }
-    : { level: 'project' as const };
+    : input.fn
+      ? {
+          level: 'function' as const,
+          kind: 'function',
+          id: input.fn.id,
+          name: input.fn.name,
+          file: input.fn.filePath,
+        }
+      : { level: 'project' as const };
   return {
     // An open inspector is the blueprint canvas even when the underlying view
     // was the map; the user is looking at the data model editor.
@@ -64,7 +77,7 @@ export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot 
       terminal: input.terminalOpen,
       inspector: input.inspectorOpen,
       diff: input.view === 'split',
-      breadcrumbs: false,
+      breadcrumbs: Boolean(input.boundary),
     },
     invokeMode: input.invokeMode,
     ...(input.highlight &&
@@ -90,10 +103,18 @@ export function screenSnapshotLine(snapshot: ScreenSnapshot): string {
   const focus =
     snapshot.scope.level === 'function'
       ? `${snapshot.scope.name} (${snapshot.scope.file})`
-      : snapshot.scope.level;
+      : [snapshot.scope.level, snapshot.scope.name].filter(Boolean).join(':');
   const panels = Object.entries(snapshot.panels)
     .filter(([, open]) => open)
     .map(([name]) => name)
     .join(', ');
-  return `view=${snapshot.view}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; panels=${panels || 'none'}; invoke=${snapshot.invokeMode}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
+  const boundary =
+    snapshot.scope.level === 'project'
+      ? ''
+      : `; scope=${snapshot.scope.level}:${snapshot.scope.id ?? snapshot.scope.name}; internal=${
+          snapshot.scope.internalNodes ?? 0
+        }; inbound=${snapshot.scope.inboundPins ?? 0}; outbound=${
+          snapshot.scope.outboundPins ?? 0
+        }`;
+  return `view=${snapshot.view}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; panels=${panels || 'none'}; invoke=${snapshot.invokeMode}${boundary}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
 }

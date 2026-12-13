@@ -2,6 +2,7 @@ import type { Crumb } from '../components/BreadcrumbBar';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
+import type { ScopeBoundaryView, ScopeLevel } from '../lib/scopeBoundary';
 import type { CanvasSelection } from '../lib/selection';
 import type {
   DraftFnRecord,
@@ -32,6 +33,10 @@ export interface CanvasViewProps {
     line?: number;
     reason?: string;
   } | null;
+  /** Active five-level scope boundary; narrow levels drive the canvas pins. */
+  boundary?: ScopeBoundaryView | null;
+  /** Move the workspace to another boundary level after a pin jump. */
+  onBoundaryFocus?: (level: ScopeLevel, id: string) => void;
   /** Selected record; null means no function is the primary target. */
   fn: FnRecord | null;
   /** Primary inspection target shared by every non-Node view. */
