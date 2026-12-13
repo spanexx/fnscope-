@@ -47,6 +47,11 @@ The original product spec lives in `fnscope_architecture_agent_build_spec.md`; t
   publish workflows enforce this; never bypass it.
 - **A failed gate is recorded, not hidden.** Append the real command and output to
   `.reports/goal-build-fnscope.md` before changing approach.
+- **Three surfaces, one change.** The browser server, the WSL CLI and the installed Tauri desktop
+  app are separate installs. A change under `ui/`, `crates/` or `apps/desktop/` is not delivered
+  until all three are rebuilt, reinstalled and re-checked. Verifying only the browser tab or only
+  the CLI is a failed job: the Tauri window is the reference surface and must show the change.
+  Follow `docs/workflows/surface-checklist.md` and finish with `bash scripts/check-surfaces.sh`.
 
 ## Parallel work rule
 

@@ -11,6 +11,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# The source fingerprint is shared with the surface gate so a stamped bundle can
+# be compared against the tree that produced it.
+# shellcheck source=../scripts/ui-source-hash.sh
+source "$SCRIPT_DIR/../scripts/ui-source-hash.sh"
+
 # dist/ holds the committed artifacts; recreate it if a checkout lacks it.
 mkdir -p dist
 
@@ -21,6 +26,15 @@ fi
 
 # Keep the served HTML in sync with the source template.
 cp index.html dist/index.html
+
+# Stamp the copy (never the template) with the fingerprint of the sources that
+# produced it. crates/fnscope-server embeds this file, so the same stamp ends up
+# inside the CLI and the Tauri app and any surface can be checked for staleness.
+UI_BUILD_STAMP="$(fnscope_ui_source_hash "$SCRIPT_DIR/..")"
+sed "s|<meta name=\"fnscope-build\" content=\"dev\" />|<meta name=\"fnscope-build\" content=\"$UI_BUILD_STAMP\" />|" \
+  dist/index.html > dist/index.html.tmp
+mv dist/index.html.tmp dist/index.html
+
 # Pre-paint palette bootstrap; external so the strict CSP needs no inline hash.
 cp src/theme.js dist/theme.js
 

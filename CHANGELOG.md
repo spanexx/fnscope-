@@ -12,6 +12,12 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   ids, raw events, child scopes and resolved tool calls.
 - Readable Markdown export with message ids, context, replies and tool-call evidence.
 
+### Changed
+
+- The served UI now carries a `fnscope-build` stamp derived from `ui/src` and `ui/index.html`, so
+  the browser bundle, the installed CLI and the installed Tauri desktop app can be checked against
+  the working tree with `scripts/check-surfaces.sh`.
+
 ## v0.18.0 — Agent lifecycle, embodied control and release hardening
 
 **2026-12-13**
