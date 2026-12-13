@@ -75,10 +75,18 @@ export function hudVisible(enabled: boolean, drawerOpen: boolean): boolean {
 
 /** Height of one composer text line; 13 px at 1.5 line-height, rounded up. */
 export const COMPOSER_LINE_HEIGHT = 20;
+/** Vertical padding of the composer textarea, included by `scrollHeight`. */
+export const COMPOSER_PADDING_Y = 4;
 /** Rows a pasted prompt shows before it scrolls internally. */
 export const COMPOSER_MAX_ROWS = 6;
 /** Rows the explicit expand toggle exposes for a very long prompt. */
 export const COMPOSER_EXPANDED_ROWS = 16;
+
+/** Text height only, so the composer padding is not counted as a line. */
+export function composerContentHeight(scrollHeight: number): number {
+  const height = Number.isFinite(scrollHeight) ? scrollHeight : 0;
+  return Math.max(0, height - COMPOSER_PADDING_Y);
+}
 
 /**
  * Rows the textarea needs for `scrollHeight`, clamped so a long paste scrolls
