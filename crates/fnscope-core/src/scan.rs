@@ -133,6 +133,28 @@ fn display_relative(path: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Directory names whose contents are never authored source. Pruning them
+/// before `read_dir` keeps a full-repository scan fast instead of walking
+/// `target` and `node_modules` only to reject every file inside.
+const PRUNED_DIRS: [&str; 11] = [
+    "target",
+    "node_modules",
+    ".git",
+    ".fnscope",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+];
+
+/// True for a directory name the scanner must not descend into.
+fn is_pruned_dir(name: &str) -> bool {
+    PRUNED_DIRS.contains(&name)
+}
+
 /// Recursively collects readable, matching files in sorted order.
 fn collect_files(
     dir: &Path,
@@ -170,6 +192,19 @@ fn collect_files(
             continue;
         };
         if metadata.is_dir() {
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            if is_pruned_dir(name) {
+                continue;
+            }
+            if let Ok(stripped) = path.strip_prefix(root) {
+                let relative = stripped.to_string_lossy().replace('\\', "/");
+                if excludes.is_match(&relative) || excludes.is_match(format!("{relative}/")) {
+                    continue;
+                }
+            }
             collect_files(&path, root, includes, excludes, out, warnings);
         } else if metadata.is_file() {
             let Ok(stripped) = path.strip_prefix(root) else {
@@ -1092,5 +1127,81 @@ mod tests {
             .any(|link| link.fn_id == graph.functions[0].id
                 && link.schema_id == user.id
                 && link.kind == "deletes"));
+    }
+
+    #[test]
+    fn ignored_directories_are_pruned_before_walking() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fnscope-prune-{stamp}"));
+        for dir in [
+            "src",
+            "target/nested",
+            "node_modules/pkg",
+            "dist",
+            "build",
+            "__pycache__",
+            ".venv",
+            ".git",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).expect("fixture dir");
+        }
+        std::fs::write(root.join("src/lib.rs"), "pub fn visible() {}\n").expect("visible");
+        for path in [
+            "target/nested/generated.rs",
+            "node_modules/pkg/index.ts",
+            "dist/bundle.js",
+            "build/out.py",
+            "__pycache__/cache.py",
+            ".venv/env.py",
+            ".git/hook.rs",
+        ] {
+            std::fs::write(root.join(path), "pub fn hidden() {}\n").expect("hidden");
+        }
+        let options = ScanOptions {
+            target_dir: root.clone(),
+            ..ScanOptions::default()
+        };
+        let (graph, report) = scan(
+            &options,
+            &root.join(".fnscope"),
+            "2026-12-13T00:00:00Z".to_owned(),
+        )
+        .expect("scan");
+        assert_eq!(report.file_count, 1, "only src/lib.rs is authored");
+        assert_eq!(graph.functions.len(), 1);
+        assert_eq!(graph.functions[0].name, "visible");
+        assert!(
+            report.warnings.is_empty(),
+            "pruned directories must not warn: {:?}",
+            report.warnings
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let target = root.join("target");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o000))
+                .expect("lock target");
+            let (_, locked) = scan(
+                &options,
+                &root.join(".fnscope"),
+                "2026-12-13T00:00:00Z".to_owned(),
+            )
+            .expect("scan with a locked target");
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+                .expect("unlock target");
+            assert!(
+                !locked
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("target")),
+                "the walker must not descend into target: {:?}",
+                locked.warnings
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }
