@@ -45,6 +45,8 @@ interface NodeCardProps {
   activeStepId: string | null;
   leaf: boolean;
   touched: Array<{ schemaId: string; name: string; kind: string }>;
+  /** True when `app.highlight` named this node. */
+  highlighted?: boolean;
   onSelect: (fnId: string) => void;
   onStory: (fnId: string) => void;
   onHover: (fn: FnRecord) => void;
@@ -59,6 +61,7 @@ function NodeCard({
   activeStepId,
   leaf,
   touched,
+  highlighted,
   onSelect,
   onStory,
   onHover,
@@ -74,9 +77,10 @@ function NodeCard({
     <div
       data-node-card
       data-node-fn={fn.id}
+      data-highlighted={highlighted ? 'true' : undefined}
       className={`absolute border-2 bg-surface transition-colors ${
         selected ? 'border-accent' : 'border-line-strong hover:border-muted'
-      } ${active ? 'ring-2 ring-accent/30' : ''}`}
+      } ${active ? 'ring-2 ring-accent/30' : ''} ${highlighted ? 'ring-2 ring-warn' : ''}`}
       style={{ width: CARD_W, height: CARD_H }}
       onMouseEnter={() => onHover(fn)}
       onMouseLeave={onLeave}
@@ -153,6 +157,7 @@ function NodeCard({
 export default function NodeView({
   graph,
   fn,
+  highlight,
   run,
   onSelect,
   onOpenStory,
@@ -290,6 +295,8 @@ export default function NodeView({
       ? (fn.steps || []).find((step) => step.id === activeStepId) ?? null
       : null;
   const activeEdgeKey = fn && activeStep ? `${fn.id}:${activeStep.id}` : null;
+  const highlightedNodes = new Set(highlight?.nodeIds ?? []);
+  const highlightedEdges = new Set(highlight?.edgeIds ?? []);
 
   const fit = useCallback(() => {
     userAdjusted.current = false;
@@ -483,6 +490,20 @@ export default function NodeView({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col px-5 py-4 sm:px-7">
+      {highlight &&
+      (highlight.reason ||
+        highlight.edgeIds.length ||
+        highlight.nodeIds.length) ? (
+        <div
+          data-highlight-banner
+          className="mb-2 shrink-0 rounded-md border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11.5px] leading-4 text-warn"
+        >
+          <span className="font-semibold">Highlighted</span>
+          {highlight.reason ? `: ${highlight.reason}` : ''}
+          {highlight.edgeIds.length ? ` (edges ${highlight.edgeIds.join(', ')})` : ''}
+          {highlight.nodeIds.length ? ` (nodes ${highlight.nodeIds.join(', ')})` : ''}
+        </div>
+      ) : null}
       <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -709,17 +730,28 @@ export default function NodeView({
               const x2 = to.x;
               const y2 = to.y + CARD_H / 2;
               const active = activeEdgeKey === `${edge.fnId}:${edge.stepId}`;
+              const edgeKey = `${edge.fnId}:${edge.stepId}`;
+              const highlighted =
+                highlightedEdges.has(edgeKey) ||
+                highlightedEdges.has(`${edge.from}->${edge.to}`);
               const path = `M ${x1} ${y1} C ${x1 + 42} ${y1}, ${x2 - 42} ${y2}, ${x2} ${y2}`;
               return (
                 <g
                   key={`${edge.from}\u0000${edge.to}\u0000${edge.stepId}`}
-                  className={active ? 'text-accent' : 'text-line-strong'}
+                  data-highlighted={highlighted ? 'true' : undefined}
+                  className={
+                    highlighted
+                      ? 'text-warn'
+                      : active
+                        ? 'text-accent'
+                        : 'text-line-strong'
+                  }
                 >
                   <path
                     d={path}
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth={active ? 2.5 : 1.4}
+                    strokeWidth={highlighted ? 3 : active ? 2.5 : 1.4}
                     markerEnd={`url(#${markerId})`}
                   />
                   <text
@@ -758,6 +790,7 @@ export default function NodeView({
                   activeStepId={run && run.fnId === node.id ? activeStepId : null}
                   leaf={isLeafFunction(node)}
                   touched={touchedFor(node.id)}
+                  highlighted={highlightedNodes.has(node.id)}
                   onSelect={onSelect}
                   onStory={onOpenStory}
                   onHover={handleHover}

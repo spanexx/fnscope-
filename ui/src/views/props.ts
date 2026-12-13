@@ -24,6 +24,14 @@ export interface CanvasViewProps {
   graph: FnGraph;
   /** Active scope, used by cross-scope breadcrumb lookups. */
   scope?: ScopeDescriptor | null;
+  /** Server-routed highlight from `app.highlight`. */
+  highlight?: {
+    nodeIds: string[];
+    edgeIds: string[];
+    file?: string;
+    line?: number;
+    reason?: string;
+  } | null;
   /** Selected record; null means no function is the primary target. */
   fn: FnRecord | null;
   /** Primary inspection target shared by every non-Node view. */

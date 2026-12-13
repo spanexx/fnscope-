@@ -50,6 +50,7 @@ import type {
   FnGraph,
   FnRecord,
   ScopeDescriptor,
+  ScreenSnapshot,
 } from '../lib/types';
 import { assistantNeighbours } from './context';
 import { scopeFocus } from './agentEvents';
@@ -187,6 +188,8 @@ export interface AssistantProviderProps {
   onFindingsChange?: (findings: BlueprintFinding[]) => void;
   /** Opens the terminal panel on one session; explicit user click only. */
   onShowTerminal?: (sessionId: string) => void;
+  /** Compact description of the active screen attached to every ask. */
+  screenSnapshot?: ScreenSnapshot | null;
   /** Auto-speak preference owned by App so both surfaces share one value. */
   autoSpeak: boolean;
   onAutoSpeakChange(value: boolean): void;
@@ -228,6 +231,7 @@ export function AssistantProvider({
   aiRevision = 0,
   onFindingsChange,
   onShowTerminal,
+  screenSnapshot,
   autoSpeak,
   onAutoSpeakChange,
   children,
@@ -417,6 +421,21 @@ export function AssistantProvider({
               detail: focus ?? { kind: 'none' },
             })
           );
+        }
+        if (event.kind === 'UiCommand') {
+          const commandId = String(event.payload.commandId ?? '');
+          const action = String(event.payload.action ?? '');
+          const params =
+            typeof event.payload.params === 'object' && event.payload.params !== null
+              ? (event.payload.params as Record<string, unknown>)
+              : {};
+          if (commandId && action) {
+            window.dispatchEvent(
+              new CustomEvent('fnscope:app-command', {
+                detail: { commandId, action, params },
+              })
+            );
+          }
         }
         setTurns((previous) => {
           const existing = previous.find(
@@ -702,6 +721,7 @@ export function AssistantProvider({
             ...(terminalDigest ? { terminalDigest } : {}),
             ...(reply ? { replyToSeq: reply.seq } : {}),
             ...(reply ? { replySnippet: replySnippet(reply.content, 400) } : {}),
+            ...(screenSnapshot ? { screenSnapshot } : {}),
           },
           controller.signal
         );
@@ -808,6 +828,7 @@ export function AssistantProvider({
       setAutoSpeak,
       agentFocus,
       replyTo,
+      screenSnapshot,
     ]
   );
 

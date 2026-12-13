@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
+import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
 import {
@@ -37,6 +38,7 @@ import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
 import type { BlueprintDraft } from './lib/blueprint';
 import {
+  ackUiCommand,
   applyBlueprintPatch,
   createDraft,
   createSchema,
@@ -202,6 +204,14 @@ function WorkspaceApp() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantMention, setAssistantMention] = useState<AssistantMention | null>(null);
   const [assistantHighlightSeq, setAssistantHighlightSeq] = useState<number | null>(null);
+  const [invokeOverride, setInvokeOverride] = useState<'simulate' | 'live' | null>(null);
+  const [appHighlight, setAppHighlight] = useState<{
+    nodeIds: string[];
+    edgeIds: string[];
+    file?: string;
+    line?: number;
+    reason?: string;
+  } | null>(null);
   const assistantSeq = useRef(0);
   const [removingScopeId, setRemovingScopeId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ScopeDescriptor | null>(null);
@@ -1005,6 +1015,45 @@ function WorkspaceApp() {
       : graphError
         ? { message: graphError.message, detail: graphError.detail }
         : null;
+
+  const effectiveInvokeMode: 'simulate' | 'live' =
+    invokeOverride ??
+    (scope?.invokeMode === 'simulate' ? 'simulate' : 'live');
+  const screenSnapshot = useMemo(
+    () =>
+      buildScreenSnapshot({
+        view,
+        terminalOpen: ui.terminalOpen,
+        fn: selectedFn
+          ? { id: selectedFn.id, name: selectedFn.name, filePath: selectedFn.filePath }
+          : null,
+        schemaIds: schemaSelectedIds,
+        draftIds: draftSelectedIds,
+        assistantOpen,
+        drawerOpen,
+        inspectorOpen: Boolean(schemaEditor || draftEditor),
+        invokeMode: effectiveInvokeMode,
+        highlight: appHighlight,
+        error: error?.message ?? null,
+      }),
+    [
+      view,
+      ui.terminalOpen,
+      selectedFn,
+      schemaSelectedIds,
+      draftSelectedIds,
+      assistantOpen,
+      drawerOpen,
+      schemaEditor,
+      draftEditor,
+      effectiveInvokeMode,
+      appHighlight,
+      error?.message,
+    ]
+  );
+
+  const screenSnapshotRef = useRef(screenSnapshot);
+  screenSnapshotRef.current = screenSnapshot;
 
   // The primary target is derivable state: a function wins, then a schema, then a draft.
   const primaryDraftId = draftSelectedIds[0] ?? null;
@@ -1838,7 +1887,13 @@ function WorkspaceApp() {
               ...(args.receiverArgs !== undefined ? { receiverArgs: args.receiverArgs } : {}),
             }
           : undefined;
-      return invokeFunction(scope, fnId, callArgs, receiver);
+      return invokeFunction(
+        scope,
+        fnId,
+        callArgs,
+        receiver,
+        invokeOverride === 'live' ? true : invokeOverride === 'simulate' ? false : undefined
+      );
     },
     'terminal.open': () => {
       setUiState({ terminalOpen: true });
@@ -1886,6 +1941,128 @@ function WorkspaceApp() {
     window.addEventListener('fnscope:focus-target', handler);
     return () => window.removeEventListener('fnscope:focus-target', handler);
   }, [selectFunction, selectSchema, selectDraft, graph]);
+
+  // Server-routed app.* commands: apply the action, then acknowledge with the
+  // refreshed snapshot so the tool observes what the user now sees.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          commandId?: string;
+          action?: string;
+          params?: Record<string, unknown>;
+        }>
+      ).detail;
+      if (!detail?.commandId || !detail.action) return;
+      const commandId = detail.commandId;
+      const params = detail.params ?? {};
+      const target = String(params.target ?? '');
+      const nodeId = String(params.nodeId ?? '');
+      const mode = String(params.mode ?? '');
+      switch (detail.action) {
+        case 'app.navigate': {
+          const next = String(params.view ?? '');
+          if (next === 'terminal') setUiState({ terminalOpen: true });
+          else if (next === 'code') setView('story');
+          else if (next === 'diff') setView('split');
+          else if (next === 'blueprint') setView('map');
+          else setView('node');
+          break;
+        }
+        case 'app.focus': {
+          const kind = String(params.kind ?? 'function');
+          if (kind === 'project') {
+            clearSelection();
+            setView('map');
+            break;
+          }
+          const fn = graph?.functions.find((candidate) => {
+            if (kind === 'class') return candidate.className === target;
+            if (kind === 'file')
+              return (
+                candidate.filePath === target ||
+                candidate.filePath.endsWith(`/${target}`)
+              );
+            if (kind === 'module') return candidate.module === target;
+            return candidate.id === target || candidate.name === target;
+          });
+          if (fn) {
+            selectFunction(fn.id);
+            setView('story');
+          }
+          break;
+        }
+        case 'app.openPanel': {
+          const open = params.open !== false;
+          const panel = String(params.panel ?? '');
+          if (panel === 'assistant') setAssistantOpen(open);
+          else if (panel === 'terminal') setUiState({ terminalOpen: open });
+          else if (panel === 'diff') setView(open ? 'split' : 'map');
+          else if (panel === 'inspector') {
+            setDrawerOpen(open);
+            if (open) setDrawerExpanded(true);
+          } else if (panel === 'breadcrumbs') setView('story');
+          break;
+        }
+        case 'app.highlight': {
+          const nodeIds = Array.isArray(params.nodeIds)
+            ? params.nodeIds.map((id) => String(id))
+            : [];
+          const edgeIds = Array.isArray(params.edgeIds)
+            ? params.edgeIds.map((id) => String(id))
+            : [];
+          setAppHighlight({
+            nodeIds,
+            edgeIds,
+            ...(typeof params.file === 'string' ? { file: params.file } : {}),
+            ...(typeof params.line === 'number' ? { line: params.line } : {}),
+            ...(typeof params.reason === 'string' ? { reason: params.reason } : {}),
+          });
+          if (nodeIds.length || edgeIds.length) setView('node');
+          else if (typeof params.file === 'string') setView('story');
+          break;
+        }
+        case 'app.selectNode': {
+          if (graphIndex?.has(nodeId)) {
+            selectFunction(nodeId);
+            setView('story');
+          } else if (schemas.some((schema) => schema.id === nodeId)) {
+            selectSchema(nodeId, false);
+            setView('map');
+          } else if (drafts.some((draft) => draft.id === nodeId)) {
+            selectDraft(nodeId, false);
+            setView('map');
+          }
+          break;
+        }
+        case 'app.setInvokeMode': {
+          if (mode === 'simulate' || mode === 'live') {
+            setInvokeOverride(mode);
+            setDrawerOpen(true);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      window.setTimeout(() => {
+        if (!scope) return;
+        void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
+      }, 220);
+    };
+    window.addEventListener('fnscope:app-command', handler);
+    return () => window.removeEventListener('fnscope:app-command', handler);
+  }, [
+    scope,
+    graph,
+    graphIndex,
+    schemas,
+    drafts,
+    selectFunction,
+    selectSchema,
+    selectDraft,
+    clearSelection,
+  ]);
 
   const visibleBlockIds = useMemo(
     () => [
@@ -1949,6 +2126,7 @@ function WorkspaceApp() {
         aiRevision={aiRevision}
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
+        screenSnapshot={screenSnapshot}
         autoSpeak={ui.liveOperatorSpeakReplies}
         onAutoSpeakChange={setAutoSpeakPreference}
       >
@@ -2007,6 +2185,7 @@ function WorkspaceApp() {
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
             scope={scope}
+            highlight={appHighlight}
             fn={selectedFn}
             selection={selection}
             blueprint={scope?.blueprint}
@@ -2127,6 +2306,8 @@ function WorkspaceApp() {
             onRunSettled={settleRun}
             onRunReset={resetRun}
             onClose={closeDrawer}
+            modeOverride={invokeOverride}
+            onModeChange={setInvokeOverride}
           />
         ) : (
           <InvokeEmpty

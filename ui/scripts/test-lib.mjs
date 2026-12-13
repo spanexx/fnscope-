@@ -186,6 +186,10 @@ const { distanceFromBottom, isNearBottom } = await bundle(
   'src/assistant/scroll.ts',
   'assistant-scroll'
 );
+const { buildScreenSnapshot, screenSnapshotLine, screenViewFor } = await bundle(
+  'src/assistant/screenSnapshot.ts',
+  'assistant-screen-snapshot'
+);
 const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
   'ai-status'
@@ -1222,6 +1226,55 @@ test('cross-scope badge splits local, external and indirect references', () => {
   assert.equal(hasBreadcrumbDetail(0, 1, 0), true);
   assert.equal(hasBreadcrumbDetail(0, 0, 1), true);
   assert.equal(hasBreadcrumbDetail(0, 0, 0), false);
+});
+
+test('screen snapshot describes view, focus, selection, panels and mode', () => {
+  assert.equal(screenViewFor('story', false), 'code');
+  assert.equal(screenViewFor('split', false), 'diff');
+  assert.equal(screenViewFor('map', true), 'terminal');
+  const snapshot = buildScreenSnapshot({
+    view: 'split',
+    terminalOpen: false,
+    fn: { id: 'validate-arguments', name: 'validate_arguments', filePath: 'src/lib.rs' },
+    schemaIds: ['Order'],
+    draftIds: [],
+    assistantOpen: true,
+    drawerOpen: false,
+    inspectorOpen: false,
+    invokeMode: 'live',
+    error: null,
+  });
+  assert.equal(snapshot.view, 'diff');
+  assert.deepEqual(snapshot.scope, {
+    level: 'function',
+    kind: 'function',
+    id: 'validate-arguments',
+    name: 'validate_arguments',
+    file: 'src/lib.rs',
+  });
+  assert.deepEqual(snapshot.selection.nodeIds, ['validate-arguments', 'Order']);
+  assert.equal(snapshot.panels.diff, true);
+  assert.equal(snapshot.panels.assistant, true);
+  assert.equal(snapshot.invokeMode, 'live');
+  const line = screenSnapshotLine(snapshot);
+  assert.match(line, /view=diff/);
+  assert.match(line, /focus=validate_arguments/);
+  assert.match(line, /invoke=live/);
+  const project = buildScreenSnapshot({
+    view: 'map',
+    terminalOpen: false,
+    fn: null,
+    schemaIds: [],
+    draftIds: [],
+    assistantOpen: false,
+    drawerOpen: false,
+    inspectorOpen: true,
+    invokeMode: 'simulate',
+    error: 'graph failed',
+  });
+  assert.equal(project.view, 'blueprint');
+  assert.equal(project.scope.level, 'project');
+  assert.equal(project.error, 'graph failed');
 });
 
 test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);

@@ -42,6 +42,10 @@ export interface InvokeDrawerProps {
   onRunStart?: (fn: FnRecord) => void;
   onRunSettled?: (fn: FnRecord, response: InvokeResponse | null) => void;
   onRunReset?: () => void;
+  /** Per-run override chosen by the user or `app.setInvokeMode`. */
+  modeOverride?: 'simulate' | 'live' | null;
+  /** Changes the per-run override from the drawer buttons. */
+  onModeChange?: (mode: 'simulate' | 'live') => void;
 }
 
 type ModeTone = 'neutral' | 'ok' | 'warn';
@@ -54,10 +58,30 @@ interface ModeView {
 }
 
 /**
- * The server decides the mode; the drawer only labels it. There is no live
- * toggle here because no request field asks the server to execute source.
+ * The server decides the mode; the drawer only labels it. A per-run override
+ * can force simulation or ask for the live runner.
  */
-function modeView(scope: ScopeDescriptor, legacy: boolean): ModeView {
+function modeView(
+  scope: ScopeDescriptor,
+  legacy: boolean,
+  override?: 'simulate' | 'live' | null
+): ModeView {
+  if (override === 'simulate') {
+    return {
+      label: 'Simulate',
+      tone: 'neutral',
+      runLabel: 'Simulate run',
+      note: 'This run is forced to simulation; no source executes.',
+    };
+  }
+  if (override === 'live') {
+    return {
+      label: 'Live',
+      tone: 'ok',
+      runLabel: 'Run live',
+      note: 'This run asks the server for its live runner for the target language; unsupported targets fall back with the exact reason.',
+    };
+  }
   if (scope.invokeMode === 'node') {
     return {
       label: 'Live Node',
@@ -176,9 +200,13 @@ export default function InvokeDrawer({
   onRunStart,
   onRunSettled,
   onRunReset,
+  modeOverride = null,
+  onModeChange,
 }: InvokeDrawerProps) {
   const legacy = compatibility || Boolean(scope.compatibility);
-  const mode = modeView(scope, legacy);
+  const mode = modeView(scope, legacy, modeOverride);
+  const effectiveMode =
+    modeOverride ?? (scope.invokeMode === 'simulate' ? 'simulate' : 'live');
   const route = invokeRoute(scope, legacy);
   const template = useMemo(() => buildArgsTemplate(fn), [fn]);
   const summary = useMemo(() => parameterSummary(fn.parameters), [fn.parameters]);
@@ -190,7 +218,11 @@ export default function InvokeDrawer({
   const [receiverClass, setReceiverClass] = useState('');
   const [receiverText, setReceiverText] = useState('');
   const [receiverError, setReceiverError] = useState<string | null>(null);
-  const { outcome, running, run, reset } = useInvoke(scope, fn);
+  const { outcome, running, run, reset } = useInvoke(
+    scope,
+    fn,
+    modeOverride === 'live' ? true : modeOverride === 'simulate' ? false : undefined
+  );
   const currentDraftKey = useRef<string | null>(null);
 
   // A new function or scope owns a saved draft; falling back to the template
@@ -392,20 +424,21 @@ export default function InvokeDrawer({
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
         <div
           role="group"
-          aria-label="Server invoke mode"
+          aria-label="Run mode"
           className="flex items-center gap-1 rounded-md border border-line bg-bg p-0.5"
         >
           <span title={simulateTitle} className="flex-1">
             <button
               type="button"
-              disabled={scope.invokeMode !== 'simulate'}
-              aria-pressed={scope.invokeMode === 'simulate'}
+              disabled={legacy}
+              aria-pressed={effectiveMode === 'simulate'}
               title={simulateTitle}
+              onClick={() => onModeChange?.('simulate')}
               className={`flex w-full items-center justify-center gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
-                scope.invokeMode === 'simulate'
+                effectiveMode === 'simulate'
                   ? 'bg-active text-ink shadow-sm'
-                  : 'cursor-not-allowed text-faint'
-              }`}
+                  : 'text-faint hover:text-ink'
+              } ${legacy ? 'cursor-not-allowed opacity-50' : ''}`}
             >
               <FlaskConical className="h-3 w-3" aria-hidden="true" />
               Simulate
@@ -414,24 +447,28 @@ export default function InvokeDrawer({
           <span title={liveTitle} className="flex-1">
             <button
               type="button"
-              disabled={!isLiveMode(scope.invokeMode)}
-              aria-pressed={isLiveMode(scope.invokeMode)}
+              disabled={legacy}
+              aria-pressed={effectiveMode === 'live'}
               title={liveTitle}
+              onClick={() => onModeChange?.('live')}
               className={`flex w-full items-center justify-center gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
-                isLiveMode(scope.invokeMode)
+                effectiveMode === 'live'
                   ? 'bg-active text-ink shadow-sm'
-                  : 'cursor-not-allowed text-faint'
-              }`}
+                  : 'text-faint hover:text-ink'
+              } ${legacy ? 'cursor-not-allowed opacity-50' : ''}`}
             >
               <Zap className="h-3 w-3" aria-hidden="true" />
-              {liveRunnerLabel(scope.invokeMode)}
+              {isLiveMode(scope.invokeMode)
+                ? liveRunnerLabel(scope.invokeMode)
+                : 'Live'}
             </button>
           </span>
         </div>
 
-        {isLiveMode(scope.invokeMode) ? (
+        {effectiveMode === 'live' ? (
           <p className="text-[10.5px] leading-4 text-faint">
-            Bounded process by default; set FNSCOPE_SANDBOX=docker for container isolation.
+            The server picks a live runner for the target language. Bounded process by default;
+            set FNSCOPE_SANDBOX=docker for container isolation.
           </p>
         ) : null}
 

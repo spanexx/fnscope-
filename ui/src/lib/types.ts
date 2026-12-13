@@ -120,6 +120,8 @@ export interface InvokeRequest {
   className?: string;
   /** Optional constructor arguments for an instance-method receiver. */
   receiverArgs?: unknown;
+  /** Optional per-run override: false simulates, true asks for a live runner. */
+  live?: boolean;
 }
 
 /** Optional receiver data a caller can attach to an invoke request. */
@@ -301,6 +303,39 @@ export interface AssistantMessage {
 /** What a `FocusChanged` event points at. */
 export type AgentFocusKind = 'function' | 'draft' | 'schema' | 'file';
 
+/** Coarse screen view the agent can see and switch to. */
+export type ScreenView = 'graph' | 'blueprint' | 'code' | 'diff' | 'terminal';
+
+/** One compact description of what is currently on the user's screen. */
+export interface ScreenSnapshot {
+  view: ScreenView;
+  scope: {
+    level: 'function' | 'class' | 'file' | 'module' | 'project';
+    kind?: string;
+    id?: string;
+    name?: string;
+    file?: string;
+  };
+  selection: { nodeIds: string[]; edgeIds: string[] };
+  panels: {
+    assistant: boolean;
+    terminal: boolean;
+    inspector: boolean;
+    diff: boolean;
+    breadcrumbs: boolean;
+  };
+  invokeMode: 'simulate' | 'live';
+  /** Active server-routed highlight, when one is set. */
+  highlight?: {
+    nodeIds: string[];
+    edgeIds: string[];
+    file?: string;
+    line?: number;
+    reason?: string;
+  };
+  error?: string;
+}
+
 /** The resolved workspace target the agent isolated. */
 export interface AgentFocus {
   kind: AgentFocusKind;
@@ -402,6 +437,8 @@ export interface AssistantRequest {
   replyToSeq?: number;
   /** Frozen excerpt of the replied-to message, used when the archive is absent. */
   replySnippet?: string;
+  /** Compact snapshot of the active screen; prompt-only, never archived. */
+  screenSnapshot?: ScreenSnapshot;
 }
 
 /** Prompt budget the server enforces for one scope's session. */

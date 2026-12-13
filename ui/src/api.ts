@@ -635,12 +635,14 @@ export async function invokeFunction(
   fnId: string,
   args: unknown,
   receiver?: InvokeReceiver,
+  live?: boolean | null,
   signal?: AbortSignal
 ): Promise<InvokeResponse> {
   const url = invokeUrl(scope);
   const payload: InvokeRequest = { fnId, args };
   if (receiver?.className) payload.className = receiver.className;
   if (receiver?.receiverArgs !== undefined) payload.receiverArgs = receiver.receiverArgs;
+  if (live === true || live === false) payload.live = live;
   const raw = await requestJson(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -667,6 +669,7 @@ export async function invokeFunctionStream(
   fnId: string,
   args: unknown,
   receiver?: InvokeReceiver,
+  live?: boolean | null,
   onStage?: (stage: InvokeStage) => void,
   signal?: AbortSignal
 ): Promise<InvokeResponse> {
@@ -674,6 +677,7 @@ export async function invokeFunctionStream(
   const payload: InvokeRequest = { fnId, args };
   if (receiver?.className) payload.className = receiver.className;
   if (receiver?.receiverArgs !== undefined) payload.receiverArgs = receiver.receiverArgs;
+  if (live === true || live === false) payload.live = live;
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -972,6 +976,24 @@ export async function replyScopePermission(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reply, ...(feedback ? { feedback } : {}) }),
+    signal,
+  });
+}
+
+/** Acknowledges one UI command with the refreshed screen snapshot. */
+export async function ackUiCommand(
+  scope: ScopeDescriptor,
+  commandId: string,
+  snapshot: unknown,
+  signal?: AbortSignal
+): Promise<void> {
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/ui-ack/${encodeURIComponent(
+    commandId
+  )}`;
+  await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ snapshot }),
     signal,
   });
 }

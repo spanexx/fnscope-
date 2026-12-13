@@ -13,7 +13,7 @@ import type { CanvasViewProps } from './props';
 
 /** 1-Hop canvas: function callers/callees, schema relations/drafts, or a scope picker. */
 export default function MapView(props: CanvasViewProps) {
-  const { graph, fn, onCaller, onCallee, trail, run } = props;
+  const { graph, fn, highlight, onCaller, onCallee, trail, run } = props;
   const resolved = resolveSelection(
     { fn, schemas: props.schemas, drafts: props.drafts },
     props.selection
@@ -46,6 +46,7 @@ export default function MapView(props: CanvasViewProps) {
     if (step.callsFnId && !calleeMap.has(step.callsFnId)) calleeMap.set(step.callsFnId, step);
   }
   const callees = [...calleeMap.entries()];
+  const highlightedNodes = new Set(highlight?.nodeIds ?? []);
 
   return (
     <div className="ws-canvas-frame">
@@ -89,6 +90,7 @@ export default function MapView(props: CanvasViewProps) {
                   caller={caller}
                   index={index}
                   onCaller={onCaller}
+                  highlighted={Boolean(caller.fnId && highlightedNodes.has(caller.fnId))}
                 />
               ))
             ) : (
@@ -103,8 +105,11 @@ export default function MapView(props: CanvasViewProps) {
             Current function
           </div>
           <div
-            className={`rounded-xl border border-accent/40 bg-accent/[0.06] p-4 ${runClass}`}
+            className={`rounded-xl border border-accent/40 bg-accent/[0.06] p-4 ${runClass} ${
+              highlightedNodes.has(fn.id) ? 'ring-2 ring-warn' : ''
+            }`}
             data-run-phase={runPhase ?? undefined}
+            data-highlighted={highlightedNodes.has(fn.id) ? 'true' : undefined}
           >
             <div className="flex flex-wrap gap-1">
               <Badge tone="neutral" title={fn.module}>
@@ -154,6 +159,7 @@ export default function MapView(props: CanvasViewProps) {
                   index={index}
                   onCallee={onCallee}
                   active={activeStep?.callsFnId === id}
+                  highlighted={highlightedNodes.has(id)}
                 />
               ))
             ) : (
@@ -171,14 +177,21 @@ function MapCallerCard({
   caller,
   index,
   onCaller,
+  highlighted = false,
 }: {
   caller: CallerRef;
   index: Map<string, FnRecord>;
   onCaller: (fnId: string) => void;
+  highlighted?: boolean;
 }) {
   const target = callerTarget(caller, index);
   return (
-    <div className="rounded-lg border border-line bg-panel p-2.5">
+    <div
+      className={`rounded-lg border border-line bg-panel p-2.5 ${
+        highlighted ? 'ring-2 ring-warn' : ''
+      }`}
+      data-highlighted={highlighted ? 'true' : undefined}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate font-mono text-[13px] text-ink">{caller.name}()</div>
@@ -210,12 +223,14 @@ function MapCalleeCard({
   index,
   onCallee,
   active = false,
+  highlighted = false,
 }: {
   id: string;
   step: Step;
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
   active?: boolean;
+  highlighted?: boolean;
 }) {
   const target = index.get(id);
   if (!target) {
@@ -231,11 +246,12 @@ function MapCalleeCard({
       type="button"
       onClick={() => onCallee(target.id)}
       data-run-active={active || undefined}
+      data-highlighted={highlighted ? 'true' : undefined}
       className={`w-full rounded-lg border bg-panel p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
         active
           ? 'run-callee-active border-accent/50 bg-accent/[0.06]'
           : 'border-line hover:border-ok/30 hover:bg-ok/[0.04]'
-      }`}
+      } ${highlighted ? 'ring-2 ring-warn' : ''}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-mono text-[13px] text-ink">{target.name}()</span>

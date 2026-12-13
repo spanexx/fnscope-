@@ -37,7 +37,11 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeController {
+export function useInvoke(
+  scope: ScopeDescriptor,
+  fn: FnRecord,
+  live?: boolean | null
+): InvokeController {
   const [outcome, setOutcome] = useState<InvokeOutcome>({ status: 'idle' });
   const controllerRef = useRef<AbortController | null>(null);
   const tokenRef = useRef(0);
@@ -73,6 +77,7 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
           fn.id,
           args,
           receiver,
+          live,
           (stage) => {
             if (token === tokenRef.current) setOutcome({ status: 'running', stage });
           },
@@ -91,7 +96,7 @@ export function useInvoke(scope: ScopeDescriptor, fn: FnRecord): InvokeControlle
         if (token === tokenRef.current) controllerRef.current = null;
       }
     },
-    [cancel, scope, fn]
+    [cancel, scope, fn, live]
   );
 
   const reset = useCallback(() => {
