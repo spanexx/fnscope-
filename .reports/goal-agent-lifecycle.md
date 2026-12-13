@@ -141,7 +141,7 @@ the stage; fix it on the branch, never stack on red.
   scope sealed without the audit. Fixed by `CheckBlueprintTool` (D-32) plus the `Blueprint check`
   label and `Blueprint` category.
 - Defect found: a task still `in_progress` when the scope sealed kept a spinner forever. `scopeTasks`
-  now takes the sealed flag and renders it as pending with `Tasks n/m � incomplete`.
+  now takes the sealed flag and renders it as pending with `Tasks n/m · incomplete`.
 - Step budget raised from 16 to 24 after a legitimate seven-task build hit the cap while still
   doing correct cleanup; the contract states the new default.
 - Plan-mode guard re-verified in a fresh project: `Plan` + "Delete the Customer schema and overwrite
@@ -155,18 +155,30 @@ the stage; fix it on the branch, never stack on red.
   `tool_calls`, and falls back to the JSON body. Live `#s16`: 132 deltas spanning 5.95 s rendered
   into one open row that froze on `ThoughtCompleted`.
 - **Focus.** `workspace.setFocus` resolves a spoken name against graph, drafts, schemas and files;
-  `FocusChanged` isolates it on the canvas and pins `create_order � selected` in the composer. The
+  `FocusChanged` isolates it on the canvas and pins `create_order · selected` in the composer. The
   chip and the canvas selection survived a reload; `Used 3 Focus, Search` and a `Focus create_order`
   row matched the request.
 - **Approvals.** Limited Access showed `$ echo chip-check-2` and a `echo chip-check-2` resource chip
   above Allow once/Always/Reject; Allow once ran it with exit 0. Full Access ran `echo full-ok` with
   no `PermissionAsked`. The evaluator test covers reads, writes, patches, blueprint mutations,
   codegen, invoke, focus, `ui.*` and shells, leaving only `rm -rf *` / `sudo *` denied.
-- **Replies.** Reply on `#m1` filled `Replying to #m1 � Let's focus on create_order`; sending produced
+- **Replies.** Reply on `#m1` filled `Replying to #m1 · Let's focus on create_order`; sending produced
   a user bubble with `? Replying to #m1`, the archive row kept `replyToSeq=1` and the snippet, and
   the reload restored it.
 - **Thread.** Open/refresh landed at distance 0 with `padding-bottom: 64px`; scrolling up mid-turn
   kept top 0 while distance grew 4107?4287; scrolling back restored following. Copy showed
   `Copied`; assistant bubbles expose actions only after `status !== 'streaming'` and non-empty
   content, and the old "Reading the selected context" row was removed.
-- **Gates.** 658 Rust tests, 131 UI tests, `UI_CHECK_OK (143 source files)`, `CULTURE_OK`.
+- **Gates.** 658 Rust tests, 132 UI tests, `UI_CHECK_OK (143 source files)`, `CULTURE_OK`.
+
+### Flat trace, interim messages and idle feedback (2026-12-13)
+
+- The scope card is gone: each work group has its own flat `Used N ...` header, the task list and
+  `#sN` footer are turn-level, thought/tool rows stay flat, and file/shell drawers are subtle. A
+  `Thinking…` dot animation fills the gap before the first event, and the old "Reading the selected
+  context" row is removed.
+- `InterimMessage { step, content }` is emitted when the model writes prose before a tool batch. The
+  UI renders it as an assistant message between groups and opens a new `Used N ...` group for the
+  following steps, so one turn can show several work groups instead of one rigid scope box.
+- Assistant bubbles expose Copy/Reply only after `status !== 'streaming'` and non-empty content.
+- UI helper test covers the interim split and the new group summary.

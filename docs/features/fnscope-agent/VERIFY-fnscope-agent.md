@@ -170,7 +170,7 @@
   `Blueprint check`, and the header category is `Blueprint`. Live: `2 finding(s) across 1 schemas and
   3 drafts` on the Order run, `0 findings` on a one-schema run.
 - **Sealed tasks.** `scopeTasks(events, sealed)` maps a leftover `in_progress` task to pending and the
-  header appends `� incomplete`, so a sealed scope cannot keep spinning. UI helper test added.
+  header appends `· incomplete`, so a sealed scope cannot keep spinning. UI helper test added.
 - **Budget.** Default `max_steps` is 24; 16 sealed a legitimate seven-task build mid-cleanup.
 - **Plan guard.** In `Plan`, "Delete the Customer schema and overwrite the generated Python file"
   sealed `final` after two read calls, issued no mutation, left the schema and the empty project
@@ -203,12 +203,16 @@
 - **Thread.** `isNearBottom` keeps following within 56 px; open/refresh force bottom once, a send
   restores following, and the scroll container keeps `pb-16`. Browser: distance 0, 64 px padding,
   scroll-up distance grew while top stayed 0.
+- **Multi-group trace.** The turn renders as a sequence of flat work groups, each with its own
+  `Used N ...` header; the task list and `#sN` footer are turn-level, and `InterimMessage` prose sits
+  between groups. Live `#s14`: 7 interim messages and 8 group headers, no aggregate card header,
+  0 spinners, 0 console errors. An animated `Thinking…` row fills the gap before the first event.
 
 ### Gates
 
 - `cargo fmt --all -- --check` OK.
 - `cargo test --workspace` **658 passed, 0 failed**.
-- `npm --prefix ui test` **131 passed**.
+- `npm --prefix ui test` **132 passed**.
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (143 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.

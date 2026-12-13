@@ -1699,7 +1699,8 @@ agent_events(
 ```
 
 Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtStarted`, `ThoughtDelta`,
-`ThoughtCompleted`, `ThoughtSummary`, `TasksUpdated`, `ActionProposed`, `PermissionAsked`,
+`ThoughtCompleted`, `ThoughtSummary`, `InterimMessage`, `TasksUpdated`, `ActionProposed`,
+`PermissionAsked`,
 `PermissionReplied`, `ActionStarted`, `Observation`, `WorkspaceInvalidated`, `Diagnostics`,
 `ActionFailed`, `FocusChanged`, `ScopeSealed`, `FinalReply`.
 
@@ -1940,7 +1941,7 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
 - A successful call emits `FocusChanged { targetKind, id, name, file?, scopeId }`. `targetKind` is
   used because the event envelope's internal tag already owns `kind`; the rest of the metadata is
   unchanged. The UI applies the selection immediately, narrows to the target and shows
-  `<name> � selected` in the composer until another focus event or an explicit clear.
+  `<name> · selected` in the composer until another focus event or an explicit clear.
 
 ### Approval previews
 
@@ -1957,7 +1958,7 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
 - `AssistantRequest` gains `replyToSeq` and `replySnippet`. The server stores the reference on the
   user row, quotes the referenced archived message (`The user is replying to #mN...`) into the
   hidden prompt tail, and never renders that quote as user typed text.
-- The UI shows `? Replying to #mN � excerpt` on the user bubble and survives reload through the
+- The UI shows `↳ Replying to #mN · excerpt` on the user bubble and survives reload through the
   archive route. Every message bubble also exposes `Copy` and `Reply`; the composer shows the reply
   bar with a cancel control.
 
@@ -1966,3 +1967,12 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
 - The thread starts at the bottom on open, project switch and hydration, and follows streaming
   updates only while the user is within 56 px of the bottom; an explicit send restores following,
   and scrolling up keeps the position. The scroll container keeps 64 px of bottom padding.
+- The Execution Scope is a flat sequence of work groups, not a card: every group has its own
+  `Used N <categories>` line with a collapse chevron, rows sit directly on the thread background,
+  and file/shell/output drawers are subtle indented blocks. The task list, `#sN` and the status
+  footer are turn-level; there is no aggregate header wrapping all groups. While the first event has
+  not arrived, the thread shows an animated `Thinking…` indicator.
+- `InterimMessage { step, content }` carries prose the model emits before continuing with tools.
+  The UI renders it as an assistant message between groups and opens a new `Used N ...` group for
+  the following steps, so one turn can surface information and continue working instead of sealing
+  everything into one box.

@@ -35,6 +35,10 @@ to render live, and the archive must keep what the user pointed at.
 - **Scroll loyalty is a UI rule, not a server concern.** The thread follows new
   rows only within 56 px of the bottom; open, project switch and hydration force
   the bottom once, and a send restores following.
+- **The trace is flat and segmentable.** A turn is not one gated card: the scope
+  renders as a borderless `Used N ...` group, and `InterimMessage` prose splits
+  later steps into another group. One turn can therefore surface information and
+  continue working without sealing everything into one box.
 
 ## Why
 
