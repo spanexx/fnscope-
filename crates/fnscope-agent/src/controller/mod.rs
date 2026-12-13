@@ -24,7 +24,10 @@ use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
-use labels::{invalidated_paths, is_workspace_mutation, thought_summary};
+use labels::{
+    describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
+    thought_summary,
+};
 use serde_json::json;
 use std::time::Instant;
 use tasks::{parse_tasks, with_tasks};
@@ -108,9 +111,28 @@ pub fn run<M: AgentModel, S: EventSink>(
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
         let prompt_transcript = with_tasks(&transcript, &tasks);
-        let reply = match model.complete(&prompt_transcript, &registry.specs(), &advertised) {
-            Ok(reply) => reply,
-            Err(error) => {
+        let (reply, model_error) = {
+            let mut on_delta = |text: &str| {
+                if !text.is_empty() {
+                    sink.emit(AgentEvent::ThoughtDelta {
+                        step,
+                        text: text.to_owned(),
+                    });
+                }
+            };
+            match model.complete_streaming(
+                &prompt_transcript,
+                &registry.specs(),
+                &advertised,
+                &mut on_delta,
+            ) {
+                Ok(reply) => (Some(reply), None),
+                Err(error) => (None, Some(error)),
+            }
+        };
+        let reply = match (reply, model_error) {
+            (Some(reply), _) => reply,
+            (None, Some(error)) => {
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -131,6 +153,18 @@ pub fn run<M: AgentModel, S: EventSink>(
                         transcript,
                     },
                 );
+            }
+            (None, None) => {
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer: "The assistant returned no reply.".to_owned(),
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                )
             }
         };
         let reasoning = model.last_reasoning();
@@ -328,8 +362,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                         sink.emit(AgentEvent::PermissionAsked {
                             call_id: call.id.clone(),
                             action: call.name.clone(),
-                            resources: Vec::new(),
-                            preview: args_preview(&call.args, config.args_preview_chars),
+                            resources: permission_resources(&call),
+                            preview: describe_permission(&call, config.args_preview_chars.max(400)),
                         });
                         match gate.ask(&call) {
                             PermissionReply::Once => {
@@ -392,8 +426,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                     sink.emit(AgentEvent::PermissionAsked {
                         call_id: call.id.clone(),
                         action: call.name.clone(),
-                        resources: Vec::new(),
-                        preview: args_preview(&call.args, config.args_preview_chars),
+                        resources: permission_resources(&call),
+                        preview: describe_permission(&call, config.args_preview_chars.max(400)),
                     });
                     match gate.ask(&call) {
                         PermissionReply::Once => {
@@ -456,6 +490,32 @@ pub fn run<M: AgentModel, S: EventSink>(
                 if is_workspace_mutation(&call.name) {
                     let paths = invalidated_paths(&call, &result.data);
                     sink.emit(AgentEvent::WorkspaceInvalidated { paths });
+                }
+                if matches!(
+                    call.name.as_str(),
+                    "workspace.setFocus" | "workspace.clearFocus"
+                ) {
+                    // The focus tool resolves a name to an id; the UI needs the
+                    // resolved record, not the raw arguments.
+                    let field = |key: &str| {
+                        result
+                            .data
+                            .get(key)
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    sink.emit(AgentEvent::FocusChanged {
+                        target_kind: field("kind"),
+                        id: field("id"),
+                        name: field("name"),
+                        file: result
+                            .data
+                            .get("file")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                        scope_id: scope_id.to_owned(),
+                    });
                 }
             } else {
                 sink.emit(AgentEvent::ActionFailed {

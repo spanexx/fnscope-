@@ -83,6 +83,12 @@ pub struct AssistantRequest {
     /// Access level: `full` (default) or `limited`.
     #[serde(default)]
     pub access: String,
+    /// Archived `#mN` this question replies to, when any.
+    #[serde(default)]
+    pub reply_to_seq: Option<i64>,
+    /// Browser-side excerpt of the replied-to message, used when the archive is absent.
+    #[serde(default)]
+    pub reply_snippet: Option<String>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -254,6 +260,12 @@ pub struct AssistantMessageView {
     /// Parsed action envelopes, present only when one was stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<serde_json::Value>,
+    /// `#mN` this user turn replies to, when any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_seq: Option<i64>,
+    /// Frozen excerpt of the replied-to message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_snippet: Option<String>,
     /// Creation instant.
     pub created_at: String,
 }
@@ -296,6 +308,8 @@ impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
                 .actions_json
                 .as_deref()
                 .and_then(|json| serde_json::from_str(json).ok()),
+            reply_to_seq: message.reply_to_seq,
+            reply_snippet: message.reply_snippet.clone(),
             created_at: message.created_at.clone(),
         }
     }
@@ -1058,6 +1072,32 @@ pub trait AssistantBackend: Send + Sync {
                 reasoning: None,
             })
     }
+
+    /// Streams provider reasoning/content fragments before returning the reply.
+    ///
+    /// The default backend cannot stream; it still forwards one delta so the UI
+    /// always receives a `ThoughtDelta` for a reasoning or prose block.
+    fn answer_with_tools_streaming(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        let reply = self.answer_with_tools(system, history, prompt, image, tools)?;
+        let text = match &reply {
+            BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
+            BackendReply::ToolCalls {
+                text, reasoning, ..
+            } => reasoning.as_deref().unwrap_or(text),
+        };
+        if !text.trim().is_empty() {
+            on_delta(text);
+        }
+        Ok(reply)
+    }
 }
 
 /// OpenAI-compatible chat completions backend.
@@ -1249,65 +1289,267 @@ impl AssistantBackend for OpenAiAssistant {
         if !status.is_success() {
             return Err(provider_error(status.as_u16(), &text));
         }
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
-        let message = value
-            .pointer("/choices/0/message")
-            .ok_or_else(|| "assistant returned no message".to_owned())?;
-        let prose = message
-            .get("content")
-            .and_then(|content| content.as_str())
-            .unwrap_or("")
-            .to_owned();
-        let reasoning = ["reasoning_content", "reasoning", "thinking"]
-            .iter()
-            .find_map(|key| message.get(*key).and_then(|value| value.as_str()))
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned);
-        let mut calls = Vec::new();
-        if let Some(raw_calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
-            for (index, raw) in raw_calls.iter().enumerate() {
-                let name = raw
-                    .pointer("/function/name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if name.is_empty() {
-                    continue;
+        parse_chat_body(&text)
+    }
+
+    fn answer_with_tools_streaming(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        match self.stream_with_tools(system, history, prompt, image, tools, on_delta) {
+            Ok(reply) => Ok(reply),
+            // A gateway that rejects `stream` still answers normally; the
+            // fallback forwards its whole reasoning as one delta.
+            Err(_) => {
+                let reply = self.answer_with_tools(system, history, prompt, image, tools)?;
+                let text = match &reply {
+                    BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
+                    BackendReply::ToolCalls {
+                        text, reasoning, ..
+                    } => reasoning.as_deref().unwrap_or(text),
+                };
+                if !text.trim().is_empty() {
+                    on_delta(text);
                 }
-                let arguments = raw
-                    .pointer("/function/arguments")
-                    .and_then(|value| value.as_str())
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                    .unwrap_or_else(|| serde_json::json!({}));
-                let id = raw
-                    .get("id")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("call-{}", index + 1));
-                calls.push(NativeToolCall {
-                    id,
-                    name: name.to_owned(),
-                    arguments,
-                });
+                Ok(reply)
             }
         }
-        if calls.is_empty() {
-            if prose.trim().is_empty() {
-                return Err("assistant returned an empty answer".to_owned());
+    }
+}
+
+impl OpenAiAssistant {
+    /// Posts a streaming completion and parses the SSE frames line by line.
+    fn stream_with_tools(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        let messages = build_messages(system, history, prompt, image);
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": MAX_ANSWER_TOKENS,
+            "stream": true,
+        });
+        if !tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(tools.to_vec());
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        let mut request = self
+            .agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
+        if is_opencode(&self.base_url) {
+            request = request.header("x-opencode-session", &self.session_id);
+        }
+        let mut response = request
+            .send_json(&body)
+            .map_err(|error| format!("assistant stream failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.body_mut().read_to_string().unwrap_or_default();
+            return Err(provider_error(status.as_u16(), &text));
+        }
+        let reader = std::io::BufReader::new(response.into_body().into_reader());
+        read_chat_stream(reader, on_delta)
+    }
+}
+
+/// Parses a non-streaming chat completion body into the backend reply.
+fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "assistant returned a non-JSON body".to_owned())?;
+    let message = value
+        .pointer("/choices/0/message")
+        .ok_or_else(|| "assistant returned no message".to_owned())?;
+    let prose = message
+        .get("content")
+        .and_then(|content| content.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let reasoning = ["reasoning_content", "reasoning", "thinking"]
+        .iter()
+        .find_map(|key| message.get(*key).and_then(|value| value.as_str()))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    let mut calls = Vec::new();
+    if let Some(raw_calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
+        for (index, raw) in raw_calls.iter().enumerate() {
+            let name = raw
+                .pointer("/function/name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() {
+                continue;
             }
-            return Ok(BackendReply::Text {
-                text: prose,
-                reasoning,
+            let arguments = raw
+                .pointer("/function/arguments")
+                .and_then(|value| value.as_str())
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let id = raw
+                .get("id")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("call-{}", index + 1));
+            calls.push(NativeToolCall {
+                id,
+                name: name.to_owned(),
+                arguments,
             });
         }
-        Ok(BackendReply::ToolCalls {
+    }
+    if calls.is_empty() {
+        if prose.trim().is_empty() {
+            return Err("assistant returned an empty answer".to_owned());
+        }
+        return Ok(BackendReply::Text {
             text: prose,
             reasoning,
-            calls,
-        })
+        });
     }
+    Ok(BackendReply::ToolCalls {
+        text: prose,
+        reasoning,
+        calls,
+    })
+}
+
+/// Reads OpenAI-style SSE frames, forwarding reasoning and pre-tool prose.
+fn read_chat_stream<R: std::io::BufRead>(
+    reader: R,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<BackendReply, String> {
+    let mut prose = String::new();
+    let mut reasoning = String::new();
+    let mut calls: std::collections::BTreeMap<usize, (String, String, String)> =
+        std::collections::BTreeMap::new();
+    let mut saw_data = false;
+    let mut raw = String::new();
+    for line in reader.lines() {
+        let line = line.map_err(|error| format!("assistant stream read failed: {error}"))?;
+        if raw.len() < 64 * 1024 {
+            raw.push_str(&line);
+            raw.push('\n');
+        }
+        let Some(payload) = line.trim_start().strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload == "[DONE]" {
+            break;
+        }
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(payload) else {
+            continue;
+        };
+        saw_data = true;
+        if let Some(error) = frame
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str)
+        {
+            return Err(format!("assistant stream error: {error}"));
+        }
+        let Some(delta) = frame.pointer("/choices/0/delta") else {
+            continue;
+        };
+        if let Some(text) = delta.get("content").and_then(serde_json::Value::as_str) {
+            // A provider that streams both would duplicate text; reasoning wins.
+            if reasoning.is_empty() && calls.is_empty() {
+                on_delta(text);
+            }
+            prose.push_str(text);
+        }
+        for key in ["reasoning_content", "reasoning", "thinking"] {
+            if let Some(text) = delta.get(key).and_then(serde_json::Value::as_str) {
+                reasoning.push_str(text);
+                on_delta(text);
+            }
+        }
+        if let Some(items) = delta
+            .get("tool_calls")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let index = item
+                    .get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(calls.len() as u64) as usize;
+                let entry = calls.entry(index).or_default();
+                if let Some(id) = item.get("id").and_then(serde_json::Value::as_str) {
+                    if !id.is_empty() {
+                        entry.0 = id.to_owned();
+                    }
+                }
+                if let Some(name) = item
+                    .pointer("/function/name")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    entry.1.push_str(name);
+                }
+                if let Some(arguments) = item
+                    .pointer("/function/arguments")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    entry.2.push_str(arguments);
+                }
+            }
+        }
+    }
+    if !saw_data {
+        // The gateway ignored `stream` and answered with one JSON body.
+        return parse_chat_body(&raw);
+    }
+    let calls: Vec<NativeToolCall> = calls
+        .into_values()
+        .enumerate()
+        .filter_map(|(index, (id, name, arguments))| {
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(NativeToolCall {
+                id: if id.is_empty() {
+                    format!("call-{}", index + 1)
+                } else {
+                    id
+                },
+                name: name.to_owned(),
+                arguments: serde_json::from_str(&arguments)
+                    .unwrap_or_else(|_| serde_json::json!({})),
+            })
+        })
+        .collect();
+    let reasoning = (!reasoning.trim().is_empty()).then_some(reasoning);
+    if calls.is_empty() {
+        if prose.trim().is_empty() {
+            return Err("assistant stream ended without an answer".to_owned());
+        }
+        return Ok(BackendReply::Text {
+            text: prose,
+            reasoning,
+        });
+    }
+    Ok(BackendReply::ToolCalls {
+        text: prose,
+        reasoning,
+        calls,
+    })
 }
 
 /// Trims a question and returns a readable error when it is empty.
@@ -1743,5 +1985,64 @@ mod tests {
         // Oversized hidden blocks are clipped like the question.
         let huge = compose_tail_question("q", Some(&"x".repeat(MAX_QUESTION_CHARS + 50)), None);
         assert_eq!(huge.chars().count(), MAX_QUESTION_CHARS + 4);
+    }
+
+    #[test]
+    fn streaming_sse_forwards_reasoning_and_accumulates_tool_calls() {
+        // Fragmented tool-call names and arguments are the shape every
+        // OpenAI-compatible stream uses; they must join before parsing.
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Think \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",",
+            "\"function\":{\"name\":\"workspace.\",\"arguments\":\"{\\\"fnId\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,",
+            "\"function\":{\"name\":\"setFocus\",\"arguments\":\"\\\"x\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut deltas: Vec<String> = Vec::new();
+        let reply = read_chat_stream(std::io::Cursor::new(frames), &mut |text| {
+            deltas.push(text.to_owned())
+        })
+        .expect("stream");
+        assert_eq!(deltas, vec!["Think ".to_owned(), "first.".to_owned()]);
+        match reply {
+            BackendReply::ToolCalls {
+                reasoning, calls, ..
+            } => {
+                assert_eq!(reasoning.as_deref(), Some("Think first."));
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].name, "workspace.setFocus");
+                assert_eq!(calls[0].arguments["fnId"], "x");
+            }
+            other => panic!("expected tool calls, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stream_without_reasoning_forwards_content_and_a_plain_body_falls_back() {
+        let mut deltas: Vec<String> = Vec::new();
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let reply = read_chat_stream(std::io::Cursor::new(frames), &mut |text| {
+            deltas.push(text.to_owned())
+        })
+        .expect("stream");
+        assert_eq!(deltas.concat(), "Hello world");
+        assert!(matches!(reply, BackendReply::Text { .. }));
+
+        // A gateway that ignored `stream` answers with one JSON body.
+        let body = r#"{"choices":[{"message":{"content":"plain"}}]}"#;
+        let reply = read_chat_stream(std::io::Cursor::new(body), &mut |_| {}).expect("plain body");
+        assert_eq!(
+            reply,
+            BackendReply::Text {
+                text: "plain".to_owned(),
+                reasoning: None,
+            }
+        );
     }
 }

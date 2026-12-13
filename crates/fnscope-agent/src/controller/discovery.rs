@@ -4,18 +4,19 @@ use crate::tools::{ToolRegistry, ToolSpec};
 use serde_json::{json, Value};
 
 /// Tools every turn can call without discovery: read-only or control tools.
-const CORE_TOOLS: [&str; 8] = [
+const CORE_TOOLS: [&str; 10] = [
     "tools.discover",
     "todo_write",
     "workspace.searchFunctions",
     "workspace.getFunction",
     "workspace.read_file",
     "workspace.list_dir",
+    "workspace.setFocus",
+    "workspace.clearFocus",
     "blueprint.listSchemas",
     "task",
 ];
 
-/// Resolves the always-available specs in directory order.
 /// Resolves the always-available specs in directory order.
 pub(super) fn core_tools(registry: &ToolRegistry) -> Vec<ToolSpec> {
     let core: Vec<ToolSpec> = CORE_TOOLS
@@ -31,7 +32,6 @@ pub(super) fn core_tools(registry: &ToolRegistry) -> Vec<ToolSpec> {
     }
 }
 
-/// Loads requested schemas into the active turn and returns their descriptors.
 /// Loads requested schemas into the active turn and returns their descriptors.
 pub(super) fn discover_schemas(
     registry: &ToolRegistry,

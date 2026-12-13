@@ -46,6 +46,8 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.invokeFn"
                     | "workspace.searchFunctions"
                     | "workspace.getFunction"
+                    | "workspace.setFocus"
+                    | "workspace.clearFocus"
                     | "blueprint.listSchemas"
                     | "tools.discover"
                     | "todo_write"
@@ -309,6 +311,22 @@ fn all_tools() -> Vec<ToolSpec> {
             "workspace.getFunction",
             "Read one full function record (signature, steps, callers) by fnId.",
             object(json!({ "fnId": { "type": "string" } }), &["fnId"]),
+        ),
+        def(
+            "workspace.setFocus",
+            "Isolate one function, draft, schema or file in the workspace and make it the active focus.",
+            object(
+                json!({
+                    "kind": { "type": "string", "enum": ["function", "draft", "schema", "file"] },
+                    "target": { "type": "string" }
+                }),
+                &["target"],
+            ),
+        ),
+        def(
+            "workspace.clearFocus",
+            "Clear the active workspace focus and return the composer to the project.",
+            object(json!({}), &[]),
         ),
         def(
             "workspace.checkBlueprint",

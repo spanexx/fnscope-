@@ -54,6 +54,59 @@ impl AgentModel for FenceModel {
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String> {
+        let prompt = self.prompt(transcript, capabilities, advertised);
+        let raw = self.backend.answer_with_tools(
+            &self.system,
+            &self.history,
+            &prompt,
+            self.image.as_deref(),
+            &advertised
+                .iter()
+                .map(ToolSpec::to_openai)
+                .collect::<Vec<_>>(),
+        )?;
+        self.interpret(raw)
+    }
+
+    fn complete_streaming(
+        &mut self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<ModelReply, String> {
+        let prompt = self.prompt(transcript, capabilities, advertised);
+        let raw = self.backend.answer_with_tools_streaming(
+            &self.system,
+            &self.history,
+            &prompt,
+            self.image.as_deref(),
+            &advertised
+                .iter()
+                .map(ToolSpec::to_openai)
+                .collect::<Vec<_>>(),
+            on_delta,
+        )?;
+        self.interpret(raw)
+    }
+
+    fn set_mode(&mut self, mode: &str) {
+        self.mode = mode.to_owned();
+    }
+
+    fn last_reasoning(&self) -> Option<String> {
+        self.last_reasoning.clone()
+    }
+}
+
+impl FenceModel {
+    /// Renders the bounded prompt for one step; both complete paths share it.
+    fn prompt(
+        &self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
+    ) -> String {
         let directory = capabilities
             .iter()
             .map(|tool| format!("- {}: {}", tool.name, tool.description))
@@ -73,11 +126,14 @@ impl AgentModel for FenceModel {
             "Mode: build. File writes, code generation and blueprint mutations are allowed. \
              Destructive terminal commands and blueprint deletes require approval."
         };
-        let prompt = format!(
+        format!(
             "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
              only the loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
              For multi-step requests, first call `todo_write` with a short task list, and update it \
-             (in_progress then completed) as you work. Before using a tool that is not in the \
+             (in_progress then completed) as you work. When the user asks to focus on, isolate or \
+             switch to a function, draft, schema or file, call `workspace.setFocus` with the name \
+             they said; call `workspace.clearFocus` when they ask to leave that focus. Before using \
+             a tool that is not in the \
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use exactly one \
              ```fnscope-actions fence for calls. The final answer must be only the answer; do not \
              repeat the plan, numbered steps or internal notes in it. State results only from tool \
@@ -86,17 +142,11 @@ impl AgentModel for FenceModel {
             directory,
             active,
             clip(&conversation, MAX_TRANSCRIPT_CHARS)
-        );
-        let raw = self.backend.answer_with_tools(
-            &self.system,
-            &self.history,
-            &prompt,
-            self.image.as_deref(),
-            &advertised
-                .iter()
-                .map(ToolSpec::to_openai)
-                .collect::<Vec<_>>(),
-        )?;
+        )
+    }
+
+    /// Turns one provider reply into the controller's final or tool-call shape.
+    fn interpret(&mut self, raw: BackendReply) -> Result<ModelReply, String> {
         let (text, actions) = match raw {
             BackendReply::Text { text, reasoning } => {
                 self.last_reasoning = reasoning;
@@ -135,16 +185,6 @@ impl AgentModel for FenceModel {
         Ok(ModelReply::ToolCalls { text, calls })
     }
 
-    fn set_mode(&mut self, mode: &str) {
-        self.mode = mode.to_owned();
-    }
-
-    fn last_reasoning(&self) -> Option<String> {
-        self.last_reasoning.clone()
-    }
-}
-
-impl FenceModel {
     fn tool_call(&mut self, action: &AssistantActionEnvelope) -> ToolCall {
         self.calls += 1;
         ToolCall {

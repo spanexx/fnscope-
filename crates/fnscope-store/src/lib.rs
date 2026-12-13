@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 11;
+pub const STORE_SCHEMA_VERSION: i64 = 12;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -96,6 +96,10 @@ pub struct AssistantMessage {
     pub source_msg_id: Option<String>,
     /// Creation instant.
     pub created_at: String,
+    /// Message this user turn replies to, when any.
+    pub reply_to_seq: Option<i64>,
+    /// Short excerpt of the replied-to message, frozen at send time.
+    pub reply_snippet: Option<String>,
 }
 
 /// One Execution Scope: a durable `s<assistantSeq>` or child `s<parent>.<k>` record.
@@ -516,6 +520,8 @@ impl Store {
                 actions_json TEXT,
                 source_msg_id TEXT,
                 created_at TEXT NOT NULL,
+                reply_to_seq INTEGER,
+                reply_snippet TEXT,
                 UNIQUE(session_id, seq)
             );
             CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
@@ -591,6 +597,16 @@ impl Store {
                 "schemas",
                 "source_file",
                 "ALTER TABLE schemas ADD COLUMN source_file TEXT",
+            ),
+            (
+                "assistant_messages",
+                "reply_to_seq",
+                "ALTER TABLE assistant_messages ADD COLUMN reply_to_seq INTEGER",
+            ),
+            (
+                "assistant_messages",
+                "reply_snippet",
+                "ALTER TABLE assistant_messages ADD COLUMN reply_snippet TEXT",
             ),
         ] {
             let exists = connection
@@ -2123,7 +2139,35 @@ impl Store {
             actions_json: actions_json.map(str::to_owned),
             source_msg_id: source_msg_id.map(str::to_owned),
             created_at: now,
+            reply_to_seq: None,
+            reply_snippet: None,
         })
+    }
+
+    /// Records which `#mN` a user turn replies to, with a frozen excerpt.
+    pub fn set_assistant_reply(
+        &self,
+        session_id: &str,
+        seq: i64,
+        reply_to_seq: Option<i64>,
+        snippet: Option<&str>,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages
+             SET reply_to_seq = ?3, reply_snippet = ?4
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, reply_to_seq, snippet],
+        )?;
+        if changed == 0 {
+            bail!(
+                "unknown assistant message: {} in {session_id}",
+                message_ref(seq)
+            );
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Updates one placeholder's content, actions and status; absent fields are kept.
@@ -2169,6 +2213,7 @@ impl Store {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                    reply_to_seq, reply_snippet,
                     created_at
              FROM assistant_messages
              WHERE session_id = ?1
@@ -2235,6 +2280,7 @@ impl Store {
             let pattern = format!("%{}%", escape_like(&text.to_lowercase()));
             let mut statement = connection.prepare(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                        reply_to_seq, reply_snippet,
                         created_at
                  FROM assistant_messages
                  WHERE session_id = ?1 AND LOWER(content) LIKE ?2 ESCAPE '\\'
@@ -2359,6 +2405,7 @@ impl Store {
         Ok(connection
             .query_row(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                        reply_to_seq, reply_snippet,
                         created_at
                  FROM assistant_messages WHERE session_id = ?1 AND seq = ?2",
                 params![session_id, seq],
@@ -3344,7 +3391,9 @@ fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantM
         status: row.get(5)?,
         actions_json: row.get(6)?,
         source_msg_id: row.get(7)?,
-        created_at: row.get(8)?,
+        reply_to_seq: row.get(8)?,
+        reply_snippet: row.get(9)?,
+        created_at: row.get(10)?,
     })
 }
 
@@ -3386,6 +3435,7 @@ fn select_assistant_range(
 ) -> Result<Vec<AssistantMessage>> {
     let mut statement = connection.prepare(
         "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
+                reply_to_seq, reply_snippet,
                 created_at
          FROM assistant_messages
          WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3
@@ -3889,7 +3939,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "11", "the schema version must bump to 11");
+        assert_eq!(version, "12", "the schema version must bump to 12");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4253,7 +4303,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "11", "the schema version must bump to 11");
+        assert_eq!(version, "12", "the schema version must bump to 12");
         drop(connection);
 
         let blueprint = store
@@ -4635,7 +4685,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "11", "the schema version must bump to 11");
+        assert_eq!(version, "12", "the schema version must bump to 12");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -4721,7 +4771,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "11", "the schema version must bump to 11");
+        assert_eq!(version, "12", "the schema version must bump to 12");
         drop(connection);
 
         assert_eq!(
@@ -5793,5 +5843,76 @@ mod tests {
             .list_assistant_messages(&recreated.id, 10)
             .expect("list")
             .is_empty());
+    }
+
+    #[test]
+    fn a_reply_reference_round_trips_through_the_archive() {
+        let dir = TestDir::new("assistant-reply");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/reply")
+            .expect("session");
+        let question = store
+            .append_assistant_message(&session.id, "user", "what changed?", "complete", None, None)
+            .expect("question");
+        store
+            .append_assistant_message(
+                &session.id,
+                "user",
+                "Make it stricter.",
+                "complete",
+                None,
+                None,
+            )
+            .expect("reply");
+        store
+            .set_assistant_reply(&session.id, 2, Some(question.seq), Some("what changed?"))
+            .expect("set reply");
+
+        let messages = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("list");
+        assert_eq!(messages[1].reply_to_seq, Some(question.seq));
+        assert_eq!(messages[1].reply_snippet.as_deref(), Some("what changed?"));
+        assert_eq!(messages[0].reply_to_seq, None);
+    }
+
+    #[test]
+    fn schema_eleven_gains_the_reply_columns_in_place() {
+        let dir = TestDir::new("assistant-reply-migrate");
+        let path = dir.path().join("fnscope.db");
+        {
+            let store = Store::open(&path).expect("open store");
+            let connection = store.lock();
+            connection
+                .execute(
+                    "ALTER TABLE assistant_messages DROP COLUMN reply_to_seq",
+                    [],
+                )
+                .expect("drop reply_to_seq");
+            connection
+                .execute(
+                    "ALTER TABLE assistant_messages DROP COLUMN reply_snippet",
+                    [],
+                )
+                .expect("drop reply_snippet");
+            connection
+                .execute(
+                    "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
+                    [],
+                )
+                .expect("rewind version");
+        }
+        let store = Store::open(&path).expect("migrate the store");
+        let connection = store.lock();
+        let columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(assistant_messages)")
+            .expect("prepare")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("columns")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("read columns");
+        assert!(columns.iter().any(|name| name == "reply_to_seq"));
+        assert!(columns.iter().any(|name| name == "reply_snippet"));
     }
 }

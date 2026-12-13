@@ -21,6 +21,7 @@ use crate::agent::tools::blueprint::{
     UpsertDraftTool, UpsertSchemaTool,
 };
 use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
+use crate::agent::tools::focus::{ClearFocusTool, SetFocusTool};
 use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
 use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
@@ -303,6 +304,11 @@ fn build_registry(
         root.to_path_buf(),
         Arc::clone(store),
     )));
+    registry.register(Box::new(SetFocusTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(ClearFocusTool));
     if harness.is_some() {
         // Only the parent spawns MCP children; nested scopes inherit nothing.
         crate::agent::mcp::register_configured_mcp(&mut registry);

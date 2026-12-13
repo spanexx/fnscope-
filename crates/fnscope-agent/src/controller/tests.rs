@@ -704,3 +704,210 @@ fn max_steps_seals_without_looping_forever() {
         Some(AgentEvent::ScopeSealed { reason }) if reason == "stuck"
     ));
 }
+
+#[test]
+fn thought_deltas_arrive_before_the_completion_row() {
+    struct Streaming;
+    impl AgentModel for Streaming {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            Err("the streaming path must be used".to_owned())
+        }
+
+        fn complete_streaming(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+            on_delta: &mut dyn FnMut(&str),
+        ) -> Result<ModelReply, String> {
+            on_delta("We need ");
+            on_delta("to answer.");
+            Ok(ModelReply::Final("Done.".to_owned()))
+        }
+    }
+    let mut sink = Recorder::default();
+    run(
+        "s2",
+        2,
+        "build",
+        "Answer",
+        &mut Streaming,
+        &registry(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    let deltas: Vec<&str> = sink
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ThoughtDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, vec!["We need ", "to answer."]);
+    let completed = sink
+        .events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::ThoughtCompleted { .. }));
+    let last_delta = sink
+        .events
+        .iter()
+        .rposition(|event| matches!(event, AgentEvent::ThoughtDelta { .. }));
+    assert!(last_delta < completed);
+}
+
+#[test]
+fn approval_preview_quotes_the_exact_command_and_file_operation() {
+    struct Gate;
+    impl PermissionGate for Gate {
+        fn check(&self, _call: &ToolCall) -> Effect {
+            Effect::Ask
+        }
+        fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+            PermissionReply::Once
+        }
+        fn remember(&mut self, _call: &ToolCall) {}
+    }
+    struct Shell;
+    impl Tool for Shell {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("terminal.run", "Shell", &[("command", "string", true)])
+        }
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            ToolResult::done("ran", call.args.clone())
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(Shell));
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "terminal.run".to_owned(),
+                args: json!({ "command": "python3 -m pytest -q" }),
+            }],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    run(
+        "s2",
+        2,
+        "build",
+        "Run tests",
+        &mut model,
+        &registry,
+        &mut Gate,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    let asked = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::PermissionAsked {
+                preview, resources, ..
+            } => Some((preview.clone(), resources.clone())),
+            _ => None,
+        })
+        .expect("approval requested");
+    assert_eq!(asked.0, "$ python3 -m pytest -q");
+    assert_eq!(asked.1, vec!["python3 -m pytest -q".to_owned()]);
+
+    let write = describe_permission(
+        &ToolCall {
+            id: "c".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({ "path": "app/orders.py", "content": "def create_order():\n    return 1\n" }),
+        },
+        400,
+    );
+    assert!(write.starts_with("Write  app/orders.py\n+ def create_order():"));
+    let patch = describe_permission(
+        &ToolCall {
+            id: "c".to_owned(),
+            name: "workspace.patch_file".to_owned(),
+            args: json!({ "path": "app/orders.py", "find": "old", "replace": "new" }),
+        },
+        400,
+    );
+    assert!(patch.contains("Patch  app/orders.py"));
+    assert!(patch.contains("- old"));
+    assert!(patch.contains("+ new"));
+}
+
+#[test]
+fn a_focus_tool_emits_the_resolved_target() {
+    struct Focus;
+    impl Tool for Focus {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("workspace.setFocus", "Focus", &[("target", "string", true)])
+        }
+        fn execute(&self, _call: &ToolCall) -> ToolResult {
+            ToolResult::done(
+                "focused function create_order",
+                json!({ "kind": "function", "id": "create_order", "name": "create_order", "file": "app.py" }),
+            )
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(Focus));
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Focusing.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "workspace.setFocus".to_owned(),
+                args: json!({ "target": "create_order" }),
+            }],
+        },
+        ModelReply::Final("Focused create_order.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    run(
+        "s7",
+        7,
+        "build",
+        "Focus on create_order",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    let focus = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::FocusChanged {
+                target_kind,
+                id,
+                name,
+                file,
+                scope_id,
+            } => Some((
+                target_kind.clone(),
+                id.clone(),
+                name.clone(),
+                file.clone(),
+                scope_id.clone(),
+            )),
+            _ => None,
+        })
+        .expect("focus event");
+    assert_eq!(focus.0, "function");
+    assert_eq!(focus.1, "create_order");
+    assert_eq!(focus.2, "create_order");
+    assert_eq!(focus.3.as_deref(), Some("app.py"));
+    assert_eq!(focus.4, "s7");
+}

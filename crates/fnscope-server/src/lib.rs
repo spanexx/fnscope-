@@ -1914,7 +1914,7 @@ async fn answer_in_scope(
         }
     };
     // Hidden context only enters the prompt tail; `question` alone is archived.
-    let tail_question = assistant::compose_tail_question(
+    let mut tail_question = assistant::compose_tail_question(
         &question,
         request.focus.as_deref(),
         request.active_context.as_deref(),
@@ -1995,6 +1995,13 @@ async fn answer_in_scope(
                 .collect::<Vec<_>>();
             let question = question.clone();
             let compaction_mode = session_compaction_mode.clone();
+            let reply_to_seq = request.reply_to_seq.filter(|seq| *seq > 0);
+            let reply_snippet = request
+                .reply_snippet
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| clip_text(text, 400));
             match tokio::task::spawn_blocking(move || {
                 persist_ask_start(
                     &store,
@@ -2003,6 +2010,8 @@ async fn answer_in_scope(
                     &compaction_mode,
                     &history,
                     &question,
+                    reply_to_seq,
+                    reply_snippet.as_deref(),
                 )
             })
             .await
@@ -2024,6 +2033,34 @@ async fn answer_in_scope(
         }
         None => None,
     };
+
+    // A reply quotes the archived message the user pointed at; the browser's
+    // excerpt is only a fallback for the stateless/legacy path.
+    let reply_excerpt = request.reply_to_seq.and_then(|seq| {
+        if seq <= 0 {
+            return None;
+        }
+        let archived_text = archived.as_ref().and_then(|archived| {
+            archived
+                .messages
+                .iter()
+                .find(|message| message.seq == seq)
+                .map(|message| message.content.clone())
+        });
+        let text = archived_text.or_else(|| request.reply_snippet.clone())?;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "The user is replying to #m{seq}. That message said:\n{}",
+            clip_text(text, 600)
+        ))
+    });
+    if let Some(reply) = reply_excerpt.as_deref() {
+        tail_question.push_str("\n\n");
+        tail_question.push_str(reply);
+    }
 
     let (mut system, mut history, mut prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
@@ -2065,13 +2102,17 @@ async fn answer_in_scope(
                     "agent loop requires the session store".to_owned(),
                 );
             };
-            let hidden_context = [request.focus.as_deref(), request.active_context.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let hidden_context = [
+                request.focus.as_deref(),
+                request.active_context.as_deref(),
+                reply_excerpt.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
             let agent_context = if hidden_context.is_empty() {
                 context.clone()
             } else {
@@ -2459,7 +2500,19 @@ fn session_scope_key(scope: &ScopeConfig) -> String {
         .unwrap_or_else(|| scope.id.clone())
 }
 
+/// Bounds a stored excerpt without splitting a UTF-8 character.
+fn clip_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    text.chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>()
+        + "…"
+}
+
 /// Persists the user turn and the streaming placeholder before the model call.
+#[allow(clippy::too_many_arguments)]
 fn persist_ask_start(
     store: &fnscope_store::Store,
     scope_key: &str,
@@ -2467,6 +2520,8 @@ fn persist_ask_start(
     compaction_mode: &str,
     history: &[(String, String)],
     question: &str,
+    reply_to_seq: Option<i64>,
+    reply_snippet: Option<&str>,
 ) -> anyhow::Result<ArchivedAsk> {
     let session = store.get_or_create_assistant_session_with_defaults(
         scope_key,
@@ -2489,6 +2544,9 @@ fn persist_ask_start(
     }
     let user =
         store.append_assistant_message(&session.id, "user", question, "complete", None, None)?;
+    if reply_to_seq.is_some() || reply_snippet.is_some() {
+        store.set_assistant_reply(&session.id, user.seq, reply_to_seq, reply_snippet)?;
+    }
     let assistant = store.append_assistant_message(
         &session.id,
         "assistant",
@@ -6508,6 +6566,65 @@ mod tests {
                 .count(),
             1
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reply_reference_is_persisted_and_quoted_to_the_model() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(MockAssistant {
+            prompts: Arc::clone(&prompts),
+        })));
+        let post = |body: serde_json::Value| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/assistant")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("valid assistant request")
+        };
+        let _ = call(
+            app.clone(),
+            post(json!({ "fnId": "target", "question": "original question" })),
+        )
+        .await;
+        let response = body_json(
+            call(
+                app.clone(),
+                post(json!({
+                    "fnId": "target",
+                    "question": "make it stricter",
+                    "replyToSeq": 1,
+                    "replySnippet": "original question"
+                })),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(response["ok"], true);
+        let session = body_json(
+            call(
+                app,
+                Request::builder()
+                    .uri("/api/scopes/default/assistant/session")
+                    .body(Body::empty())
+                    .expect("valid request"),
+            )
+            .await,
+        )
+        .await;
+        let messages = session["messages"].as_array().expect("messages");
+        let reply = messages
+            .iter()
+            .find(|message| message["content"] == "make it stricter")
+            .expect("reply turn");
+        assert_eq!(reply["replyToSeq"], 1);
+        assert_eq!(reply["replySnippet"], "original question");
+        let captured = prompts.lock().expect("prompts");
+        let prompt = captured.last().expect("prompt");
+        assert!(prompt.contains("replying to #m1"));
+        assert!(prompt.contains("original question"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

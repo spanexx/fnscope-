@@ -289,6 +289,30 @@ mod tests {
             gate.check(&call("blueprint.deleteDraft", json!({ "draftId": "d" }))),
             Effect::Allow
         );
+        // Full Access never prompts for the standard workspace surface; only the
+        // explicit deny rules above may stop a call.
+        for (name, args) in [
+            ("workspace.read_file", json!({ "path": "src/a.py" })),
+            ("workspace.list_dir", json!({ "path": "src" })),
+            (
+                "workspace.patch_file",
+                json!({ "path": "src/a.py", "find": "a", "replace": "b" }),
+            ),
+            ("workspace.generateCode", json!({ "dryRun": false })),
+            ("workspace.invokeFn", json!({ "fnId": "greet" })),
+            ("workspace.searchFunctions", json!({ "query": "greet" })),
+            ("workspace.getFunction", json!({ "fnId": "greet" })),
+            ("workspace.setFocus", json!({ "target": "greet" })),
+            ("workspace.clearFocus", json!({})),
+            ("blueprint.upsertSchema", json!({})),
+            ("blueprint.upsertDraft", json!({})),
+            ("blueprint.wireEdge", json!({})),
+            ("ui.selectBlock", json!({ "kind": "schema", "id": "s" })),
+            ("terminal.run", json!({ "command": "python3 -m pytest -q" })),
+            ("terminal.send", json!({ "sessionId": "t", "text": "y" })),
+        ] {
+            assert_eq!(gate.check(&call(name, args)), Effect::Allow, "{name}");
+        }
     }
 
     #[test]
@@ -323,6 +347,14 @@ mod tests {
         );
         assert_eq!(
             limited.check(&call("workspace.read_file", json!({ "path": "src/a.py" }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            limited.check(&call("workspace.setFocus", json!({ "target": "greet" }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            limited.check(&call("workspace.clearFocus", json!({}))),
             Effect::Allow
         );
         // The test struct must not carry a store for this check.

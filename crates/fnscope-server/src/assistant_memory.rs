@@ -888,6 +888,8 @@ mod tests {
             actions_json: None,
             source_msg_id: None,
             created_at: "2026-12-10T00:00:00Z".to_owned(),
+            reply_to_seq: None,
+            reply_snippet: None,
         }
     }
 

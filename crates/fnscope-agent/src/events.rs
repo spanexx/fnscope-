@@ -39,6 +39,8 @@ pub enum AgentEvent {
     },
     /// The model is thinking about this step.
     ThoughtStarted { step: usize },
+    /// One live reasoning fragment; several arrive before `ThoughtCompleted`.
+    ThoughtDelta { step: usize, text: String },
     /// The model finished thinking; the summary is its reasoning or stated plan.
     ThoughtCompleted {
         step: usize,
@@ -115,6 +117,19 @@ pub enum AgentEvent {
         error: String,
         retryable: bool,
     },
+    /// The user's active workspace focus moved to one function, draft, schema or file.
+    ///
+    /// The target kind is `targetKind` because the enum tag already owns `kind`.
+    FocusChanged {
+        #[serde(rename = "targetKind")]
+        target_kind: String,
+        id: String,
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(rename = "scopeId")]
+        scope_id: String,
+    },
     /// The scope can no longer change.
     ScopeSealed { reason: String },
     /// The assistant's human-readable reply, outside the scope.
@@ -128,6 +143,7 @@ impl AgentEvent {
             Self::ScopeOpened { .. } => "ScopeOpened",
             Self::StepStarted { .. } => "StepStarted",
             Self::ThoughtStarted { .. } => "ThoughtStarted",
+            Self::ThoughtDelta { .. } => "ThoughtDelta",
             Self::ThoughtCompleted { .. } => "ThoughtCompleted",
             Self::TasksUpdated { .. } => "TasksUpdated",
             Self::ThoughtSummary { .. } => "ThoughtSummary",
@@ -139,6 +155,7 @@ impl AgentEvent {
             Self::WorkspaceInvalidated { .. } => "WorkspaceInvalidated",
             Self::Diagnostics { .. } => "Diagnostics",
             Self::ActionFailed { .. } => "ActionFailed",
+            Self::FocusChanged { .. } => "FocusChanged",
             Self::ScopeSealed { .. } => "ScopeSealed",
             Self::FinalReply { .. } => "FinalReply",
         }

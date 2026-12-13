@@ -72,6 +72,8 @@ impl Policy {
             Rule::new("workspace.list_dir", "*", Effect::Allow),
             Rule::new("workspace.searchFunctions", "*", Effect::Allow),
             Rule::new("workspace.getFunction", "*", Effect::Allow),
+            Rule::new("workspace.setFocus", "*", Effect::Allow),
+            Rule::new("workspace.clearFocus", "*", Effect::Allow),
             Rule::new("workspace.checkBlueprint", "*", Effect::Allow),
             Rule::new("workspace.scanProject", "*", Effect::Allow),
             Rule::new("workspace.invokeFn", "*", Effect::Allow),

@@ -59,6 +59,14 @@ pub fn describe_action(call: &ToolCall) -> String {
             format!("Search  {}", if query.is_empty() { "*" } else { query })
         }
         "workspace.getFunction" => format!("Read  {}", arg("fnId")),
+        "workspace.setFocus" => {
+            let target = arg("target");
+            format!(
+                "Focus  {}",
+                if target.is_empty() { "target" } else { target }
+            )
+        }
+        "workspace.clearFocus" => "Focus  clear".to_owned(),
         "blueprint.listSchemas" => "Blueprint  listSchemas".to_owned(),
         "workspace.checkBlueprint" => "Blueprint  check".to_owned(),
         "blueprint.upsertSchema" => {
@@ -95,6 +103,73 @@ pub fn describe_action(call: &ToolCall) -> String {
         }
         other => format!("Run  {other}"),
     }
+}
+
+/// Exact, human-readable preview of what an approval would execute.
+pub(super) fn describe_permission(call: &ToolCall, limit: usize) -> String {
+    let arg = |key: &str| call.args.get(key).and_then(Value::as_str).unwrap_or("");
+    let text = match call.name.as_str() {
+        "terminal.run" => format!("$ {}", arg("command")),
+        "terminal.send" => {
+            let session = arg("sessionId");
+            let input = arg("text");
+            format!("$ send to {session}: {input}")
+        }
+        "workspace.write_file" => {
+            let path = arg("path");
+            let content = arg("content");
+            let mut preview = format!("Write  {path}\n");
+            for line in content.lines().take(8) {
+                preview.push_str(&format!("+ {line}\n"));
+            }
+            if content.lines().count() > 8 {
+                preview.push_str("+ ...");
+            }
+            preview
+        }
+        "workspace.patch_file" => format!(
+            "Patch  {}\n- {}\n+ {}",
+            arg("path"),
+            arg("find"),
+            arg("replace")
+        ),
+        other => {
+            let args = serde_json::to_string_pretty(&call.args).unwrap_or_else(|_| "{}".to_owned());
+            format!("{other}\n{args}")
+        }
+    };
+    clip(&text, limit)
+}
+
+/// Resources an approval covers, shown as chips beside the preview.
+pub(super) fn permission_resources(call: &ToolCall) -> Vec<String> {
+    let arg = |key: &str| {
+        call.args
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let resource = match call.name.as_str() {
+        "terminal.run" | "terminal.send" => arg("command"),
+        _ => arg("path"),
+    };
+    if resource.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![resource]
+    }
+}
+
+/// Bounds a preview without splitting a UTF-8 character.
+fn clip(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    text.chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>()
+        + "…"
 }
 
 /// True when a tool changes the workspace graph, blueprint or files.

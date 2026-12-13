@@ -66,6 +66,17 @@ pub trait AgentModel {
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String>;
 
+    /// Produces the next reply and forwards live reasoning fragments as they arrive.
+    fn complete_streaming(
+        &mut self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
+        _on_delta: &mut dyn FnMut(&str),
+    ) -> Result<ModelReply, String> {
+        self.complete(transcript, capabilities, advertised)
+    }
+
     /// Tells the adapter which policy is active so it can state the rules.
     fn set_mode(&mut self, _mode: &str) {}
 
