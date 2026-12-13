@@ -3,6 +3,15 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Assistant session export
+
+### Added
+
+- Export session icon in the assistant header with Markdown and JSON downloads.
+- Versioned `fnscope.session.v1` JSON containing session id, scope/focus metadata, `mN` message
+  ids, raw events, child scopes and resolved tool calls.
+- Readable Markdown export with message ids, context, replies and tool-call evidence.
+
 ## v0.18.0 — Agent lifecycle, embodied control and release hardening
 
 **2026-12-13**

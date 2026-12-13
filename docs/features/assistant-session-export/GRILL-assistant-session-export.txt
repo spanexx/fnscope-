@@ -1,0 +1,55 @@
+Status: Locked
+Pack: assistant-session-export
+Date: 2026-12-13
+Owner: orchestrator
+
+# GRILL — assistant session export
+
+Source: user request "I need to be able to save a session at the assistant panel as an md
+or json. will have id messages and the tool calls. Can we add an export icon".
+
+## Locked decisions
+
+[user decision] Add one export icon to the assistant panel header.
+WHY: the panel already puts session-level actions in that header (clear focus, AI setup,
+close); a download menu is discoverable without adding a permanent toolbar.
+SOURCE: user request and the header screenshot.
+
+[user decision] Offer exactly two formats: Markdown (`.md`) and JSON (`.json`).
+WHY: Markdown is readable in an editor or issue; JSON preserves ids, events and tool results
+for replay or tooling.
+SOURCE: user request.
+
+[user decision] The export must contain message ids and the tool calls.
+WHY: the archived `mN`/`#mN` ids are how the user references a turn, and the tool calls are the
+evidence behind an answer.
+SOURCE: user request.
+
+[agent decision] JSON uses a versioned envelope `fnscope.session.v1` with session id, scope,
+focus, messages, raw events and a resolved `toolCalls` list.
+WHY: a plain array of visible bubbles loses the `ActionProposed` → `Observation` pairing and
+the child-scope calls. A versioned envelope lets consumers ignore unknown fields later.
+SOURCE: `Turn`, `AgentEventView` and the assistant archive shapes in the UI.
+
+[agent decision] Markdown carries the same ids and tool calls, but not the raw event JSON.
+WHY: a person reading the `.md` needs the conversation and the tool evidence, not the whole
+transport log. The JSON remains the lossless format.
+SOURCE: the two-format request.
+
+[agent decision] Export runs entirely in the browser from the turns and events the panel already
+has; no server route or store change.
+WHY: the archive is already hydrated into `turns` and `events`, and the user asked for a local
+save. A server route would add a second source of truth for no benefit.
+SOURCE: `AssistantProvider` hydration and `fetchScopeEvents`.
+
+## Out of scope
+
+- PDF, DOCX, ZIP bundles or asset attachments.
+- A server-side archive download route.
+- Editing the session from the exported file.
+- Moving the release tag or version.
+
+## Gate
+
+No open questions. The feature is a small assistant-panel capability with a pure export builder
+and a header menu; it does not change the store, API or agent loop.

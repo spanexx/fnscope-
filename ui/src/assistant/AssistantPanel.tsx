@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Circle,
   Copy,
+  Download,
   Eraser,
   ExternalLink,
   FileText,
@@ -39,6 +40,11 @@ import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
 import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';
+import {
+  buildSessionExport,
+  exportSessionFilename,
+  renderSessionMarkdown,
+} from './exportSession';
 import { isNearBottom } from './scroll';
 
 export interface AssistantPanelProps {
@@ -91,6 +97,7 @@ export default function AssistantPanel({
     fn,
     neighbours,
     configured,
+    sessionId,
     turns,
     question,
     setQuestion,
@@ -145,11 +152,31 @@ export default function AssistantPanel({
     () => new Set()
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!exportOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (exportRef.current && !exportRef.current.contains(event.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExportOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportOpen]);
 
   /** Keeps the newest row visible after layout and markdown hydration. */
   const scrollToBottom = React.useCallback((smooth = false) => {
@@ -295,9 +322,48 @@ export default function AssistantPanel({
     copiedTimer.current = window.setTimeout(() => setCopiedId(null), 1400);
   };
 
+  /** Downloads the current session with archive ids and resolved tool calls. */
+  const exportSession = (format: 'md' | 'json') => {
+    if (!scope || turns.length === 0) return;
+    const focus = fn
+      ? { id: fn.id, name: fn.name, filePath: fn.filePath }
+      : agentFocus
+        ? {
+            id: agentFocus.id,
+            name: agentFocus.name,
+            filePath: agentFocus.file ?? '',
+          }
+        : null;
+    const payload = buildSessionExport({
+      sessionId,
+      scope,
+      turns,
+      mode,
+      access,
+      focus,
+    });
+    const text =
+      format === 'json'
+        ? JSON.stringify(payload, null, 2)
+        : renderSessionMarkdown(payload);
+    const type =
+      format === 'json'
+        ? 'application/json;charset=utf-8'
+        : 'text/markdown;charset=utf-8';
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = exportSessionFilename(payload, format);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    setExportOpen(false);
+  };
+
   /** Reply targets one archived message; the provider persists the reference. */
-  const startReply = (turn: Turn) => {
-    if (typeof turn.seq !== 'number') return;
+  const startReply = (turn: Turn) => {    if (typeof turn.seq !== 'number') return;
     setReplyTo({ seq: turn.seq, content: turn.content });
     window.requestAnimationFrame(() => inputRef.current?.focus());
   };
@@ -985,6 +1051,46 @@ export default function AssistantPanel({
             >
               <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
             </IconButton>
+            <div ref={exportRef} className="relative">
+              <IconButton
+                label="Export session"
+                size="sm"
+                disabled={turns.length === 0}
+                aria-expanded={exportOpen}
+                aria-haspopup="menu"
+                onClick={() => setExportOpen((current) => !current)}
+                title="Export this session as Markdown or JSON"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+              {exportOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Export session format"
+                  data-session-export-menu
+                  className="absolute right-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-md border border-line-strong bg-panel shadow-2xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => exportSession('md')}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-ink transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                    Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => exportSession('json')}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-ink transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <Download className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                    JSON (.json)
+                  </button>
+                </div>
+              ) : null}
+            </div>
             {onOpenSettings ? (
               <IconButton
                 label="AI setup"
