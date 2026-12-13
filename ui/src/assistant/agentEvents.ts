@@ -253,12 +253,17 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
       const errors = Array.isArray(payload.errors)
         ? payload.errors.map((entry) => text(entry)).filter(Boolean)
         : [];
+      const checked = Array.isArray(payload.checked)
+        ? payload.checked.map((entry) => text(entry)).filter(Boolean)
+        : [];
       const ok = payload.ok !== false;
+      const detailParts = errors.length ? errors : [command];
+      if (checked.length) detailParts.push(`Checked: ${checked.join(', ')}`);
       return {
         id,
         kind: event.kind,
         label: `Diagnostics  ${command}`,
-        detail: errors.length ? errors.join('\n') : command,
+        detail: detailParts.join('\n'),
         state: ok ? 'done' : 'failed',
         durationMs: 0,
       };

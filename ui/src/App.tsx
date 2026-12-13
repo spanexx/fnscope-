@@ -2282,6 +2282,39 @@ function WorkspaceApp() {
             canZoomOut={Boolean(scopeBoundary && scopeBoundary.level !== 'project')}
             canZoomIn={Boolean(scopeBoundary && scopeBoundary.level !== 'function')}
           />
+          {appHighlight ? (
+            <div
+              data-highlight-banner
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warn/30 bg-warn/10 px-3 py-1.5 text-[11.5px] leading-4 text-warn"
+            >
+              <span className="font-semibold">Highlighted</span>
+              {appHighlight.reason ? <span>{appHighlight.reason}</span> : null}
+              {appHighlight.file ? (
+                <span className="font-mono text-[10.5px] text-warn/90">
+                  {appHighlight.file}
+                  {appHighlight.line ? `:${appHighlight.line}` : ''}
+                </span>
+              ) : null}
+              {appHighlight.nodeIds.length ? (
+                <span className="font-mono text-[10px] text-warn/80">
+                  nodes {appHighlight.nodeIds.join(', ')}
+                </span>
+              ) : null}
+              {appHighlight.edgeIds.length ? (
+                <span className="font-mono text-[10px] text-warn/80">
+                  edges {appHighlight.edgeIds.join(', ')}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                aria-label="Clear highlight"
+                onClick={() => setAppHighlight(null)}
+                className="ml-auto rounded px-1.5 py-0.5 text-[10px] text-warn/80 hover:bg-warn/10 hover:text-warn focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Clear
+              </button>
+            </div>
+          ) : null}
           <div className="flex min-h-0 flex-1 flex-col">
         {graph && (graph.functions.length > 0 || schemas.length > 0 || drafts.length > 0) ? (
           <CanvasViews

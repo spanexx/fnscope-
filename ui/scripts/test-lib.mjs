@@ -816,7 +816,12 @@ test('agent events project into clean scope rows and keep header events out', ()
       seq: 5,
       kind: 'Diagnostics',
       callId: null,
-      payload: { command: 'tsc --noEmit', ok: false, errors: ['TS2322 at greet.ts:8'] },
+      payload: {
+        command: 'tsc --noEmit',
+        ok: false,
+        errors: ['TS2322 at greet.ts:8'],
+        checked: ['src/caller.ts', 'tests/greet.test.ts [test]'],
+      },
       createdAt: '',
     },
     { seq: 6, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' },
@@ -830,7 +835,7 @@ test('agent events project into clean scope rows and keep header events out', ()
     ]
   );
   assert.equal(steps[0].detail, '42 lines');
-  assert.equal(steps[1].detail, 'TS2322 at greet.ts:8');
+  assert.equal(steps[1].detail, 'TS2322 at greet.ts:8\nChecked: src/caller.ts, tests/greet.test.ts [test]');
 
   assert.equal(scopeEventStep({ seq: 7, kind: 'ScopeOpened', payload: {}, createdAt: '' }), null);
   assert.equal(scopeEventStep({ seq: 8, kind: 'ScopeSealed', payload: {}, createdAt: '' }), null);

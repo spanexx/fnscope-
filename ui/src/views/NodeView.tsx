@@ -505,20 +505,6 @@ export default function NodeView({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col px-5 py-4 sm:px-7">
-      {highlight &&
-      (highlight.reason ||
-        highlight.edgeIds.length ||
-        highlight.nodeIds.length) ? (
-        <div
-          data-highlight-banner
-          className="mb-2 shrink-0 rounded-md border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[11.5px] leading-4 text-warn"
-        >
-          <span className="font-semibold">Highlighted</span>
-          {highlight.reason ? `: ${highlight.reason}` : ''}
-          {highlight.edgeIds.length ? ` (edges ${highlight.edgeIds.join(', ')})` : ''}
-          {highlight.nodeIds.length ? ` (nodes ${highlight.nodeIds.join(', ')})` : ''}
-        </div>
-      ) : null}
       <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
