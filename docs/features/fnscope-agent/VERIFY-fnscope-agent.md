@@ -184,3 +184,33 @@
 - `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (142 source files)**.
 - `bash ui/build.sh` rebuilt `ui/dist`.
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
+
+## Streaming thoughts, focus, approvals and replies (2026-12-13)
+
+- **ThoughtDelta.** Persisted per provider fragment. The OpenAI adapter streams SSE, joins
+  fragmented tool calls and falls back to the plain body; a backend without streams forwards one
+  delta. UI merge test covers the open row and the frozen summary.
+- **Focus.** `workspace.setFocus { kind?, target }` and `workspace.clearFocus` are core tools in
+  both modes and always allowed. Resolution covers functions, drafts, schemas and files; success
+  emits `FocusChanged { targetKind, id, name, file?, scopeId }`. Tool test covers every kind;
+  controller test checks the event.
+- **Approvals.** `PermissionAsked.preview` carries the exact command, the write/patch preview or the
+  pretty tool arguments, and `resources` carries the command/path chips. Full Access is audited for
+  reads, writes, patches, blueprint mutations, codegen, invoke, focus, `ui.*` and shells.
+- **Replies.** Schema 12 adds `reply_to_seq` / `reply_snippet` with an in-place migration test.
+  `AssistantRequest.replyToSeq` persists on the user row and is quoted into the hidden prompt; a
+  route test proves both. Hydration restores `? Replying to #mN`.
+- **Thread.** `isNearBottom` keeps following within 56 px; open/refresh force bottom once, a send
+  restores following, and the scroll container keeps `pb-16`. Browser: distance 0, 64 px padding,
+  scroll-up distance grew while top stayed 0.
+
+### Gates
+
+- `cargo fmt --all -- --check` OK.
+- `cargo test --workspace` **658 passed, 0 failed**.
+- `npm --prefix ui test` **131 passed**.
+- `node ui/scripts/check-ui.mjs` **UI_CHECK_OK (143 source files)**.
+- `bash ui/build.sh` rebuilt `ui/dist`.
+- `bash scripts/check-culture.sh` **CULTURE_OK**.
+- Browser: streaming thought text, focus chip + isolation, exact approval preview, Full Access no
+  prompt, copy/reply persistence, bottom scroll and 64 px padding, zero console errors.

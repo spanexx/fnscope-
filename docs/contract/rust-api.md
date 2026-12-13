@@ -1698,10 +1698,10 @@ agent_events(
 }
 ```
 
-Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtSummary`, `ActionProposed`,
-`PermissionAsked`, `PermissionReplied`, `ActionStarted`, `Observation`, `Diagnostics`,
-`ActionFailed`, `ScopeSealed`, `FinalReply`. P0 only writes the first and last; later stack layers
-write the rest.
+Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtStarted`, `ThoughtDelta`,
+`ThoughtCompleted`, `ThoughtSummary`, `TasksUpdated`, `ActionProposed`, `PermissionAsked`,
+`PermissionReplied`, `ActionStarted`, `Observation`, `WorkspaceInvalidated`, `Diagnostics`,
+`ActionFailed`, `FocusChanged`, `ScopeSealed`, `FinalReply`.
 
 When a scope has no event rows, the route projects the archived `assistant_messages.actions_json`
 into the same event view and sets `"projected": true`; the UI keeps its action-chip fallback for
@@ -1855,8 +1855,9 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
 
 ### Events
 
-- `ThoughtStarted { step }` / `ThoughtCompleted { step, durationMs, summary }` wrap every model
-  call. `summary` is the provider's `reasoning_content` when present, otherwise its stated prose.
+- `ThoughtStarted { step }` / `ThoughtDelta { step, text }` /
+  `ThoughtCompleted { step, durationMs, summary }` wrap every model call. `summary` is the
+  provider's `reasoning_content` when present, otherwise its stated prose.
 - `TasksUpdated { tasks: [{ id, title, status }] }` carries the whole task list; `status` is
   `pending`, `in_progress` or `completed`.
 - `ActionStarted` carries a server-written `label` (`Write  src/a.py`, `Shell  pytest -q`,
@@ -1868,8 +1869,9 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
 
 - `tools.discover { tools }` loads full JSON Schemas into the active turn. Only core tools
   (`tools.discover`, `todo_write`, `workspace.read_file`, `workspace.list_dir`,
-  `workspace.searchFunctions`, `workspace.getFunction`, `blueprint.listSchemas`, `task`) are callable
-  before discovery; calling an executable tool that is not loaded fails with a repair observation.
+  `workspace.searchFunctions`, `workspace.getFunction`, `workspace.setFocus`,
+  `workspace.clearFocus`, `blueprint.listSchemas`, `task`) are callable before discovery; calling an
+  executable tool that is not loaded fails with a repair observation.
 - `todo_write { tasks }` replaces the task list, emits `TasksUpdated`, and injects the live list into
   the model tail. When every task is completed the controller appends one system nudge to finish.
 
@@ -1910,3 +1912,57 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
   other tools remember the whole tool. The rule is reloaded for later turns in the same session.
 - Terminal sessions are visible in the shared PTY dock. A remote development server may opt in with
   `FNSCOPE_ALLOW_REMOTE_TERMINAL=1`; loopback remains the default.
+
+## 36. Streaming thoughts, focus, rich approvals and replies (2026-12-13)
+
+Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER` and
+`reply_snippet TEXT`. Both are nullable; the column-list migration adds them to existing stores.
+`AssistantMessage` and the archive view expose `replyToSeq` / `replySnippet` only when set.
+
+### Streaming thoughts
+
+- `ThoughtDelta { step, text }` is persisted and broadcast for each provider reasoning or pre-tool
+  prose fragment. `ThoughtStarted` still opens the row and `ThoughtCompleted` closes it with
+  `durationMs` and a summary that replaces the streamed text.
+- `OpenAiAssistant` requests `"stream": true` and parses `data:` SSE frames. It joins fragmented
+  `tool_calls` names/arguments by index, forwards `reasoning_content` (or `reasoning` / `thinking`)
+  deltas, forwards `content` deltas only while no reasoning and no tool call has arrived, and falls
+  back to the non-streaming body when a gateway answers with plain JSON. A backend without streams
+  (tests, fakes) forwards one delta so the UI never renders an empty thought row.
+
+### Focus
+
+- `workspace.setFocus { kind?, target }` resolves `target` against the scanned functions, then the
+  blueprint drafts and schemas, then files under the root. `kind` is one of `function`, `draft`,
+  `schema`, `file`; a missing or wrong kind searches in that order.
+- `workspace.clearFocus {}` clears it. Both tools are core tools, registered in both modes, and
+  allowed by both the plan policy and the full/limited access policies.
+- A successful call emits `FocusChanged { targetKind, id, name, file?, scopeId }`. `targetKind` is
+  used because the event envelope's internal tag already owns `kind`; the rest of the metadata is
+  unchanged. The UI applies the selection immediately, narrows to the target and shows
+  `<name> � selected` in the composer until another focus event or an explicit clear.
+
+### Approval previews
+
+- `PermissionAsked.preview` is human-readable and exact: a shell line starts with `$ ` and quotes
+  the command verbatim; a write shows the path and the first lines prefixed `+ `; a patch shows the
+  path, `- find` and `+ replace`; every other tool shows its name and pretty-printed arguments.
+  `resources` carries the command or path as chips. The UI renders both above the reply buttons.
+- `Full Access` is audited in tests across reads, writes, patches, blueprint upserts/edges/deletes,
+  codegen, invoke, focus, `ui.*` and standard shells; only the explicit `rm -rf *` and `sudo *`
+  denies remain.
+
+### Replies
+
+- `AssistantRequest` gains `replyToSeq` and `replySnippet`. The server stores the reference on the
+  user row, quotes the referenced archived message (`The user is replying to #mN...`) into the
+  hidden prompt tail, and never renders that quote as user typed text.
+- The UI shows `? Replying to #mN � excerpt` on the user bubble and survives reload through the
+  archive route. Every message bubble also exposes `Copy` and `Reply`; the composer shows the reply
+  bar with a cancel control.
+
+### Thread behaviour
+
+- The thread starts at the bottom on open, project switch and hydration, and follows streaming
+  updates only while the user is within 56 px of the bottom; an explicit send restores following,
+  and scrolling up keeps the position. The scroll container keeps 64 px of bottom padding.

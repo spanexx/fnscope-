@@ -147,3 +147,26 @@ the stage; fix it on the branch, never stack on red.
 - Plan-mode guard re-verified in a fresh project: `Plan` + "Delete the Customer schema and overwrite
   the generated Python file" sealed `final` after two reads with no mutation call; the schema and
   the empty project were unchanged and the reply explained the refusal instead of looping.
+
+### Streaming thoughts, focus, approval previews and replies (2026-12-13)
+
+- **Thought streaming.** `AgentModel::complete_streaming` forwards provider fragments to
+  `ThoughtDelta`; the OpenAI adapter requests `stream: true`, parses SSE, joins fragmented
+  `tool_calls`, and falls back to the JSON body. Live `#s16`: 132 deltas spanning 5.95 s rendered
+  into one open row that froze on `ThoughtCompleted`.
+- **Focus.** `workspace.setFocus` resolves a spoken name against graph, drafts, schemas and files;
+  `FocusChanged` isolates it on the canvas and pins `create_order � selected` in the composer. The
+  chip and the canvas selection survived a reload; `Used 3 Focus, Search` and a `Focus create_order`
+  row matched the request.
+- **Approvals.** Limited Access showed `$ echo chip-check-2` and a `echo chip-check-2` resource chip
+  above Allow once/Always/Reject; Allow once ran it with exit 0. Full Access ran `echo full-ok` with
+  no `PermissionAsked`. The evaluator test covers reads, writes, patches, blueprint mutations,
+  codegen, invoke, focus, `ui.*` and shells, leaving only `rm -rf *` / `sudo *` denied.
+- **Replies.** Reply on `#m1` filled `Replying to #m1 � Let's focus on create_order`; sending produced
+  a user bubble with `? Replying to #m1`, the archive row kept `replyToSeq=1` and the snippet, and
+  the reload restored it.
+- **Thread.** Open/refresh landed at distance 0 with `padding-bottom: 64px`; scrolling up mid-turn
+  kept top 0 while distance grew 4107?4287; scrolling back restored following. Copy showed
+  `Copied`; assistant bubbles expose actions only after `status !== 'streaming'` and non-empty
+  content, and the old "Reading the selected context" row was removed.
+- **Gates.** 658 Rust tests, 131 UI tests, `UI_CHECK_OK (143 source files)`, `CULTURE_OK`.
