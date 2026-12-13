@@ -52,6 +52,8 @@ pub enum AgentEvent {
     TasksUpdated { tasks: Vec<TaskItem> },
     /// A short, user-facing plan summary; never raw hidden chain-of-thought.
     ThoughtSummary { summary: String },
+    /// Prose the model emitted before continuing with tools, shown in the thread.
+    InterimMessage { step: usize, content: String },
     /// The model proposed one tool call.
     ActionProposed {
         #[serde(rename = "callId")]
@@ -147,6 +149,7 @@ impl AgentEvent {
             Self::ThoughtCompleted { .. } => "ThoughtCompleted",
             Self::TasksUpdated { .. } => "TasksUpdated",
             Self::ThoughtSummary { .. } => "ThoughtSummary",
+            Self::InterimMessage { .. } => "InterimMessage",
             Self::ActionProposed { .. } => "ActionProposed",
             Self::PermissionAsked { .. } => "PermissionAsked",
             Self::PermissionReplied { .. } => "PermissionReplied",

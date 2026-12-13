@@ -580,6 +580,7 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
             "StepStarted",
             "ThoughtStarted",
             "ThoughtCompleted",
+            "InterimMessage",
             "ActionProposed",
             "ActionStarted",
             "Observation",
@@ -597,6 +598,10 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
             simulated: false,
             ..
         }
+    )));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::InterimMessage { content, .. } if content == "Let me read it."
     )));
 }
 

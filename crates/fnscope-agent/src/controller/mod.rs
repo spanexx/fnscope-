@@ -196,6 +196,14 @@ pub fn run<M: AgentModel, S: EventSink>(
             duration_ms: thought_started.elapsed().as_millis() as u64,
             summary: thought_summary(reasoning.as_deref(), &text),
         });
+        if !text.trim().is_empty() {
+            // The model said something before continuing with tools; surface it
+            // in the thread instead of hiding it inside the trace.
+            sink.emit(AgentEvent::InterimMessage {
+                step,
+                content: text.clone(),
+            });
+        }
         last_text = text.clone();
         if !text.trim().is_empty() {
             transcript.push(TranscriptMessage::assistant(text.clone()));

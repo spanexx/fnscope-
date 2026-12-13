@@ -108,6 +108,7 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
             "ThoughtStarted",
             "ThoughtDelta",
             "ThoughtCompleted",
+            "InterimMessage",
             "ActionProposed",
             "ActionStarted",
             "Observation",

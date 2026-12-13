@@ -132,7 +132,9 @@ impl FenceModel {
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. When the user asks to focus on, isolate or \
              switch to a function, draft, schema or file, call `workspace.setFocus` with the name \
-             they said; call `workspace.clearFocus` when they ask to leave that focus. Before using \
+             they said; call `workspace.clearFocus` when they ask to leave that focus. Before starting \
+             a new phase of a multi-step task, write one short progress sentence for the user (no \
+             plan dump), then continue with tools. Before using \
              a tool that is not in the \
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use exactly one \
              ```fnscope-actions fence for calls. The final answer must be only the answer; do not \
