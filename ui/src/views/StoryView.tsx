@@ -29,7 +29,7 @@ export default function StoryView(props: CanvasViewProps) {
       </div>
       <div className="ws-story">
         <div className="ws-story-main">
-          <HeaderCard fn={fn} onInvoke={onInvoke} run={run} />
+          <HeaderCard fn={fn} scope={props.scope} onInvoke={onInvoke} run={run} />
           <section className="overflow-hidden rounded-xl border border-line bg-panel">
             <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
           </section>

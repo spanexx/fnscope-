@@ -11,6 +11,7 @@ import type {
   ProjectBlueprint,
   SchemaRecord,
   SchemaRelation,
+  ScopeDescriptor,
   ViewId,
 } from '../lib/types';
 
@@ -21,6 +22,8 @@ import type {
 export interface CanvasViewProps {
   /** Served manifest, used only to resolve real caller/callee records. */
   graph: FnGraph;
+  /** Active scope, used by cross-scope breadcrumb lookups. */
+  scope?: ScopeDescriptor | null;
   /** Selected record; null means no function is the primary target. */
   fn: FnRecord | null;
   /** Primary inspection target shared by every non-Node view. */

@@ -309,6 +309,48 @@ export interface AgentFocus {
   file?: string;
 }
 
+/** One cross-scope pointer row from `symbol_breadcrumbs`. */
+export interface SymbolBreadcrumbView {
+  root: string;
+  scopeId: string;
+  symbol: string;
+  defFile: string;
+  defLine: number;
+  visibility: 'private' | 'internal' | 'exported' | string;
+  kind: 'definition' | 'export' | 'caller' | 'indirect' | 'test' | string;
+  callerFile?: string;
+  callerScopeId?: string;
+  callerRoot?: string;
+  callerLine?: number;
+  callerName?: string;
+  callerId?: string;
+  preview?: string;
+  detail?: string;
+  untrustedBoundary: boolean;
+  boundaryKind?: string;
+}
+
+/** Aggregated cross-scope trace returned by the breadcrumb route. */
+export interface SymbolTraceView {
+  ok: boolean;
+  symbol: string;
+  definitions: SymbolBreadcrumbView[];
+  exports: SymbolBreadcrumbView[];
+  callers: SymbolBreadcrumbView[];
+  external: number;
+  indirect: number;
+  untrusted: boolean;
+}
+
+/** One file read for the breadcrumb popover. */
+export interface FilePeekView {
+  ok: boolean;
+  path: string;
+  root?: string | null;
+  text: string;
+  line: number;
+}
+
 /** One persisted or projected Execution Scope event. */
 export interface AgentEventView {  seq: number;
   kind: string;

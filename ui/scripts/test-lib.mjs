@@ -190,6 +190,10 @@ const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
   'ai-status'
 );
+const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
+  'src/views/breadcrumbBadge.ts',
+  'breadcrumb-badge'
+);
 const {
   PROJECT_PRESETS,
   applyPreset,
@@ -1209,8 +1213,18 @@ test('an interim message closes one scope group and opens the next', () => {
   assert.deepEqual(groups[1].used, { used: 2, categories: 'Shell, Write' });
 });
 
-test('thread scroll follows only near the bottom', () => {
-  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);
+test('cross-scope badge splits local, external and indirect references', () => {
+  assert.equal(breadcrumbBadge(0, 3, 0, true), '0 local \u00b7 3 external (exported)');
+  assert.equal(breadcrumbBadge(0, 2, 0, false), '0 local \u00b7 2 external');
+  assert.equal(breadcrumbBadge(0, 0, 4, false), '0 direct \u00b7 4 indirect refs');
+  assert.equal(breadcrumbBadge(2, 0, 0, false), '2 callers');
+  assert.equal(hasBreadcrumbDetail(1, 0, 0), true);
+  assert.equal(hasBreadcrumbDetail(0, 1, 0), true);
+  assert.equal(hasBreadcrumbDetail(0, 0, 1), true);
+  assert.equal(hasBreadcrumbDetail(0, 0, 0), false);
+});
+
+test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);
   assert.equal(isNearBottom({ scrollTop: 800, scrollHeight: 1000, clientHeight: 100 }), false);
   assert.equal(distanceFromBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), 0);
   assert.equal(distanceFromBottom({ scrollTop: 10, scrollHeight: 1000, clientHeight: 100 }), 890);

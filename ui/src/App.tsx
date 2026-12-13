@@ -2006,6 +2006,7 @@ function WorkspaceApp() {
           <CanvasViews
             key={`${scopeId}:${selectedId ?? 'none'}`}
             graph={graph}
+            scope={scope}
             fn={selectedFn}
             selection={selection}
             blueprint={scope?.blueprint}

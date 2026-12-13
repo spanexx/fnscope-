@@ -17,6 +17,7 @@ import type {
   EnvRuntime,
   FnGraph,
   FnRecord,
+  FilePeekView,
   HealthStatus,
   InvokeMode,
   InvokeReceiver,
@@ -30,6 +31,7 @@ import type {
   ScopeList,
   ScopeListResult,
   SchemaRecord,
+  SymbolTraceView,
   TerminalOutput,
   TerminalOwner,
   TerminalSessionView,
@@ -559,6 +561,53 @@ export async function fetchBlueprintCheck(
   if (!url) return normalizeBlueprintCheck(null);
   const raw = await requestJsonDetailed(url, { method: 'POST', signal });
   return normalizeBlueprintCheck(raw);
+}
+
+/** Reads the workspace-wide breadcrumb trace for one symbol. */
+export async function fetchSymbolBreadcrumbs(
+  scope: ScopeDescriptor,
+  symbol: string,
+  file?: string,
+  signal?: AbortSignal
+): Promise<SymbolTraceView> {
+  if (scope.compatibility) {
+    return {
+      ok: false,
+      symbol,
+      definitions: [],
+      exports: [],
+      callers: [],
+      external: 0,
+      indirect: 0,
+      untrusted: false,
+    };
+  }
+  const params = new URLSearchParams({ symbol });
+  if (file) params.set('file', file);
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/breadcrumbs?${params.toString()}`;
+  const raw = await requestJson(url, { signal });
+  if (!isRecord(raw) || typeof raw.symbol !== 'string') {
+    throw new SyntaxError('breadcrumb response is malformed');
+  }
+  return raw as unknown as SymbolTraceView;
+}
+
+/** Reads one file from any registered root so a breadcrumb can jump to it. */
+export async function fetchFilePeek(
+  scope: ScopeDescriptor,
+  path: string,
+  line: number,
+  root?: string,
+  signal?: AbortSignal
+): Promise<FilePeekView> {
+  const params = new URLSearchParams({ path, line: String(Math.max(1, line)) });
+  if (root) params.set('root', root);
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/file?${params.toString()}`;
+  const raw = await requestJsonDetailed(url, { signal });
+  if (!isRecord(raw) || typeof raw.text !== 'string') {
+    throw new SyntaxError('file response is malformed');
+  }
+  return raw as unknown as FilePeekView;
 }
 
 /**
