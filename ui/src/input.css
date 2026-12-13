@@ -570,7 +570,7 @@ mark {
 .assistant-markdown {
   overflow-wrap: anywhere;
   color: rgb(var(--ink));
-  font-size: 12.5px;
+  font-size: 14.5px;
   line-height: 1.55;
 }
 
@@ -596,16 +596,16 @@ mark {
 }
 
 .assistant-markdown h1 {
-  font-size: 15px;
+  font-size: 18px;
 }
 
 .assistant-markdown h2 {
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .assistant-markdown h3,
 .assistant-markdown h4 {
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .assistant-markdown ul {

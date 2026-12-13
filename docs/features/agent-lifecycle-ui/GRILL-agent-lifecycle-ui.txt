@@ -1,0 +1,74 @@
+Status: Locked
+Pack: agent-lifecycle-ui
+Date: 2026-12-13
+Owner: orchestrator
+
+# GRILL - Live Operator progress, multi-line composer and readable assistant
+
+Source: user request "Upgrade fnscope's floating Live Operator bar, collapsed canvas trigger, and
+main assistant panel typography/rendering end-to-end on feat/agent-lifecycle. Complete all UI
+state wiring and tests with zero stubs or half-wired states, and keep version bumps, tags, and
+merges to main frozen until live browser verification passes."
+
+## Locked decisions
+
+[user decision] Replace the floating Live Operator's single-line input with a textarea that
+starts at one row, grows smoothly to six visible lines, scrolls internally beyond that, and offers
+a compact expand/collapse toggle for longer prompts. Enter sends; Shift+Enter inserts a newline.
+WHY: pasted multi-line prompts were invisible and clipped, so the user could not review a prompt
+before sending it.
+SOURCE: user request, section 1.
+
+[user decision] Widen the floating container when the text wraps so every line of a pasted prompt
+is readable and editable.
+WHY: a 320 px pill truncates wrapped text and the horizontal scrollbar hides the tail of a prompt.
+SOURCE: user request, section 1.
+
+[user decision] Both the floating bar and the collapsed circular button must show live `#sN`
+progress derived from the active scope's SSE events; a silent spinner is not acceptable.
+WHY: with the drawer closed the only signal was a spinner, so a long turn looked stalled.
+SOURCE: user request, section 2.
+
+[user decision] The live status line reads like `Tasks 1/6 · Blueprint listSchemas...`,
+`Thought 9s · Creating validation drafts...` or `Waiting for approval · Run pytest -q`, and a
+sealed scope shows `Done · N/N tasks` or `Needs attention` briefly before returning to idle.
+WHY: progress must name the current task and action, not just animate.
+SOURCE: user request, section 2.
+
+[user decision] Clicking the status ticker opens a compact mini-peek with the live task checklist
+and the latest 3-4 timeline events, without opening the full drawer.
+WHY: monitoring a long run should not require covering the canvas.
+SOURCE: user request, section 2.
+
+[user decision] Raise the assistant drawer's typography: message prose 14-14.5 px at 1.55
+line-height, thought and tool rows 13 px at 1.5, badges 11.5-12 px.
+WHY: 11.5-12.5 px body text is hard to read at normal viewing distance.
+SOURCE: user request, section 3.
+
+[user decision] Do not render an empty `#mN` assistant bubble under a working `#sN`; wait until
+reply text arrives or the scope seals.
+WHY: an empty card under a live scope reads as a broken message.
+SOURCE: user request, section 3.
+
+[agent decision] Derive every live-status value in one pure module, `ui/src/assistant/liveStatus.ts`,
+from the turns and events the provider already holds; no new server route and no second event
+source.
+WHY: the drawer, the floating bar and the collapsed button must agree, and a pure projection is
+testable without React or a browser.
+SOURCE: `AssistantProvider` turns with `events`, `scopeEventSteps`, `scopeTasks`.
+
+[agent decision] The collapsed circular button gets an attached sibling status badge button rather
+than a nested button, and the badge toggles the same mini-peek.
+WHY: a button inside a button is invalid markup and breaks keyboard focus.
+SOURCE: `LiveOperatorHud` drag/click handling.
+
+## Out of scope
+
+- New SSE events, server routes or store changes.
+- Replacing the drawer's execution-scope model.
+- Version bumps, tags or merges to `main` before the live browser check passes.
+
+## Gate
+
+No open questions. The work is UI-only on `feat/agent-lifecycle`, verified in the browser before
+any release step.

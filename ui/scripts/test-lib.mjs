@@ -151,8 +151,16 @@ const {
   isHudDrag,
   latestReply,
   latestReplySeq,
+  composerRows,
+  composerWide,
   pendingChips,
+  showsComposerToggle,
 } = await bundle('src/assistant/hud.ts', 'assistant-hud');
+const {
+  COMPLETION_HOLD_MS,
+  deriveLiveStatus,
+  liveStatusVisible,
+} = await bundle('src/assistant/liveStatus.ts', 'assistant-live-status');
 const {
   COMPACTION_MODES,
   DEFAULT_COMPACTION_MODE,
@@ -168,6 +176,7 @@ const {
   stripActiveContext,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
 const {
+  showsReplyBubble,
   executionScopeEventMeta,
   executionScopeMeta,
   executionScopePhase,
@@ -4044,4 +4053,138 @@ test('agent access defaults to full and keys by project', () => {
   assert.equal(normalizeAgentAccess('something'), 'full');
   assert.equal(normalizeAgentAccess('limited'), 'limited');
   assert.equal(agentAccessKey('project-a'), 'fnscope-agent-access:project-a');
+});
+
+// --- Live Operator live status and assistant typography (agent-lifecycle-ui) ---
+
+const LIVE_NOW = Date.parse('2026-12-13T18:00:00.000Z');
+
+function agentEvent(seq, kind, payload, offsetMs = 0, callId = null) {
+  return {
+    seq,
+    kind,
+    callId,
+    payload,
+    createdAt: new Date(LIVE_NOW + offsetMs).toISOString(),
+  };
+}
+
+function liveTurn(seq, events, status = 'streaming') {
+  return { id: seq, role: 'assistant', content: '', seq, status, events };
+}
+
+test('the live ticker names the running task and action', () => {
+  const events = [
+    agentEvent(1, 'TasksUpdated', {
+      tasks: [
+        { id: 't1', title: 'Scan the repo', status: 'completed' },
+        { id: 't2', title: 'Draft the schemas', status: 'in_progress' },
+      ],
+    }),
+    agentEvent(2, 'ActionProposed', { tool: 'blueprint.upsertSchema' }, 1000, 'call-1'),
+    agentEvent(3, 'ActionStarted', { label: 'Blueprint  listSchemas' }, 1100, 'call-1'),
+  ];
+  const status = deriveLiveStatus([liveTurn(4, events)], LIVE_NOW + 2000);
+  assert.equal(status.scopeId, 's4');
+  assert.equal(status.label, 'Tasks 1/2 \u00b7 Blueprint listSchemas');
+  assert.equal(status.badge, 'Tasks 1/2');
+  assert.equal(status.phase, 'working');
+  assert.equal(status.done, 1);
+  assert.equal(status.total, 2);
+});
+
+test('a live thought reports its elapsed seconds and first line', () => {
+  const events = [
+    agentEvent(1, 'ThoughtStarted', { step: 1 }, -9000),
+    agentEvent(2, 'ThoughtDelta', { step: 1, text: 'Creating validation drafts\nsecond line' }, -8500),
+  ];
+  const status = deriveLiveStatus([liveTurn(2, events)], LIVE_NOW);
+  assert.equal(status.label, 'Thought 9s \u00b7 Creating validation drafts');
+  assert.equal(status.badge, 'Thought 9s');
+});
+
+test('a pending approval outranks the running work', () => {
+  const events = [
+    agentEvent(1, 'ActionProposed', { tool: 'terminal.run' }, 0, 'call-9'),
+    agentEvent(
+      2,
+      'PermissionAsked',
+      { action: 'terminal.run', preview: '$ pytest -q', resources: ['pytest -q'] },
+      10,
+      'call-9'
+    ),
+  ];
+  const status = deriveLiveStatus([liveTurn(3, events)], LIVE_NOW + 1000);
+  assert.equal(status.phase, 'approval');
+  assert.equal(status.label, 'Waiting for approval \u00b7 pytest -q');
+  assert.equal(status.badge, 'Approval');
+});
+
+test('a sealed turn reports Done then settles back to idle', () => {
+  const events = [
+    agentEvent(1, 'TasksUpdated', {
+      tasks: [
+        { id: 't1', title: 'One', status: 'completed' },
+        { id: 't2', title: 'Two', status: 'completed' },
+      ],
+    }),
+    agentEvent(2, 'ScopeSealed', { reason: 'final' }, 2000),
+  ];
+  const status = deriveLiveStatus([liveTurn(5, events, 'complete')], LIVE_NOW + 3000);
+  assert.equal(status.phase, 'complete');
+  assert.equal(status.label, 'Done \u00b7 2/2 tasks');
+  assert.equal(status.badge, 'Done 2/2');
+  assert.equal(liveStatusVisible(status, LIVE_NOW + 3000), true);
+  assert.equal(
+    liveStatusVisible(status, LIVE_NOW + 2000 + COMPLETION_HOLD_MS),
+    false
+  );
+});
+
+test('a stuck turn needs attention instead of a clean completion', () => {
+  const events = [agentEvent(1, 'ScopeSealed', { reason: 'stuck' }, 1000)];
+  const status = deriveLiveStatus([liveTurn(6, events, 'interrupted')], LIVE_NOW + 2000);
+  assert.equal(status.phase, 'issues');
+  assert.equal(status.label, 'Needs attention');
+  assert.equal(status.badge, 'Needs attention');
+});
+
+test('no live turn means no ticker at all', () => {
+  assert.equal(deriveLiveStatus([], LIVE_NOW), null);
+  assert.equal(
+    deriveLiveStatus([{ id: 1, role: 'assistant', content: 'hi', seq: 1 }], LIVE_NOW),
+    null
+  );
+});
+
+test('the mini-peek gets the latest four resolved rows', () => {
+  const events = [];
+  for (let index = 1; index <= 6; index += 1) {
+    events.push(agentEvent(index, 'ActionStarted', { label: `Step ${index}` }, index * 100, `call-${index}`));
+  }
+  const status = deriveLiveStatus([liveTurn(7, events)], LIVE_NOW + 1000);
+  assert.equal(status.recent.length, 4);
+  assert.deepEqual(
+    status.recent.map((step) => step.label),
+    ['Step 3', 'Step 4', 'Step 5', 'Step 6']
+  );
+});
+
+test('the floating composer grows to six rows then scrolls, and expands on demand', () => {
+  assert.equal(composerRows(10, false), 1);
+  assert.equal(composerRows(70, false), 4);
+  assert.equal(composerRows(300, false), 6);
+  assert.equal(composerRows(300, true), 15);
+  assert.equal(composerRows(2000, true), 16);
+  assert.equal(showsComposerToggle(6), false);
+  assert.equal(showsComposerToggle(7), true);
+  assert.equal(composerWide('one line', 1), false);
+  assert.equal(composerWide('wrapped prompt text', 2), true);
+  assert.equal(composerWide('first\nsecond', 1), true);
+});
+
+test('an empty assistant reply renders no bubble under a working scope', () => {
+  assert.equal(showsReplyBubble(''), false);
+  assert.equal(showsReplyBubble('   \n\t'), false);
+  assert.equal(showsReplyBubble('Here is the result.'), true);
 });
