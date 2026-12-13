@@ -199,3 +199,13 @@ the stage; fix it on the branch, never stack on red.
   `src/handler.rs:4`. The agent autonomously called `workspace.traceSymbol` and
   `workspace.read_file src/handler.rs`, then reported the empty-args bypass, the brace-only check
   and the `.expect("valid")` panic reachable from the HTTP body.
+
+### Early scan pruning (2026-12-13)
+
+- `fnscope-core::collect_files` now prunes `target`, `node_modules`, `.git`, `.fnscope`, `.venv`,
+  `venv`, `__pycache__`, `dist`, `build`, `.next` and `.turbo` before `read_dir`, and applies custom
+  exclude globs to directories as well as files. The test locks `target` to mode 000 and proves the
+  walker never descends (no warning, no hidden function).
+- Full-repo refresh on the fnscope checkout dropped from a timeout (>5 min) to 2m20 and now indexes
+  2741 functions in 305 authored files. The remaining time is parser/store work on authored files,
+  not ignored-directory traversal.
