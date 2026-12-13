@@ -192,6 +192,12 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
 );
+const {
+  buildSessionExport,
+  collectToolCalls,
+  exportSessionFilename,
+  renderSessionMarkdown,
+} = await bundle('src/assistant/exportSession.ts', 'assistant-session-export');
 const { distanceFromBottom, isNearBottom } = await bundle(
   'src/assistant/scroll.ts',
   'assistant-scroll'
@@ -1406,6 +1412,121 @@ test('scope boundaries resolve five levels, collapse pins and zoom in order', ()
   assert.match(line, /internal=2/);
   assert.match(line, /inbound=1/);
   assert.match(line, /outbound=1/);
+});
+
+test('session export keeps message ids and resolves tool calls', () => {
+  const turns = [
+    { id: 1, role: 'user', content: 'Audit this function.', seq: 1 },
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'It is exposed through the HTTP caller.',
+      seq: 2,
+      status: 'complete',
+      events: [
+        {
+          seq: 1,
+          kind: 'ActionProposed',
+          callId: 'call-1',
+          payload: {
+            tool: 'workspace.traceSymbol',
+            argsPreview: '{"symbol":"validate_arguments"}',
+            risk: 'read',
+            reason: 'find callers',
+          },
+          createdAt: '',
+        },
+        {
+          seq: 2,
+          kind: 'Observation',
+          callId: 'call-1',
+          payload: {
+            ok: true,
+            summary: 'traced validate_arguments: 9 external',
+            simulated: false,
+            durationMs: 4,
+            output: '{"external":9}',
+          },
+          createdAt: '',
+        },
+        {
+          seq: 3,
+          kind: 'Diagnostics',
+          payload: {
+            command: 'cargo check',
+            ok: false,
+            errors: ['src/handler.rs:4: error'],
+            checked: ['src/handler.rs'],
+          },
+          createdAt: '',
+        },
+        { seq: 4, kind: 'FinalReply', payload: { content: 'done' }, createdAt: '' },
+      ],
+      childScopes: {
+        's2.1': [
+          {
+            seq: 1,
+            kind: 'ActionProposed',
+            callId: 'child-1',
+            payload: {
+              tool: 'workspace.read_file',
+              argsPreview: '{"path":"src/handler.rs"}',
+              risk: 'read',
+            },
+            createdAt: '',
+          },
+          {
+            seq: 2,
+            kind: 'Observation',
+            callId: 'child-1',
+            payload: {
+              ok: true,
+              summary: 'read src/handler.rs (6 lines)',
+              simulated: false,
+            },
+            createdAt: '',
+          },
+        ],
+      },
+    },
+  ];
+  const scope = { id: 'scope-1', label: 'Stage1 Agent', rootDir: 'agent' };
+  const exported = buildSessionExport({
+    sessionId: 'session-1',
+    scope,
+    turns,
+    mode: 'build',
+    access: 'full',
+    focus: { id: 'validate-arguments', name: 'validate_arguments', filePath: 'src/lib.rs' },
+    now: new Date('2026-12-13T10:20:30Z'),
+  });
+  assert.equal(exported.schema, 'fnscope.session.v1');
+  assert.equal(exported.sessionId, 'session-1');
+  assert.equal(exported.messages[0].ref, 'm1');
+  assert.equal(exported.messages[1].ref, 'm2');
+  assert.equal(exported.messages[1].toolCalls.length, 2);
+  assert.equal(exported.toolCalls.length, 2);
+  assert.equal(exported.toolCalls[0].tool, 'workspace.traceSymbol');
+  assert.equal(exported.toolCalls[0].observation.ok, true);
+  assert.equal(exported.toolCalls[0].observation.durationMs, 4);
+  assert.equal(exported.toolCalls[1].scopeId, 's2.1');
+  assert.equal(exported.toolCalls[1].tool, 'workspace.read_file');
+
+  const collected = collectToolCalls('s2', turns[1].events);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].callId, 'call-1');
+
+  const markdown = renderSessionMarkdown(exported);
+  assert.match(markdown, /## m1 · user/);
+  assert.match(markdown, /## m2 · assistant · complete/);
+  assert.match(markdown, /workspace\.traceSymbol/);
+  assert.match(markdown, /traced validate_arguments: 9 external/);
+  assert.match(markdown, /workspace\.read_file/);
+  assert.match(markdown, /Session: session-1/);
+  assert.match(markdown, /Focus: validate_arguments \(src\/lib\.rs\)/);
+
+  const filename = exportSessionFilename(exported, 'json');
+  assert.match(filename, /^fnscope-stage1-agent-2026-12-13_10-20-30\.json$/);
 });
 
 test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);

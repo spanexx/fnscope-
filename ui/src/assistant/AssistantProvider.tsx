@@ -121,6 +121,8 @@ export interface AssistantRuntime {
   graph: FnGraph | null;
   neighbours: FnRecord[];
   configured: boolean | null;
+  /** Durable assistant session id, once the archive route or an ask returns it. */
+  sessionId: string | null;
   turns: Turn[];
   question: string;
   setQuestion(value: string): void;
@@ -237,6 +239,7 @@ export function AssistantProvider({
   children,
 }: AssistantProviderProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
   const [mode, setMode] = useState<'plan' | 'build'>('build');
@@ -304,6 +307,7 @@ export function AssistantProvider({
     requestRef.current?.abort();
     checkRef.current?.abort();
     setTurns([]);
+    setSessionId(null);
     setQuestion('');
     setMentions([]);
     setInclude([]);
@@ -328,6 +332,7 @@ export function AssistantProvider({
     fetchAssistantSession(scope, controller.signal)
       .then(async (session) => {
         if (controller.signal.aborted || askGeneration.current !== generation) return;
+        setSessionId(session.session.id);
         const hydrated = hydrateConversation(session);
         // A sealed scope is hydrated from its durable event rows before the first
         // paint: the panel must never depend on the live stream for its history.
@@ -726,6 +731,7 @@ export function AssistantProvider({
           controller.signal
         );
         if (controller.signal.aborted) return;
+        if (response.sessionId) setSessionId(response.sessionId);
         const userSeq = typeof response.userSeq === 'number' ? response.userSeq : undefined;
         const assistantSeq =
           typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
@@ -948,6 +954,7 @@ export function AssistantProvider({
     setReplyToState(null);
     try {
       const session = await resetAssistantSession(scope);
+      setSessionId(session.session.id);
       const hydrated = hydrateConversation(session);
       setTurns(hydrated.turns);
       turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
@@ -963,6 +970,7 @@ export function AssistantProvider({
       graph,
       neighbours,
       configured,
+      sessionId,
       turns,
       question,
       setQuestion,
@@ -1011,6 +1019,7 @@ export function AssistantProvider({
       graph,
       neighbours,
       configured,
+      sessionId,
       turns,
       question,
       mode,

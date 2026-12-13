@@ -1,0 +1,298 @@
+/**
+ * Pure builders for the assistant session export.
+ *
+ * The export keeps the archive ids (`mN`), the user/assistant content and the
+ * resolved tool calls, including their observations and child scopes. The panel
+ * only chooses the format and downloads the string.
+ */
+import type {
+  AgentEventView,
+  AssistantContextSummary,
+  AssistantMessageStatus,
+  ScopeDescriptor,
+} from '../lib/types';
+import type { Turn } from './AssistantProvider';
+
+/** One resolved tool call in the exported session. */
+export interface ExportedToolCall {
+  /** Agent scope that owns the call. */
+  scopeId: string;
+  /** Provider call id used by ActionProposed/Observation. */
+  callId: string;
+  tool: string;
+  argsPreview: string;
+  risk: string;
+  reason?: string;
+  permission?: {
+    resources?: string[];
+    preview?: string;
+    reply?: string;
+    feedback?: string;
+  };
+  observation?: {
+    ok: boolean;
+    summary: string;
+    simulated: boolean;
+    durationMs?: number;
+    output?: string;
+    childScopeId?: string;
+  };
+  failure?: string;
+}
+
+/** One archived message plus its durable events. */
+export interface ExportedMessage {
+  id: number;
+  ref: string;
+  role: 'user' | 'assistant';
+  content: string;
+  status?: AssistantMessageStatus;
+  seq?: number;
+  context?: AssistantContextSummary;
+  mentions?: unknown[];
+  replyTo?: { seq: number; snippet?: string };
+  actions?: unknown[];
+  toolCalls: ExportedToolCall[];
+  events: AgentEventView[];
+  childScopes: Record<string, AgentEventView[]>;
+}
+
+/** Everything the Markdown and JSON exports share. */
+export interface SessionExport {
+  schema: 'fnscope.session.v1';
+  sessionId: string | null;
+  scope: {
+    id: string;
+    label: string;
+    rootDir: string;
+  };
+  focus: { id: string; name: string; filePath: string } | null;
+  exportedAt: string;
+  mode: 'plan' | 'build';
+  access: 'full' | 'limited';
+  messages: ExportedMessage[];
+  toolCalls: ExportedToolCall[];
+}
+
+/** Inputs owned by the AssistantProvider. */
+export interface SessionExportInput {
+  sessionId: string | null;
+  scope: ScopeDescriptor;
+  turns: Turn[];
+  mode: 'plan' | 'build';
+  access: 'full' | 'limited';
+  focus?: { id: string; name: string; filePath: string } | null;
+  now?: Date;
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : value == null ? '' : String(value);
+}
+
+function eventPayload(event: AgentEventView): Record<string, unknown> {
+  return event.payload && typeof event.payload === 'object' ? event.payload : {};
+}
+
+function callKey(scopeId: string, callId: string): string {
+  return `${scopeId}\u0000${callId}`;
+}
+
+/**
+ * Collects ActionProposed rows and folds the matching permission, observation
+ * and failure events into one record per call.
+ */
+export function collectToolCalls(
+  scopeId: string,
+  events: readonly AgentEventView[]
+): ExportedToolCall[] {
+  const calls = new Map<string, ExportedToolCall>();
+  const order: string[] = [];
+  for (const event of events) {
+    const payload = eventPayload(event);
+    const callId = text(payload.callId) || text(event.callId);
+    if (!callId) continue;
+    const key = callKey(scopeId, callId);
+    if (event.kind === 'ActionProposed') {
+      if (!calls.has(key)) {
+        order.push(key);
+        calls.set(key, {
+          scopeId,
+          callId,
+          tool: text(payload.tool) || 'unknown',
+          argsPreview: text(payload.argsPreview),
+          risk: text(payload.risk) || 'unknown',
+          ...(text(payload.reason) ? { reason: text(payload.reason) } : {}),
+        });
+      }
+      continue;
+    }
+    const call = calls.get(key);
+    if (!call) continue;
+    if (event.kind === 'PermissionAsked') {
+      call.permission = {
+        ...(Array.isArray(payload.resources)
+          ? { resources: payload.resources.map((value) => text(value)) }
+          : {}),
+        ...(text(payload.preview) ? { preview: text(payload.preview) } : {}),
+      };
+    } else if (event.kind === 'PermissionReplied') {
+      call.permission = {
+        ...(call.permission ?? {}),
+        reply: text(payload.reply),
+        ...(text(payload.feedback) ? { feedback: text(payload.feedback) } : {}),
+      };
+    } else if (event.kind === 'Observation') {
+      call.observation = {
+        ok: payload.ok !== false,
+        summary: text(payload.summary),
+        simulated: payload.simulated === true,
+        ...(typeof payload.durationMs === 'number'
+          ? { durationMs: payload.durationMs }
+          : {}),
+        ...(text(payload.output) ? { output: text(payload.output) } : {}),
+        ...(text(payload.childScopeId)
+          ? { childScopeId: text(payload.childScopeId) }
+          : {}),
+      };
+    } else if (event.kind === 'ActionFailed') {
+      call.failure = text(payload.error) || 'action failed';
+    }
+  }
+  return order.map((key) => calls.get(key) as ExportedToolCall);
+}
+
+/** Builds the structured export used by both formats. */
+export function buildSessionExport(input: SessionExportInput): SessionExport {
+  const now = input.now ?? new Date();
+  const messages: ExportedMessage[] = [];
+  const toolCalls: ExportedToolCall[] = [];
+  for (const turn of input.turns) {
+    const scopeId = typeof turn.seq === 'number' ? `s${turn.seq}` : 'local';
+    const events = Array.isArray(turn.events) ? turn.events : [];
+    const childScopes = turn.childScopes ?? {};
+    const calls = collectToolCalls(scopeId, events);
+    for (const [childId, childEvents] of Object.entries(childScopes)) {
+      calls.push(...collectToolCalls(childId, Array.isArray(childEvents) ? childEvents : []));
+    }
+    toolCalls.push(...calls);
+    messages.push({
+      id: turn.id,
+      ref:
+        typeof turn.seq === 'number'
+          ? `m${turn.seq}`
+          : `local-${turn.id}`,
+      role: turn.role,
+      content: turn.content,
+      ...(turn.status ? { status: turn.status } : {}),
+      ...(typeof turn.seq === 'number' ? { seq: turn.seq } : {}),
+      ...(turn.context ? { context: turn.context } : {}),
+      ...(turn.mentions ? { mentions: turn.mentions } : {}),
+      ...(turn.replyTo ? { replyTo: turn.replyTo } : {}),
+      ...(turn.actions ? { actions: turn.actions } : {}),
+      toolCalls: calls,
+      events,
+      childScopes,
+    });
+  }
+  return {
+    schema: 'fnscope.session.v1',
+    sessionId: input.sessionId,
+    scope: {
+      id: input.scope.id,
+      label: input.scope.label || input.scope.id,
+      rootDir: input.scope.rootDir,
+    },
+    focus: input.focus ?? null,
+    exportedAt: now.toISOString(),
+    mode: input.mode,
+    access: input.access,
+    messages,
+    toolCalls,
+  };
+}
+
+/** Stable, filesystem-safe export name. */
+export function exportSessionFilename(
+  exportValue: Pick<SessionExport, 'scope' | 'exportedAt'>,
+  format: 'md' | 'json'
+): string {
+  const slug = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'session';
+  const stamp = exportValue.exportedAt.replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
+  return `fnscope-${slug(exportValue.scope.label)}-${stamp}.${format}`;
+}
+
+function markdownContent(value: string): string {
+  return value.trim() || '_empty_';
+}
+
+function toolCallLine(call: ExportedToolCall): string {
+  const result = call.observation
+    ? `${call.observation.ok ? 'ok' : 'failed'} · ${call.observation.summary}`
+    : call.failure
+      ? `failed · ${call.failure}`
+      : 'no observation';
+  const simulated = call.observation?.simulated ? ' · simulated' : '';
+  const duration =
+    call.observation?.durationMs !== undefined
+      ? ` · ${call.observation.durationMs}ms`
+      : '';
+  return `- \`${call.tool}\` (\`${call.callId}\`, ${call.scopeId}) — ${result}${simulated}${duration}`;
+}
+
+/** Human-readable Markdown export with ids, content and tool calls. */
+export function renderSessionMarkdown(exportValue: SessionExport): string {
+  const lines: string[] = [
+    '# fnscope assistant session',
+    '',
+    `- Session: ${exportValue.sessionId ?? 'not archived'}`,
+    `- Scope: ${exportValue.scope.label} (${exportValue.scope.id})`,
+    `- Root: ${exportValue.scope.rootDir}`,
+    `- Exported: ${exportValue.exportedAt}`,
+    `- Mode: ${exportValue.mode}`,
+    `- Access: ${exportValue.access}`,
+  ];
+  if (exportValue.focus) {
+    lines.push(
+      `- Focus: ${exportValue.focus.name} (${exportValue.focus.filePath})`
+    );
+  }
+  lines.push('', `Messages: ${exportValue.messages.length}`, `Tool calls: ${exportValue.toolCalls.length}`);
+  for (const message of exportValue.messages) {
+    lines.push('', `## ${message.ref} · ${message.role}${message.status ? ` · ${message.status}` : ''}`, '');
+    lines.push(markdownContent(message.content));
+    if (message.context) {
+      lines.push(
+        '',
+        `Context: ${message.context.name || message.context.fnId} · callers ${message.context.callers} · callees ${message.context.callees} · steps ${message.context.steps}`
+      );
+    }
+    if (message.replyTo) {
+      lines.push('', `Replying to #m${message.replyTo.seq}${message.replyTo.snippet ? ` · ${message.replyTo.snippet}` : ''}`);
+    }
+    if (message.toolCalls.length) {
+      lines.push('', '### Tool calls', '');
+      for (const call of message.toolCalls) {
+        lines.push(toolCallLine(call));
+        if (call.argsPreview) lines.push(`  - args: \`${call.argsPreview}\``);
+        if (call.reason) lines.push(`  - reason: ${call.reason}`);
+        if (call.permission?.reply) lines.push(`  - permission: ${call.permission.reply}`);
+        if (call.observation?.output) {
+          lines.push('  - output:');
+          lines.push('    ```');
+          for (const line of call.observation.output.split('\n')) lines.push(`    ${line}`);
+          lines.push('    ```');
+        }
+      }
+    }
+    if (message.actions?.length) {
+      lines.push('', `Actions: ${message.actions.length} (see JSON export for envelopes)`);
+    }
+  }
+  lines.push('');
+  return lines.join('\n');
+}
