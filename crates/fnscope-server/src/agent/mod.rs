@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod model;
 pub mod permission;
 pub mod run;
+pub mod runs;
 pub mod store;
 pub mod stream;
 pub mod tools;

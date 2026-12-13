@@ -27,6 +27,8 @@ pub(super) struct ChildHarness {
     pub(super) context: String,
     /// Monotonic child counter, one per delegated task.
     pub(super) next_child: AtomicUsize,
+    /// Parent turn's stop flag; a cancelled parent stops its children too.
+    pub(super) cancel: fnscope_agent::CancelToken,
 }
 
 impl ExternalHarness for ChildHarness {
@@ -65,6 +67,7 @@ impl ExternalHarness for ChildHarness {
             self.context.clone(),
             None,
             None,
+            self.cancel.clone(),
         )
         .map_err(|error| error.to_string())?;
         self.store

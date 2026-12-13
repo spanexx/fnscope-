@@ -80,6 +80,7 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         context: "Scope: demo".to_owned(),
         question: "Read src/greet.ts".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
 
@@ -163,6 +164,7 @@ fn a_deferred_ui_action_round_trips_into_actions_json() {
         context: "Scope: demo".to_owned(),
         question: "Show map".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
     assert_eq!(result.actions.len(), 1);
@@ -220,6 +222,7 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         context: "Scope: demo".to_owned(),
         question: "Read missing".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
     let events = store.list_agent_events("s2", 0).expect("events");
@@ -381,6 +384,7 @@ fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() 
         context: "Scope: demo".to_owned(),
         question: "Create a User schema and greet function".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
     assert!(
@@ -465,6 +469,7 @@ fn plan_mode_denies_a_deferred_mutation() {
         context: "Scope: demo".to_owned(),
         question: "Delete the schema".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
     assert!(result.actions.is_empty());
@@ -604,7 +609,11 @@ fn generated_step_code_reaches_the_file_on_disk() {
             },
         )
         .expect("draft");
-    let tool = crate::agent::tools::workspace::GenerateTool::new(root.clone(), Arc::clone(&store));
+    let tool = crate::agent::tools::workspace::GenerateTool::new(
+        root.clone(),
+        Arc::clone(&store),
+        fnscope_agent::CancelToken::new(),
+    );
     let call = fnscope_agent::ToolCall {
         id: "call-generate".to_owned(),
         name: "workspace.generateCode".to_owned(),
@@ -742,6 +751,7 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
         context: "Scope: demo".to_owned(),
         question: "Find the entry point".to_owned(),
         image: None,
+        cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
     assert_eq!(result.status, "complete");

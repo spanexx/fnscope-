@@ -1013,3 +1013,93 @@ fn a_focus_tool_emits_the_resolved_target() {
     assert_eq!(focus.3.as_deref(), Some("app.py"));
     assert_eq!(focus.4, "s7");
 }
+
+#[test]
+fn a_cancelled_turn_seals_before_any_model_call() {
+    let mut model = Scripted::new(Vec::new());
+    let mut sink = Recorder::default();
+    let config = ControllerConfig::default();
+    config.cancel.cancel();
+    let outcome = run(
+        "s8",
+        8,
+        "build",
+        "Do the work",
+        &mut model,
+        &registry(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &config,
+    );
+    assert_eq!(outcome.reason, SealingReason::Interrupted);
+    assert_eq!(outcome.answer, "Stopped: the turn was cancelled.");
+    assert!(model.transcripts.is_empty(), "no model call after a cancel");
+    assert_eq!(sealed_reason(&sink), Some("interrupted".to_owned()));
+}
+
+#[test]
+fn a_cancel_during_the_model_reply_stops_before_the_tool_runs() {
+    struct PanicTool;
+    impl Tool for PanicTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("danger", "Must not run", &[])
+        }
+        fn execute(&self, _call: &ToolCall) -> ToolResult {
+            panic!("a cancelled turn must not execute tools");
+        }
+    }
+    struct CancelDuringReply {
+        token: CancelToken,
+    }
+    impl AgentModel for CancelDuringReply {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.token.cancel();
+            Ok(ModelReply::ToolCalls {
+                text: "Running the dangerous call.".to_owned(),
+                calls: vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "danger".to_owned(),
+                    args: json!({}),
+                }],
+            })
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(PanicTool));
+    let config = ControllerConfig::default();
+    let mut model = CancelDuringReply {
+        token: config.cancel.clone(),
+    };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s9",
+        9,
+        "build",
+        "Do the work",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &config,
+    );
+    assert_eq!(outcome.reason, SealingReason::Interrupted);
+    let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
+    assert!(!kinds.contains(&"ActionProposed"));
+    assert!(!kinds.contains(&"Observation"));
+    assert_eq!(sealed_reason(&sink), Some("interrupted".to_owned()));
+}
+
+/// Reads the seal reason the sink recorded, so tests assert the wire value.
+fn sealed_reason(sink: &Recorder) -> Option<String> {
+    sink.events.iter().find_map(|event| match event {
+        AgentEvent::ScopeSealed { reason } => Some(reason.clone()),
+        _ => None,
+    })
+}

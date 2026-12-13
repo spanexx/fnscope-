@@ -1,0 +1,69 @@
+Status: Locked
+Pack: turn-cancellation
+Date: 2026-12-13
+Owner: orchestrator
+
+# GRILL - turn cancellation and removed-project runs
+
+Source: user report "So, I started a project and gave it a prompt on what to do. Midway, I
+decided to just stop the project and delete the project. But then, when I reopened the new
+project, it was still working on the old prompt that I gave it and creating schemas and
+functions on the screen for me. But I already closed it. So, it seems like it's working
+underground and I am not seeing any visual indication of this. Now cs of this the live
+operator is greyed out and the assistant panel too is greyed out".
+
+## Locked decisions
+
+[user decision] A live turn protects nothing: Stop cancels the server-side turn and the scope
+seals as `interrupted`.
+WHY: the server runs the whole agent loop inside the ask request (`spawn_blocking`), so an
+aborted browser request leaves the loop stepping and calling tools with no visible owner. The
+user must be able to end the work, not just hide it.
+SOURCE: the incident report and the user's answer "Cancel now and seal as interrupted".
+
+[user decision] Deleting the project that owns a live turn cancels the turn, waits for it to
+stop, and only then forgets the project.
+WHY: `reduce_scope`/`Store::forget` deleted the project rows while the loop was still writing;
+the agent's own rescan (`Store::upsert_graph`) re-created the project row and the schemas, so a
+deleted project came back and kept drawing on screen.
+SOURCE: the incident report and the user's answer "Cancel the turn, seal it, then forget the
+project".
+
+[user decision] A cancelled turn keeps the work it already wrote; there is no rollback.
+WHY: the writes were real file and blueprint edits; silently reverting them would destroy work
+the user may still want. The transcript remains, sealed, so the partial result is visible.
+SOURCE: user's answer to the stop-semantics question.
+
+[user decision] With no project open the app shows an explicit empty state and the live
+surfaces stay disabled, with the reason stated.
+WHY: `ProvenanceStrip` disables Live Operator when `scope` is null and the assistant dock has
+no explanation; the user read the grey-out as a malfunction while the real problem was an
+orphaned run.
+SOURCE: the screenshots and the user's answer to the empty-state question.
+
+[agent decision] Cancellation lives in the agent crate as a shared `CancelToken` asked at every
+step boundary and before every tool call, not as a process-wide flag.
+WHY: the controller loop is the only place that knows a turn is between steps; a per-turn token
+keeps two projects (or two clients) from cancelling each other.
+SOURCE: `controller::run` step and tool loops in `crates/fnscope-agent/src/controller/mod.rs`.
+
+[agent decision] The server keeps a registry of live turns keyed by canonical project root and
+execution scope, exposes `POST /api/scopes/{id}/assistant/cancel`, and has `DELETE /api/scopes/{id}`
+cancel and wait before forgetting.
+WHY: the UI only knows the project scope id; the registry is the one place that can map it to
+every live turn for that root.
+SOURCE: `remove_scope` and `answer_in_scope` in `crates/fnscope-server/src/lib.rs`.
+
+## Out of scope
+
+- Undoing tool writes made before the cancel.
+- Interrupting a model or tool call that is already executing; cancellation is checked between
+  steps and between calls, so the in-flight call finishes and nothing new starts.
+- Cancelling other sessions' turns for a different project root.
+- Changing the assistant archive schema or the SSE event shapes.
+- Moving the release tag or the version.
+
+## Gate
+
+No open questions. The feature is a cancellation path plus a delete-order fix and an explicit
+empty state; the store schema, message archive and event vocabulary are unchanged.

@@ -11,6 +11,8 @@ import {
   applyBlueprintPatch,
   askAssistant,
   assistantScopeStreamUrl,
+  cancelAssistantTurn,
+  cancelAssistantTurnOnUnload,
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
@@ -253,6 +255,8 @@ export function AssistantProvider({
   const [applyingFix, setApplyingFix] = useState<string | null>(null);
   const [blueprintError, setBlueprintError] = useState<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
+  /** Scope whose ask is currently in flight, so a stop can cancel it server-side. */
+  const askScopeRef = useRef<ScopeDescriptor | null>(null);
   const checkRef = useRef<AbortController | null>(null);
   const turnSeq = useRef(0);
   /** Bumped on every ask/reset so a slow hydration cannot overwrite newer turns. */
@@ -301,10 +305,29 @@ export function AssistantProvider({
     [projectKey]
   );
 
+  /**
+   * Ends the current ask for real. Aborting the fetch only frees this tab; the
+   * server owns the turn, so it is cancelled through its own route as well.
+   */
+  const cancelActiveTurn = useCallback(() => {
+    const controller = requestRef.current;
+    const active = askScopeRef.current;
+    requestRef.current = null;
+    askScopeRef.current = null;
+    controller?.abort();
+    if (active) {
+      void cancelAssistantTurn(active).catch(() => {
+        // A failed cancel leaves the turn running; the next stop or delete retries.
+      });
+    }
+    askGeneration.current += 1;
+    setBusy(false);
+  }, []);
+
   // A different project is a different conversation. A selection change caused
   // by an executed action must not erase the chips that reported it.
   useEffect(() => {
-    requestRef.current?.abort();
+    cancelActiveTurn();
     checkRef.current?.abort();
     setTurns([]);
     setSessionId(null);
@@ -320,7 +343,7 @@ export function AssistantProvider({
     setApplyingFix(null);
     setAgentFocus(null);
     setReplyToState(null);
-  }, [projectKey]);
+  }, [projectKey, cancelActiveTurn]);
 
   // One continuous session per real scanned scope. The legacy compatibility lane
   // has no archive, so it keeps the in-memory path; a store-backed `default` scope
@@ -517,6 +540,16 @@ export function AssistantProvider({
   }, [aiRevision]);
 
   useEffect(() => () => requestRef.current?.abort(), []);
+
+  // Closing the tab or the desktop window must not leave the blocking loop alive.
+  useEffect(() => {
+    const onPageHide = () => {
+      const active = askScopeRef.current;
+      if (active) cancelAssistantTurnOnUnload(active);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
   useEffect(() => () => checkRef.current?.abort(), []);
 
   const updateChip = useCallback(
@@ -685,6 +718,7 @@ export function AssistantProvider({
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
+      askScopeRef.current = scope;
       askGeneration.current += 1;
 
       const userTurnId = ++turnSeq.current;
@@ -812,7 +846,11 @@ export function AssistantProvider({
         if (controller.signal.aborted) return;
         setError(caught instanceof Error ? caught.message : String(caught));
       } finally {
-        if (!controller.signal.aborted) setBusy(false);
+        if (!controller.signal.aborted) {
+          if (requestRef.current === controller) requestRef.current = null;
+          if (askScopeRef.current === scope) askScopeRef.current = null;
+          setBusy(false);
+        }
       }
     },
     [
@@ -838,13 +876,10 @@ export function AssistantProvider({
     ]
   );
 
-  /** Stop is a user gesture, not an error: abort quietly and free the composer. */
+  /** Stop is a user gesture, not an error: cancel the server turn and free the composer. */
   const stop = useCallback(() => {
-    requestRef.current?.abort();
-    requestRef.current = null;
-    askGeneration.current += 1;
-    setBusy(false);
-  }, []);
+    cancelActiveTurn();
+  }, [cancelActiveTurn]);
 
   const replyPermission = useCallback(
     async (
@@ -943,10 +978,7 @@ export function AssistantProvider({
   /** Clear Working Focus advances the server boundary; the archive stays intact. */
   const clearWorkingFocus = useCallback(async () => {
     if (!scope || scope.compatibility) return;
-    requestRef.current?.abort();
-    requestRef.current = null;
-    askGeneration.current += 1;
-    setBusy(false);
+    cancelActiveTurn();
     setError(null);
     setQuestion('');
     setMentions([]);
@@ -961,7 +993,7 @@ export function AssistantProvider({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [scope]);
+  }, [scope, cancelActiveTurn]);
 
   const value = useMemo<AssistantRuntime>(
     () => ({

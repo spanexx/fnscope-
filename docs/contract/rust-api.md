@@ -1625,6 +1625,19 @@ the same shape. Invalid ceiling/mode → 400.
 `"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
 Existing `ok`, `answer`, `error`, `context`, `actions` and status codes are unchanged.
 
+`POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
+matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
+unknown or invalid scope is a 404 with the usual error body. The controller checks its
+`CancelToken` at every step boundary and before every tool call, so the turn seals as
+`interrupted` at the next boundary; a model or tool call already executing finishes. The
+browser must call this route because aborting the ask fetch does not stop the blocking loop.
+
+`DELETE /api/scopes/{id}` cancels every live turn for the project, waits up to five seconds for
+the loop to retire its registry entry, then calls `Store::forget`. A turn cancelled this way
+seals as `interrupted` and its late writes fail against the removed project; the agent's own
+`workspace.scanProject` / `workspace.generateCode` refuse to write once their token is cancelled.
+
+
 `AssistantRequest` also accepts optional `terminalDigest` (the ANSI-stripped terminal tail). It is
 placed in the dynamic prompt tail for that turn and is never persisted as a message.
 

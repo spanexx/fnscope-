@@ -918,6 +918,39 @@ export async function askAssistant(
   return raw as unknown as AssistantResponse;
 }
 
+/**
+ * Cancels the live server-side turn for one scope. Aborting the ask fetch only
+ * closes this tab's connection; the blocking loop keeps stepping until cancelled.
+ */
+export async function cancelAssistantTurn(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<number> {
+  if (scope.compatibility) return 0;
+  const raw = await requestJsonDetailed(`${assistantUrl(scope)}/cancel`, {
+    method: 'POST',
+    signal,
+  });
+  if (!isRecord(raw)) return 0;
+  const cancelled = raw.cancelled;
+  return typeof cancelled === 'number' && Number.isFinite(cancelled) && cancelled > 0
+    ? Math.floor(cancelled)
+    : 0;
+}
+
+/**
+ * Best-effort cancel when the page is going away. `sendBeacon` survives an
+ * unload where a normal fetch would be dropped with the tab.
+ */
+export function cancelAssistantTurnOnUnload(scope: ScopeDescriptor): void {
+  if (scope.compatibility) return;
+  try {
+    navigator.sendBeacon(`${assistantUrl(scope)}/cancel`);
+  } catch {
+    // No beacon support or a blocked call: the next stop or delete still cancels.
+  }
+}
+
 /** URL of one scope's archive; compatibility scopes have no server-side session. */
 function assistantSessionUrl(scope: ScopeDescriptor): string {
   if (scope.compatibility) {
