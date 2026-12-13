@@ -111,6 +111,9 @@ pub enum AgentEvent {
         command: String,
         ok: bool,
         errors: Vec<String>,
+        /// External caller and test files the pre-seal impact check inspected.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        checked: Vec<String>,
     },
     /// A tool call failed before or during execution.
     ActionFailed {

@@ -1,7 +1,7 @@
 //! Controller unit tests.
 
 use super::*;
-use crate::diagnostics::NoDiagnostics;
+use crate::diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
 use crate::permission::AllowAll;
 use crate::tools::{Tool, ToolResult, ToolSpec};
 use serde_json::json;
@@ -267,6 +267,103 @@ fn tools_discover_loads_a_schema_for_the_next_step() {
     assert!(model.transcripts[1].iter().any(|message| {
         message.role == "tool" && message.content.contains("workspace.write_file")
     }));
+}
+
+#[test]
+fn a_failed_pre_seal_check_blocks_final_until_repaired() {
+    struct Writer;
+    impl Tool for Writer {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object(
+                "workspace.write_file",
+                "Write a file",
+                &[("path", "string", true), ("content", "string", true)],
+            )
+        }
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            ToolResult::done("wrote", call.args.clone())
+        }
+    }
+    struct Flaky {
+        calls: usize,
+    }
+    impl Diagnostics for Flaky {
+        fn after_mutation(
+            &mut self,
+            _call: &ToolCall,
+            _data: &serde_json::Value,
+        ) -> Option<DiagnosticsReport> {
+            self.calls += 1;
+            if self.calls == 1 {
+                Some(DiagnosticsReport {
+                    command: "cargo check --quiet --all-targets".to_owned(),
+                    ok: false,
+                    errors: vec![
+                        "src/handler.rs:4: error[E0308]: arguments to this function are incorrect"
+                            .to_owned(),
+                    ],
+                    checked: vec!["src/handler.rs".to_owned()],
+                })
+            } else {
+                Some(DiagnosticsReport {
+                    command: "cargo check --quiet --all-targets".to_owned(),
+                    ok: true,
+                    errors: Vec::new(),
+                    checked: vec!["src/handler.rs".to_owned()],
+                })
+            }
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(Writer));
+    let write = || ModelReply::ToolCalls {
+        text: "Writing.".to_owned(),
+        calls: vec![ToolCall {
+            id: "write".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({ "path": "src/lib.rs", "content": "changed" }),
+        }],
+    };
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Discover.".to_owned(),
+            calls: vec![ToolCall {
+                id: "discover".to_owned(),
+                name: "tools.discover".to_owned(),
+                args: json!({ "tools": ["workspace.write_file"] }),
+            }],
+        },
+        write(),
+        ModelReply::Final("Done.".to_owned()),
+        write(),
+        ModelReply::Final("Fixed.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s2",
+        2,
+        "build",
+        "Change the signature",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut Flaky { calls: 0 },
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "Fixed.");
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Diagnostics { ok: false, checked, .. } if checked == &["src/handler.rs"]
+    )));
+    assert!(sink
+        .events
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Diagnostics { ok: true, .. })));
+    assert!(model.transcripts[3].iter().any(|message| message
+        .content
+        .contains("Pre-seal impact check blocked sealing")));
 }
 
 #[test]

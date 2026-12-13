@@ -8,7 +8,7 @@ use fnscope_agent::{Diagnostics, DiagnosticsReport, ToolCall};
 use fnscope_store::Store;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,7 +45,12 @@ impl CommandDiagnostics {
     }
 
     /// Picks a command whose binary and target both exist.
-    fn command(&self, call: &ToolCall, data: &Value) -> Option<(Vec<String>, String)> {
+    fn command(
+        &self,
+        call: &ToolCall,
+        data: &Value,
+        checked: &[String],
+    ) -> Option<(Vec<String>, String)> {
         let language = self.language().to_ascii_lowercase();
         let changed = changed_files(call, data);
         match language.as_str() {
@@ -62,11 +67,14 @@ impl CommandDiagnostics {
                         "python -m pytest -q".to_owned(),
                     ));
                 }
-                let files: Vec<String> = changed
+                let mut files: Vec<String> = changed
                     .iter()
-                    .filter(|path| path.ends_with(".py") && self.root.join(path).is_file())
                     .cloned()
+                    .chain(checked.iter().map(|entry| entry.replace(" [test]", "")))
+                    .filter(|path| path.ends_with(".py") && self.root.join(path).is_file())
                     .collect();
+                files.sort();
+                files.dedup();
                 if files.is_empty() || !which(&python) {
                     return None;
                 }
@@ -105,8 +113,15 @@ impl CommandDiagnostics {
             "rust" => {
                 if self.root.join("Cargo.toml").is_file() && which("cargo") {
                     Some((
-                        vec!["cargo".to_owned(), "check".to_owned(), "--quiet".to_owned()],
-                        "cargo check --quiet".to_owned(),
+                        vec![
+                            "cargo".to_owned(),
+                            "check".to_owned(),
+                            "--quiet".to_owned(),
+                            "--all-targets".to_owned(),
+                            "--message-format=short".to_owned(),
+                            "--color=never".to_owned(),
+                        ],
+                        "cargo check --quiet --all-targets --message-format=short".to_owned(),
                     ))
                 } else {
                     None
@@ -115,13 +130,60 @@ impl CommandDiagnostics {
             _ => None,
         }
     }
+
+    /// External callers and tests that reference symbols defined in a changed file.
+    fn impact_checked(&self, changed: &[String]) -> Vec<String> {
+        let mut checked: Vec<String> = Vec::new();
+        let root_key = self.root.to_string_lossy().replace('\\', "/");
+        for file in changed {
+            let Ok(rows) = self.store.inbound_breadcrumbs(file) else {
+                continue;
+            };
+            for row in rows {
+                if !row.root.replace('\\', "/").eq_ignore_ascii_case(&root_key) {
+                    continue;
+                }
+                let Some(caller_file) = row.caller_file.as_deref() else {
+                    continue;
+                };
+                if caller_file == file || caller_file.trim().is_empty() {
+                    continue;
+                }
+                let same_root = row
+                    .caller_root
+                    .as_deref()
+                    .map(|root| root.replace('\\', "/").eq_ignore_ascii_case(&root_key))
+                    .unwrap_or(false);
+                if !same_root {
+                    continue;
+                }
+                let label = if row.kind == "test" {
+                    format!("{caller_file} [test]")
+                } else {
+                    caller_file.to_owned()
+                };
+                checked.push(label);
+            }
+        }
+        checked.sort();
+        checked.dedup();
+        checked
+    }
 }
 
 impl Diagnostics for CommandDiagnostics {
     fn after_mutation(&mut self, call: &ToolCall, data: &Value) -> Option<DiagnosticsReport> {
-        let (argv, label) = self.command(call, data)?;
+        let changed = changed_files(call, data);
+        let checked = self.impact_checked(&changed);
+        let (argv, label) = self.command(call, data, &checked)?;
         let mut command = Command::new(&argv[0]);
-        command.args(&argv[1..]).current_dir(&self.root);
+        command
+            .args(&argv[1..])
+            .current_dir(&self.root)
+            .env("PATH", search_path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let limits = crate::runner::RunLimits {
             timeout: DIAGNOSTICS_TIMEOUT,
             ..Default::default()
@@ -133,6 +195,7 @@ impl Diagnostics for CommandDiagnostics {
                     command: label,
                     ok: false,
                     errors: vec![error],
+                    checked,
                 })
             }
         };
@@ -160,6 +223,7 @@ impl Diagnostics for CommandDiagnostics {
             command: label,
             ok,
             errors,
+            checked,
         })
     }
 }
@@ -279,8 +343,26 @@ fn has_python_tests(root: &Path) -> bool {
     walk(root, 0) || root.join("tests").is_dir()
 }
 
-/// Best-effort language detection from file extensions when no blueprint exists.
+/// Best-effort language detection from project markers, then file extensions.
 fn detect_language(root: &Path) -> Option<String> {
+    if root.join("Cargo.toml").is_file() {
+        return Some("rust".to_owned());
+    }
+    if root.join("go.mod").is_file() {
+        return Some("go".to_owned());
+    }
+    if root.join("tsconfig.json").is_file() {
+        return Some("typescript".to_owned());
+    }
+    if root.join("pyproject.toml").is_file()
+        || root.join("requirements.txt").is_file()
+        || root.join("setup.py").is_file()
+    {
+        return Some("python".to_owned());
+    }
+    if root.join("package.json").is_file() {
+        return Some("typescript".to_owned());
+    }
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
         match path.extension().and_then(|value| value.to_str()) {
@@ -304,18 +386,31 @@ fn python_binary() -> String {
 }
 
 fn which(binary: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| {
+    std::env::split_paths(&search_path()).any(|dir| {
         dir.join(binary).is_file()
             || dir.join(format!("{binary}.exe")).is_file()
             || dir.join(format!("{binary}.cmd")).is_file()
     })
 }
 
+/// PATH plus the usual per-user binary directories, so a detached server can
+/// still find cargo, npx and python without a login shell.
+fn search_path() -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        dirs.push(home.join(".cargo/bin"));
+        dirs.push(home.join(".local/bin"));
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fnscope_model::ProjectBlueprint;
+    use fnscope_model::{ProjectBlueprint, SymbolBreadcrumb};
     use serde_json::json;
 
     fn project(language: &str) -> PathBuf {
@@ -385,6 +480,76 @@ mod tests {
             .expect("diagnostics");
         assert!(report.ok, "{report:?}");
         assert!(report.errors.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_rust_type_error_returns_real_file_line_diagnostics() {
+        let root = project("Rust");
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"diag-demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("cargo");
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn broken() -> i32 {\n    \"not a number\"\n}\n",
+        )
+        .expect("file");
+        let report = hook(&root)
+            .after_mutation(&write_call("src/lib.rs"), &json!({ "path": "src/lib.rs" }))
+            .expect("diagnostics");
+        assert!(!report.ok, "{report:?}");
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|line| line.contains("src/lib.rs") && line.contains("error")),
+            "{:?}",
+            report.errors
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn impact_check_lists_external_callers_and_tests() {
+        let root = project("Rust");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let row = |kind: &str, caller: Option<&str>| SymbolBreadcrumb {
+            root: root.to_string_lossy().into_owned(),
+            scope_id: "scope".to_owned(),
+            symbol: "validate".to_owned(),
+            def_file: "src/lib.rs".to_owned(),
+            def_line: 1,
+            visibility: "exported".to_owned(),
+            kind: kind.to_owned(),
+            caller_file: caller.map(str::to_owned),
+            caller_scope_id: caller.map(|_| "scope".to_owned()),
+            caller_root: caller.map(|_| root.to_string_lossy().into_owned()),
+            caller_line: caller.map(|_| 4),
+            caller_name: caller.map(|_| "handler".to_owned()),
+            caller_id: caller.map(|_| "handler".to_owned()),
+            preview: None,
+            detail: None,
+            untrusted_boundary: false,
+            boundary_kind: None,
+        };
+        store
+            .replace_symbol_breadcrumbs(&[
+                row("definition", None),
+                row("caller", Some("src/handler.rs")),
+                row("test", Some("tests/validate.rs")),
+            ])
+            .expect("breadcrumbs");
+        let hook = CommandDiagnostics::new(root.clone(), store);
+        let checked = hook.impact_checked(&["src/lib.rs".to_owned()]);
+        assert_eq!(
+            checked,
+            vec![
+                "src/handler.rs".to_owned(),
+                "tests/validate.rs [test]".to_owned()
+            ]
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

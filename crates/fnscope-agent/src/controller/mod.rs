@@ -59,6 +59,9 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut advertised = core_tools(registry);
     let mut tasks: Vec<TaskItem> = Vec::new();
     let mut tasks_complete_nudged = false;
+    // A failed pre-seal impact check must not let the scope seal as clean.
+    let mut impact_errors: Vec<String> = Vec::new();
+    let mut impact_retries = 0usize;
 
     for step in 1..=config.max_steps.max(1) {
         sink.emit(AgentEvent::StepStarted {
@@ -175,6 +178,38 @@ pub fn run<M: AgentModel, S: EventSink>(
                     duration_ms: thought_started.elapsed().as_millis() as u64,
                     summary: thought_summary(reasoning.as_deref(), &text),
                 });
+                if !impact_errors.is_empty() {
+                    if impact_retries < 2 {
+                        impact_retries += 1;
+                        sink.emit(AgentEvent::ThoughtSummary {
+                            summary: "Pre-seal impact check found external breakage; repair it before sealing."
+                                .to_owned(),
+                        });
+                        let mut message =
+                            "Pre-seal impact check blocked sealing. Fix these external caller errors, then finish:\n"
+                                .to_owned();
+                        for line in &impact_errors {
+                            message.push_str(line);
+                            message.push('\n');
+                        }
+                        transcript.push(TranscriptMessage::tool(message));
+                        continue;
+                    }
+                    let answer = format!(
+                        "Stopped before sealing: the pre-seal impact check still fails.\n{}",
+                        impact_errors.join("\n")
+                    );
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer,
+                            actions: deferred,
+                            reason: SealingReason::Stuck,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
                 });
@@ -209,6 +244,38 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript.push(TranscriptMessage::assistant(text.clone()));
         }
         if calls.is_empty() {
+            if !impact_errors.is_empty() {
+                if impact_retries < 2 {
+                    impact_retries += 1;
+                    sink.emit(AgentEvent::ThoughtSummary {
+                        summary: "Pre-seal impact check found external breakage; repair it before sealing."
+                            .to_owned(),
+                    });
+                    let mut message =
+                        "Pre-seal impact check blocked sealing. Fix these external caller errors, then finish:\n"
+                            .to_owned();
+                    for line in &impact_errors {
+                        message.push_str(line);
+                        message.push('\n');
+                    }
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
+                let answer = format!(
+                    "Stopped before sealing: the pre-seal impact check still fails.\n{}",
+                    impact_errors.join("\n")
+                );
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer,
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
             sink.emit(AgentEvent::FinalReply {
                 content: text.clone(),
             });
@@ -549,14 +616,20 @@ pub fn run<M: AgentModel, S: EventSink>(
                         command: report.command.clone(),
                         ok: report.ok,
                         errors: report.errors.clone(),
+                        checked: report.checked.clone(),
                     });
                     if !report.ok {
+                        impact_errors = report.errors.clone();
+                        impact_retries = 0;
                         let mut message = format!("{} reported errors", report.command);
                         for line in &report.errors {
                             message.push('\n');
                             message.push_str(line);
                         }
                         transcript.push(TranscriptMessage::tool(message));
+                    } else {
+                        impact_errors.clear();
+                        impact_retries = 0;
                     }
                 }
             }
@@ -597,6 +670,15 @@ pub fn run<M: AgentModel, S: EventSink>(
     } else {
         last_text
     };
+    let answer = if impact_errors.is_empty() {
+        answer
+    } else {
+        format!(
+            "Stopped after {} steps; the pre-seal impact check still fails.\n{}",
+            config.max_steps,
+            impact_errors.join("\n")
+        )
+    };
     sink.emit(AgentEvent::FinalReply {
         content: answer.clone(),
     });
@@ -605,7 +687,11 @@ pub fn run<M: AgentModel, S: EventSink>(
         ControllerOutcome {
             answer,
             actions: deferred,
-            reason: SealingReason::MaxSteps,
+            reason: if impact_errors.is_empty() {
+                SealingReason::MaxSteps
+            } else {
+                SealingReason::Stuck
+            },
             steps: config.max_steps,
             transcript,
         },

@@ -15,6 +15,8 @@ pub struct DiagnosticsReport {
     pub ok: bool,
     /// Bounded error lines fed back to the model.
     pub errors: Vec<String>,
+    /// External caller and test files this mutation could affect.
+    pub checked: Vec<String>,
 }
 
 /// Runs the stack's check after a mutating tool succeeds.
