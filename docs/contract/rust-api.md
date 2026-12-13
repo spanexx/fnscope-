@@ -1976,3 +1976,32 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
   The UI renders it as an assistant message between groups and opens a new `Used N ...` group for
   the following steps, so one turn can surface information and continue working instead of sealing
   everything into one box.
+
+## 37. Cross-scope symbol breadcrumbs (2026-12-13, Stage 1)
+
+Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
+(`definition`, `export`, `caller`, `indirect`, `test`) with indexes on
+`symbol_name`, `def_file` and `caller_file`. The migration is additive.
+
+- `fnscope-core::link_breadcrumbs` runs after every scan/refresh/generation over
+  all registered roots. It indexes Rust `pub` and `pub use`, TS/JS `export` and
+  `export { ... } from`, Python `__all__`, call sites outside the definition,
+  registry/test references, and untrusted boundaries (`http`, `mcp`, `cli`,
+  `parser`). Names defined more than four times are treated as ambiguous and are
+  not caller targets; per-symbol caps keep the row count bounded.
+- `workspace.read_file { path }` now resolves the active root first and then any
+  registered project root. Paths stay canonicalized and contained; the result
+  carries the owning `root`.
+- `workspace.traceSymbol { symbol, file? }` is a core, read-only tool. It returns
+  `definitions`, `exports`, external `callers` (with `callerScopeId`,
+  `callerRoot`, `file:line`, preview and boundary flags), `indirect` and `test`
+  counts, and an `untrusted` flag.
+- `GET /api/scopes/{id}/breadcrumbs?symbol=&file=` returns the same aggregate for
+  the UI; `GET /api/scopes/{id}/file?path=&line=&root=` reads a source peek from
+  any registered root.
+- The function header badge reads `0 local � N external (exported)` or
+  `0 direct � N indirect refs`; the popover lists every trace and opens the exact
+  file:line. The focused context injects up to eight compact breadcrumb lines,
+  and the system prompt tells the agent to trace the highest-risk caller with
+  `workspace.traceSymbol` plus `workspace.read_file` before judging loopholes,
+  exploitability or dead code.

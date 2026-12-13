@@ -218,3 +218,21 @@
 - `bash scripts/check-culture.sh` **CULTURE_OK**.
 - Browser: streaming thought text, focus chip + isolation, exact approval preview, Full Access no
   prompt, copy/reply persistence, bottom scroll and 64 px padding, zero console errors.
+
+## Cross-scope symbol breadcrumbs (Stage 1, 2026-12-13)
+
+- **Store.** Schema 13 adds `symbol_breadcrumbs` (definition/export/caller/indirect/test) with
+  indexes on `symbol_name`, `def_file` and `caller_file`; the round-trip and migration tests pass.
+- **Linker.** `fnscope-core::link_breadcrumbs` covers Rust `pub`/`pub use`, TS/JS `export`, Python
+  `__all__`, registry maps, test references and HTTP/MCP/CLI/parser boundaries. Ambiguous names
+  (more than four definitions) are skipped and per-symbol caps bound the payload.
+- **Tools.** `workspace.traceSymbol` returns the aggregate; `workspace.read_file` reaches every
+  registered root. Tool and cross-root tests pass.
+- **UI.** Split badge, popover with `file:line` rows and a source peek; a helper test covers both
+  label forms.
+- **Live.** Two roots: `agent` defines `pub fn validate_arguments`, `server` calls it from
+  `http_handler`, a registry map and a test. Badge `0 local · 1 external (exported)`; the popover
+  listed `src/handler.rs:4`, the registry and the test; the peek jumped to line 4. The agent called
+  `workspace.traceSymbol` + `workspace.read_file`, then named the empty-args bypass, the brace-only
+  check and the `.expect` panic reachable from the HTTP body.
+- **Gates.** 662 Rust tests, 133 UI tests, `UI_CHECK_OK (144 source files)`, `CULTURE_OK`.

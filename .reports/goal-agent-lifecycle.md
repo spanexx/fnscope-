@@ -182,3 +182,20 @@ the stage; fix it on the branch, never stack on red.
   following steps, so one turn can show several work groups instead of one rigid scope box.
 - Assistant bubbles expose Copy/Reply only after `status !== 'streaming'` and non-empty content.
 - UI helper test covers the interim split and the new group summary.
+
+### Cross-scope breadcrumbs, Stage 1 (2026-12-13)
+
+- Schema 13 adds `symbol_breadcrumbs` (definition/export/caller/indirect/test) with the three
+  requested indexes. `fnscope-core::link_breadcrumbs` rebuilds it after scans, refreshes and
+  generation across every registered root.
+- `workspace.read_file` falls back to any registered project root; `workspace.traceSymbol` returns
+  definitions, export chain, external callers with `callerScopeId`/`callerRoot`, indirect/test
+  references and untrusted boundary flags.
+- UI: split badge (`0 local � N external (exported)` / `0 direct � M indirect refs`), popover with
+  file:line rows, and a source peek that highlights the exact line.
+- Live two-root fixture (`agent` defines `pub fn validate_arguments`; `server` calls it from an
+  `http_handler`, a registry map and a test): badge read `0 local � 1 external (exported)`; popover
+  listed the export, HTTP caller at `src/handler.rs:4`, registry insert and test; the peek opened
+  `src/handler.rs:4`. The agent autonomously called `workspace.traceSymbol` and
+  `workspace.read_file src/handler.rs`, then reported the empty-args bypass, the brace-only check
+  and the `.expect("valid")` panic reachable from the HTTP body.
