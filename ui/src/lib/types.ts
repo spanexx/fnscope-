@@ -202,6 +202,8 @@ export interface SchemaRelation {
   /** Freeform kind such as `hasOne`, `hasMany` or `belongsTo`. */
   kind: string;
   targetSchemaId: string;
+  /** Optional local foreign-key field binding such as `guestId`. */
+  sourceField?: string;
   label?: string;
 }
 
@@ -234,14 +236,24 @@ export interface DraftFnStep {
   detail?: string;
 }
 
-/** One wire from a draft function to a Schema Block it reads or mutates. */
+/** Target discriminator for a draft edge; old payloads default to schema. */
+export type EdgeTargetKind = 'schema' | 'draft';
+
+/** One wire from a draft function to a schema or peer draft. */
 export interface FnSchemaEdge {
   /** Stable edge id; empty in a draft until the server assigns one. */
   id: string;
   /** Owning draft id; the server always stamps this to the draft's id. */
   fnId: string;
-  targetSchemaId: string;
-  /** Freeform kind such as `reads`, `mutates` or a custom verb. */
+  /** Canonical target discriminator. */
+  targetKind?: EdgeTargetKind;
+  /** Canonical target id (schema id or draft id). */
+  targetId?: string;
+  /** Legacy schema target alias. */
+  targetSchemaId?: string;
+  /** Peer-draft target alias. */
+  targetDraftId?: string;
+  /** Freeform kind such as `reads`, `mutates`, `calls` or a custom verb. */
   kind: string;
   label?: string;
 }
@@ -310,10 +322,18 @@ export type AgentFocusKind =
   | 'draft'
   | 'schema';
 
+/** One panel's open state and dock mode in a screen snapshot. */
+export interface ScreenSnapshotPanel {
+  open: boolean;
+  mode: 'docked' | 'floating' | 'window';
+}
+
 /** One compact description of what is currently on the user's screen. */
 export interface ScreenSnapshot {
   /** Canonical canvas view; Blueprint is a panel state, not a view value. */
   view: ViewId;
+  /** Active workspace palette. */
+  theme: ThemeName;
   /** True while a schema/draft inspector is open over the canvas. */
   inspectorOpen: boolean;
   /** True when the scope has any schema or draft blocks. */
@@ -332,13 +352,26 @@ export interface ScreenSnapshot {
     /** Cross-boundary callee edges collapsed into outbound pins. */
     outboundPins?: number;
   };
-  selection: { nodeIds: string[]; edgeIds: string[] };
+  selection: {
+    nodeIds: string[];
+    edgeIds: string[];
+    draftSelectedIds: string[];
+    schemaSelectedIds: string[];
+  };
+  /** Explicit canvas multi-selection lists mirrored at the top level. */
+  draftSelectedIds: string[];
+  schemaSelectedIds: string[];
   panels: {
-    assistant: boolean;
-    terminal: boolean;
-    inspector: boolean;
-    diff: boolean;
-    breadcrumbs: boolean;
+    assistant: ScreenSnapshotPanel;
+    terminal: ScreenSnapshotPanel;
+    inspector: ScreenSnapshotPanel;
+    diff: ScreenSnapshotPanel;
+    breadcrumbs: ScreenSnapshotPanel;
+  };
+  terminal: {
+    open: boolean;
+    tab: 'cards' | 'pty';
+    sessionId: string | null;
   };
   invokeMode: 'simulate' | 'live';
   /** Active server-routed highlight, when one is set. */

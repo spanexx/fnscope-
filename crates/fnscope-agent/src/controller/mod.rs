@@ -499,7 +499,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                     retryable,
                 });
             }
-            transcript.push(TranscriptMessage::tool(observation.transcript()));
+            transcript.push(TranscriptMessage::tool_with_content(
+                observation.transcript(),
+                observation.content.clone(),
+            ));
             // Keep a repeated call's trailing signature stable so the guard does
             // not reset after injecting its synthetic observation.
             let outcome_label = if repeat {

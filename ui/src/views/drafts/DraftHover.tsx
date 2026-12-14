@@ -1,12 +1,13 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import type { DraftFnRecord, SchemaRecord } from '../../lib/types';
+import type { DraftFnRecord, EdgeTargetKind, SchemaRecord } from '../../lib/types';
 
 interface DraftHoverProps {
   draft: DraftFnRecord;
   left: number;
   top: number;
   schemas: SchemaRecord[];
+  drafts?: DraftFnRecord[];
   onEnter: () => void;
   onLeave: () => void;
 }
@@ -17,6 +18,7 @@ export default function DraftHover({
   left,
   top,
   schemas,
+  drafts = [],
   onEnter,
   onLeave,
 }: DraftHoverProps) {
@@ -110,21 +112,36 @@ export default function DraftHover({
       </div>
       <div className="mt-1 space-y-0.5">
         {draft.edges.length ? (
-          draft.edges.map((edge) => (
-            <div
-              key={edge.id || edge.targetSchemaId}
-              className="flex items-baseline gap-1 font-mono text-[10.5px]"
-            >
-              <span className="shrink-0 text-accent">{edge.kind}</span>
-              <span className="truncate text-ink">
-                {schemas.find((schema) => schema.id === edge.targetSchemaId)?.name ||
-                  edge.targetSchemaId}
-              </span>
-              {edge.label ? (
-                <span className="truncate text-faint">· {edge.label}</span>
-              ) : null}
-            </div>
-          ))
+          draft.edges.map((edge) => {
+            const targetId = String(
+              edge.targetId ||
+                (edge.targetKind === 'draft' ? edge.targetDraftId : edge.targetSchemaId) ||
+                edge.targetSchemaId ||
+                edge.targetDraftId ||
+                ''
+            ).trim();
+            const targetKind: EdgeTargetKind =
+              edge.targetKind === 'draft' ||
+              (!edge.targetKind && Boolean(edge.targetDraftId) && !edge.targetSchemaId)
+                ? 'draft'
+                : 'schema';
+            const targetName =
+              targetKind === 'draft'
+                ? drafts.find((entry) => entry.id === targetId)?.name || targetId
+                : schemas.find((schema) => schema.id === targetId)?.name || targetId;
+            return (
+              <div
+                key={edge.id || targetId}
+                className="flex items-baseline gap-1 font-mono text-[10.5px]"
+              >
+                <span className="shrink-0 text-accent">{edge.kind}</span>
+                <span className="truncate text-ink">{targetName}</span>
+                {edge.label ? (
+                  <span className="truncate text-faint">· {edge.label}</span>
+                ) : null}
+              </div>
+            );
+          })
         ) : (
           <div className="font-mono text-[10px] text-faint">none</div>
         )}

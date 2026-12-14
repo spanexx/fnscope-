@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 13;
+pub const STORE_SCHEMA_VERSION: i64 = 14;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -436,6 +436,7 @@ impl Store {
                 position INTEGER NOT NULL,
                 kind TEXT NOT NULL,
                 target_schema_id TEXT NOT NULL,
+                source_field TEXT,
                 label TEXT,
                 PRIMARY KEY (project_id, schema_id, id)
             );
@@ -486,7 +487,9 @@ impl Store {
                 fn_id TEXT NOT NULL,
                 id TEXT NOT NULL,
                 position INTEGER NOT NULL,
-                target_schema_id TEXT NOT NULL,
+                target_kind TEXT NOT NULL DEFAULT 'schema',
+                target_id TEXT NOT NULL DEFAULT '',
+                target_schema_id TEXT NOT NULL DEFAULT '',
                 kind TEXT NOT NULL,
                 label TEXT,
                 PRIMARY KEY (project_id, fn_id, id)
@@ -624,6 +627,21 @@ impl Store {
                 "ALTER TABLE schemas ADD COLUMN source_file TEXT",
             ),
             (
+                "schema_relations",
+                "source_field",
+                "ALTER TABLE schema_relations ADD COLUMN source_field TEXT",
+            ),
+            (
+                "fn_schema_edges",
+                "target_kind",
+                "ALTER TABLE fn_schema_edges ADD COLUMN target_kind TEXT NOT NULL DEFAULT 'schema'",
+            ),
+            (
+                "fn_schema_edges",
+                "target_id",
+                "ALTER TABLE fn_schema_edges ADD COLUMN target_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
                 "assistant_messages",
                 "reply_to_seq",
                 "ALTER TABLE assistant_messages ADD COLUMN reply_to_seq INTEGER",
@@ -644,6 +662,13 @@ impl Store {
                 connection.execute(statement, [])?;
             }
         }
+        // Backfill the discriminator/id columns for stores created before D-34.
+        connection.execute(
+            "UPDATE fn_schema_edges
+             SET target_kind = CASE WHEN COALESCE(target_kind, '') = '' THEN 'schema' ELSE target_kind END,
+                 target_id = CASE WHEN COALESCE(target_id, '') = '' THEN target_schema_id ELSE target_id END",
+            [],
+        )?;
         connection.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1383,7 +1408,7 @@ impl Store {
                 "SELECT d.id, d.name, e.id
                  FROM fn_schema_edges e
                  JOIN draft_functions d ON d.project_id = e.project_id AND d.id = e.fn_id
-                 WHERE e.project_id = ?1 AND e.target_schema_id = ?2
+                 WHERE e.project_id = ?1 AND e.target_kind = 'schema' AND e.target_id = ?2
                  ORDER BY d.position, d.id, e.position",
             )?;
             let rows = statement.query_map(params![project_id, schema_id], |row| {
@@ -1470,8 +1495,9 @@ impl Store {
         if duplicate {
             return Ok(CreateDraftOutcome::Duplicate);
         }
-        let known = known_schema_ids(&transaction, project_id)?;
-        validate_draft_edge_targets(&draft, &known)?;
+        let known_schemas = known_schema_ids(&transaction, project_id)?;
+        let known_drafts = known_draft_ids(&transaction, project_id, None)?;
+        validate_draft_edge_targets(&draft, &known_schemas, &known_drafts)?;
         let position: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM draft_functions WHERE project_id = ?1",
             [project_id],
@@ -1512,8 +1538,9 @@ impl Store {
         let Some(project_id) = project_id_for(&transaction, &key)? else {
             bail!("project is not registered: {key}");
         };
-        let known = known_schema_ids(&transaction, project_id)?;
-        validate_draft_edge_targets(&draft, &known)?;
+        let known_schemas = known_schema_ids(&transaction, project_id)?;
+        let known_drafts = known_draft_ids(&transaction, project_id, Some(&draft.id))?;
+        validate_draft_edge_targets(&draft, &known_schemas, &known_drafts)?;
         let existing_position: Option<i64> = transaction
             .query_row(
                 "SELECT position FROM draft_functions WHERE project_id = ?1 AND id = ?2",
@@ -1654,18 +1681,20 @@ impl Store {
         let mut edges_by: BTreeMap<String, Vec<FnSchemaEdge>> = BTreeMap::new();
         {
             let mut statement = connection.prepare(
-                "SELECT fn_id, id, target_schema_id, kind, label
+                "SELECT fn_id, id, target_kind, target_id, kind, label
                  FROM fn_schema_edges WHERE project_id = ?1 ORDER BY position",
             )?;
             let rows = statement.query_map([project_id], |row| {
+                let fn_id: String = row.get(0)?;
                 Ok((
-                    row.get::<_, String>(0)?,
+                    fn_id.clone(),
                     FnSchemaEdge {
                         id: row.get(1)?,
-                        fn_id: row.get(0)?,
-                        target_schema_id: row.get(2)?,
-                        kind: row.get(3)?,
-                        label: row.get(4)?,
+                        fn_id,
+                        target_kind: row.get(2)?,
+                        target_id: row.get(3)?,
+                        kind: row.get(4)?,
+                        label: row.get(5)?,
                     },
                 ))
             })?;
@@ -3066,6 +3095,25 @@ fn known_schema_ids(connection: &Connection, project_id: i64) -> Result<BTreeSet
     Ok(ids)
 }
 
+/// Collects every draft id already stored for a project, optionally keeping one id.
+fn known_draft_ids(
+    connection: &Connection,
+    project_id: i64,
+    include: Option<&str>,
+) -> Result<BTreeSet<String>> {
+    let mut statement =
+        connection.prepare("SELECT id FROM draft_functions WHERE project_id = ?1")?;
+    let rows = statement.query_map([project_id], |row| row.get::<_, String>(0))?;
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        ids.insert(row?);
+    }
+    if let Some(id) = include {
+        ids.insert(id.to_owned());
+    }
+    Ok(ids)
+}
+
 /// Rejects a relation that names neither itself nor another stored schema.
 fn validate_relation_targets(schema: &SchemaRecord, known: &BTreeSet<String>) -> Result<()> {
     for relation in &schema.relations {
@@ -3080,15 +3128,37 @@ fn validate_relation_targets(schema: &SchemaRecord, known: &BTreeSet<String>) ->
     Ok(())
 }
 
-/// Rejects a draft edge that names a schema the project does not store.
-fn validate_draft_edge_targets(draft: &DraftFnRecord, known: &BTreeSet<String>) -> Result<()> {
+/// Rejects a draft edge that names a schema or peer draft the project does not store.
+fn validate_draft_edge_targets(
+    draft: &DraftFnRecord,
+    known_schemas: &BTreeSet<String>,
+    known_drafts: &BTreeSet<String>,
+) -> Result<()> {
     for edge in &draft.edges {
-        if !known.contains(&edge.target_schema_id) {
-            bail!(
-                "edge {:?} targets unknown schema {:?}",
+        match edge.target_kind.as_str() {
+            "schema" => {
+                if !known_schemas.contains(&edge.target_id) {
+                    bail!(
+                        "edge {:?} targets unknown schema {:?}",
+                        edge.id,
+                        edge.target_id
+                    );
+                }
+            }
+            "draft" => {
+                if !known_drafts.contains(&edge.target_id) {
+                    bail!(
+                        "edge {:?} targets unknown draft {:?}",
+                        edge.id,
+                        edge.target_id
+                    );
+                }
+            }
+            other => bail!(
+                "edge {:?} has invalid targetKind {:?} (expected schema or draft)",
                 edge.id,
-                edge.target_schema_id
-            );
+                other
+            ),
         }
     }
     Ok(())
@@ -3122,8 +3192,8 @@ fn insert_schema_children(
     for (position, relation) in schema.relations.iter().enumerate() {
         connection.execute(
             "INSERT INTO schema_relations
-             (project_id, schema_id, id, position, kind, target_schema_id, label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (project_id, schema_id, id, position, kind, target_schema_id, source_field, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project_id,
                 schema.id,
@@ -3131,6 +3201,7 @@ fn insert_schema_children(
                 position as i64,
                 relation.kind,
                 relation.target_schema_id,
+                relation.source_field,
                 relation.label
             ],
         )?;
@@ -3172,6 +3243,7 @@ fn merge_scanned_schema(existing: &SchemaRecord, candidate: &SchemaRecord) -> Sc
                 existing.target_schema_id == relation.target_schema_id
                     && existing.kind == relation.kind
                     && existing.label == relation.label
+                    && existing.source_field == relation.source_field
             });
             SchemaRelation {
                 id: previous
@@ -3179,6 +3251,7 @@ fn merge_scanned_schema(existing: &SchemaRecord, candidate: &SchemaRecord) -> Sc
                     .unwrap_or_default(),
                 kind: relation.kind.clone(),
                 target_schema_id: relation.target_schema_id.clone(),
+                source_field: relation.source_field.clone(),
                 label: relation.label.clone(),
             }
         })
@@ -3246,7 +3319,7 @@ fn load_project_schemas(connection: &Connection, project_id: i64) -> Result<Vec<
     let mut relations_by: BTreeMap<String, Vec<SchemaRelation>> = BTreeMap::new();
     {
         let mut statement = connection.prepare(
-            "SELECT schema_id, id, kind, target_schema_id, label
+            "SELECT schema_id, id, kind, target_schema_id, source_field, label
              FROM schema_relations WHERE project_id = ?1 ORDER BY position",
         )?;
         let rows = statement.query_map([project_id], |row| {
@@ -3256,7 +3329,8 @@ fn load_project_schemas(connection: &Connection, project_id: i64) -> Result<Vec<
                     id: row.get(1)?,
                     kind: row.get(2)?,
                     target_schema_id: row.get(3)?,
-                    label: row.get(4)?,
+                    source_field: row.get(4)?,
+                    label: row.get(5)?,
                 },
             ))
         })?;
@@ -3306,7 +3380,7 @@ fn load_schema_relations(
     schema_id: &str,
 ) -> Result<Vec<SchemaRelation>> {
     let mut statement = connection.prepare(
-        "SELECT id, kind, target_schema_id, label
+        "SELECT id, kind, target_schema_id, source_field, label
          FROM schema_relations WHERE project_id = ?1 AND schema_id = ?2 ORDER BY position",
     )?;
     let rows = statement.query_map(params![project_id, schema_id], |row| {
@@ -3314,7 +3388,8 @@ fn load_schema_relations(
             id: row.get(0)?,
             kind: row.get(1)?,
             target_schema_id: row.get(2)?,
-            label: row.get(3)?,
+            source_field: row.get(3)?,
+            label: row.get(4)?,
         })
     })?;
     let mut relations = Vec::new();
@@ -3366,14 +3441,16 @@ fn insert_draft_children(
     for (position, edge) in draft.edges.iter().enumerate() {
         connection.execute(
             "INSERT INTO fn_schema_edges
-             (project_id, fn_id, id, position, target_schema_id, kind, label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (project_id, fn_id, id, position, target_kind, target_id, target_schema_id, kind, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 project_id,
                 draft.id,
                 edge.id,
                 position as i64,
-                edge.target_schema_id,
+                edge.target_kind,
+                edge.target_id,
+                edge.target_id,
                 edge.kind,
                 edge.label,
             ],
@@ -3441,16 +3518,17 @@ fn load_draft_edges(
     fn_id: &str,
 ) -> Result<Vec<FnSchemaEdge>> {
     let mut statement = connection.prepare(
-        "SELECT id, target_schema_id, kind, label
+        "SELECT id, target_kind, target_id, kind, label
          FROM fn_schema_edges WHERE project_id = ?1 AND fn_id = ?2 ORDER BY position",
     )?;
     let rows = statement.query_map(params![project_id, fn_id], |row| {
         Ok(FnSchemaEdge {
             id: row.get(0)?,
             fn_id: fn_id.to_owned(),
-            target_schema_id: row.get(1)?,
-            kind: row.get(2)?,
-            label: row.get(3)?,
+            target_kind: row.get(1)?,
+            target_id: row.get(2)?,
+            kind: row.get(3)?,
+            label: row.get(4)?,
         })
     })?;
     let mut edges = Vec::new();
@@ -4106,7 +4184,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "13", "the schema version must bump to 13");
+        assert_eq!(version, "14", "the schema version must bump to 14");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4180,6 +4258,7 @@ mod tests {
                 id: String::new(),
                 kind: "belongsTo".to_owned(),
                 target_schema_id: user.id.clone(),
+                source_field: None,
                 label: Some("owner".to_owned()),
             }],
             origin: "authored".to_owned(),
@@ -4261,6 +4340,7 @@ mod tests {
                 id: "rel_owner".to_owned(),
                 kind: "belongsTo".to_owned(),
                 target_schema_id: user.id.clone(),
+                source_field: None,
                 label: None,
             }],
             origin: "authored".to_owned(),
@@ -4309,6 +4389,7 @@ mod tests {
             id: "rel_missing".to_owned(),
             kind: "belongsTo".to_owned(),
             target_schema_id: "sch_absent".to_owned(),
+            source_field: None,
             label: None,
         });
         let error = store
@@ -4337,6 +4418,7 @@ mod tests {
                 id: "rel_owner".to_owned(),
                 kind: "belongsTo".to_owned(),
                 target_schema_id: user.id.clone(),
+                source_field: None,
                 label: None,
             }],
             origin: "authored".to_owned(),
@@ -4380,6 +4462,7 @@ mod tests {
             id: "rel_parent".to_owned(),
             kind: "hasOne".to_owned(),
             target_schema_id: "sch_node".to_owned(),
+            source_field: None,
             label: Some("parent".to_owned()),
         });
         store.create_schema(&target, &node).expect("create node");
@@ -4389,6 +4472,190 @@ mod tests {
                 .expect("delete node"),
             DeleteSchemaOutcome::Deleted(_)
         ));
+    }
+
+    #[test]
+    fn schema_relation_source_field_round_trips() {
+        let (_dir, store, target) = project_with_store("relation-source-field");
+        let guest = match store
+            .create_schema(&target, &sample_schema())
+            .expect("create guest")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("first create must not be a duplicate"),
+        };
+        let mut reservation = sample_schema();
+        reservation.id = "sch_reservation".to_owned();
+        reservation.name = "Reservation".to_owned();
+        reservation.relations = vec![SchemaRelation {
+            id: String::new(),
+            kind: "belongsTo".to_owned(),
+            target_schema_id: guest.id.clone(),
+            source_field: Some("guestId".to_owned()),
+            label: Some("guest".to_owned()),
+        }];
+        store
+            .create_schema(&target, &reservation)
+            .expect("create reservation");
+        let loaded = store
+            .get_schema(&target, "sch_reservation")
+            .expect("get schema")
+            .expect("stored");
+        assert_eq!(loaded.relations[0].source_field.as_deref(), Some("guestId"));
+    }
+
+    #[test]
+    fn draft_to_draft_edge_round_trips_and_rejects_unknown_target() {
+        let (_dir, store, target) = project_with_store("draft-target");
+        let validate = DraftFnRecord {
+            id: "dfn_validate".to_owned(),
+            kind: "function".to_owned(),
+            name: "validateGuestInput".to_owned(),
+            module: Some("src/validation/hotelValidation.ts".to_owned()),
+            description: None,
+            inputs: Vec::new(),
+            steps: vec![DraftFnStep {
+                id: "stp_validate".to_owned(),
+                title: "Validate".to_owned(),
+                ..Default::default()
+            }],
+            returns: "boolean".to_owned(),
+            errors: Vec::new(),
+            edges: Vec::new(),
+        };
+        store
+            .create_draft(&target, &validate)
+            .expect("validate draft");
+        let mut create = validate.clone();
+        create.id = "dfn_create".to_owned();
+        create.name = "createReservation".to_owned();
+        create.edges = vec![FnSchemaEdge {
+            id: String::new(),
+            fn_id: String::new(),
+            target_kind: "draft".to_owned(),
+            target_id: "dfn_validate".to_owned(),
+            kind: "calls".to_owned(),
+            label: None,
+        }];
+        store.create_draft(&target, &create).expect("create draft");
+        let loaded = store
+            .get_draft(&target, "dfn_create")
+            .expect("get draft")
+            .expect("stored");
+        assert_eq!(loaded.edges[0].target_kind, "draft");
+        assert_eq!(loaded.edges[0].target_id, "dfn_validate");
+        assert_eq!(loaded.edges[0].kind, "calls");
+
+        let mut bad = create.clone();
+        bad.id = "dfn_bad".to_owned();
+        bad.edges[0].target_id = "dfn_missing".to_owned();
+        let error = store
+            .create_draft(&target, &bad)
+            .expect_err("unknown draft target must be rejected");
+        assert!(error.to_string().contains("unknown draft"));
+    }
+
+    #[test]
+    fn schema_thirteen_migrates_edge_targets_and_relation_source_fields() {
+        let dir = TestDir::new("draft-target-migrate");
+        let path = dir.path().join("fnscope.db");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        {
+            let store = Store::open(&path).expect("open store");
+            store
+                .create_project(
+                    &target,
+                    &fnscope_model::ProjectBlueprint {
+                        name: "migrate".to_owned(),
+                        language: "TypeScript".to_owned(),
+                        framework: None,
+                        database: None,
+                        notes: None,
+                    },
+                )
+                .expect("project");
+            let schema = SchemaRecord {
+                id: "sch_order".to_owned(),
+                name: "Order".to_owned(),
+                description: None,
+                fields: Vec::new(),
+                relations: Vec::new(),
+                origin: "authored".to_owned(),
+                source_file: None,
+            };
+            store.create_schema(&target, &schema).expect("schema");
+            let draft = DraftFnRecord {
+                id: "dfn_checkout".to_owned(),
+                kind: "controller".to_owned(),
+                name: "checkout".to_owned(),
+                module: None,
+                description: None,
+                inputs: Vec::new(),
+                steps: Vec::new(),
+                returns: String::new(),
+                errors: Vec::new(),
+                edges: vec![FnSchemaEdge {
+                    id: "fse_order".to_owned(),
+                    fn_id: "dfn_checkout".to_owned(),
+                    target_kind: "schema".to_owned(),
+                    target_id: "sch_order".to_owned(),
+                    kind: "mutates".to_owned(),
+                    label: None,
+                }],
+            };
+            store.create_draft(&target, &draft).expect("draft");
+            let connection = store.lock();
+            connection
+                .execute("ALTER TABLE schema_relations DROP COLUMN source_field", [])
+                .expect("drop source_field");
+            connection
+                .execute("ALTER TABLE fn_schema_edges DROP COLUMN target_kind", [])
+                .expect("drop target_kind");
+            connection
+                .execute("ALTER TABLE fn_schema_edges DROP COLUMN target_id", [])
+                .expect("drop target_id");
+            connection
+                .execute(
+                    "UPDATE meta SET value = '13' WHERE key = 'schema_version'",
+                    [],
+                )
+                .expect("rewind version");
+        }
+        let store = Store::open(&path).expect("migrate store");
+        let connection = store.lock();
+        let columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(fn_schema_edges)")
+            .expect("prepare")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("columns")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("read columns");
+        assert!(columns.iter().any(|name| name == "target_kind"));
+        assert!(columns.iter().any(|name| name == "target_id"));
+        let relation_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(schema_relations)")
+            .expect("prepare")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("columns")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("read columns");
+        assert!(relation_columns.iter().any(|name| name == "source_field"));
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("version");
+        assert_eq!(version, "14");
+        drop(connection);
+        let loaded = store
+            .get_draft(&target, "dfn_checkout")
+            .expect("draft")
+            .expect("stored");
+        assert_eq!(loaded.edges[0].target_kind, "schema");
+        assert_eq!(loaded.edges[0].target_id, "sch_order");
     }
 
     #[test]
@@ -4470,7 +4737,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "13", "the schema version must bump to 13");
+        assert_eq!(version, "14", "the schema version must bump to 14");
         drop(connection);
 
         let blueprint = store
@@ -4558,7 +4825,8 @@ mod tests {
             edges: vec![FnSchemaEdge {
                 id: String::new(),
                 fn_id: String::new(),
-                target_schema_id: schema_id.to_owned(),
+                target_kind: "schema".to_owned(),
+                target_id: schema_id.to_owned(),
                 kind: "mutates".to_owned(),
                 label: None,
             }],
@@ -4852,7 +5120,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "13", "the schema version must bump to 13");
+        assert_eq!(version, "14", "the schema version must bump to 14");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -4938,7 +5206,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "13", "the schema version must bump to 13");
+        assert_eq!(version, "14", "the schema version must bump to 14");
         drop(connection);
 
         assert_eq!(
@@ -5269,6 +5537,7 @@ mod tests {
             id: String::new(),
             kind: "belongsTo".to_owned(),
             target_schema_id: "sch_user".to_owned(),
+            source_field: None,
             label: Some("owner".to_owned()),
         }];
         // Seed the target id explicitly so the relation resolves on the first merge.

@@ -1429,14 +1429,54 @@ async fn delete_scoped_schema(
     }
 }
 
-/// Rejects a draft edge that names an unknown schema before the write.
-fn validate_draft_targets(draft: &DraftFnRecord, known: &[String]) -> Result<(), String> {
+/// Reads every draft id for edge target validation before a write.
+async fn known_draft_ids(
+    store: Arc<fnscope_store::Store>,
+    root: String,
+) -> std::result::Result<Vec<String>, Response> {
+    match tokio::task::spawn_blocking(move || store.list_drafts(Path::new(&root))).await {
+        Ok(Ok(drafts)) => Ok(drafts.into_iter().map(|draft| draft.id).collect()),
+        Ok(Err(error)) => Err(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read drafts: {error}"),
+        )),
+        Err(error) => Err(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("draft task failed: {error}"),
+        )),
+    }
+}
+
+/// Rejects a draft edge that names an unknown schema or peer draft before the write.
+fn validate_draft_targets(
+    draft: &DraftFnRecord,
+    known_schemas: &[String],
+    known_drafts: &[String],
+) -> Result<(), String> {
     for edge in &draft.edges {
-        if !known.iter().any(|id| id == &edge.target_schema_id) {
-            return Err(format!(
-                "edge {:?} targets unknown schema {:?}",
-                edge.id, edge.target_schema_id
-            ));
+        match edge.target_kind.as_str() {
+            "schema" => {
+                if !known_schemas.iter().any(|id| id == &edge.target_id) {
+                    return Err(format!(
+                        "edge {:?} targets unknown schema {:?}",
+                        edge.id, edge.target_id
+                    ));
+                }
+            }
+            "draft" => {
+                if !known_drafts.iter().any(|id| id == &edge.target_id) {
+                    return Err(format!(
+                        "edge {:?} targets unknown draft {:?}",
+                        edge.id, edge.target_id
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "edge {:?} has invalid targetKind {:?}",
+                    edge.id, other
+                ))
+            }
         }
     }
     Ok(())
@@ -1480,11 +1520,15 @@ async fn create_scoped_draft(
     if let Err(message) = draft.validate() {
         return error_response(StatusCode::BAD_REQUEST, message);
     }
-    let known = match known_schema_ids(Arc::clone(&store), root.clone()).await {
+    let known_schemas = match known_schema_ids(Arc::clone(&store), root.clone()).await {
         Ok(known) => known,
         Err(response) => return response,
     };
-    if let Err(message) = validate_draft_targets(&draft, &known) {
+    let known_drafts = match known_draft_ids(Arc::clone(&store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known_schemas, &known_drafts) {
         return error_response(StatusCode::BAD_REQUEST, message);
     }
     let write = draft;
@@ -1557,11 +1601,15 @@ async fn update_scoped_draft(
         }
     }
 
-    let known = match known_schema_ids(Arc::clone(&lookup_store), root.clone()).await {
+    let known_schemas = match known_schema_ids(Arc::clone(&lookup_store), root.clone()).await {
         Ok(known) => known,
         Err(response) => return response,
     };
-    if let Err(message) = validate_draft_targets(&draft, &known) {
+    let known_drafts = match known_draft_ids(Arc::clone(&lookup_store), root.clone()).await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
+    if let Err(message) = validate_draft_targets(&draft, &known_schemas, &known_drafts) {
         return error_response(StatusCode::BAD_REQUEST, message);
     }
     let write = draft;
@@ -3106,10 +3154,44 @@ async fn scoped_agent_permission_reply(
 
 /// Body of one UI acknowledgement.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct UiAckRequest {
+    /// False when the browser handler failed.
+    #[serde(default)]
+    ok: Option<bool>,
     /// Refreshed screen snapshot; missing is still an acknowledgement.
     #[serde(default)]
     snapshot: Option<serde_json::Value>,
+    /// Optional captured JPEG/PNG/WebP image.
+    #[serde(default)]
+    image: Option<agent::ui_bridge::UiImage>,
+    /// Optional structured payload such as terminal output.
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+    /// Optional failure reason.
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Validates one image acknowledgement before it can reach the model.
+fn validate_ack_image(image: &agent::ui_bridge::UiImage) -> Result<(), String> {
+    let mime = image.mime.trim().to_ascii_lowercase();
+    if !matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        return Err("ui-ack image mime must be image/jpeg, image/png or image/webp".to_owned());
+    }
+    let data = image.data.trim();
+    if data.is_empty() {
+        return Err("ui-ack image data must not be empty".to_owned());
+    }
+    if data.len() > fnscope_server_asset_image_limit() {
+        return Err("ui-ack image is too large".to_owned());
+    }
+    Ok(())
+}
+
+/// Matches the assistant data-URL budget (~2 MB decoded).
+fn fnscope_server_asset_image_limit() -> usize {
+    crate::assistant::MAX_IMAGE_CHARS
 }
 
 /// POST /api/scopes/{id}/assistant/ui-ack/{command_id}.
@@ -3124,8 +3206,20 @@ async fn scoped_ui_ack(
     if state.registry.scope(&id).is_none() {
         return unknown_scope(&id);
     }
+    if let Some(image) = body.image.as_ref() {
+        if let Err(message) = validate_ack_image(image) {
+            return error_response(StatusCode::BAD_REQUEST, message);
+        }
+    }
     let snapshot = body.snapshot.unwrap_or_else(|| json!({}));
-    if agent::ui_bridge::reply(command_id.trim(), snapshot) {
+    let ack = agent::ui_bridge::UiAck {
+        ok: body.ok.unwrap_or(true),
+        snapshot,
+        image: body.image,
+        data: body.data,
+        error: body.error,
+    };
+    if agent::ui_bridge::reply_ack(command_id.trim(), ack) {
         Json(json!({ "ok": true, "acked": true })).into_response()
     } else {
         error_response(
@@ -4937,6 +5031,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_rejects_a_malformed_screen_snapshot() {
+        let path = write_assistant_manifest();
+        let app = assistant_router(
+            path,
+            Some(Arc::new(MockAssistant {
+                prompts: Arc::new(std::sync::Mutex::new(Vec::new())),
+            })),
+        );
+        let response = call(
+            app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/assistant")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "fnId": "target",
+                        "question": "What changed?",
+                        "include": [],
+                        "screenSnapshot": {
+                            "view": "node",
+                            "theme": "neon",
+                            "inspectorOpen": false,
+                            "hasBlueprint": false,
+                            "scope": { "level": "project" },
+                            "selection": {
+                                "nodeIds": [],
+                                "edgeIds": [],
+                                "draftSelectedIds": [],
+                                "schemaSelectedIds": []
+                            },
+                            "draftSelectedIds": [],
+                            "schemaSelectedIds": [],
+                            "panels": {
+                                "assistant": { "open": false, "mode": "docked" },
+                                "terminal": { "open": false, "mode": "docked" },
+                                "inspector": { "open": false, "mode": "docked" },
+                                "diff": { "open": false, "mode": "docked" },
+                                "breadcrumbs": { "open": false, "mode": "docked" }
+                            },
+                            "terminal": { "open": false, "tab": "pty", "sessionId": null },
+                            "invokeMode": "live"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
     async fn assistant_without_a_backend_reports_a_setup_state() {
         let path = write_assistant_manifest();
         let app = assistant_router(path.clone(), None);
@@ -6310,6 +6457,114 @@ mod tests {
         .await;
         assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn draft_routes_accept_peer_draft_edges_and_reject_unknown_targets() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-draft-peer-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}/drafts");
+
+        let validate = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(
+                    json!({"id": "dfn_validate", "kind": "function", "name": "validateGuestInput"}),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(validate.status(), StatusCode::CREATED);
+
+        let caller = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({
+                    "id": "dfn_create",
+                    "kind": "service",
+                    "name": "createReservation",
+                    "edges": [{
+                        "targetKind": "draft",
+                        "targetId": "dfn_validate",
+                        "kind": "calls"
+                    }]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(caller.status(), StatusCode::CREATED);
+        let draft = body_json(caller).await["draft"].clone();
+        assert_eq!(draft["edges"][0]["targetKind"], "draft");
+        assert_eq!(draft["edges"][0]["targetId"], "dfn_validate");
+        assert_eq!(draft["edges"][0]["targetDraftId"], "dfn_validate");
+
+        let missing = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &base,
+                Some(json!({
+                    "id": "dfn_bad",
+                    "kind": "service",
+                    "name": "badCall",
+                    "edges": [{"targetDraftId": "dfn_missing", "kind": "calls"}]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ui_ack_rejects_invalid_image_payloads() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-ack-image-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let uri = format!("/api/scopes/{scope_id}/assistant/ui-ack/cmd-test");
+        let bad_mime = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &uri,
+                Some(json!({
+                    "ok": true,
+                    "snapshot": {},
+                    "image": { "mime": "image/gif", "data": "AAAA" }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(bad_mime.status(), StatusCode::BAD_REQUEST);
+        let empty = call(
+            app,
+            schema_request(
+                "POST",
+                &uri,
+                Some(json!({
+                    "ok": true,
+                    "snapshot": {},
+                    "image": { "mime": "image/jpeg", "data": "   " }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

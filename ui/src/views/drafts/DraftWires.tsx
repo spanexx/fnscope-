@@ -1,5 +1,10 @@
 import React from 'react';
-import { draftEdgeLabel, type DraftBlockPosition } from '../../lib/drafts';
+import {
+  draftEdgeLabel,
+  edgeTargetId,
+  edgeTargetKind,
+  type DraftBlockPosition,
+} from '../../lib/drafts';
 import {
   blueprintEdgeClass,
   blueprintEdgeTone,
@@ -53,6 +58,11 @@ export default function DraftWires({
     if (!position) return null;
     return { x: position.x - origin.x, y: position.y - origin.y + position.height / 2 };
   };
+  const draftPoint = (targetDraftId: string) => {
+    const position = display.get(targetDraftId);
+    if (!position) return null;
+    return { x: position.x, y: position.y + position.height / 2 };
+  };
 
   const dragFrom = drag ? display.get(drag.draftId) : null;
 
@@ -79,21 +89,26 @@ export default function DraftWires({
       {drafts.flatMap((draft) =>
         draft.edges.map((edge) => {
           const from = display.get(draft.id);
-          const to = schemaPoint(edge.targetSchemaId);
+          const targetId = edgeTargetId(edge);
+          const explicit = edgeTargetKind(edge);
+          const to =
+            explicit === 'draft'
+              ? draftPoint(targetId) ?? schemaPoint(targetId)
+              : schemaPoint(targetId) ?? draftPoint(targetId);
           if (!from || !to) return null;
           const start = { x: from.x + from.width, y: from.y + from.height / 2 };
           const path = pathFor(start, to);
           const midX = (start.x + to.x) / 2;
           const midY = (start.y + to.y) / 2 - 6;
-          const revealed = edgeLabelRevealed(focusIds, selectedIds, draft.id, edge.targetSchemaId);
+          const revealed = edgeLabelRevealed(focusIds, selectedIds, draft.id, targetId);
           const toneClass = blueprintEdgeClass(blueprintEdgeTone(edge.kind));
-          const dimmed =
-            dimmedIds.has(draft.id) && dimmedIds.has(edge.targetSchemaId);
+          const dimmed = dimmedIds.has(draft.id) && dimmedIds.has(targetId);
           return (
             <g
               key={`draft-edge:${draft.id}:${edge.id}`}
               data-draft-edge
               data-draft-edge-id={edge.id}
+              data-draft-edge-target={targetId}
               className={`${toneClass} ${dimmed ? 'opacity-25' : ''}`}
             >
               <path
@@ -102,7 +117,7 @@ export default function DraftWires({
                 stroke="transparent"
                 strokeWidth={14}
                 style={{ pointerEvents: 'stroke', cursor: 'pointer', strokeDasharray: '5 4' }}
-                onMouseEnter={() => onHoverEdge?.(draft.id, edge.targetSchemaId)}
+                onMouseEnter={() => onHoverEdge?.(draft.id, targetId)}
                 onMouseLeave={() => onHoverEdge?.(null, null)}
                 onClick={(event) => onOpenEdge(draft, edge, event.clientX, event.clientY)}
               />

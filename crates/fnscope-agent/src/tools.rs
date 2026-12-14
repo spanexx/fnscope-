@@ -3,6 +3,7 @@
 //! The input schema is advertised to the model and validated at execution. P1
 //! ships the registry; adapters live in `fnscope-server`.
 
+use crate::tool::ToolContent;
 use serde_json::{json, Value};
 
 /// One tool advertised to the model.
@@ -72,6 +73,8 @@ pub struct ToolResult {
     pub summary: String,
     /// Structured result for later tools/prompt context.
     pub data: Value,
+    /// Optional image/file/text attachments for multimodal observations.
+    pub content: Vec<ToolContent>,
     /// True when no real execution happened.
     pub simulated: bool,
 }
@@ -83,6 +86,7 @@ impl ToolResult {
             ok: true,
             summary: summary.into(),
             data,
+            content: Vec::new(),
             simulated: false,
         }
     }
@@ -93,6 +97,7 @@ impl ToolResult {
             ok: false,
             summary: summary.into(),
             data: Value::Null,
+            content: Vec::new(),
             simulated: false,
         }
     }
@@ -103,6 +108,7 @@ impl ToolResult {
             ok: false,
             summary: summary.into(),
             data,
+            content: Vec::new(),
             simulated: false,
         }
     }
@@ -113,8 +119,15 @@ impl ToolResult {
             ok: true,
             summary: summary.into(),
             data,
+            content: Vec::new(),
             simulated: true,
         }
+    }
+
+    /// Attach image/file/text content to the observation.
+    pub fn with_content(mut self, content: Vec<ToolContent>) -> Self {
+        self.content = content;
+        self
     }
 }
 

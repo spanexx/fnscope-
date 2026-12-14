@@ -81,3 +81,22 @@ no longer blocks or rewrites a final reply, `ScopeSealed` reasons are
 `final | cancelled | step_limit | error | permission_denied`, and the repeat
 guard injects a synthetic failed observation instead of sealing. Details and
 evidence: `ADDENDUM-wave1-tool-dispatcher.md`; drift D-37.
+
+## Delivery note — Wave 3 unified blueprint architecture (2026-12-14)
+
+Contract §41. `ScreenSnapshot` is a typed, closed server contract (`ScreenView`,
+`ScreenTheme`, `ScreenPanelMode`, `ScreenTerminalTab`, `ScreenInvokeMode`,
+`ScreenScopeLevel`, `deny_unknown_fields`), matching the v2 UI builder with explicit
+`selection.edgeIds`/`draftSelectedIds`/`schemaSelectedIds`, `theme`, `terminal` and
+panel open/mode data. `blueprint.listDrafts`, `blueprint.getDraft` and
+`blueprint.getSchema` join the core catalog and allowlist; schema relations persist
+`sourceField` (alias `field`); `workspace.invokeFn` is a typed schema (`args`,
+`receiverArgs`, `calls`). D-34 is resolved with `FnSchemaEdge.target_kind`/`target_id`
+(store schema 14, legacy aliases accepted and emitted), peer-draft target validation in
+store and HTTP routes, peer-aware `blueprint.check`, and draft→draft wires in the Node,
+Story and 1-Hop UI. `ui.captureViewport` returns typed image acks that become
+`ToolContent::Image` observations and are delivered to the next model step as user
+multimodal parts (never `role: "tool"`); terminal verbs return real tail/digest data.
+Codegen honors path-like `draft.module` paths and consolidates drafts sharing one module
+into a single file. Evidence: `docs/contract/rust-api.md` §41; drift D-34;
+`cargo test --workspace` (717 passed), UI 172 tests, `UI_CHECK_OK`, `CULTURE_OK`.

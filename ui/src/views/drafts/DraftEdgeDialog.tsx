@@ -1,10 +1,12 @@
 import React, { useId } from 'react';
 import { createPortal } from 'react-dom';
 import type { DraftEdgeCheck } from '../../lib/drafts';
+import type { EdgeTargetKind } from '../../lib/types';
 
 export interface DraftEdgeDialogState {
   draftId: string;
   targetSchemaId: string;
+  targetKind?: EdgeTargetKind;
   edgeId?: string;
   x: number;
   y: number;

@@ -1,7 +1,7 @@
 //! Controller unit tests.
 
 use super::*;
-use crate::diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
+use crate::diagnostics::NoDiagnostics;
 use crate::permission::{AllowAll, Effect, PermissionReply};
 use crate::tools::{Tool, ToolResult, ToolSpec};
 use serde_json::json;

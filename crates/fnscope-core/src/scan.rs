@@ -647,6 +647,7 @@ fn build_schema_artifacts(
                 id: String::new(),
                 kind: relation.kind.clone(),
                 target_schema_id,
+                source_field: None,
                 label: relation.label.clone(),
             });
         }

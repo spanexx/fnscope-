@@ -1014,20 +1014,24 @@ export async function replyScopePermission(
   });
 }
 
-/** Acknowledges one UI command with the refreshed screen snapshot. */
+/** Acknowledges one UI command with the refreshed snapshot and optional payload. */
 export async function ackUiCommand(
   scope: ScopeDescriptor,
   commandId: string,
-  snapshot: unknown,
+  snapshotOrAck: unknown,
   signal?: AbortSignal
 ): Promise<void> {
   const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/ui-ack/${encodeURIComponent(
     commandId
   )}`;
+  const body =
+    isRecord(snapshotOrAck) && 'snapshot' in snapshotOrAck
+      ? snapshotOrAck
+      : { snapshot: snapshotOrAck };
   await requestJsonDetailed(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ snapshot }),
+    body: JSON.stringify(body),
     signal,
   });
 }

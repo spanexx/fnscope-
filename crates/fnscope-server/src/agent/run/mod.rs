@@ -18,8 +18,8 @@ use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
 use crate::agent::tools::app::frontend_tools;
 use crate::agent::tools::blueprint::{
-    CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool,
-    UpsertDraftTool, UpsertSchemaTool,
+    CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, GetDraftTool, GetSchemaTool,
+    ListDraftsTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
 };
 use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
 use crate::agent::tools::focus::{ClearFocusTool, SetFocusTool};
@@ -341,6 +341,18 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(ListSchemasTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(ListDraftsTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(GetDraftTool::new(
+        root.to_path_buf(),
+        Arc::clone(store),
+    )));
+    registry.register(Box::new(GetSchemaTool::new(
         root.to_path_buf(),
         Arc::clone(store),
     )));

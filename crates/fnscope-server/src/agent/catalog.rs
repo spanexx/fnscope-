@@ -4,7 +4,9 @@
 //! payloads. P2 still defers non-filesystem execution to the UI chip runner;
 //! P4 moves mutation tools server-side.
 
-use fnscope_agent::{todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec};
+use fnscope_agent::{
+    invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec,
+};
 use serde_json::{json, Value};
 
 fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -20,6 +22,21 @@ fn object(properties: Value, required: &[&str]) -> Value {
         "type": "object",
         "properties": properties,
         "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// Edge-wire arguments accept either legacy target fields or `{ targetKind, targetId }`.
+fn object_with_target(properties: Value, _name: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": ["fnId", "kind"],
+        "anyOf": [
+            { "required": ["targetSchemaId"] },
+            { "required": ["targetDraftId"] },
+            { "required": ["targetKind", "targetId"] }
+        ],
         "additionalProperties": false,
     })
 }
@@ -50,6 +67,9 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.setFocus"
                     | "workspace.clearFocus"
                     | "blueprint.listSchemas"
+                    | "blueprint.listDrafts"
+                    | "blueprint.getDraft"
+                    | "blueprint.getSchema"
                     | "tools.discover"
                     | "todo_write"
                     | "terminal.read"
@@ -269,34 +289,61 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "blueprint.wireEdge",
-            "Wire a draft function to a schema block.",
-            object(
+            "Wire a draft function to a schema or peer draft using targetSchemaId, targetDraftId or targetKind/targetId.",
+            object_with_target(
                 json!({
                     "fnId": { "type": "string" },
+                    "targetKind": { "type": "string", "enum": ["schema", "draft"] },
+                    "targetId": { "type": "string" },
                     "targetSchemaId": { "type": "string" },
+                    "targetDraftId": { "type": "string" },
                     "kind": { "type": "string" },
                     "label": { "type": "string" }
                 }),
-                &["fnId", "targetSchemaId", "kind"],
+                "blueprint.wireEdge",
             ),
         ),
         def(
             "blueprint.upsertEdge",
-            "Alias of blueprint.wireEdge: wire a draft function to a schema block.",
-            object(
+            "Alias of blueprint.wireEdge: wire a draft function to a schema or peer draft.",
+            object_with_target(
                 json!({
                     "fnId": { "type": "string" },
+                    "targetKind": { "type": "string", "enum": ["schema", "draft"] },
+                    "targetId": { "type": "string" },
                     "targetSchemaId": { "type": "string" },
+                    "targetDraftId": { "type": "string" },
                     "kind": { "type": "string" },
                     "label": { "type": "string" }
                 }),
-                &["fnId", "targetSchemaId", "kind"],
+                "blueprint.upsertEdge",
             ),
         ),
         def(
             "blueprint.listSchemas",
             "List authored schemas with their ids, names, fields and relations.",
             object(json!({}), &[]),
+        ),
+        def(
+            "blueprint.listDrafts",
+            "List every function draft with ids, names, kinds, modules, inputs, steps and edges.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "blueprint.getDraft",
+            "Read one function draft by fnId or draftId.",
+            object(
+                json!({
+                    "fnId": { "type": "string" },
+                    "draftId": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "blueprint.getSchema",
+            "Read one schema by schemaId.",
+            object(json!({ "schemaId": { "type": "string" } }), &["schemaId"]),
         ),
         def(
             "workspace.read_file",
@@ -528,7 +575,12 @@ fn all_tools() -> Vec<ToolSpec> {
     ];
     // One typed source for the nested payloads; the hand-written literals above
     // stay as the directory entry only until the remaining tools are migrated.
-    for typed in [upsert_schema_spec(), upsert_draft_spec(), todo_write_spec()] {
+    for typed in [
+        upsert_schema_spec(),
+        upsert_draft_spec(),
+        todo_write_spec(),
+        invoke_fn_spec(),
+    ] {
         if let Some(entry) = catalog.iter_mut().find(|spec| spec.name == typed.name) {
             *entry = typed;
         }

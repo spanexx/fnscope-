@@ -739,6 +739,14 @@ pub struct SchemaRelation {
     /// Id of the schema this relation points at; self-relations are allowed.
     #[serde(rename = "targetSchemaId")]
     pub target_schema_id: String,
+    /// Optional local foreign-key field binding such as `guestId`.
+    #[serde(
+        rename = "sourceField",
+        alias = "field",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_field: Option<String>,
     /// Optional display label for the relation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -793,6 +801,7 @@ impl SchemaRecord {
                     id: relation.id.trim().to_owned(),
                     kind: relation.kind.trim().to_owned(),
                     target_schema_id: relation.target_schema_id.trim().to_owned(),
+                    source_field: trimmed_optional(&relation.source_field),
                     label: trimmed_optional(&relation.label),
                 })
                 .collect(),
@@ -977,24 +986,139 @@ pub struct DraftFnStep {
     pub language: String,
 }
 
-/// One link from a draft function to a schema it reads or mutates.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// Default target kind for draft edges written before peer-draft targets existed.
+fn default_edge_target_kind() -> String {
+    "schema".to_owned()
+}
+
+/// One link from a draft function to a schema or another draft.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnSchemaEdge {
     /// Stable edge id (`edgeId`); optional on input and generated once when absent.
-    #[serde(default)]
     pub id: String,
     /// Draft that owns the edge; stamped from the record id by `ensure_ids`.
-    #[serde(rename = "fnId", default, skip_serializing_if = "String::is_empty")]
     pub fn_id: String,
-    /// Id of the schema the draft points at.
-    #[serde(rename = "targetSchemaId")]
-    pub target_schema_id: String,
-    /// Freeform relation kind such as `reads`, `mutates`, `creates` or `deletes`.
+    /// `"schema"` or `"draft"`; old payloads without a discriminator default to schema.
+    pub target_kind: String,
+    /// Target schema id or draft id, depending on `target_kind`.
+    pub target_id: String,
+    /// Freeform relation kind such as `reads`, `mutates`, `calls` or `deletes`.
     pub kind: String,
     /// Optional display label, including a custom relation name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+impl FnSchemaEdge {
+    /// True when this edge points at another draft instead of a schema.
+    pub fn targets_draft(&self) -> bool {
+        self.target_kind.eq_ignore_ascii_case("draft")
+    }
+
+    /// True when this edge points at a schema.
+    pub fn targets_schema(&self) -> bool {
+        self.target_kind.eq_ignore_ascii_case("schema")
+    }
+}
+
+impl Serialize for FnSchemaEdge {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Out<'a> {
+            id: &'a str,
+            #[serde(rename = "fnId", skip_serializing_if = "str::is_empty")]
+            fn_id: &'a str,
+            target_kind: &'a str,
+            target_id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            target_schema_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            target_draft_id: Option<&'a str>,
+            kind: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            label: Option<&'a str>,
+        }
+        let draft = self.targets_draft();
+        Out {
+            id: &self.id,
+            fn_id: &self.fn_id,
+            target_kind: &self.target_kind,
+            target_id: &self.target_id,
+            target_schema_id: (!draft).then_some(self.target_id.as_str()),
+            target_draft_id: draft.then_some(self.target_id.as_str()),
+            kind: &self.kind,
+            label: self.label.as_deref(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FnSchemaEdge {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct In {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            fn_id: String,
+            #[serde(default)]
+            target_kind: Option<String>,
+            #[serde(default)]
+            target_id: Option<String>,
+            #[serde(default)]
+            target_schema_id: Option<String>,
+            #[serde(default)]
+            target_draft_id: Option<String>,
+            kind: String,
+            #[serde(default)]
+            label: Option<String>,
+        }
+        let raw = In::deserialize(deserializer)?;
+        let explicit = raw
+            .target_kind
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let schema_alias = raw
+            .target_schema_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let draft_alias = raw
+            .target_draft_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let target_kind = match explicit.as_str() {
+            "" => {
+                if draft_alias && !schema_alias {
+                    "draft".to_owned()
+                } else {
+                    default_edge_target_kind()
+                }
+            }
+            "schema" => "schema".to_owned(),
+            "draft" => "draft".to_owned(),
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "edge targetKind must be schema or draft, got {other:?}"
+                )))
+            }
+        };
+        let target_id = raw
+            .target_id
+            .or(raw.target_draft_id)
+            .or(raw.target_schema_id)
+            .unwrap_or_default();
+        Ok(Self {
+            id: raw.id,
+            fn_id: raw.fn_id,
+            target_kind,
+            target_id,
+            kind: raw.kind,
+            label: raw.label,
+        })
+    }
 }
 
 impl DraftFnRecord {
@@ -1041,7 +1165,15 @@ impl DraftFnRecord {
                 .map(|edge| FnSchemaEdge {
                     id: edge.id.trim().to_owned(),
                     fn_id: edge.fn_id.trim().to_owned(),
-                    target_schema_id: edge.target_schema_id.trim().to_owned(),
+                    target_kind: {
+                        let kind = edge.target_kind.trim().to_ascii_lowercase();
+                        if kind.is_empty() {
+                            default_edge_target_kind()
+                        } else {
+                            kind
+                        }
+                    },
+                    target_id: edge.target_id.trim().to_owned(),
                     kind: edge.kind.trim().to_owned(),
                     label: trimmed_optional(&edge.label),
                 })
@@ -1129,8 +1261,14 @@ impl DraftFnRecord {
             if edge.kind.trim().is_empty() {
                 return Err("edge kind must not be empty".to_owned());
             }
-            if edge.target_schema_id.trim().is_empty() {
-                return Err("edge targetSchemaId must not be empty".to_owned());
+            if !matches!(edge.target_kind.as_str(), "schema" | "draft") {
+                return Err(format!(
+                    "edge targetKind {:?} must be schema or draft",
+                    edge.target_kind
+                ));
+            }
+            if edge.target_id.trim().is_empty() {
+                return Err("edge targetId must not be empty".to_owned());
             }
             if edge.fn_id != self.id {
                 return Err(format!(
@@ -1798,6 +1936,7 @@ mod tests {
                 id: "rel_owner".to_owned(),
                 kind: "belongsTo".to_owned(),
                 target_schema_id: "sch_user".to_owned(),
+                source_field: None,
                 label: Some("owner".to_owned()),
             }],
             origin: "scanned".to_owned(),
@@ -1956,7 +2095,8 @@ mod tests {
             edges: vec![FnSchemaEdge {
                 id: "fse_order".to_owned(),
                 fn_id: "dfn_checkout".to_owned(),
-                target_schema_id: "sch_order".to_owned(),
+                target_kind: "schema".to_owned(),
+                target_id: "sch_order".to_owned(),
                 kind: "mutates".to_owned(),
                 label: Some("writes".to_owned()),
             }],
@@ -1971,6 +2111,8 @@ mod tests {
         assert_eq!(encoded["inputs"][0]["fieldType"], "money");
         assert_eq!(encoded["inputs"][0]["default"], "0");
         assert_eq!(encoded["edges"][0]["fnId"], "dfn_checkout");
+        assert_eq!(encoded["edges"][0]["targetKind"], "schema");
+        assert_eq!(encoded["edges"][0]["targetId"], "sch_order");
         assert_eq!(encoded["edges"][0]["targetSchemaId"], "sch_order");
         assert_eq!(encoded["returns"], "Order");
         assert_eq!(encoded["errors"][0], "card declined");
@@ -2032,7 +2174,7 @@ mod tests {
             |draft: &mut DraftFnRecord| draft.inputs[0].field_type = " ".to_owned(),
             |draft: &mut DraftFnRecord| draft.steps[0].title = " ".to_owned(),
             |draft: &mut DraftFnRecord| draft.edges[0].kind = String::new(),
-            |draft: &mut DraftFnRecord| draft.edges[0].target_schema_id = " ".to_owned(),
+            |draft: &mut DraftFnRecord| draft.edges[0].target_id = " ".to_owned(),
             |draft: &mut DraftFnRecord| draft.edges[0].fn_id = "dfn_other".to_owned(),
         ];
         for break_it in cases {
@@ -2043,6 +2185,68 @@ mod tests {
                 "blank text and foreign edge ownership must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn draft_edges_accept_legacy_and_peer_draft_targets_and_round_trip() {
+        let draft: DraftFnRecord = serde_json::from_value(json!({
+            "id": "dfn_create",
+            "kind": "service",
+            "name": "createReservation",
+            "edges": [
+                { "targetSchemaId": "sch_order", "kind": "reads" },
+                { "targetDraftId": "dfn_validate", "kind": "calls" },
+                { "targetKind": "draft", "targetId": "dfn_total", "kind": "calls" }
+            ]
+        }))
+        .expect("legacy and typed edge targets deserialize");
+        assert_eq!(draft.edges[0].target_kind, "schema");
+        assert_eq!(draft.edges[0].target_id, "sch_order");
+        assert_eq!(draft.edges[1].target_kind, "draft");
+        assert_eq!(draft.edges[1].target_id, "dfn_validate");
+        assert_eq!(draft.edges[2].target_kind, "draft");
+        assert_eq!(draft.edges[2].target_id, "dfn_total");
+
+        let encoded = serde_json::to_value(&draft).expect("serialize draft");
+        assert_eq!(encoded["edges"][0]["targetKind"], "schema");
+        assert_eq!(encoded["edges"][0]["targetId"], "sch_order");
+        assert_eq!(encoded["edges"][0]["targetSchemaId"], "sch_order");
+        assert_eq!(encoded["edges"][1]["targetKind"], "draft");
+        assert_eq!(encoded["edges"][1]["targetId"], "dfn_validate");
+        assert_eq!(encoded["edges"][1]["targetDraftId"], "dfn_validate");
+        assert!(encoded["edges"][1].get("targetSchemaId").is_none());
+        assert_eq!(
+            serde_json::from_value::<DraftFnRecord>(encoded).expect("round trip"),
+            draft
+        );
+    }
+
+    #[test]
+    fn schema_relation_preserves_source_field_and_field_alias() {
+        let relation: SchemaRelation = serde_json::from_value(json!({
+            "kind": "belongsTo",
+            "targetSchemaId": "sch_guest",
+            "field": "guestId",
+            "label": "guest"
+        }))
+        .expect("field alias");
+        assert_eq!(relation.source_field.as_deref(), Some("guestId"));
+        let encoded = serde_json::to_value(&relation).expect("serialize");
+        assert_eq!(encoded["sourceField"], "guestId");
+        assert!(encoded.get("field").is_none());
+        let canonical: SchemaRelation = serde_json::from_value(json!({
+            "kind": "hasMany",
+            "targetSchemaId": "sch_booking",
+            "sourceField": "reservationId"
+        }))
+        .expect("sourceField");
+        assert_eq!(canonical.source_field.as_deref(), Some("reservationId"));
+        let mut record = sample_schema();
+        record.relations = vec![canonical];
+        assert_eq!(
+            record.normalized().relations[0].source_field.as_deref(),
+            Some("reservationId")
+        );
     }
 
     #[test]

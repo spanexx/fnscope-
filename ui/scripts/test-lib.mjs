@@ -155,6 +155,7 @@ const {
 } = await bundle('src/actions/contextHeader.ts', 'action-context');
 const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
 const { shouldAttachViewport, VISION_QUESTION } = await bundle('src/vision/gate.ts', 'vision-gate');
+const { imageFromDataUrl } = await bundle('src/vision/capture.ts', 'vision-capture');
 const { chooseVoiceProvider, encodeWav } = await bundle('src/voice/index.ts', 'voice');
 const {
   applyChipOutcome,
@@ -1292,18 +1293,24 @@ test('cross-scope badge splits local, external and indirect references', () => {
 test('screen snapshot describes view, focus, selection, panels and mode', () => {
   const snapshot = buildScreenSnapshot({
     view: 'split',
+    theme: 'graphite',
     terminalOpen: false,
+    terminalTab: 'cards',
+    terminalSessionId: 'term-7',
     fn: { id: 'validate-arguments', name: 'validate_arguments', filePath: 'src/lib.rs' },
     schemaIds: ['Order'],
-    draftIds: [],
+    draftIds: ['dfn_checkout'],
+    edgeIds: ['rel_owner', 'rel_owner'],
     assistantOpen: true,
     drawerOpen: false,
     inspectorOpen: false,
     hasBlueprint: true,
     invokeMode: 'live',
+    panelModes: { assistant: 'floating', terminal: 'docked' },
     error: null,
   });
   assert.equal(snapshot.view, 'split');
+  assert.equal(snapshot.theme, 'graphite');
   assert.equal(snapshot.inspectorOpen, false);
   assert.equal(snapshot.hasBlueprint, true);
   assert.deepEqual(snapshot.scope, {
@@ -1313,15 +1320,23 @@ test('screen snapshot describes view, focus, selection, panels and mode', () => 
     name: 'validate_arguments',
     file: 'src/lib.rs',
   });
-  assert.deepEqual(snapshot.selection.nodeIds, ['validate-arguments', 'Order']);
-  assert.equal(snapshot.panels.diff, true);
-  assert.equal(snapshot.panels.assistant, true);
+  assert.deepEqual(snapshot.selection.nodeIds, ['validate-arguments', 'Order', 'dfn_checkout']);
+  assert.deepEqual(snapshot.selection.edgeIds, ['rel_owner']);
+  assert.deepEqual(snapshot.selection.schemaSelectedIds, ['Order']);
+  assert.deepEqual(snapshot.selection.draftSelectedIds, ['dfn_checkout']);
+  assert.deepEqual(snapshot.schemaSelectedIds, ['Order']);
+  assert.deepEqual(snapshot.draftSelectedIds, ['dfn_checkout']);
+  assert.deepEqual(snapshot.panels.diff, { open: true, mode: 'docked' });
+  assert.deepEqual(snapshot.panels.assistant, { open: true, mode: 'floating' });
+  assert.deepEqual(snapshot.terminal, { open: false, tab: 'cards', sessionId: 'term-7' });
   assert.equal(snapshot.invokeMode, 'live');
   const line = screenSnapshotLine(snapshot);
   assert.match(line, /view=split/);
+  assert.match(line, /theme=graphite/);
   assert.match(line, /inspector=closed/);
   assert.match(line, /blueprint=yes/);
   assert.match(line, /focus=validate_arguments/);
+  assert.match(line, /edges=rel_owner/);
   assert.match(line, /invoke=live/);
   const project = buildScreenSnapshot({
     view: 'map',
@@ -1463,7 +1478,7 @@ test('scope boundaries resolve five levels, collapse pins and zoom in order', ()
   assert.equal(snapshot.scope.internalNodes, 2);
   assert.equal(snapshot.scope.inboundPins, 1);
   assert.equal(snapshot.scope.outboundPins, 1);
-  assert.equal(snapshot.panels.breadcrumbs, true);
+  assert.deepEqual(snapshot.panels.breadcrumbs, { open: true, mode: 'docked' });
   const line = screenSnapshotLine(snapshot);
   assert.match(line, /scope=file:crates\/fnscope-agent\/src\/controller.rs/);
   assert.match(line, /internal=2/);
@@ -4341,7 +4356,66 @@ test('draft edge targets dedupe verbs and prefer a draft over a schema', () => {
   assert.equal(targets[1].kinds[0], 'calls');
 });
 
-test('a draft id wins when it collides with a schema id', () => {
+test('viewport capture data URLs split into JPEG MIME and base64 bytes', () => {
+  assert.deepEqual(imageFromDataUrl('data:image/jpeg;base64,/9j/AAAA'), {
+    mime: 'image/jpeg',
+    data: '/9j/AAAA',
+  });
+  assert.equal(imageFromDataUrl('data:text/plain;base64,AAAA'), null);
+  assert.equal(imageFromDataUrl('not-a-data-url'), null);
+});
+
+test('explicit peer draft edges round-trip and resolve for the canvas', () => {
+  const validate = draftOf({ id: 'dfn_validate', name: 'validateGuestInput' });
+  const create = draftOf({
+    id: 'dfn_create',
+    name: 'createReservation',
+    edges: [
+      {
+        id: 'e1',
+        fnId: 'dfn_create',
+        targetKind: 'draft',
+        targetId: 'dfn_validate',
+        kind: 'calls',
+      },
+    ],
+  });
+  const normalized = normalizeDraftRecord(create);
+  assert.ok(normalized);
+  assert.equal(normalized.edges[0].targetKind, 'draft');
+  assert.equal(normalized.edges[0].targetId, 'dfn_validate');
+  const payload = buildDraftPayload(normalized);
+  assert.equal(payload.edges[0].targetKind, 'draft');
+  assert.equal(payload.edges[0].targetId, 'dfn_validate');
+  assert.equal(payload.edges[0].targetDraftId, 'dfn_validate');
+  assert.equal(payload.edges[0].targetSchemaId, undefined);
+
+  const targets = resolveDraftEdgeTargets(normalized, [], [create, validate]);
+  assert.deepEqual(targets.map((target) => [target.kind, target.id]), [['draft', 'dfn_validate']]);
+  assert.deepEqual(incomingDrafts(validate, [create, validate]).map((target) => target.id), [
+    'dfn_create',
+  ]);
+});
+
+test('schema payload preserves sourceField foreign-key bindings', () => {
+  const schema = normalizeSchemaRecord({
+    id: 'sch_reservation',
+    name: 'Reservation',
+    fields: [],
+    relations: [
+      { id: 'rel_guest', kind: 'belongsTo', targetSchemaId: 'sch_guest', field: 'guestId' },
+      { id: 'rel_room', kind: 'belongsTo', targetSchemaId: 'sch_room', sourceField: ' roomId ' },
+    ],
+  });
+  assert.ok(schema);
+  assert.equal(schema.relations[0].sourceField, 'guestId');
+  assert.equal(schema.relations[1].sourceField, 'roomId');
+  const payload = buildSchemaPayload(schema);
+  assert.equal(payload.relations[0].sourceField, 'guestId');
+  assert.equal(payload.relations[1].sourceField, 'roomId');
+});
+
+test('draft id wins when a legacy edge collides with a schema id', () => {
   const shared = 'same';
   const draft = draftOf({
     id: 'dfn_owner',

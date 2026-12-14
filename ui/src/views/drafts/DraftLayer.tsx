@@ -1,9 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { checkDraftEdge, type DraftLayout } from '../../lib/drafts';
+import {
+  checkDraftEdge,
+  edgeTargetId,
+  edgeTargetKind,
+  type DraftLayout,
+} from '../../lib/drafts';
 import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import { placePopover, type Rect } from '../../lib/nodeView';
 import type { SchemaLayout } from '../../lib/schema';
-import type { DraftFnRecord, FnSchemaEdge, SchemaRecord } from '../../lib/types';
+import type { DraftFnRecord, EdgeTargetKind, FnSchemaEdge, SchemaRecord } from '../../lib/types';
 import DraftCard from './DraftCard';
 import DraftEdgeDialog, { type DraftEdgeDialogState } from './DraftEdgeDialog';
 import DraftHover from './DraftHover';
@@ -43,7 +48,13 @@ interface DraftLayerProps {
   onOpenDraft: (draftId: string) => void;
   onMoveDrafts: (positions: Record<string, { x: number; y: number }>) => void;
   onResizeDraft: (draftId: string, size: { width: number; height: number }) => void;
-  onAddDraftEdge: (draftId: string, targetSchemaId: string, kind: string, label?: string) => void;
+  onAddDraftEdge: (
+    draftId: string,
+    targetId: string,
+    kind: string,
+    label?: string,
+    targetKind?: EdgeTargetKind
+  ) => void;
   onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;
   onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
   onWarning: (message: string) => void;
@@ -133,7 +144,8 @@ export default function DraftLayer({
         dialog.targetSchemaId,
         dialog.kind.trim() || 'reads',
         dialog.label.trim(),
-        dialog.edgeId
+        dialog.edgeId,
+        dialog.targetKind ?? 'schema'
       )
     : null;
 
@@ -183,19 +195,24 @@ export default function DraftLayer({
       );
     };
     const drop = (event: PointerEvent) => {
-      const target = document
-        .elementFromPoint(event.clientX, event.clientY)
-        ?.closest('[data-schema-id]') as HTMLElement | null;
-      const targetId = target?.dataset.schemaId ?? null;
+      const element = document.elementFromPoint(event.clientX, event.clientY);
+      const schemaTarget = element?.closest('[data-schema-id]') as HTMLElement | null;
+      const draftTarget = element?.closest('[data-draft-id]') as HTMLElement | null;
+      const schemaId = schemaTarget?.dataset.schemaId ?? null;
+      const draftId = draftTarget?.dataset.draftId ?? null;
+      const targetId = schemaId ?? draftId;
+      const targetKind: EdgeTargetKind = schemaId ? 'schema' : 'draft';
       const current = wireDrag;
       setWireDrag(null);
       if (!current.adjusted || !targetId) return;
+      if (targetKind === 'draft' && targetId === current.draftId) return;
       setDialog({
         draftId: current.draftId,
         targetSchemaId: targetId,
+        targetKind,
         x: event.clientX,
         y: event.clientY,
-        kind: 'reads',
+        kind: targetKind === 'draft' ? 'calls' : 'reads',
         label: '',
       });
     };
@@ -252,7 +269,8 @@ export default function DraftLayer({
     setHover(null);
     setDialog({
       draftId: draft.id,
-      targetSchemaId: edge.targetSchemaId,
+      targetSchemaId: edgeTargetId(edge),
+      targetKind: edgeTargetKind(edge),
       edgeId: edge.id,
       x,
       y,
@@ -265,13 +283,15 @@ export default function DraftLayer({
     if (!dialog) return;
     const kind = dialog.kind.trim() || 'reads';
     const label = dialog.label.trim();
+    const targetKind = dialog.targetKind ?? 'schema';
     const check = checkDraftEdge(
       drafts,
       dialog.draftId,
       dialog.targetSchemaId,
       kind,
       label,
-      dialog.edgeId
+      dialog.edgeId,
+      targetKind
     );
     if (check.verdict !== 'valid') {
       onWarning(check.reason || 'This draft edge cannot be saved');
@@ -281,12 +301,22 @@ export default function DraftLayer({
       onUpdateDraftEdge(dialog.draftId, {
         id: dialog.edgeId,
         fnId: dialog.draftId,
-        targetSchemaId: dialog.targetSchemaId,
+        targetKind,
+        targetId: dialog.targetSchemaId,
+        ...(targetKind === 'draft'
+          ? { targetDraftId: dialog.targetSchemaId }
+          : { targetSchemaId: dialog.targetSchemaId }),
         kind,
         ...(label ? { label } : {}),
       });
     } else {
-      onAddDraftEdge(dialog.draftId, dialog.targetSchemaId, kind, label || undefined);
+      onAddDraftEdge(
+        dialog.draftId,
+        dialog.targetSchemaId,
+        kind,
+        label || undefined,
+        targetKind
+      );
     }
     setDialog(null);
   };
@@ -373,6 +403,7 @@ export default function DraftLayer({
           left={hoverPosition.left}
           top={hoverPosition.top}
           schemas={schemas}
+          drafts={drafts}
           onEnter={cancelHoverClose}
           onLeave={scheduleHoverClose}
         />
@@ -382,7 +413,9 @@ export default function DraftLayer({
         <DraftEdgeDialog
           dialog={dialog}
           targetName={
-            schemas.find((schema) => schema.id === dialog.targetSchemaId)?.name ||
+            (dialog.targetKind === 'draft'
+              ? drafts.find((draft) => draft.id === dialog.targetSchemaId)?.name
+              : schemas.find((schema) => schema.id === dialog.targetSchemaId)?.name) ||
             dialog.targetSchemaId
           }
           check={dialogCheck}

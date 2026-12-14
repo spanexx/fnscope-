@@ -23,8 +23,8 @@ pub use diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
 pub use events::{AgentEvent, TaskItem};
 pub use permission::{AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule};
 pub use tool::{
-    todo_write_spec, upsert_draft_spec, upsert_schema_spec, DiscoverHandler, DispatchObserver,
-    NoopObserver, TodoWriteHandler, ToolContent, ToolDispatcher, ToolError, ToolHandler,
-    ToolObservation, ToolOrigin, ToolRegistry,
+    invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, DiscoverHandler,
+    DispatchObserver, NoopObserver, TodoWriteHandler, ToolContent, ToolDispatcher, ToolError,
+    ToolHandler, ToolObservation, ToolOrigin, ToolRegistry,
 };
 pub use tools::{Tool, ToolCall, ToolResult, ToolSpec};

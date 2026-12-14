@@ -781,6 +781,9 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "app.setInvokeMode",
         "blueprint.deleteDraft",
         "blueprint.deleteSchema",
+        "blueprint.getDraft",
+        "blueprint.getSchema",
+        "blueprint.listDrafts",
         "blueprint.listSchemas",
         "blueprint.upsertDraft",
         "blueprint.upsertEdge",
@@ -841,6 +844,9 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     );
 
     assert!(registry.is_executable("blueprint.upsertSchema"));
+    assert!(registry.is_executable("blueprint.listDrafts"));
+    assert!(registry.is_executable("blueprint.getDraft"));
+    assert!(registry.is_executable("blueprint.getSchema"));
     assert!(registry.is_executable("terminal.run"));
     assert!(registry.is_executable("todo_write"));
     assert!(registry.is_executable("tools.discover"));
@@ -898,6 +904,8 @@ impl UiBridgeTransport for AckBridge {
             }),
             action: command.action,
             params: command.params,
+            image: None,
+            data: None,
             timed_out: false,
             error: None,
         })

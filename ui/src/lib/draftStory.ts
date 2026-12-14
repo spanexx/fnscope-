@@ -1,4 +1,5 @@
 import type { BlueprintFinding } from './blueprintCheck';
+import { edgeTargetId, edgeTargetKind } from './drafts';
 import type { DraftFnRecord, SchemaRecord } from './types';
 
 /** A draft edge resolved against the real records the scope exposes. */
@@ -19,9 +20,9 @@ function kindOf(value: unknown): string {
 }
 
 /**
- * Resolve every outgoing edge of a draft. A draft id wins over a schema id when
- * both match, so a future draft→draft call is not silently rendered as a schema
- * relation. The store currently validates targets against schemas only (D-34).
+ * Resolve every outgoing edge of a draft against schemas and peer drafts.
+ * Explicit `targetKind` wins; legacy payloads without a discriminator still
+ * prefer a matching draft id so older call edges keep rendering.
  */
 export function resolveDraftEdgeTargets(
   draft: DraftFnRecord,
@@ -33,13 +34,25 @@ export function resolveDraftEdgeTargets(
   const targets = new Map<string, DraftEdgeTarget>();
 
   for (const edge of draft.edges || []) {
-    const targetId = String(edge.targetSchemaId ?? '').trim();
+    const targetId = edgeTargetId(edge);
     if (!targetId) continue;
     const targetDraft = draftIndex.get(targetId);
     const targetSchema = schemaIndex.get(targetId);
+    const explicit = edge.targetKind === 'schema' || edge.targetKind === 'draft' ? edge.targetKind : null;
     const kind = kindOf(edge.kind);
     if (!targetDraft && !targetSchema) continue;
-    const resolvedKind: 'draft' | 'schema' = targetDraft ? 'draft' : 'schema';
+    const resolvedKind: 'draft' | 'schema' =
+      explicit === 'draft'
+        ? targetDraft
+          ? 'draft'
+          : 'schema'
+        : explicit === 'schema'
+          ? targetSchema
+            ? 'schema'
+            : 'draft'
+          : targetDraft
+            ? 'draft'
+            : 'schema';
     const key = `${resolvedKind}:${targetId}`;
     const current =
       targets.get(key) ??
@@ -47,7 +60,7 @@ export function resolveDraftEdgeTargets(
         key,
         kind: resolvedKind,
         id: targetId,
-        name: (targetDraft ?? targetSchema)?.name ?? targetId,
+        name: (resolvedKind === 'draft' ? targetDraft : targetSchema)?.name ?? targetId,
         kinds: [],
         labels: [],
       } satisfies DraftEdgeTarget);
@@ -61,20 +74,21 @@ export function resolveDraftEdgeTargets(
 }
 
 /**
- * Drafts whose edges point at this draft. The model cannot persist a draft
- * target yet, so this is usually empty; it stays honest rather than inventing a
- * caller from a name prefix.
+ * Drafts whose edges point at this draft (canonical peer-draft targets plus
+ * legacy draft-id-in-targetSchemaId payloads).
  */
 export function incomingDrafts(
   draft: DraftFnRecord,
   drafts: DraftFnRecord[]
 ): DraftEdgeTarget[] {
-  const index = new Map(drafts.map((entry) => [entry.id, entry]));
   const callers: DraftEdgeTarget[] = [];
   for (const candidate of drafts) {
     if (candidate.id === draft.id) continue;
     for (const edge of candidate.edges || []) {
-      if (String(edge.targetSchemaId ?? '').trim() !== draft.id) continue;
+      if (edgeTargetId(edge) !== draft.id) continue;
+      if (edgeTargetKind(edge) === 'schema' && edge.targetSchemaId && edge.targetSchemaId !== draft.id) {
+        continue;
+      }
       const kind = kindOf(edge.kind);
       const current =
         callers.find((entry) => entry.id === candidate.id) ??

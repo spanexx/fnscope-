@@ -6,7 +6,7 @@
 use crate::assistant::{
     parse_action_block, AssistantActionEnvelope, AssistantBackend, AssistantMessage, BackendReply,
 };
-use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolSpec, TranscriptMessage};
+use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ pub struct FenceModel {
     calls: usize,
     last_reasoning: Option<String>,
     mode: String,
+    /// Signature of the newest tool observation whose images were delivered.
+    last_image_signature: Option<String>,
 }
 
 impl FenceModel {
@@ -43,6 +45,7 @@ impl FenceModel {
             calls: 0,
             last_reasoning: None,
             mode: "build".to_owned(),
+            last_image_signature: None,
         }
     }
 }
@@ -54,8 +57,9 @@ impl AgentModel for FenceModel {
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String> {
+        let images = self.take_transcript_images(transcript);
         let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools(
+        let raw = self.backend.answer_with_tools_with_images(
             &self.system,
             &self.history,
             &prompt,
@@ -64,6 +68,7 @@ impl AgentModel for FenceModel {
                 .iter()
                 .map(ToolSpec::to_openai)
                 .collect::<Vec<_>>(),
+            &images,
         )?;
         self.interpret(raw)
     }
@@ -75,8 +80,9 @@ impl AgentModel for FenceModel {
         advertised: &[ToolSpec],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelReply, String> {
+        let images = self.take_transcript_images(transcript);
         let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools_streaming(
+        let raw = self.backend.answer_with_tools_streaming_with_images(
             &self.system,
             &self.history,
             &prompt,
@@ -85,6 +91,7 @@ impl AgentModel for FenceModel {
                 .iter()
                 .map(ToolSpec::to_openai)
                 .collect::<Vec<_>>(),
+            &images,
             on_delta,
         )?;
         self.interpret(raw)
@@ -100,6 +107,37 @@ impl AgentModel for FenceModel {
 }
 
 impl FenceModel {
+    /// Serializes the newest `ToolContent::Image` attachment as provider data URLs.
+    ///
+    /// Images are delivered once on the very next model step and are attached to
+    /// a user message by the backend, never inside a tool-role content array.
+    fn take_transcript_images(&mut self, transcript: &[TranscriptMessage]) -> Vec<String> {
+        let Some(message) = transcript.iter().rev().find(|message| {
+            message
+                .attachments
+                .iter()
+                .any(|part| matches!(part, ToolContent::Image { .. }))
+        }) else {
+            return Vec::new();
+        };
+        let signature = format!("{}::{}", message.role, message.content);
+        if self.last_image_signature.as_deref() == Some(signature.as_str()) {
+            return Vec::new();
+        }
+        let images: Vec<String> = message
+            .attachments
+            .iter()
+            .filter_map(|part| match part {
+                ToolContent::Image { mime, data } => image_data_url(mime, data),
+                _ => None,
+            })
+            .collect();
+        if !images.is_empty() {
+            self.last_image_signature = Some(signature);
+        }
+        images
+    }
+
     /// Renders the bounded prompt for one step; both complete paths share it.
     fn prompt(
         &self,
@@ -219,6 +257,19 @@ fn render_transcript(transcript: &[TranscriptMessage]) -> String {
     out
 }
 
+/// Converts one `ToolContent::Image` into an OpenAI-compatible image data URL.
+fn image_data_url(mime: &str, data: &str) -> Option<String> {
+    let mime = mime.trim().to_ascii_lowercase();
+    let data = data.trim();
+    if data.is_empty() || !mime.starts_with("image/") {
+        return None;
+    }
+    if data.starts_with("data:image/") {
+        return Some(data.to_owned());
+    }
+    Some(format!("data:{mime};base64,{data}"))
+}
+
 fn clip(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -227,4 +278,71 @@ fn clip(text: &str, limit: usize) -> String {
         .take(limit.saturating_sub(1))
         .collect::<String>()
         + "…"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct CaptureBackend {
+        images: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl AssistantBackend for CaptureBackend {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+
+        fn answer_with_tools_with_images(
+            &self,
+            _system: &str,
+            _history: &[AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+            _tools: &[serde_json::Value],
+            images: &[String],
+        ) -> Result<BackendReply, String> {
+            self.images.lock().expect("images").push(images.to_vec());
+            Ok(BackendReply::Text {
+                text: "Saw the viewport.".to_owned(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn tool_image_content_reaches_the_next_model_step_once() {
+        let capture = Arc::new(CaptureBackend {
+            images: Mutex::new(Vec::new()),
+        });
+        let backend: Arc<dyn AssistantBackend> = capture.clone();
+        let mut model = FenceModel::new(
+            backend,
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+        );
+        let mut tool = TranscriptMessage::tool("ui.captureViewport: ok -> captured");
+        tool.attachments.push(ToolContent::Image {
+            mime: "image/jpeg".to_owned(),
+            data: "/9j/AAAA".to_owned(),
+        });
+        let transcript = vec![TranscriptMessage::user("show me"), tool];
+        let reply = model.complete(&transcript, &[], &[]).expect("complete");
+        assert_eq!(reply, ModelReply::Final("Saw the viewport.".to_owned()));
+        let first = capture.images.lock().expect("images")[0].clone();
+        assert_eq!(first, vec!["data:image/jpeg;base64,/9j/AAAA".to_owned()]);
+        let _ = model.complete(&transcript, &[], &[]).expect("second");
+        let calls = capture.images.lock().expect("images").clone();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].is_empty(), "same tool image is not re-sent");
+    }
 }

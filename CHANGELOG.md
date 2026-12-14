@@ -3,6 +3,39 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Unified blueprint architecture (Wave 3)
+
+### Added
+
+- `ScreenSnapshot` v2 (`ui/src/assistant/screenSnapshot.ts`, `ui/src/lib/types.ts`) now reports
+  `selection.edgeIds`, explicit `draftSelectedIds`/`schemaSelectedIds`, `theme`,
+  `terminal { open, tab, sessionId }` and `panels.* { open, mode }`. The server validates it with
+  closed typed serde structs; unknown fields, missing blocks, wrong enums and malformed arrays are
+  rejected before the assistant handler.
+- `blueprint.listDrafts`, `blueprint.getDraft` and `blueprint.getSchema` give the model read parity
+  with the writes. Schema relations persist `sourceField` (accepting legacy `field`).
+- `ui.captureViewport` acknowledgements carry `{ mime, data }` JPEG bytes; `UiTool` maps them to
+  `ToolContent::Image` and the next model step receives them in provider multimodal format attached
+  to a `user` message, never inside a `tool` role message. Terminal `open`/`send`/`read`
+  acknowledgements return the real session tail/digest in observation data.
+- `workspace.generateCode` treats a path-like `draft.module` (for example
+  `src/validation/hotelValidation.ts`) as the module file path and groups multiple drafts sharing a
+  module into one file without clobbering exports.
+
+### Changed
+
+- Draft edges now carry `target_kind` and `target_id` (store schema **14**) while preserving
+  `targetSchemaId`/`targetDraftId` compatibility. `blueprint.wireEdge`/`upsertEdge` accept
+  `targetSchemaId`, `targetDraftId` or `{ targetKind, targetId }`; stores and HTTP routes validate
+  targets against schemas and peer drafts. `blueprint.check` clears `draft_not_wired` for peer-draft
+  calls and the Node/Story/1-Hop views draw and edit draft→draft wires.
+- `workspace.invokeFn` uses a typed schema for `args`, `receiverArgs` and `calls`.
+
+### Fixed
+
+- D-34 is resolved: saved draft-to-draft `calls` now round-trip, validate, audit and render instead
+  of being rejected against schemas only.
+
 ## Unreleased — Unified tool bridge (Wave 2)
 
 ### Added

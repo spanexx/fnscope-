@@ -61,10 +61,12 @@ export function normalizeSchemaRecord(value: unknown): SchemaRecord | null {
     const target = asString(entry.targetSchemaId).trim();
     if (!kind || !target) continue;
     const label = asString(entry.label).trim();
+    const sourceField = asString(entry.sourceField ?? entry.field).trim();
     relations.push({
       id: asString(entry.id).trim(),
       kind,
       targetSchemaId: target,
+      ...(sourceField ? { sourceField } : {}),
       ...(label ? { label } : {}),
     });
   }
@@ -125,6 +127,8 @@ export function buildSchemaPayload(draft: SchemaRecord): Record<string, unknown>
       targetSchemaId: relation.targetSchemaId,
     };
     if (relation.id.trim()) built.id = relation.id.trim();
+    const sourceField = (relation.sourceField || '').trim();
+    if (sourceField) built.sourceField = sourceField;
     const label = (relation.label || '').trim();
     if (label) built.label = label;
     return built;

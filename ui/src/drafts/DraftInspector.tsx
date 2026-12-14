@@ -19,6 +19,7 @@ interface DraftInspectorProps {
   mode: 'create' | 'edit';
   draft: DraftFnRecord | null;
   schemas: SchemaRecord[];
+  drafts?: DraftFnRecord[];
   onClose: () => void;
   onSaved: (draft: DraftFnRecord) => void;
   onDeleted: (fnId: string) => void;
@@ -56,6 +57,7 @@ export default function DraftInspector({
   mode,
   draft: source,
   schemas,
+  drafts = [],
   onClose,
   onSaved,
   onDeleted,
@@ -283,7 +285,7 @@ export default function DraftInspector({
           }
         />
 
-        <DraftEdges edges={draft.edges} schemas={schemas} onRemove={removeEdge} />
+        <DraftEdges edges={draft.edges} schemas={schemas} drafts={drafts} onRemove={removeEdge} />
 
         <label className="block">
           <span className={LABEL}>Errors (one branch per line)</span>
