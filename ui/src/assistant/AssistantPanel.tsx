@@ -30,6 +30,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
+import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import { useAssistant, type Turn } from './AssistantProvider';
 import { terminalChipData, type ActionChipStatus } from './actions';
@@ -92,6 +93,7 @@ export default function AssistantPanel({
   onOpenSettings,
   highlightSeq = null,
 }: AssistantPanelProps) {
+  const { push } = useToast();
   const {
     scope,
     fn,
@@ -354,12 +356,15 @@ export default function AssistantPanel({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = exportSessionFilename(payload, format);
+    const filename = exportSessionFilename(payload, format);
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    // WebView2 can start the save asynchronously; revoking immediately cancels it.
+    window.setTimeout(() => URL.revokeObjectURL(url), 3000);
     setExportOpen(false);
+    push(`Exported ${filename}`, 'success');
   };
 
   /** Reply targets one archived message; the provider persists the reference. */
@@ -1312,7 +1317,8 @@ export default function AssistantPanel({
                           <OperatorMark size={12} className="shrink-0 text-accent" />
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             {renderSeqRef(turn)}
-                            {turn.context ? (
+                            {turn.context &&
+                            (turn.context.callers > 0 || turn.context.steps > 0) ? (
                               <span
                                 className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
                                 title={assistantContextLine(turn.context)}

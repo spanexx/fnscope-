@@ -214,10 +214,11 @@ const { distanceFromBottom, isNearBottom } = await bundle(
   'src/assistant/scroll.ts',
   'assistant-scroll'
 );
-const { buildScreenSnapshot, screenSnapshotLine, screenViewFor } = await bundle(
+const { buildScreenSnapshot, screenSnapshotLine } = await bundle(
   'src/assistant/screenSnapshot.ts',
   'assistant-screen-snapshot'
 );
+const { normalizeViewId } = await bundle('src/lib/viewId.ts', 'view-id');
 const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
   'ai-status'
@@ -1262,9 +1263,6 @@ test('cross-scope badge splits local, external and indirect references', () => {
 });
 
 test('screen snapshot describes view, focus, selection, panels and mode', () => {
-  assert.equal(screenViewFor('story', false), 'code');
-  assert.equal(screenViewFor('split', false), 'diff');
-  assert.equal(screenViewFor('map', true), 'terminal');
   const snapshot = buildScreenSnapshot({
     view: 'split',
     terminalOpen: false,
@@ -1274,10 +1272,13 @@ test('screen snapshot describes view, focus, selection, panels and mode', () => 
     assistantOpen: true,
     drawerOpen: false,
     inspectorOpen: false,
+    hasBlueprint: true,
     invokeMode: 'live',
     error: null,
   });
-  assert.equal(snapshot.view, 'diff');
+  assert.equal(snapshot.view, 'split');
+  assert.equal(snapshot.inspectorOpen, false);
+  assert.equal(snapshot.hasBlueprint, true);
   assert.deepEqual(snapshot.scope, {
     level: 'function',
     kind: 'function',
@@ -1290,7 +1291,9 @@ test('screen snapshot describes view, focus, selection, panels and mode', () => 
   assert.equal(snapshot.panels.assistant, true);
   assert.equal(snapshot.invokeMode, 'live');
   const line = screenSnapshotLine(snapshot);
-  assert.match(line, /view=diff/);
+  assert.match(line, /view=split/);
+  assert.match(line, /inspector=closed/);
+  assert.match(line, /blueprint=yes/);
   assert.match(line, /focus=validate_arguments/);
   assert.match(line, /invoke=live/);
   const project = buildScreenSnapshot({
@@ -1302,12 +1305,26 @@ test('screen snapshot describes view, focus, selection, panels and mode', () => 
     assistantOpen: false,
     drawerOpen: false,
     inspectorOpen: true,
+    hasBlueprint: true,
     invokeMode: 'simulate',
     error: 'graph failed',
   });
-  assert.equal(project.view, 'blueprint');
+  // Blueprint is an inspector state, not a view value; the canonical view stays map.
+  assert.equal(project.view, 'map');
+  assert.equal(project.inspectorOpen, true);
   assert.equal(project.scope.level, 'project');
   assert.equal(project.error, 'graph failed');
+});
+
+test('legacy view names normalize onto the canonical canvas views', () => {
+  assert.equal(normalizeViewId('story'), 'story');
+  assert.equal(normalizeViewId('node'), 'node');
+  assert.equal(normalizeViewId('graph'), 'map');
+  assert.equal(normalizeViewId('blueprint'), 'map');
+  assert.equal(normalizeViewId('code'), 'story');
+  assert.equal(normalizeViewId('diff'), 'split');
+  assert.equal(normalizeViewId('terminal'), null);
+  assert.equal(normalizeViewId('nonsense'), null);
 });
 
 test('scope boundaries resolve five levels, collapse pins and zoom in order', () => {
@@ -1410,6 +1427,7 @@ test('scope boundaries resolve five levels, collapse pins and zoom in order', ()
     assistantOpen: true,
     drawerOpen: false,
     inspectorOpen: false,
+    hasBlueprint: false,
     invokeMode: 'simulate',
     boundary: file,
   });

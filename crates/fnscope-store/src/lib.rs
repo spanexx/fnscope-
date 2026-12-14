@@ -2736,6 +2736,26 @@ impl Store {
         Ok(events)
     }
 
+    /// Latest `TasksUpdated` payload for one assistant session, across its scopes.
+    ///
+    /// The task list lives in the event log, not a table; the newest event is the
+    /// checklist the next turn must carry forward instead of rebuilding it.
+    pub fn latest_agent_tasks(&self, session_id: &str) -> Result<Option<String>> {
+        let connection = self.lock();
+        let payload = connection
+            .query_row(
+                "SELECT e.payload_json FROM agent_events e
+                 JOIN agent_scopes s ON s.id = e.scope_id
+                 WHERE s.session_id = ?1 AND e.kind = 'TasksUpdated'
+                 ORDER BY e.created_at DESC, e.seq DESC
+                 LIMIT 1",
+                [session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(payload)
+    }
+
     /// Removes one project and every child row, including tables without a foreign key.
     pub fn forget(&self, root: &Path) -> Result<bool> {
         let key = canonical_root(root)?;
@@ -5405,6 +5425,40 @@ mod tests {
             .expect("idempotent seal");
         let again = store.get_agent_scope("s2").expect("scope").expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn latest_agent_tasks_returns_the_newest_checklist_in_a_session() {
+        let dir = TestDir::new("agent-latest-tasks");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/tasks")
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+        store
+            .append_agent_event(
+                "s2",
+                "TasksUpdated",
+                None,
+                "{\"tasks\":[{\"id\":\"t1\",\"title\":\"First\",\"status\":\"in_progress\"}]}",
+            )
+            .expect("first checklist");
+        store
+            .append_agent_event(
+                "s2",
+                "TasksUpdated",
+                None,
+                "{\"tasks\":[{\"id\":\"t1\",\"title\":\"First\",\"status\":\"completed\"}]}",
+            )
+            .expect("second checklist");
+        let latest = store
+            .latest_agent_tasks(&session.id)
+            .expect("latest tasks")
+            .expect("a checklist");
+        assert!(latest.contains("\"status\":\"completed\""));
+        assert!(!latest.contains("in_progress"));
     }
 
     #[test]

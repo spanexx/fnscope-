@@ -17,6 +17,12 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
 - The served UI now carries a `fnscope-build` stamp derived from `ui/src` and `ui/index.html`, so
   the browser bundle, the installed CLI and the installed Tauri desktop app can be checked against
   the working tree with `scripts/check-surfaces.sh`.
+- Embedded assets are served `no-store, no-cache, must-revalidate` with `Pragma: no-cache`, and
+  `/api/health` reports the workspace `version` plus the embedded `ui_hash`. The CLI refuses to
+  reuse an active server whose version or `ui_hash` differs, instead of serving an older bundle.
+- The Windows `fnscope.exe` is a checked surface: the Desktop workflow publishes a
+  `cli-windows-x64` artifact, `scripts/install-windows-cli.sh` installs it, and
+  `scripts/check-surfaces.sh` verifies its build stamp.
 - The floating Live Operator composer is a multi-line textarea that grows to six rows, widens for
   wrapped prompts and expands on demand; the floating bar and the collapsed circular button show a
   live `#sN` status ticker with a task/event mini-peek, and a sealed turn shows `Done` or
@@ -35,6 +41,15 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   controller nudges it to finish (twice at most), then seals with `issues` and a reply naming the
   open tasks. A UI-only turn answers with the actions it ran instead of the
   "Deferred workspace actions." placeholder.
+- `app.navigate` and `ui.switchView` share the canonical `story | map | split | raw | node` view set
+  (`graph`/`blueprint` map to `map`, `code` to `story`, `diff` to `split`), and the tool
+  acknowledgement is built after the state commit, so the returned snapshot shows the new view and
+  selection immediately. `inspectorOpen` and `hasBlueprint` are separate fields.
+- `todo_write` checklists are carried across the turns of a session, invalid `ui.*` payloads are
+  repairable failures inside the turn, and an empty provider reply is retried once before sealing.
+- The assistant session export shows an `Exported <filename>` toast and keeps the blob URL alive
+  for three seconds; the zero `0 callers · 0 steps` context badge is hidden on project-level
+  messages; command shells run PowerShell with `-NoProfile`.
 
 ## v0.18.0 — Agent lifecycle, embodied control and release hardening
 

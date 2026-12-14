@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Surface gate: proves the browser bundle, the installed CLI and the installed
-# Tauri desktop app all embed the same UI source fingerprint as this tree.
-# Prints one PASS/SKIP/FAIL line per surface, then SURFACES_OK or
+# Surface gate: proves the browser bundle, the WSL CLI, the Windows CLI and the
+# installed Tauri desktop app all embed the same UI source fingerprint as this
+# tree. Prints one PASS/SKIP/FAIL line per surface, then SURFACES_OK or
 # SURFACES_STALE: <reason>. No build, no network, no service start, no waits.
 # Run: bash scripts/check-surfaces.sh
 set -euo pipefail
@@ -49,6 +49,19 @@ resolve_desktop_bin() {
   wslpath -u "${local_appdata}\\fnscope\\fnscope-desktop.exe" 2>/dev/null || return 1
 }
 
+# The user's Windows `fnscope` command is a separate install from the WSL one.
+resolve_windows_cli() {
+  if [[ -n "${FNSCOPE_WINDOWS_CLI:-}" ]]; then
+    printf '%s\n' "$FNSCOPE_WINDOWS_CLI"
+    return 0
+  fi
+  command -v powershell.exe >/dev/null 2>&1 || return 1
+  local profile
+  profile="$(powershell.exe -NoProfile -Command '$env:USERPROFILE' 2>/dev/null | tr -d '\r' || true)"
+  [[ -n "$profile" ]] || return 1
+  wslpath -u "${profile}\\.local\\bin\\fnscope.exe" 2>/dev/null || return 1
+}
+
 # Surface 1: the browser bundle the server serves from ui/dist.
 if [[ ! -f ui/dist/index.html ]]; then
   record_fail "browser bundle: ui/dist/index.html is missing; run bash ui/build.sh"
@@ -72,7 +85,17 @@ else
   check_stamp "wsl cli" "$cli_bin"
 fi
 
-# Surface 3: the installed Tauri desktop app, the surface the user actually
+# Surface 3: the user-facing Windows CLI, a separate install from the WSL one.
+windows_cli="$(resolve_windows_cli || true)"
+if [[ -z "$windows_cli" ]]; then
+  record_skip "windows cli: no fnscope.exe in the Windows profile (set FNSCOPE_WINDOWS_CLI or run scripts/install-windows-cli.sh)"
+elif [[ ! -f "$windows_cli" ]]; then
+  record_skip "windows cli: $windows_cli is not installed; run scripts/install-windows-cli.sh <built-fnscope.exe>"
+else
+  check_stamp "windows cli" "$windows_cli"
+fi
+
+# Surface 4: the installed Tauri desktop app, the surface the user actually
 # runs. A stale binary here is a hard failure even when the browser tab is
 # current, which is exactly the bug this gate exists to prevent.
 desktop_bin="$(resolve_desktop_bin || true)"
@@ -88,4 +111,4 @@ if (( ${#FAILURES[@]} > 0 )); then
   printf 'SURFACES_STALE: %s\n' "${FAILURES[*]}"
   exit 1
 fi
-printf 'SURFACES_OK: browser, CLI and Tauri desktop all carry UI sources %s\n' "$EXPECTED"
+printf 'SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources %s\n' "$EXPECTED"

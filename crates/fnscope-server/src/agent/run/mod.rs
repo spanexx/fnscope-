@@ -100,6 +100,18 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         "Execution Scope",
     )?;
 
+    // The checklist is session state: carry the newest TasksUpdated forward so a
+    // follow-up turn cannot restart at 0/N and lose completed items.
+    let initial_tasks = input
+        .store
+        .latest_agent_tasks(&input.session_id)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.get("tasks").cloned())
+        .and_then(|tasks| serde_json::from_value::<Vec<fnscope_agent::TaskItem>>(tasks).ok())
+        .unwrap_or_default();
+
     // The parent is the only scope that may delegate; children get no `task`
     // tool, so delegation depth is exactly one.
     let harness: Arc<dyn ExternalHarness> = Arc::new(ChildHarness {
@@ -132,6 +144,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         input.image,
         Some(harness),
         input.cancel.clone(),
+        initial_tasks,
     )?;
 
     let actions: Vec<AssistantActionEnvelope> = outcome
@@ -206,6 +219,7 @@ fn execute_scope(
     image: Option<String>,
     harness: Option<Arc<dyn ExternalHarness>>,
     cancel: fnscope_agent::CancelToken,
+    initial_tasks: Vec<fnscope_agent::TaskItem>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
     let ui = Arc::new(UiBridge::new(Arc::clone(store), scope_id));
     let registry = build_registry(root, terminal, store, mode, harness, ui, &cancel);
@@ -230,6 +244,7 @@ fn execute_scope(
         &mut CommandDiagnostics::new(root.to_path_buf(), Arc::clone(store)),
         &ControllerConfig {
             cancel,
+            initial_tasks,
             ..ControllerConfig::default()
         },
     );

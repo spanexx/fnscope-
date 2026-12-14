@@ -310,12 +310,14 @@ export type AgentFocusKind =
   | 'draft'
   | 'schema';
 
-/** Coarse screen view the agent can see and switch to. */
-export type ScreenView = 'graph' | 'blueprint' | 'code' | 'diff' | 'terminal';
-
 /** One compact description of what is currently on the user's screen. */
 export interface ScreenSnapshot {
-  view: ScreenView;
+  /** Canonical canvas view; Blueprint is a panel state, not a view value. */
+  view: ViewId;
+  /** True while a schema/draft inspector is open over the canvas. */
+  inspectorOpen: boolean;
+  /** True when the scope has any schema or draft blocks. */
+  hasBlueprint: boolean;
   scope: {
     level: 'function' | 'class' | 'file' | 'module' | 'project';
     kind?: string;

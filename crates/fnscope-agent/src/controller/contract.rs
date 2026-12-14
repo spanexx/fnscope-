@@ -1,6 +1,6 @@
 //! Controller contracts: transcript, model adapter, sink, config and outcome.
 
-use crate::events::AgentEvent;
+use crate::events::{AgentEvent, TaskItem};
 use crate::tools::{ToolCall, ToolSpec};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,6 +149,8 @@ pub struct ControllerConfig {
     pub args_preview_chars: usize,
     /// Stop flag for this turn; checked between steps and before each call.
     pub cancel: CancelToken,
+    /// Task list carried from the session's latest `TasksUpdated` event.
+    pub initial_tasks: Vec<TaskItem>,
 }
 
 impl Default for ControllerConfig {
@@ -160,6 +162,7 @@ impl Default for ControllerConfig {
             alternating_threshold: 4,
             args_preview_chars: 600,
             cancel: CancelToken::new(),
+            initial_tasks: Vec::new(),
         }
     }
 }

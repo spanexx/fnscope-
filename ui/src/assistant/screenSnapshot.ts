@@ -3,7 +3,7 @@
  * The agent sees exactly what the user sees: view, focus, selection, panels,
  * invoke mode and any visible error banner.
  */
-import type { ScreenSnapshot, ScreenView, ViewId } from '../lib/types';
+import type { ScreenSnapshot, ViewId } from '../lib/types';
 import type { ScopeBoundaryView } from '../lib/scopeBoundary';
 
 /** What the workspace currently has open; raw state, not React nodes. */
@@ -16,6 +16,8 @@ export interface ScreenSnapshotInput {
   assistantOpen: boolean;
   drawerOpen: boolean;
   inspectorOpen: boolean;
+  /** True when this scope stores any schema or draft block. */
+  hasBlueprint: boolean;
   invokeMode: 'simulate' | 'live';
   boundary?: ScopeBoundaryView | null;
   highlight?: {
@@ -28,14 +30,6 @@ export interface ScreenSnapshotInput {
   error?: string | null;
 }
 
-/** Maps the canvas view plus terminal state to the coarse agent view. */
-export function screenViewFor(view: ViewId, terminalOpen: boolean): ScreenView {
-  if (terminalOpen) return 'terminal';
-  if (view === 'story') return 'code';
-  if (view === 'split') return 'diff';
-  return 'graph';
-}
-
 /** Builds one compact snapshot; arrays are de-duplicated and stable. */
 export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot {
   const nodeIds = [
@@ -45,7 +39,7 @@ export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot 
       ...input.draftIds,
     ]),
   ];
-  const view = screenViewFor(input.view, input.terminalOpen);
+  const view = input.view;
   const focus = input.boundary
     ? {
         level: input.boundary.level,
@@ -67,9 +61,11 @@ export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot 
         }
       : { level: 'project' as const };
   return {
-    // An open inspector is the blueprint canvas even when the underlying view
-    // was the map; the user is looking at the data model editor.
-    view: input.inspectorOpen && view !== 'terminal' ? 'blueprint' : view,
+    // Blueprint is an inspector state, not a canvas view; the canonical ViewId
+    // keeps `view` directly comparable with app.navigate/ui.switchView.
+    view,
+    inspectorOpen: input.inspectorOpen,
+    hasBlueprint: input.hasBlueprint,
     scope: focus,
     selection: { nodeIds, edgeIds: [] },
     panels: {
@@ -116,5 +112,5 @@ export function screenSnapshotLine(snapshot: ScreenSnapshot): string {
         }; inbound=${snapshot.scope.inboundPins ?? 0}; outbound=${
           snapshot.scope.outboundPins ?? 0
         }`;
-  return `view=${snapshot.view}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; panels=${panels || 'none'}; invoke=${snapshot.invokeMode}${boundary}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
+  return `view=${snapshot.view}; inspector=${snapshot.inspectorOpen ? 'open' : 'closed'}; blueprint=${snapshot.hasBlueprint ? 'yes' : 'no'}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; panels=${panels || 'none'}; invoke=${snapshot.invokeMode}${boundary}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
 }
