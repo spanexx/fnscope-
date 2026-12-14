@@ -22,6 +22,22 @@ interface DraftLayerProps {
   schemas: SchemaRecord[];
   schemaLayout: SchemaLayout;
   origin: { x: number; y: number };
+  /** Blocks with focus (hover or selection); drives label reveal. */
+  focusIds?: string[];
+  /** Blocks outside the 1-hop focus set; painted at 0.25 opacity. */
+  dimmedIds?: Set<string>;
+  /** Shared transient group-drag offsets owned by the canvas. */
+  transient?: { ids: string[]; dx: number; dy: number } | null;
+  /** Expand a card to its downstream subtree for Alt-drag. */
+  expandSubtree?: (id: string) => string[];
+  /** Report a live group drag so the canvas can paint every layer. */
+  onGroupDrag?: (ids: string[], dx: number, dy: number) => void;
+  /** Commit a group drag once, on pointerup. */
+  onGroupDragEnd?: (ids: string[], dx: number, dy: number) => void;
+  /** Hovered block, or null when the pointer leaves. */
+  onHoverBlock?: (id: string | null) => void;
+  /** Hovered wire endpoints, or nulls when the pointer leaves. */
+  onHoverEdge?: (from: string | null, to: string | null) => void;
   onFocusDraft: (draftId: string) => void;
   onSelectDraft: (draftId: string, additive: boolean) => void;
   onOpenDraft: (draftId: string) => void;
@@ -62,6 +78,14 @@ export default function DraftLayer({
   schemas,
   schemaLayout,
   origin,
+  focusIds = [],
+  dimmedIds = new Set<string>(),
+  transient = null,
+  expandSubtree,
+  onGroupDrag,
+  onGroupDragEnd,
+  onHoverBlock,
+  onHoverEdge,
   onFocusDraft,
   onSelectDraft,
   onOpenDraft,
@@ -86,6 +110,10 @@ export default function DraftLayer({
     layout,
     selectedIds,
     zoom,
+    transient,
+    expandSubtree,
+    onGroupDrag,
+    onGroupDragEnd,
     onMoveDrafts,
     onSelectDraft,
     onFocusDraft,
@@ -296,6 +324,10 @@ export default function DraftLayer({
         height={layout.height}
         markerId={markerId}
         drag={wireDrag ? { draftId: wireDrag.draftId, x: wireDrag.x, y: wireDrag.y } : null}
+        focusIds={focusIds}
+        selectedIds={selectedIds}
+        dimmedIds={dimmedIds}
+        onHoverEdge={onHoverEdge}
         onOpenEdge={openEdge}
       />
 
@@ -311,8 +343,15 @@ export default function DraftLayer({
             resizing={resizingId === draft.id}
             severity={severities[draft.id]}
             generated={generatedSet.has(draft.id)}
-            onHoverEnter={showHover}
-            onHoverLeave={scheduleHoverClose}
+            dimmed={dimmedIds.has(draft.id)}
+            onHoverEnter={(draftId, element) => {
+              onHoverBlock?.(draftId);
+              showHover(draftId, element);
+            }}
+            onHoverLeave={() => {
+              onHoverBlock?.(null);
+              scheduleHoverClose();
+            }}
             onOpen={onOpenDraft}
             onSelect={onSelectDraft}
             onPointerDown={(draftId, event) => {

@@ -58,7 +58,18 @@ const {
   inputsWithDefaults,
   isEntryDraft,
   resolveDraftEdgeTargets,
-} = await bundle('src/lib/draftStory.ts', 'draft-story');const {
+} = await bundle('src/lib/draftStory.ts', 'draft-story');
+const {
+  blueprintColumnFor,
+  blueprintEdgeClass,
+  blueprintEdgeTone,
+  downstreamIds,
+  edgeLabelRevealed,
+  isolationIds,
+  layoutBlueprintSwimlanes,
+  SWIMLANE_COLUMN_STEP,
+  SWIMLANE_ROW_GAP,
+} = await bundle('src/lib/blueprintLayout.ts', 'blueprint-layout');const {
   boundaryTrail,
   moduleOfFile,
   resolveScopeBoundary,
@@ -4313,4 +4324,144 @@ test('input rows keep defaults and stable fallback keys', () => {
   assert.equal(rows[0].required, true);
   assert.equal(rows[0].default, '');
   assert.equal(rows[1].default, '2');
+});
+
+function schemaOf(overrides) {
+  return {
+    id: 'sch',
+    name: 'Schema',
+    fields: [],
+    relations: [],
+    ...overrides,
+  };
+}
+
+test('blueprint columns separate validation, services and data', () => {
+  assert.equal(blueprintColumnFor(draftOf({ name: 'validateBooking' }), true), 'entry');
+  assert.equal(blueprintColumnFor(draftOf({ name: 'createReservation' }), false), 'service');
+  assert.equal(blueprintColumnFor(draftOf({ name: 'transitionReservation' }), true), 'service');
+  assert.equal(blueprintColumnFor(draftOf({ name: 'getBooking' }), false), 'entry');
+  assert.equal(blueprintColumnFor(draftOf({ name: 'getBooking' }), true), 'service');
+});
+
+test('the swimlane layout puts entry, service and schema in three columns', () => {
+  const validate = draftOf({
+    id: 'dfn_validate',
+    name: 'validateBooking',
+    edges: [{ id: 'e1', fnId: 'dfn_validate', targetSchemaId: 'sch_room', kind: 'reads' }],
+  });
+  const create = draftOf({
+    id: 'dfn_create',
+    name: 'createReservation',
+    edges: [
+      { id: 'e2', fnId: 'dfn_create', targetSchemaId: 'sch_reservation', kind: 'writes' },
+      { id: 'e3', fnId: 'dfn_create', targetSchemaId: 'sch_room', kind: 'reads' },
+    ],
+  });
+  const cancel = draftOf({
+    id: 'dfn_cancel',
+    name: 'cancelReservation',
+    edges: [{ id: 'e4', fnId: 'dfn_cancel', targetSchemaId: 'sch_reservation', kind: 'mutates' }],
+  });
+  const room = schemaOf({ id: 'sch_room', name: 'Room' });
+  const reservation = schemaOf({ id: 'sch_reservation', name: 'Reservation' });
+  const layout = layoutBlueprintSwimlanes([validate, create, cancel], [room, reservation]);
+
+  assert.deepEqual(layout.entry, ['dfn_validate']);
+  assert.deepEqual(new Set(layout.service), new Set(['dfn_create', 'dfn_cancel']));
+  assert.equal(layout.columns.dfn_validate, 'entry');
+  assert.equal(layout.columns.sch_room, 'schema');
+  assert.equal(layout.draftPositions.dfn_validate.x, 24);
+  assert.equal(layout.draftPositions.dfn_create.x, 24 + SWIMLANE_COLUMN_STEP);
+  assert.equal(layout.schemaPositions.sch_room.x, 24 + SWIMLANE_COLUMN_STEP * 2);
+  const serviceRows = layout.service.map((id) => layout.draftPositions[id].y);
+  assert.equal(Math.abs(serviceRows[0] - serviceRows[1]), 136 + SWIMLANE_ROW_GAP);
+  assert.ok(layout.width > SWIMLANE_COLUMN_STEP * 2);
+});
+
+test('a data-only scope starts its schema column on the left', () => {
+  const room = schemaOf({ id: 'sch_room', name: 'Room' });
+  const layout = layoutBlueprintSwimlanes([], [room]);
+  assert.equal(layout.schemaPositions.sch_room.x, 24);
+});
+
+test('downstream ids follow draft calls and schema relations', () => {
+  const validate = draftOf({
+    id: 'dfn_validate',
+    name: 'validateBooking',
+    edges: [{ id: 'e1', fnId: 'dfn_validate', targetSchemaId: 'dfn_create', kind: 'calls' }],
+  });
+  const create = draftOf({
+    id: 'dfn_create',
+    name: 'createReservation',
+    edges: [{ id: 'e2', fnId: 'dfn_create', targetSchemaId: 'sch_reservation', kind: 'writes' }],
+  });
+  const cancel = draftOf({
+    id: 'dfn_cancel',
+    name: 'cancelReservation',
+    edges: [{ id: 'e3', fnId: 'dfn_cancel', targetSchemaId: 'sch_invoice', kind: 'writes' }],
+  });
+  const reservation = schemaOf({
+    id: 'sch_reservation',
+    name: 'Reservation',
+    relations: [{ id: 'r1', kind: 'belongsTo', targetSchemaId: 'sch_room' }],
+  });
+  const room = schemaOf({ id: 'sch_room', name: 'Room' });
+  const invoice = schemaOf({ id: 'sch_invoice', name: 'Invoice' });
+  const drafts = [validate, create, cancel];
+  const schemas = [reservation, room, invoice];
+
+  assert.deepEqual(
+    new Set(downstreamIds(['dfn_validate'], drafts, schemas)),
+    new Set(['dfn_validate', 'dfn_create', 'sch_reservation', 'sch_room'])
+  );
+  assert.deepEqual(
+    new Set(downstreamIds(['dfn_cancel'], drafts, schemas)),
+    new Set(['dfn_cancel', 'sch_invoice'])
+  );
+});
+
+test('isolation keeps the focus and its direct neighbours only', () => {
+  const validate = draftOf({
+    id: 'dfn_validate',
+    name: 'validateBooking',
+    edges: [{ id: 'e1', fnId: 'dfn_validate', targetSchemaId: 'dfn_create', kind: 'calls' }],
+  });
+  const create = draftOf({
+    id: 'dfn_create',
+    name: 'createReservation',
+    edges: [{ id: 'e2', fnId: 'dfn_create', targetSchemaId: 'sch_reservation', kind: 'writes' }],
+  });
+  const reservation = schemaOf({
+    id: 'sch_reservation',
+    name: 'Reservation',
+    relations: [{ id: 'r1', kind: 'belongsTo', targetSchemaId: 'sch_room' }],
+  });
+  const room = schemaOf({ id: 'sch_room', name: 'Room' });
+  const isolated = isolationIds(['dfn_create'], [validate, create], [reservation, room]);
+
+  assert.deepEqual(
+    new Set(isolated),
+    new Set(['dfn_create', 'dfn_validate', 'sch_reservation'])
+  );
+  assert.equal(isolated.has('sch_room'), false);
+});
+
+test('edge labels reveal only when an endpoint is focused or selected', () => {
+  assert.equal(edgeLabelRevealed([], [], 'a', 'b'), false);
+  assert.equal(edgeLabelRevealed(['a'], [], 'a', 'b'), true);
+  assert.equal(edgeLabelRevealed([], ['b'], 'a', 'b'), true);
+  assert.equal(edgeLabelRevealed(['c'], ['d'], 'a', 'b'), false);
+});
+
+test('edge verbs map to the four colour families', () => {
+  assert.equal(blueprintEdgeTone('calls'), 'calls');
+  assert.equal(blueprintEdgeTone('writes'), 'writes');
+  assert.equal(blueprintEdgeTone('mutates'), 'writes');
+  assert.equal(blueprintEdgeTone('reads'), 'reads');
+  assert.equal(blueprintEdgeTone('belongsTo'), 'relation');
+  assert.equal(blueprintEdgeClass('calls'), 'text-info');
+  assert.equal(blueprintEdgeClass('writes'), 'text-warn');
+  assert.equal(blueprintEdgeClass('reads'), 'text-ok');
+  assert.equal(blueprintEdgeClass('relation'), 'text-muted');
 });

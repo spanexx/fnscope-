@@ -13,6 +13,11 @@ import {
   type SchemaLayout,
 } from '../../lib/schema';
 import { placePopover, type Rect } from '../../lib/nodeView';
+import {
+  blueprintEdgeClass,
+  blueprintEdgeTone,
+  edgeLabelRevealed,
+} from '../../lib/blueprintLayout';
 import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import { isTypingTarget } from '../../lib/shortcuts';
 import type { SchemaRecord, SchemaRelation } from '../../lib/types';
@@ -24,6 +29,22 @@ interface SchemaLayerProps {
   layout: SchemaLayout;
   selectedIds: string[];
   zoom: number;
+  /** Blocks with focus (hover or selection); drives label reveal. */
+  focusIds?: string[];
+  /** Blocks outside the 1-hop focus set; painted at 0.25 opacity. */
+  dimmedIds?: Set<string>;
+  /** Shared transient group-drag offsets owned by the canvas. */
+  transient?: { ids: string[]; dx: number; dy: number } | null;
+  /** Expand a card to its downstream subtree for Alt-drag. */
+  expandSubtree?: (id: string) => string[];
+  /** Report a live group drag so the canvas can paint every layer. */
+  onGroupDrag?: (ids: string[], dx: number, dy: number) => void;
+  /** Commit a group drag once, on pointerup. */
+  onGroupDragEnd?: (ids: string[], dx: number, dy: number) => void;
+  /** Hovered block, or null when the pointer leaves. */
+  onHoverBlock?: (id: string | null) => void;
+  /** Hovered wire endpoints, or nulls when the pointer leaves. */
+  onHoverEdge?: (from: string | null, to: string | null) => void;
   onFocusSchema: (schemaId: string) => void;
   onSelectSchema: (schemaId: string, additive: boolean) => void;
   onOpenSchema: (schemaId: string) => void;
@@ -116,6 +137,14 @@ export default function SchemaLayer({
   layout,
   selectedIds,
   zoom,
+  focusIds = [],
+  dimmedIds = new Set<string>(),
+  transient = null,
+  expandSubtree,
+  onGroupDrag,
+  onGroupDragEnd,
+  onHoverBlock,
+  onHoverEdge,
   onFocusSchema,
   onSelectSchema,
   onOpenSchema,
@@ -149,11 +178,18 @@ export default function SchemaLayer({
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const display = useMemo(() => {
     const map = new Map(layout.positions);
-    if (cardDrag) {
+    if (cardDrag && !onGroupDrag) {
       for (const id of cardDrag.ids) {
         const base = map.get(id);
         if (!base) continue;
         map.set(id, { ...base, x: base.x + cardDrag.dx, y: base.y + cardDrag.dy });
+      }
+    }
+    if (transient) {
+      for (const id of transient.ids) {
+        const base = map.get(id);
+        if (!base) continue;
+        map.set(id, { ...base, x: base.x + transient.dx, y: base.y + transient.dy });
       }
     }
     if (resizeDrag) {
@@ -164,7 +200,7 @@ export default function SchemaLayer({
       }
     }
     return map;
-  }, [layout.positions, cardDrag, resizeDrag]);
+  }, [layout.positions, cardDrag, resizeDrag, transient, onGroupDrag]);
 
   const selectedRelation = selection
     ? schemas
@@ -213,22 +249,33 @@ export default function SchemaLayer({
       const dx = (event.clientX - cardDrag.startX) / zoom;
       const dy = (event.clientY - cardDrag.startY) / zoom;
       const moved = cardDrag.moved || Math.hypot(dx, dy) > MOVE_THRESHOLD;
-      if (moved && !cardDrag.moved) onManualAdjust();
-      setCardDrag((current) => (current ? { ...current, dx, dy, moved } : current));
+      if (moved && !cardDrag.moved) {
+        onManualAdjust();
+        // One state change at the threshold; the transient offsets own the paint.
+        setCardDrag((current) => (current ? { ...current, dx, dy, moved: true } : current));
+      }
+      if (onGroupDrag) onGroupDrag(cardDrag.ids, dx, dy);
+      else setCardDrag((current) => (current ? { ...current, dx, dy, moved } : current));
     };
-    const drop = () => {
-      const moved = cardDrag.moved || Math.hypot(cardDrag.dx, cardDrag.dy) > MOVE_THRESHOLD;
+    const drop = (event: PointerEvent) => {
+      const dx = (event.clientX - cardDrag.startX) / zoom;
+      const dy = (event.clientY - cardDrag.startY) / zoom;
+      const moved = cardDrag.moved || Math.hypot(dx, dy) > MOVE_THRESHOLD;
       if (moved) {
-        const positions: Record<string, { x: number; y: number }> = {};
-        for (const id of cardDrag.ids) {
-          const origin = cardDrag.origin[id];
-          if (!origin) continue;
-          positions[id] = {
-            x: Math.round(origin.x + cardDrag.dx),
-            y: Math.round(origin.y + cardDrag.dy),
-          };
+        if (onGroupDragEnd) {
+          onGroupDragEnd(cardDrag.ids, dx, dy);
+        } else {
+          const positions: Record<string, { x: number; y: number }> = {};
+          for (const id of cardDrag.ids) {
+            const origin = cardDrag.origin[id];
+            if (!origin) continue;
+            positions[id] = {
+              x: Math.round(origin.x + dx),
+              y: Math.round(origin.y + dy),
+            };
+          }
+          onMoveSchemas(positions);
         }
-        onMoveSchemas(positions);
       } else if (!cardDrag.additive) {
         onSelectSchema(cardDrag.ids[0], false);
       }
@@ -240,7 +287,15 @@ export default function SchemaLayer({
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', drop);
     };
-  }, [cardDrag, zoom, onMoveSchemas, onSelectSchema, onManualAdjust]);
+  }, [
+    cardDrag,
+    zoom,
+    onMoveSchemas,
+    onSelectSchema,
+    onManualAdjust,
+    onGroupDrag,
+    onGroupDragEnd,
+  ]);
 
   const cancelHoverClose = () => {
     if (hoverTimer.current !== null) {
@@ -431,13 +486,18 @@ export default function SchemaLayer({
 
   const startCardDrag = (schemaId: string, event: React.PointerEvent) => {
     setHover(null);
+    onHoverBlock?.(schemaId);
     const additive = event.shiftKey;
     if (additive) {
       onSelectSchema(schemaId, true);
       return;
     }
-    const ids = selectedSet.has(schemaId) && selectedIds.length > 1 ? selectedIds : [schemaId];
-    if (!selectedSet.has(schemaId)) onFocusSchema(schemaId);
+    const subtree =
+      event.altKey && expandSubtree ? expandSubtree(schemaId) : null;
+    const ids =
+      subtree ??
+      (selectedSet.has(schemaId) && selectedIds.length > 1 ? selectedIds : [schemaId]);
+    if (!subtree && !selectedSet.has(schemaId)) onFocusSchema(schemaId);
     const origin: Record<string, { x: number; y: number }> = {};
     for (const id of ids) {
       const position = layout.positions.get(id);
@@ -554,35 +614,45 @@ export default function SchemaLayer({
     closePopover();
   };
 
+  /**
+   * Field-row anchor used when the hint names a real field; otherwise the card
+   * centre. Outbound wires leave the right edge, inbound wires enter the left.
+   */
+  const rowAnchor = (
+    schemaId: string,
+    position: SchemaBlockPositionLike,
+    hint: string
+  ): number => {
+    const schema = schemas.find((entry) => entry.id === schemaId);
+    const field = hint
+      ? schema?.fields.find(
+          (entry) =>
+            entry.name.toLowerCase() === hint.toLowerCase() ||
+            hint.toLowerCase().includes(entry.name.toLowerCase())
+        )
+      : undefined;
+    if (!field) return position.y + position.height / 2;
+    const index = schema?.fields.indexOf(field) ?? -1;
+    if (index < 0) return position.y + position.height / 2;
+    // Header is ~42px; rows are 13px apart in the compact card.
+    return Math.min(position.y + position.height - 10, position.y + 48 + index * 13);
+  };
+
   const pathFor = (
     from: SchemaBlockPositionLike,
-    to: SchemaBlockPositionLike
+    to: SchemaBlockPositionLike,
+    fromId: string,
+    toId: string,
+    hint: string
   ): { path: string; midX: number; midY: number; startX: number; startY: number; endX: number; endY: number } => {
-    const vertical = Math.abs(to.x - from.x) < 1;
-    if (vertical) {
-      const startX = from.x + from.width / 2;
-      const startY = from.y + from.height;
-      const endX = to.x + to.width / 2;
-      const endY = to.y;
-      return {
-        path: `M ${startX} ${startY} C ${startX} ${startY + 56}, ${endX} ${endY - 56}, ${endX} ${endY}`,
-        midX: (startX + endX) / 2,
-        midY: (startY + endY) / 2,
-        startX,
-        startY,
-        endX,
-        endY,
-      };
-    }
-    const forward = to.x > from.x;
-    const startX = forward ? from.x + from.width : from.x;
-    const startY = from.y + from.height / 2;
-    const endX = forward ? to.x : to.x + to.width;
-    const endY = to.y + to.height / 2;
+    // Side-aware ports: never route an outbound edge back out the left gutter.
+    const startX = from.x + from.width;
+    const startY = rowAnchor(fromId, from, hint);
+    const endX = to.x;
+    const endY = rowAnchor(toId, to, hint);
+    const bend = Math.max(48, Math.abs(endX - startX) / 2);
     return {
-      path: forward
-        ? `M ${startX} ${startY} C ${startX + 58} ${startY}, ${endX - 58} ${endY}, ${endX} ${endY}`
-        : `M ${startX} ${startY} C ${startX - 58} ${startY}, ${endX + 58} ${endY}, ${endX} ${endY}`,
+      path: `M ${startX} ${startY} C ${startX + bend} ${startY}, ${endX - bend} ${endY}, ${endX} ${endY}`,
       midX: (startX + endX) / 2,
       midY: (startY + endY) / 2 - 6,
       startX,
@@ -629,17 +699,20 @@ export default function SchemaLayer({
           const from = display.get(wire.from);
           const to = display.get(wire.to);
           if (!from || !to) return null;
-          const geometry = pathFor(from, to);
+          const geometry = pathFor(from, to, wire.from, wire.to, wire.label || '');
           const source = schemas.find((schema) => schema.id === wire.from);
           const active =
             selection?.sourceId === wire.from && selection.relationId === wire.relationId;
           const touchesSelection =
             selectedSet.has(wire.from) || selectedSet.has(wire.to);
           const highlighted = active || touchesSelection;
+          const revealed = edgeLabelRevealed(focusIds, selectedIds, wire.from, wire.to);
+          const toneClass = blueprintEdgeClass(blueprintEdgeTone(wire.kind));
+          const dimmed = dimmedIds.has(wire.from) && dimmedIds.has(wire.to);
           return (
             <g
               key={`${wire.from}:${wire.relationId}:${wire.to}`}
-              className={highlighted ? 'text-accent' : 'text-accent/70'}
+              className={`${toneClass} ${dimmed ? 'opacity-25' : ''}`}
             >
               <path
                 d={geometry.path}
@@ -647,6 +720,8 @@ export default function SchemaLayer({
                 stroke="transparent"
                 strokeWidth={16}
                 style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                onMouseEnter={() => onHoverEdge?.(wire.from, wire.to)}
+                onMouseLeave={() => onHoverEdge?.(null, null)}
                 onClick={(event) => {
                   const relation = source?.relations.find(
                     (entry) => entry.id === wire.relationId
@@ -661,30 +736,32 @@ export default function SchemaLayer({
                 strokeWidth={highlighted ? 2.4 : 1.6}
                 markerEnd={`url(#${markerId})`}
               />
-              <text
-                x={geometry.midX}
-                y={geometry.midY}
-                textAnchor="middle"
-                fill="currentColor"
-                fontSize="9.5"
-                fontFamily="var(--font-mono)"
-                style={{
-                  paintOrder: 'stroke',
-                  stroke: 'rgb(var(--panel))',
-                  strokeWidth: 4,
-                  pointerEvents: 'auto',
-                  cursor: 'pointer',
-                }}
-                onClick={(event) => {
-                  const relation = source?.relations.find(
-                    (entry) => entry.id === wire.relationId
-                  );
-                  if (relation) openRelation(wire.from, relation, event);
-                }}
-              >
-                → {wire.kind}
-                {wire.label ? ` · ${wire.label}` : ''}
-              </text>
+              {revealed ? (
+                <text
+                  x={geometry.midX}
+                  y={geometry.midY}
+                  textAnchor="middle"
+                  fill="currentColor"
+                  fontSize="9.5"
+                  fontFamily="var(--font-mono)"
+                  style={{
+                    paintOrder: 'stroke',
+                    stroke: 'rgb(var(--panel))',
+                    strokeWidth: 4,
+                    pointerEvents: 'auto',
+                    cursor: 'pointer',
+                  }}
+                  onClick={(event) => {
+                    const relation = source?.relations.find(
+                      (entry) => entry.id === wire.relationId
+                    );
+                    if (relation) openRelation(wire.from, relation, event);
+                  }}
+                >
+                  → {wire.kind}
+                  {wire.label ? ` · ${wire.label}` : ''}
+                </text>
+              ) : null}
               {active ? (
                 <>
                   <circle
@@ -772,7 +849,7 @@ export default function SchemaLayer({
               resizing
                 ? 'z-20 cursor-nwse-resize select-none border-accent shadow-[0_0_0_1px_rgb(var(--accent))]'
                 : 'cursor-grab transition-colors'
-            } ${border}`}
+            } ${border} ${dimmedIds.has(schema.id) ? 'opacity-25' : ''}`}
             style={{
               left: position.x,
               top: position.y,
@@ -781,6 +858,7 @@ export default function SchemaLayer({
             }}
             onMouseEnter={(event) => {
               if (resizing) return;
+              onHoverBlock?.(schema.id);
               cancelHoverClose();
               const rect = event.currentTarget.getBoundingClientRect();
               const blockers = Array.from(
@@ -801,6 +879,7 @@ export default function SchemaLayer({
               });
             }}
             onMouseLeave={scheduleHoverClose}
+            onPointerLeave={() => onHoverBlock?.(null)}
             onDoubleClick={(event) => {
               event.stopPropagation();
               if ((event.target as HTMLElement).closest('[data-schema-resize]')) return;

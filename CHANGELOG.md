@@ -14,6 +14,16 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   left, the draft card in the centre, and outgoing draft/schema links on the right.
 - An empty Story selection lists every draft (entry drafts first) and schema in a clickable
   Blueprint Overview instead of a blank canvas.
+- Node view lays authored blocks out in deterministic left-to-right swimlanes: entry/validation
+  drafts, service drafts, then schemas, with barycenter row ordering and an `Auto-Arrange` action
+  that recomputes and persists the layout.
+- Blueprint wires now leave the right port and enter the left port with horizontal Beziers,
+  carry kind colours (calls blue, writes amber, reads teal, relations slate), and hide their
+  labels until an endpoint is hovered or selected.
+- Hovering or selecting a block keeps it and its 1-hop neighbours at full opacity and dims the
+  rest; plain drag on empty canvas is a marquee, Shift-click toggles cards, Alt-drag moves a
+  card's downstream subtree, and drags paint through `requestAnimationFrame` before committing
+  on pointerup.
 
 ## Unreleased — Assistant session export
 

@@ -137,6 +137,8 @@ export interface CanvasViewProps {
   onRemoveDraftEdge: (draftId: string, edgeId: string) => void;
   /** Return every view to scope mode with no primary target. */
   onClearSelection: () => void;
+  /** Replace both block selections with the ids a marquee touched. */
+  onMarqueeSelect?: (schemaIds: string[], draftIds: string[]) => void;
   /** Optional parsed READ/WRITE touchpoints from a future schema scan. */
   schemaLinks?: Array<{ fnId: string; schemaId: string; kind: string }>;
   /** Surface a blocked-drop reason. */

@@ -9,6 +9,14 @@ interface UseDraftBlocksOptions {
   layout: DraftLayout;
   selectedIds: string[];
   zoom: number;
+  /** Shared transient offsets owned by the canvas; both layers read the same drag. */
+  transient?: { ids: string[]; dx: number; dy: number } | null;
+  /** Expand a card to its downstream subtree for Alt-drag. */
+  expandSubtree?: (id: string) => string[];
+  /** Report a live group drag so the canvas can paint every layer. */
+  onGroupDrag?: (ids: string[], dx: number, dy: number) => void;
+  /** Commit a group drag once, on pointerup. */
+  onGroupDragEnd?: (ids: string[], dx: number, dy: number) => void;
   onMoveDrafts: (positions: Record<string, { x: number; y: number }>) => void;
   onSelectDraft: (draftId: string, additive: boolean) => void;
   onFocusDraft: (draftId: string) => void;
@@ -46,6 +54,10 @@ export default function useDraftBlocks({
   layout,
   selectedIds,
   zoom,
+  transient = null,
+  expandSubtree,
+  onGroupDrag,
+  onGroupDragEnd,
   onMoveDrafts,
   onSelectDraft,
   onFocusDraft,
@@ -63,11 +75,18 @@ export default function useDraftBlocks({
 
   const display = useMemo(() => {
     const map = new Map(layout.positions);
-    if (cardDrag) {
+    if (cardDrag && !onGroupDrag) {
       for (const id of cardDrag.ids) {
         const base = map.get(id);
         if (!base) continue;
         map.set(id, { ...base, x: base.x + cardDrag.dx, y: base.y + cardDrag.dy });
+      }
+    }
+    if (transient) {
+      for (const id of transient.ids) {
+        const base = map.get(id);
+        if (!base) continue;
+        map.set(id, { ...base, x: base.x + transient.dx, y: base.y + transient.dy });
       }
     }
     if (resizeDrag) {
@@ -78,7 +97,7 @@ export default function useDraftBlocks({
       }
     }
     return map;
-  }, [layout.positions, cardDrag, resizeDrag]);
+  }, [layout.positions, cardDrag, resizeDrag, transient, onGroupDrag]);
 
   useEffect(
     () => () => {
@@ -100,22 +119,32 @@ export default function useDraftBlocks({
       const dx = (event.clientX - cardDrag.startX) / zoom;
       const dy = (event.clientY - cardDrag.startY) / zoom;
       const moved = cardDrag.moved || Math.hypot(dx, dy) > MOVE_THRESHOLD;
-      if (moved && !cardDrag.moved) onManualAdjust();
-      setCardDrag((current) => (current ? { ...current, dx, dy, moved } : current));
+      if (moved && !cardDrag.moved) {
+        onManualAdjust();
+        setCardDrag((current) => (current ? { ...current, dx, dy, moved: true } : current));
+      }
+      if (onGroupDrag) onGroupDrag(cardDrag.ids, dx, dy);
+      else setCardDrag((current) => (current ? { ...current, dx, dy, moved } : current));
     };
-    const drop = () => {
-      const moved = cardDrag.moved || Math.hypot(cardDrag.dx, cardDrag.dy) > MOVE_THRESHOLD;
+    const drop = (event: PointerEvent) => {
+      const dx = (event.clientX - cardDrag.startX) / zoom;
+      const dy = (event.clientY - cardDrag.startY) / zoom;
+      const moved = cardDrag.moved || Math.hypot(dx, dy) > MOVE_THRESHOLD;
       if (moved) {
-        const positions: Record<string, { x: number; y: number }> = {};
-        for (const id of cardDrag.ids) {
-          const start = cardDrag.origin[id];
-          if (!start) continue;
-          positions[id] = {
-            x: Math.round(start.x + cardDrag.dx),
-            y: Math.round(start.y + cardDrag.dy),
-          };
+        if (onGroupDragEnd) {
+          onGroupDragEnd(cardDrag.ids, dx, dy);
+        } else {
+          const positions: Record<string, { x: number; y: number }> = {};
+          for (const id of cardDrag.ids) {
+            const start = cardDrag.origin[id];
+            if (!start) continue;
+            positions[id] = {
+              x: Math.round(start.x + dx),
+              y: Math.round(start.y + dy),
+            };
+          }
+          onMoveDrafts(positions);
         }
-        onMoveDrafts(positions);
       } else {
         onSelectDraft(cardDrag.ids[0], false);
       }
@@ -127,7 +156,15 @@ export default function useDraftBlocks({
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', drop);
     };
-  }, [cardDrag, zoom, onMoveDrafts, onSelectDraft, onManualAdjust]);
+  }, [
+    cardDrag,
+    zoom,
+    onMoveDrafts,
+    onSelectDraft,
+    onManualAdjust,
+    onGroupDrag,
+    onGroupDragEnd,
+  ]);
 
   /** Ends the resize, drops its listeners and persists the final footprint. */
   const commitResize = () => {
@@ -197,9 +234,12 @@ export default function useDraftBlocks({
       onSelectDraft(draftId, true);
       return;
     }
+    const subtree =
+      event.altKey && expandSubtree ? expandSubtree(draftId) : null;
     const selected = new Set(selectedIds);
-    const ids = selected.has(draftId) && selectedIds.length > 1 ? selectedIds : [draftId];
-    if (!selected.has(draftId)) onFocusDraft(draftId);
+    const ids =
+      subtree ?? (selected.has(draftId) && selectedIds.length > 1 ? selectedIds : [draftId]);
+    if (!subtree && !selected.has(draftId)) onFocusDraft(draftId);
     const start: Record<string, { x: number; y: number }> = {};
     for (const id of ids) {
       const position: DraftBlockPosition | undefined = layout.positions.get(id);

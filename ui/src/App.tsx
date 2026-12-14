@@ -73,7 +73,6 @@ import {
 import {
   buildDraftPayload,
   draftsEqual,
-  layoutDraftBlocks,
   newDraftEdge,
   normalizeDraftRecord,
 } from './lib/drafts';
@@ -87,7 +86,7 @@ import {
 import { desktopInvoke, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
-import { buildSchemaPayload, layoutSchemaBlocks, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
+import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
 import type { FunctionSchemaLink } from './lib/schemaLinks';
 import { flushSync } from 'react-dom';
 import type { CanvasSelection } from './lib/selection';
@@ -905,52 +904,6 @@ function WorkspaceApp() {
     }
   }, [graph, schemas.length, drafts.length, scope, view]);
 
-  // Claim a stable position for every new block once, so later drags never reflow it.
-  useEffect(() => {
-    if (!scope || !schemas.length) return;
-    const scoped = ui.schemaPositions[scope.id] ?? {};
-    const missing = schemas.filter((schema) => !scoped[schema.id]);
-    if (!missing.length) return;
-    const layout = layoutSchemaBlocks(
-      schemas,
-      scoped,
-      ui.schemaSizes[scope.id] ?? {}
-    );
-    const claimed: Record<string, { x: number; y: number }> = {};
-    for (const schema of missing) {
-      const position = layout.positions.get(schema.id);
-      if (position) claimed[schema.id] = { x: position.x, y: position.y };
-    }
-    if (!Object.keys(claimed).length) return;
-    setUiState({
-      schemaPositions: {
-        ...ui.schemaPositions,
-        [scope.id]: { ...scoped, ...claimed },
-      },
-    });
-  }, [schemas, scope, ui.schemaPositions, ui.schemaSizes]);
-
-  // Claim a saved position for every new draft once, so a poll never reflows a placed block.
-  useEffect(() => {
-    if (!scope || !drafts.length) return;
-    const scoped = ui.draftPositions[scope.id] ?? {};
-    const missing = drafts.filter((draft) => draft.id && !scoped[draft.id]);
-    if (!missing.length) return;
-    const layout = layoutDraftBlocks(drafts, scoped, ui.draftSizes[scope.id] ?? {});
-    const claimed: Record<string, { x: number; y: number }> = {};
-    for (const draft of missing) {
-      const position = layout.positions.get(draft.id);
-      if (position) claimed[draft.id] = { x: position.x, y: position.y };
-    }
-    if (!Object.keys(claimed).length) return;
-    setUiState({
-      draftPositions: {
-        ...ui.draftPositions,
-        [scope.id]: { ...scoped, ...claimed },
-      },
-    });
-  }, [drafts, scope, ui.draftPositions, ui.draftSizes]);
-
   // Wait for the graph so the boot's temporary null does not erase the saved function.
   useEffect(() => {
     if (hydrated && graph && selectedId) setUiState({ selectedFnId: selectedId });
@@ -1312,7 +1265,6 @@ function WorkspaceApp() {
       setSchemaSelectedId((current) =>
         current && next.includes(current) ? current : next[0] ?? null
       );
-      setDraftSelectedIds([]);
     },
     [schemaSelectedIds]
   );
@@ -1501,9 +1453,9 @@ function WorkspaceApp() {
   const selectDraft = useCallback((draftId: string, additive: boolean) => {
     setSelectedId(null);
     setTrail([]);
-    setSchemaSelectedId(null);
-    setSchemaSelectedIds([]);
     if (!additive) {
+      setSchemaSelectedId(null);
+      setSchemaSelectedIds([]);
       setDraftSelectedIds([draftId]);
       return;
     }
@@ -2379,6 +2331,13 @@ function WorkspaceApp() {
             onUpdateDraftEdge={updateDraftEdge}
             onRemoveDraftEdge={removeDraftEdge}
             onClearSelection={clearSelection}
+            onMarqueeSelect={(schemaIds, draftIds) => {
+              setSelectedId(null);
+              setTrail([]);
+              setSchemaSelectedIds(schemaIds);
+              setSchemaSelectedId(schemaIds[0] ?? null);
+              setDraftSelectedIds(draftIds);
+            }}
             schemaLinks={schemaLinks}
             onWarning={warnSchema}
           />
