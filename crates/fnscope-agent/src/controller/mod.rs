@@ -8,6 +8,7 @@ mod discovery;
 mod guard;
 mod labels;
 mod tasks;
+mod ui_actions;
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ use labels::{
 use serde_json::json;
 use std::time::Instant;
 use tasks::{parse_tasks, with_tasks};
+use ui_actions::{normalize_ui_call, validate_ui_call};
 
 pub fn run<M: AgentModel, S: EventSink>(
     scope_id: &str,
@@ -57,12 +59,15 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut nudged = false;
     let mut last_text = String::new();
     // Last Thought row, used only when a UI-only turn produced no prose at all.
-    let mut last_summary = String::new();
+    let mut last_summary: Option<String>;
     let mut advertised = core_tools(registry);
-    let mut tasks: Vec<TaskItem> = Vec::new();
+    // A session's checklist survives the previous scope; the server hydrates it
+    // from the latest TasksUpdated event before the first model call.
+    let mut tasks: Vec<TaskItem> = config.initial_tasks.clone();
     let mut tasks_complete_nudged = false;
     // Two chances to finish an open checklist before the scope seals with issues.
     let mut incomplete_nudged = 0usize;
+    let mut empty_reply_retried = false;
     // A failed pre-seal impact check must not let the scope seal as clean.
     let mut impact_errors: Vec<String> = Vec::new();
     let mut impact_retries = 0usize;
@@ -144,6 +149,18 @@ pub fn run<M: AgentModel, S: EventSink>(
         let reply = match (reply, model_error) {
             (Some(reply), _) => reply,
             (None, Some(error)) => {
+                // An empty provider reply is transient far more often than fatal;
+                // retry once before turning it into a sealed failure.
+                if !empty_reply_retried && error.contains("empty answer") {
+                    empty_reply_retried = true;
+                    sink.emit(AgentEvent::ThoughtSummary {
+                        summary: "The provider returned an empty reply; retrying once.".to_owned(),
+                    });
+                    transcript.push(TranscriptMessage::system(
+                        "The provider returned an empty reply. Answer the question or call a tool; never return an empty message.",
+                    ));
+                    continue;
+                }
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -182,7 +199,6 @@ pub fn run<M: AgentModel, S: EventSink>(
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
                 let summary = thought_summary(reasoning.as_deref(), &text);
-                last_summary = summary.clone();
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -259,7 +275,7 @@ pub fn run<M: AgentModel, S: EventSink>(
             ModelReply::ToolCalls { text, calls } => (text, calls),
         };
         let summary = thought_summary(reasoning.as_deref(), &text);
-        last_summary = summary.clone();
+        last_summary = Some(summary.clone());
         sink.emit(AgentEvent::ThoughtCompleted {
             step,
             duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -346,10 +362,27 @@ pub fn run<M: AgentModel, S: EventSink>(
         }
 
         let mut executed = false;
-        for call in calls {
+        for mut call in calls {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
                 return finish(sink, interrupted(deferred, transcript, step));
+            }
+            // Browser-owned actions are validated here so a bad view or block id
+            // becomes a repairable failure instead of a post-seal UI error.
+            if call.name.starts_with("ui.") {
+                normalize_ui_call(&mut call);
+                if let Err(error) = validate_ui_call(&call) {
+                    executed = true;
+                    let message = format!("{}: {error}", call.name);
+                    sink.emit(AgentEvent::ActionFailed {
+                        call_id: call.id.clone(),
+                        error: message.clone(),
+                        retryable: true,
+                    });
+                    signatures.push(call_signature(&call, "invalid"));
+                    transcript.push(TranscriptMessage::tool(message));
+                    continue;
+                }
             }
             sink.emit(AgentEvent::ActionProposed {
                 call_id: call.id.clone(),
@@ -704,7 +737,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                 continue;
             }
             let pending = unfinished_titles(&tasks);
-            let mut answer = deferred_answer(&deferred, &last_text, &last_summary);
+            let mut answer =
+                deferred_answer(&deferred, &last_text, last_summary.as_deref().unwrap_or(""));
             if !pending.is_empty() {
                 answer.push_str(&unfinished_clause(&pending));
             }

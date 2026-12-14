@@ -327,9 +327,12 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "app.navigate",
-            "Switch the workspace view.",
+            "Switch the canvas view: story, map, split, raw or node (graph/blueprint alias map, code aliases story, diff aliases split). 'terminal' opens the terminal panel.",
             object(
-                json!({ "view": { "type": "string", "enum": ["graph", "blueprint", "code", "diff", "terminal"] } }),
+                json!({ "view": { "type": "string", "enum": [
+                    "story", "map", "split", "raw", "node",
+                    "graph", "blueprint", "code", "diff", "terminal"
+                ] } }),
                 &["view"],
             ),
         ),

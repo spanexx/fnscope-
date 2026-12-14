@@ -22,6 +22,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  cli-windows:
+    name: Package Windows CLI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the CLI
+        run: cargo build --release -p fnscope
+
+      - name: Report the binary version
+        run: .\target\release\fnscope.exe --version
+
+      - name: Upload fnscope.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows-x64
+          path: target/release/fnscope.exe
+          if-no-files-found: error
+          retention-days: 14
+
   build:
     name: Package ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

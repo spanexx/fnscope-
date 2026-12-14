@@ -89,7 +89,9 @@ import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, layoutSchemaBlocks, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
 import type { FunctionSchemaLink } from './lib/schemaLinks';
+import { flushSync } from 'react-dom';
 import type { CanvasSelection } from './lib/selection';
+import { normalizeViewId } from './lib/viewId';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
   DraftFnRecord,
@@ -1061,6 +1063,7 @@ function WorkspaceApp() {
         assistantOpen,
         drawerOpen,
         inspectorOpen: Boolean(schemaEditor || draftEditor),
+        hasBlueprint: schemas.length > 0 || drafts.length > 0,
         invokeMode: effectiveInvokeMode,
         boundary: scopeBoundary,
         highlight: appHighlight,
@@ -1077,6 +1080,8 @@ function WorkspaceApp() {
       schemaEditor,
       draftEditor,
       effectiveInvokeMode,
+      schemas,
+      drafts,
       scopeBoundary,
       appHighlight,
       error?.message,
@@ -1820,7 +1825,8 @@ function WorkspaceApp() {
   // callbacks close over the newest selection, scope and loaded lists.
   actionHandlersRef.current = {
     'ui.switchView': (args) => {
-      setView(args.view as ViewId);
+      const next = normalizeViewId(args.view);
+      if (next) setView(next);
     },
     'ui.selectBlock': (args) => {
       const kind = String(args.kind);
@@ -2062,14 +2068,14 @@ function WorkspaceApp() {
       const target = String(params.target ?? '');
       const nodeId = String(params.nodeId ?? '');
       const mode = String(params.mode ?? '');
-      switch (detail.action) {
+      // Commit the command's state changes synchronously, so the snapshot
+      // acknowledged below is built from the view the user now sees.
+      flushSync(() => {
+        switch (detail.action) {
         case 'app.navigate': {
-          const next = String(params.view ?? '');
-          if (next === 'terminal') setUiState({ terminalOpen: true });
-          else if (next === 'code') setView('story');
-          else if (next === 'diff') setView('split');
-          else if (next === 'blueprint') setView('map');
-          else setView('node');
+          const next = normalizeViewId(params.view);
+          if (next) setView(next);
+          else if (String(params.view ?? '') === 'terminal') setUiState({ terminalOpen: true });
           break;
         }
         case 'app.focus': {
@@ -2135,11 +2141,10 @@ function WorkspaceApp() {
         }
         default:
           break;
-      }
-      window.setTimeout(() => {
-        if (!scope) return;
-        void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
-      }, 220);
+        }
+      });
+      if (!scope) return;
+      void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
     };
     window.addEventListener('fnscope:app-command', handler);
     return () => window.removeEventListener('fnscope:app-command', handler);

@@ -546,6 +546,7 @@ fn shell_invocation(command: Option<&str>) -> (String, Vec<String>) {
         (Some(command), ShellFamily::PowerShell) => {
             vec![
                 "-NoLogo".to_owned(),
+                "-NoProfile".to_owned(),
                 "-Command".to_owned(),
                 command.to_owned(),
             ]

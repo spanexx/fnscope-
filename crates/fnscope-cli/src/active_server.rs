@@ -30,8 +30,10 @@ impl std::error::Error for RouteUnavailable {}
 
 /// Resolves a healthy active server, removing a stale or incompatible record.
 ///
-/// The record is only trusted after a bounded `GET /api/health` returns the fnscope
-/// marker, so a crashed server's leftover file is dropped rather than obeyed.
+/// The record is only trusted after a bounded `GET /api/health` returns the
+/// fnscope marker, the same workspace version and the same embedded UI hash.
+/// A healthy but older server is not reused: its bundle is exactly what the
+/// cache/build-drift guard exists to reject.
 pub fn resolve(db: Option<&Path>) -> Option<ActiveServer> {
     let path = fnscope_store::active_server_path(db);
     let server = match fnscope_store::read_active_server(&path) {
@@ -43,7 +45,15 @@ pub fn resolve(db: Option<&Path>) -> Option<ActiveServer> {
             return None;
         }
     };
-    if !healthy(server.port) {
+    let Some(health) = probe(server.port) else {
+        let _ = fnscope_store::remove_active_server(&path);
+        return None;
+    };
+    let expected_ui = fnscope_server::ui_build_hash();
+    if !health_matches(&health, env!("CARGO_PKG_VERSION"), &expected_ui) {
+        // Do not stop the process: it may be the desktop app's in-process server.
+        // Dropping the record makes every forwarding command start or use a
+        // matching server instead of an older bundle.
         let _ = fnscope_store::remove_active_server(&path);
         return None;
     }
@@ -54,6 +64,38 @@ pub fn resolve(db: Option<&Path>) -> Option<ActiveServer> {
         }
     }
     Some(server)
+}
+
+/// Health fields a reusable server must match, parsed from `/api/health`.
+#[derive(Debug, PartialEq, Eq)]
+struct Health {
+    version: String,
+    ui_hash: String,
+}
+
+/// True when the live server reports the same version and UI fingerprint.
+fn health_matches(health: &Health, version: &str, ui_hash: &str) -> bool {
+    health.version == version && health.ui_hash == ui_hash
+}
+
+/// Bounded health probe; missing fields mean an older server and a mismatch.
+fn probe(port: u16) -> Option<Health> {
+    let url = format!("http://127.0.0.1:{port}/api/health");
+    let mut response = agent().get(&url).call().ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let body = response.body_mut().read_to_string().ok()?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    if value.get("ok").and_then(|ok| ok.as_bool()) != Some(true)
+        || value.get("tool").and_then(|tool| tool.as_str()) != Some("fnscope")
+    {
+        return None;
+    }
+    Some(Health {
+        version: value.get("version").and_then(|v| v.as_str())?.to_owned(),
+        ui_hash: value.get("ui_hash").and_then(|v| v.as_str())?.to_owned(),
+    })
 }
 
 /// Compares two database paths without requiring either file to exist yet.
@@ -184,25 +226,6 @@ pub(crate) fn get_json(port: u16, path_and_query: &str) -> Result<serde_json::Va
         .with_context(|| format!("reply from {url} was not JSON: {:.200}", body.trim()))
 }
 
-/// Confirms a port serves the fnscope health marker within the agent's timeout.
-fn healthy(port: u16) -> bool {
-    let url = format!("http://127.0.0.1:{port}/api/health");
-    let Ok(mut response) = agent().get(&url).call() else {
-        return false;
-    };
-    if response.status().as_u16() != 200 {
-        return false;
-    }
-    let Ok(body) = response.body_mut().read_to_string() else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return false;
-    };
-    value.get("ok").and_then(|ok| ok.as_bool()) == Some(true)
-        && value.get("tool").and_then(|tool| tool.as_str()) == Some("fnscope")
-}
-
 /// Shared timeout-bounded HTTP client; every call targets a local loopback server.
 fn agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
@@ -227,4 +250,20 @@ fn detail(body: &str) -> String {
         })
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| body.trim().chars().take(400).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reusable_server_must_match_version_and_ui_hash() {
+        let health = Health {
+            version: "0.18.0".to_owned(),
+            ui_hash: "abc123".to_owned(),
+        };
+        assert!(health_matches(&health, "0.18.0", "abc123"));
+        assert!(!health_matches(&health, "0.19.0", "abc123"));
+        assert!(!health_matches(&health, "0.18.0", "def456"));
+    }
 }

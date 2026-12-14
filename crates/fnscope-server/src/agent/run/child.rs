@@ -68,6 +68,7 @@ impl ExternalHarness for ChildHarness {
             None,
             None,
             self.cancel.clone(),
+            Vec::new(),
         )
         .map_err(|error| error.to_string())?;
         self.store

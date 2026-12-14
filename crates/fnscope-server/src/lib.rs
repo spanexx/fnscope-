@@ -414,16 +414,37 @@ async fn app_css() -> Response {
 }
 
 /// Wraps a static asset with its narrow content type and the embedded-asset CSP.
+///
+/// Browsers and WebView2 can keep an old bundle for a long-lived tab, so every
+/// embedded asset is explicitly uncacheable instead of relying on heuristics.
 fn asset(body: &'static str, content_type: &'static str) -> Response {
     (
         StatusCode::OK,
         [
             ("content-type", content_type),
             ("content-security-policy", CONTENT_SECURITY_POLICY),
+            ("cache-control", "no-store, no-cache, must-revalidate"),
+            ("pragma", "no-cache"),
         ],
         body,
     )
         .into_response()
+}
+
+/// Fingerprint of the embedded UI build, read from the served index.html.
+///
+/// `ui/build.sh` stamps the copy with the same hash `scripts/check-surfaces.sh`
+/// compares, so `/api/health` can prove which UI a server is carrying.
+pub fn ui_build_hash() -> String {
+    const MARKER: &str = "name=\"fnscope-build\" content=\"";
+    let Some(start) = INDEX_HTML.find(MARKER) else {
+        return "unknown".to_owned();
+    };
+    let rest = &INDEX_HTML[start + MARKER.len()..];
+    let Some(end) = rest.find('"') else {
+        return "unknown".to_owned();
+    };
+    rest[..end].to_owned()
 }
 
 /// Reports liveness plus whether an assistant model backend is configured.
@@ -437,6 +458,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "tool": "fnscope",
+        "version": env!("CARGO_PKG_VERSION"),
+        "ui_hash": ui_build_hash(),
         "assistant": { "configured": configured },
     }))
 }
@@ -3845,6 +3868,20 @@ mod tests {
                 .to_str()
                 .expect("ascii content type");
             assert_eq!(content_type, expected_type, "route {uri}");
+            let cache = response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .expect("cache control present")
+                .to_str()
+                .expect("ascii cache control");
+            assert_eq!(cache, "no-store, no-cache, must-revalidate", "route {uri}");
+            let pragma = response
+                .headers()
+                .get(header::PRAGMA)
+                .expect("pragma present")
+                .to_str()
+                .expect("ascii pragma");
+            assert_eq!(pragma, "no-cache", "route {uri}");
             assert_eq!(body_text(response).await, expected, "route {uri}");
         }
     }
@@ -3873,6 +3910,9 @@ mod tests {
         let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
         assert_eq!(body["ok"], true);
         assert_eq!(body["tool"], "fnscope");
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["ui_hash"], ui_build_hash());
+        assert_ne!(body["ui_hash"], "unknown");
     }
 
     #[tokio::test]

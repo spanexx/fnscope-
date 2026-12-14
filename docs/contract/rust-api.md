@@ -217,7 +217,7 @@ Routes:
 - `GET /api/fn-graph.json` -> manifest JSON (404 if missing, never panic)
 - `POST /api/invoke` -> JSON `InvokeRequest` -> `InvokeResponse`
 - `POST /api/invoke/stream` -> NDJSON progress stages, then the `InvokeResponse`
-- `GET /api/health` -> `{"ok":true,"tool":"fnscope"}`
+- `GET /api/health` -> `{"ok":true,"tool":"fnscope","version":String,"ui_hash":String}`
 
 `Simulate` mode builds one `TraceEntry` per step with `status: "simulated"` and `output: step.output`, plus `data: { simulated: true, function, inputs, expectedReturnType }`.
 `Node` and `Python` modes run the target in a bounded child process through the shared `Runner` contract in section 10. A runner emits exactly one JSON object `{ok,data,error,trace}` on stdout; on preflight or execution failure the handler returns the Simulate payload plus an `error` field naming the exact reason. `Go` and `Rust` use their own bounded harnesses with the same fallback shape.
@@ -446,7 +446,10 @@ Routes:
 - Backend failure -> HTTP 502 `{ok:false,error}`.
 
 `GET /api/health` remains `{"ok":true,"tool":"fnscope"}` and gains
-`"assistant":{"configured":bool}`. Existing fields and routes are unchanged.
+`"assistant":{"configured":bool}`, `"version": env!("CARGO_PKG_VERSION")` and `"ui_hash"` (the
+`fnscope-build` stamp read from the embedded `index.html`). Embedded assets are served with
+`Cache-Control: no-store, no-cache, must-revalidate` and `Pragma: no-cache`. The CLI only reuses an
+active server whose `version` and `ui_hash` match its own. Existing fields and routes are unchanged.
 
 Backend settings: `FNSCOPE_LLM_BASE_URL` (default `https://api.openai.com/v1`),
 `FNSCOPE_LLM_MODEL` (default `gpt-4o-mini`), and the first non-empty
@@ -2029,10 +2032,11 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
 
 ### Screen snapshot
 
-- `AssistantRequest` gains optional `screenSnapshot`: `view` (`graph`, `blueprint`, `code`,
-  `diff`, `terminal`), `scope` (`level`, `kind`, `id`, `name`, `file`), `selection`
-  (`nodeIds`, `edgeIds`), `panels` (`assistant`, `terminal`, `inspector`, `diff`, `breadcrumbs`),
-  `invokeMode` (`simulate`/`live`), optional `highlight`, and an optional visible `error`.
+- `AssistantRequest` gains optional `screenSnapshot`: `view` (canonical `story`, `map`, `split`,
+  `raw`, `node`), `inspectorOpen`, `hasBlueprint`, `scope` (`level`, `kind`, `id`, `name`, `file`),
+  `selection` (`nodeIds`, `edgeIds`), `panels` (`assistant`, `terminal`, `inspector`, `diff`,
+  `breadcrumbs`), `invokeMode` (`simulate`/`live`), optional `highlight`, and an optional visible
+  `error`. Blueprint is an inspector state, never a `view` value.
 - The server appends the compact JSON snapshot to the dynamic context for every step; it is
   prompt-only and never archived.
 
@@ -2045,10 +2049,12 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
 - Six core tools, advertised in Plan and Build and allowed by the plan policy and both access
   levels: `app.navigate`, `app.focus`, `app.openPanel`, `app.highlight`, `app.selectNode` and
   `app.setInvokeMode`. Their observation carries the acknowledged snapshot.
-- The UI applies each command before acknowledging: views (`graph` is the Node canvas,
-  `blueprint` the data map, `code` Story, `diff` Split, `terminal` the dock), focus by function,
+- The UI applies each command before acknowledging: views are the canonical `ViewId` set
+  (`story`, `map`, `split`, `raw`, `node`; `graph`/`blueprint` alias `map`, `code` aliases `story`,
+  `diff` aliases `split`, `terminal` opens the dock), focus by function,
   class, file, module or project, panel visibility, node/edge highlights on the canvas and the
-  selected node.
+  selected node. The acknowledgement is built after the state commit, so its `snapshot.view` is the
+  view the user now sees.
 - `app.setInvokeMode` sets a per-run override. `InvokeRequest.live` (`true`/`false`) forces a live
   runner or simulation; when true and the scope is configured for simulation, the server picks a
   runner from the target file extension (Node/Python/Go/Rust) and falls back honestly.

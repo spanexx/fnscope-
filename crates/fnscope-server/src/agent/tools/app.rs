@@ -31,7 +31,10 @@ impl Tool for AppTool {
         let parameters = match self.action {
             "app.navigate" => json!({
                 "type": "object",
-                "properties": { "view": { "type": "string", "enum": ["graph", "blueprint", "code", "diff", "terminal"] } },
+                "properties": { "view": { "type": "string", "enum": [
+                    "story", "map", "split", "raw", "node",
+                    "graph", "blueprint", "code", "diff", "terminal"
+                ] } },
                 "required": ["view"],
                 "additionalProperties": false
             }),
@@ -105,7 +108,7 @@ pub fn app_tools(ui: Arc<UiBridge>) -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(AppTool::new(
             "app.navigate",
-            "Switch the workspace view.",
+            "Switch the canvas view: story, map, split, raw or node (graph/blueprint alias map, code aliases story, diff aliases split). 'terminal' opens the terminal panel.",
             Arc::clone(&ui),
         )),
         Box::new(AppTool::new(

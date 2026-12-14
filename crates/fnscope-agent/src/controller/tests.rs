@@ -1325,3 +1325,141 @@ fn tasks_left_open_seal_as_issues_instead_of_a_clean_finish() {
     assert!(outcome.answer.contains("Still unfinished: Ship it"));
     assert!(!outcome.answer.contains("Deferred"));
 }
+
+#[test]
+fn a_legacy_ui_view_name_is_normalized_before_deferral() {
+    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
+        text: String::new(),
+        calls: vec![ToolCall {
+            id: "call-1".to_owned(),
+            name: "ui.switchView".to_owned(),
+            args: json!({ "view": "blueprint" }),
+        }],
+    }]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s15",
+        15,
+        "build",
+        "Open the blueprint",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.actions.len(), 1);
+    assert_eq!(outcome.actions[0].args["view"], "map");
+    assert_eq!(outcome.answer, "Switched to the map view.");
+}
+
+#[test]
+fn an_invalid_ui_block_is_a_repairable_failure_not_a_deferral() {
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "ui.selectBlock".to_owned(),
+                args: json!({ "kind": "widget", "id": "x" }),
+            }],
+        },
+        ModelReply::Final("Fixed.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s16",
+        16,
+        "build",
+        "Select it",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Fixed.");
+    assert!(
+        outcome.actions.is_empty(),
+        "invalid actions never reach the UI"
+    );
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ActionFailed { error, .. } if error.contains("field `kind`")
+    )));
+}
+
+#[test]
+fn session_tasks_are_carried_into_the_first_prompt() {
+    let config = ControllerConfig {
+        initial_tasks: vec![TaskItem {
+            id: "t1".to_owned(),
+            title: "Ship it".to_owned(),
+            status: "completed".to_owned(),
+        }],
+        ..ControllerConfig::default()
+    };
+    let mut model = Scripted::new(vec![ModelReply::Final("Done.".to_owned())]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s17",
+        17,
+        "build",
+        "Review the checklist",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &config,
+    );
+    assert_eq!(outcome.answer, "Done.");
+    assert!(model.transcripts[0]
+        .iter()
+        .any(|message| message.content.contains("[x] Ship it")));
+}
+
+#[test]
+fn an_empty_provider_reply_is_retried_once() {
+    struct EmptyOnce {
+        calls: usize,
+    }
+    impl AgentModel for EmptyOnce {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            if self.calls == 0 {
+                self.calls += 1;
+                return Err("assistant returned an empty answer".to_owned());
+            }
+            Ok(ModelReply::Final("Recovered.".to_owned()))
+        }
+    }
+    let mut model = EmptyOnce { calls: 0 };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s18",
+        18,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Recovered.");
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(model.calls, 1);
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ThoughtSummary { summary } if summary.contains("empty reply")
+    )));
+}
