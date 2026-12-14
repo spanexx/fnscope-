@@ -22,8 +22,8 @@ import {
   replyScopePermission,
   resetAssistantSession,
 } from '../api';
-import { useActionBus } from '../actions';
 import { captureViewport, shouldAttachViewport } from '../vision';
+import type { ActiveContextHeader } from '../lib/contextHeader';
 import {
   contextNote,
   hydrateActionChips,
@@ -187,6 +187,8 @@ export interface AssistantProviderProps {
   onShowTerminal?: (sessionId: string) => void;
   /** Compact description of the active screen attached to every ask. */
   screenSnapshot?: ScreenSnapshot | null;
+  /** Compact surface header describing scope, view, selection and open drawer. */
+  contextHeader?: ActiveContextHeader | null;
   /** Auto-speak preference owned by App so both surfaces share one value. */
   autoSpeak: boolean;
   onAutoSpeakChange(value: boolean): void;
@@ -229,6 +231,7 @@ export function AssistantProvider({
   onFindingsChange,
   onShowTerminal,
   screenSnapshot,
+  contextHeader,
   autoSpeak,
   onAutoSpeakChange,
   children,
@@ -254,7 +257,6 @@ export function AssistantProvider({
   const turnSeq = useRef(0);
   /** Bumped on every ask/reset so a slow hydration cannot overwrite newer turns. */
   const askGeneration = useRef(0);
-  const actionBus = useActionBus();
   /** Events received before the assistant turn exists, keyed by `s<seq>`. */
   const liveEvents = useRef<Map<string, AgentEventView[]>>(new Map());
   /** Turns created from live events, keyed by `s<seq>`, so they update in place. */
@@ -614,7 +616,7 @@ export function AssistantProvider({
         );
       }
       const focus = focusParts.join('\n');
-      const note = contextNote(actionBus?.contextHeader ?? null);
+      const note = contextNote(contextHeader ?? null);
       // Only `trimmed` is archived and rendered; the focus/context blocks ride in
       // the hidden prompt tail, so a saved user bubble can never contain context JSON.
       const serverQuestion = trimmed;      let image: string | undefined;
@@ -780,7 +782,7 @@ export function AssistantProvider({
       mentions,
       scope,
       turns,
-      actionBus,
+      contextHeader,
       vision,
       attachViewport,
       autoSpeak,

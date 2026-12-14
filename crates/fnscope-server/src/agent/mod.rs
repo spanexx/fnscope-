@@ -1,7 +1,8 @@
 //! Agent harness transport, persistence and workspace adapters.
 //!
-//! P0 ships the durable scope/event projection. P1 adds the pure controller,
-//! the fenced-model adapter, read-only filesystem tools and the live stream.
+//! P0 ships the durable scope/event projection. Later waves add the pure
+//! controller, native tool-call adapter, read-only filesystem tools and the
+//! live stream.
 
 pub mod catalog;
 pub mod diagnostics;

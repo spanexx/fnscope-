@@ -336,77 +336,6 @@ pub struct ScreenSnapshot {
     pub error: Option<String>,
 }
 
-/// One validated instruction the model asked the workspace to perform.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AssistantActionEnvelope {
-    /// One of `ui`, `blueprint`, `workspace`, `terminal`.
-    pub verb: String,
-    /// Catalog action name.
-    pub action: String,
-    /// Action arguments; the UI validates each one again.
-    #[serde(default)]
-    pub args: serde_json::Map<String, serde_json::Value>,
-    /// Optional short reason shown in the chip.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// Closed server-side allowlist; the UI catalog is the second check.
-const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
-    (
-        "ui",
-        &[
-            "switchView",
-            "selectBlock",
-            "openDrawer",
-            "closeDrawer",
-            "focusBlock",
-            "toggleTerminal",
-            "captureViewport",
-            "newProject",
-        ],
-    ),
-    (
-        "blueprint",
-        &[
-            "upsertSchema",
-            "deleteSchema",
-            "upsertDraft",
-            "deleteDraft",
-            "wireEdge",
-            "upsertEdge",
-            "listSchemas",
-            "listDrafts",
-            "getDraft",
-            "getSchema",
-        ],
-    ),
-    ("tools", &["discover"]),
-    (
-        "workspace",
-        &[
-            "checkBlueprint",
-            "applyFix",
-            "generateCode",
-            "scanProject",
-            "invokeFn",
-            "read_file",
-            "list_dir",
-            "searchFunctions",
-            "getFunction",
-        ],
-    ),
-    ("terminal", &["open", "run", "send", "read"]),
-];
-
-/// Opening fence the model must use for executable instructions.
-const ACTION_BLOCK_OPEN: &str = "```fnscope-actions";
-/// Most actions executed from one answer.
-const MAX_ACTIONS: usize = 4;
-/// Longest reason kept from the model.
-const MAX_ACTION_REASON_CHARS: usize = 200;
-
 /// Context disclosure returned with every answer, so the UI can show what was sent.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -446,9 +375,6 @@ pub struct AssistantResponse {
     /// What context the server used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<AssistantContextSummary>,
-    /// Validated workspace instructions extracted from the answer.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actions: Vec<AssistantActionEnvelope>,
     /// Archive session id; absent when the server has no store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -560,19 +486,6 @@ impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
             reply_snippet: message.reply_snippet.clone(),
             created_at: message.created_at.clone(),
         }
-    }
-}
-
-/// True when the UI would stop this envelope for explicit confirmation.
-///
-/// Mirrors `isDestructiveEnvelope` in `ui/src/actions/types.ts`: deletes and
-/// terminal writes always confirm; `generateCode` and `applyFix` are not in the
-/// UI's destructive set.
-pub fn action_is_destructive(action: &AssistantActionEnvelope) -> bool {
-    match (action.verb.as_str(), action.action.as_str()) {
-        ("blueprint", "deleteSchema" | "deleteDraft") => true,
-        ("terminal", "run" | "send") => true,
-        _ => false,
     }
 }
 
@@ -786,7 +699,7 @@ pub fn build_context(
 /// Builds the scope-level context used before a function is selected.
 ///
 /// The operator creates the first schema on an empty project, so requiring a
-/// function would make the action bus unreachable exactly when it is needed.
+/// function keeps the shared store reachable exactly when it is needed.
 pub fn build_scope_context(
     graph: &FnGraph,
     scope_label: &str,
@@ -867,28 +780,19 @@ pub fn system_prompt() -> &'static str {
      asks for more detail. End with one line beginning `Follow-up:` that suggests the next \
      useful question grounded in a real caller, callee or step from the context; never \
      invent a name. Source code is local and may contain sensitive strings; do not repeat \
-     secrets unnecessarily. When the user asks for a workspace change, reply briefly and \
-     append exactly one fenced block named fnscope-actions containing a JSON array of at \
-     most four actions from this closed catalog: ui.switchView, ui.selectBlock, \
-     ui.openDrawer, ui.closeDrawer, ui.focusBlock, ui.toggleTerminal, ui.captureViewport, \
-     ui.newProject; blueprint.upsertSchema, blueprint.deleteSchema, blueprint.upsertDraft, \
-     blueprint.deleteDraft, blueprint.wireEdge; workspace.checkBlueprint, \
-     workspace.applyFix, workspace.generateCode, workspace.scanProject, \
-     workspace.invokeFn; terminal.open, terminal.run, terminal.send, terminal.read. Each item \
-     looks like {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}. \
-     For a request to create or start a new fnscope project/scope, call ui.newProject with \
-     optional name, path, language, framework, database and notes. It opens the New Project \
-     dialog; the user chooses the folder and confirms. Do not scaffold the project through \
-     terminal.run unless the user explicitly asks for a shell scaffold. \
-     terminal.run takes command, an optional sessionId to target an existing PTY and an optional \
-     timeoutMs; terminal.send writes input to sessionId verbatim; terminal.read reads its tail. \
-     Never put prose inside the block. A destructive action still waits for the user's \
-     confirmation, so do not claim it succeeded until the workspace reports it. If a viewport \
-     image is attached, describe only what is visible in it and use it for layout, clipping or \
-     overlap questions. When cross-scope breadcrumbs list external or untrusted-boundary \
-     callers, trace at least the highest-risk caller with workspace.traceSymbol and \
-     workspace.read_file before judging loopholes, exploitability or dead code. State a grounded \
-     verdict only from those traces. Use app.navigate, app.focus, app.openPanel, app.highlight, \
+     secrets unnecessarily. When the user asks for a workspace change, use only the native \
+     tools supplied with the request; never emit a fenced or prose action list. A destructive \
+     action still waits for the user's confirmation, so do not claim it succeeded until the \
+     workspace reports it. For a request to create or start a new fnscope project/scope, call \
+     ui.newProject with optional name, path, language, framework, database and notes. It opens \
+     the New Project dialog; the user chooses the folder and confirms. Do not scaffold the \
+     project through terminal.run unless the user explicitly asks for a shell scaffold. If a \
+     viewport image is attached, describe only what is visible in it and use it for layout, \
+     clipping or overlap questions. When cross-scope breadcrumbs list external or \
+     untrusted-boundary callers, trace at least the highest-risk caller with \
+     workspace.traceSymbol and workspace.read_file before judging loopholes, exploitability or \
+     dead code. State a grounded verdict only from those traces. Use app.navigate, app.focus, \
+     app.openPanel, app.highlight, \
      app.selectNode and app.setInvokeMode to move the user's screen when a visual explanation is \
      clearer, and read the returned ScreenSnapshot before describing what is visible. app.focus \
      accepts a level (`function`, `class`, `file`, `module`, `project`) and a target name, id or \
@@ -1063,141 +967,6 @@ fn render_prompt(context: &AssistantContext) -> String {
     out
 }
 
-/// True when the action is in the server allowlist.
-fn action_is_allowed(verb: &str, action: &str) -> bool {
-    ACTION_ALLOWLIST
-        .iter()
-        .any(|(candidate, actions)| *candidate == verb && actions.contains(&action))
-}
-
-/// Parses the executable fence out of one answer.
-///
-/// A malformed or unknown block is removed but never fails the answer: the
-/// user still gets the prose, and no instruction reaches the dispatcher.
-pub fn parse_action_block(answer: &str) -> (String, Vec<AssistantActionEnvelope>) {
-    let Some(open) = answer.find(ACTION_BLOCK_OPEN) else {
-        return (answer.to_owned(), Vec::new());
-    };
-    let body_start = open + ACTION_BLOCK_OPEN.len();
-    let rest = &answer[body_start..];
-    let Some(close) = rest.find("```") else {
-        return (answer.to_owned(), Vec::new());
-    };
-    let body = rest[..close].trim();
-    let mut cleaned = String::with_capacity(answer.len());
-    cleaned.push_str(&answer[..open]);
-    cleaned.push_str(&rest[close + 3..]);
-    (cleaned.trim_end().to_owned(), parse_actions_json(body))
-}
-
-/// Decodes zero to four validated envelopes from the fence body.
-fn parse_actions_json(body: &str) -> Vec<AssistantActionEnvelope> {
-    let values = match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(serde_json::Value::Array(values)) => values,
-        Ok(value @ serde_json::Value::Object(_)) => vec![value],
-        _ => return Vec::new(),
-    };
-    let mut actions = Vec::new();
-    for value in values.into_iter().take(MAX_ACTIONS) {
-        let Ok(mut action) = serde_json::from_value::<AssistantActionEnvelope>(value) else {
-            continue;
-        };
-        if !action_is_allowed(&action.verb, &action.action) {
-            continue;
-        }
-        action.reason = action
-            .reason
-            .map(|reason| clip(&reason, MAX_ACTION_REASON_CHARS))
-            .filter(|reason| !reason.trim().is_empty());
-        actions.push(action);
-    }
-    actions
-}
-
-/// Extracts internal `session.recall` envelopes from one answer.
-///
-/// `session` is deliberately absent from the UI allowlist: the server resolves these
-/// lookups itself and re-invokes the model. A malformed envelope is ignored, never fatal.
-pub fn parse_session_recalls(answer: &str) -> Vec<fnscope_store::RecallQuery> {
-    let Some(open) = answer.find(ACTION_BLOCK_OPEN) else {
-        return Vec::new();
-    };
-    let rest = &answer[open + ACTION_BLOCK_OPEN.len()..];
-    let Some(close) = rest.find("```") else {
-        return Vec::new();
-    };
-    let body = rest[..close].trim();
-    let values = match serde_json::from_str::<serde_json::Value>(body) {
-        Ok(serde_json::Value::Array(values)) => values,
-        Ok(value @ serde_json::Value::Object(_)) => vec![value],
-        _ => return Vec::new(),
-    };
-    values.iter().filter_map(recall_query).collect()
-}
-
-/// Decodes one `{verb:"session",action:"recall",args:{…}}` object; unknown shapes are dropped.
-fn recall_query(value: &serde_json::Value) -> Option<fnscope_store::RecallQuery> {
-    let object = value.as_object()?;
-    if object.get("verb")?.as_str()? != "session" {
-        return None;
-    }
-    if object.get("action")?.as_str()? != "recall" {
-        return None;
-    }
-    let args = object.get("args")?.as_object()?;
-    let ids = args
-        .get("ids")
-        .and_then(serde_json::Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    // The store clamps the radius again; keeping it raw here preserves the request.
-    let radius = args
-        .get("radius")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(0);
-    let from = args
-        .get("from")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let to = args
-        .get("to")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let query = args
-        .get("query")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
-    let limit = args
-        .get("limit")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok());
-    let include_actions = args
-        .get("includeActions")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if ids.is_empty() && from.is_none() && to.is_none() && query.is_none() {
-        return None;
-    }
-    Some(fnscope_store::RecallQuery {
-        ids,
-        radius,
-        from,
-        to,
-        query,
-        limit,
-        include_actions,
-    })
-}
-
 /// Clips one source/step string to a character budget with a marker.
 fn trim_source(source: &str, limit: usize) -> (String, bool) {
     let chars: Vec<char> = source.chars().collect();
@@ -1367,7 +1136,7 @@ pub trait AssistantBackend: Send + Sync {
     ) -> Result<String, String>;
 
     /// Answers with an advertised native tool list. Older/fake backends fall back
-    /// to the text answer so the fenced-action path keeps working.
+    /// to a plain text answer with no tool calls.
     fn answer_with_tools(
         &self,
         system: &str,
@@ -2112,123 +1881,12 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_names_the_action_fence_and_catalog() {
+    fn system_prompt_has_no_legacy_action_fence_and_keeps_new_project_guidance() {
         let prompt = system_prompt();
-        assert!(prompt.contains("fnscope-actions"));
-        assert!(prompt.contains("blueprint.upsertSchema"));
-        assert!(prompt.contains("terminal.run"));
-        assert!(prompt.contains("terminal.send"));
-        assert!(prompt.contains("terminal.read"));
-        assert!(prompt.contains("at most four actions"));
-    }
-
-    #[test]
-    fn terminal_verbs_are_allowlisted() {
-        for action in ["open", "run", "send", "read"] {
-            assert!(action_is_allowed("terminal", action), "{action}");
-        }
-        assert!(!action_is_allowed("terminal", "delete"));
-    }
-
-    #[test]
-    fn new_project_is_a_first_class_ui_action() {
-        assert!(action_is_allowed("ui", "newProject"));
-        let prompt = system_prompt();
+        assert!(!prompt.contains("fnscope-actions"));
+        assert!(prompt.contains("native tools supplied with the request"));
         assert!(prompt.contains("ui.newProject"));
         assert!(prompt.contains("Do not scaffold the project through terminal.run"));
-    }
-
-    #[test]
-    fn a_valid_action_block_is_stripped_and_parsed() {
-        let answer = "Creating the schema.\n\n```fnscope-actions\n[\
-            {\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}},\"reason\":\"requested\"},\
-            {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}\
-        ]\n```\n";
-        let (cleaned, actions) = parse_action_block(answer);
-        assert_eq!(cleaned, "Creating the schema.");
-        assert_eq!(actions.len(), 2);
-        assert_eq!(actions[0].verb, "blueprint");
-        assert_eq!(actions[0].action, "upsertSchema");
-        assert_eq!(
-            actions[1].args.get("view").and_then(|value| value.as_str()),
-            Some("map")
-        );
-        assert_eq!(actions[0].reason.as_deref(), Some("requested"));
-    }
-
-    #[test]
-    fn unknown_and_malformed_actions_are_dropped_without_failing_the_answer() {
-        let answer = "No change.\n```fnscope-actions\n[{\"verb\":\"ui\",\"action\":\"launchMissiles\",\"args\":{}},{\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}}},42]\n```";
-        let (cleaned, actions) = parse_action_block(answer);
-        assert_eq!(cleaned, "No change.");
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].action, "upsertSchema");
-
-        let (cleaned, actions) =
-            parse_action_block("Still fine.\n```fnscope-actions\nnot json\n```");
-        assert_eq!(cleaned, "Still fine.");
-        assert!(actions.is_empty());
-    }
-
-    #[test]
-    fn at_most_four_actions_survive() {
-        let body = (0..8)
-            .map(|_| "{\"verb\":\"ui\",\"action\":\"closeDrawer\",\"args\":{}}")
-            .collect::<Vec<_>>()
-            .join(",");
-        let (_, actions) = parse_action_block(&format!("ok\n```fnscope-actions\n[{body}]\n```"));
-        assert_eq!(actions.len(), MAX_ACTIONS);
-    }
-
-    #[test]
-    fn session_recall_envelopes_parse_without_entering_the_ui_catalog() {
-        let answer = "Checking.\n```fnscope-actions\n[\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"m14\"],\"radius\":1,\"includeActions\":true}},\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"from\":\"m12\",\"to\":\"m18\"}},\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"query\":\"DictationSession\",\"limit\":6}}\
-        ]\n```";
-        let recalls = parse_session_recalls(answer);
-        assert_eq!(recalls.len(), 3);
-        assert_eq!(recalls[0].ids, vec!["m14"]);
-        assert_eq!(recalls[0].radius, 1);
-        assert!(recalls[0].include_actions);
-        assert_eq!(recalls[1].from.as_deref(), Some("m12"));
-        assert_eq!(recalls[1].to.as_deref(), Some("m18"));
-        assert_eq!(recalls[2].query.as_deref(), Some("DictationSession"));
-        assert_eq!(recalls[2].limit, Some(6));
-        assert!(!recalls[2].include_actions);
-
-        // The UI path must keep ignoring the envelope so it never reaches the ActionBus.
-        assert!(!action_is_allowed("session", "recall"));
-        let (cleaned, actions) = parse_action_block(answer);
-        assert_eq!(cleaned, "Checking.");
-        assert!(actions.is_empty());
-    }
-
-    #[test]
-    fn malformed_session_recalls_are_ignored_not_fatal() {
-        let answer = "Mixed.\n```fnscope-actions\n[\
-            {\"verb\":\"session\",\"action\":\"recall\"},\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{}},\
-            {\"verb\":\"session\",\"action\":\"forget\",\"args\":{\"ids\":[\"m1\"]}},\
-            {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}},\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"m2\"]}}\
-        ]\n```";
-        let recalls = parse_session_recalls(answer);
-        assert_eq!(recalls.len(), 1);
-        assert_eq!(recalls[0].ids, vec!["m2"]);
-
-        assert!(parse_session_recalls("no fence here").is_empty());
-        assert!(parse_session_recalls("x\n```fnscope-actions\nnot json\n```").is_empty());
-        assert!(parse_session_recalls("x\n```fnscope-actions\n[42]\n```").is_empty());
-    }
-
-    #[test]
-    fn an_answer_without_a_block_is_untouched() {
-        let answer = "Just prose.\n\nFollow-up: try the map view.";
-        let (cleaned, actions) = parse_action_block(answer);
-        assert_eq!(cleaned, answer);
-        assert!(actions.is_empty());
     }
 
     #[test]
@@ -2299,52 +1957,6 @@ mod tests {
     #[test]
     fn system_prompt_mentions_the_viewport() {
         assert!(system_prompt().contains("viewport image"));
-    }
-
-    #[test]
-    fn destructive_set_matches_the_browser_catalog() {
-        let envelope =
-            |verb: &str, action: &str, args: serde_json::Value| AssistantActionEnvelope {
-                verb: verb.to_owned(),
-                action: action.to_owned(),
-                args: args.as_object().cloned().unwrap_or_default(),
-                reason: None,
-            };
-        assert!(action_is_destructive(&envelope(
-            "blueprint",
-            "deleteSchema",
-            serde_json::json!({})
-        )));
-        assert!(action_is_destructive(&envelope(
-            "blueprint",
-            "deleteDraft",
-            serde_json::json!({})
-        )));
-        assert!(action_is_destructive(&envelope(
-            "terminal",
-            "run",
-            serde_json::json!({})
-        )));
-        assert!(action_is_destructive(&envelope(
-            "terminal",
-            "send",
-            serde_json::json!({})
-        )));
-        assert!(!action_is_destructive(&envelope(
-            "workspace",
-            "generateCode",
-            serde_json::json!({ "dryRun": false })
-        )));
-        assert!(!action_is_destructive(&envelope(
-            "workspace",
-            "generateCode",
-            serde_json::json!({ "dryRun": true })
-        )));
-        assert!(!action_is_destructive(&envelope(
-            "blueprint",
-            "upsertSchema",
-            serde_json::json!({})
-        )));
     }
 
     #[test]

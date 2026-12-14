@@ -918,3 +918,20 @@ Verification: `cargo test --workspace` (717 passed), UI 172 tests, `UI_CHECK_OK`
 UI assets rebuilt; drift D-34 resolved.
 Next: rebuild/install WSL CLI, Windows CLI and Tauri desktop, then `check-surfaces.sh`
 (`SURFACES_OK`), PR `feature/unified-blueprint-wave3`.
+
+### 109 — 2026-12-14 (Wave 4: detachability, legacy cleanup and sign-off)
+
+Action: Completed Steps 13–15 of the unified tool architecture. `ui_bridge.rs` gained `MockBridge`
+with scripted `MockResponse` snapshots/images/data/timeouts/errors and call history, plus
+`TauriIpcBridge` over a `TauriIpcRuntime` event adapter (`fnscope-ui-command`/`fnscope-ui-ack`).
+`run_turn_with_ui` and `WorkspaceServer::set_ui_bridge` compose transports at runtime for parent
+and child scopes; desktop installs `TauriIpcBridge` in Tauri setup and the frontend
+`UiBridgeClient` uses native events in the desktop webview while browser tabs keep HTTP acks.
+Headless `MockBridge` contract tests drive a multi-step mixed backend/frontend turn and seal
+`final`. Deleted the server fenced `fnscope-actions` parser, legacy action-envelope/recall helpers,
+server allowlist and active response `actions`, plus the UI action catalog, hand-written validators
+and `ActionBus`; archived `actions_json` chips render read-only. Locked contract §42 invariants and
+resolved D-38/D-39; updated docs, drift, IMPL, changelog and ledger.
+Verification: full workspace tests (including new MockBridge/Tauri/runtime composition tests),
+`cargo fmt --all -- --check`, UI tests + `UI_CHECK_OK`, `CULTURE_OK`, `SURFACES_OK`.
+Next: PR `feature/unified-tool-wave4` and release/sign-off.

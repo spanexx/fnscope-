@@ -2,7 +2,6 @@
  * Pure helpers for layer-5 session UI: archive hydration, `@m<N>` insertion and
  * the AI ceiling/mode controls. Kept DOM-free so every rule is unit-testable.
  */
-import { isDestructiveEnvelope } from '../actions/types';
 import type {
   AiSettings,
   AssistantAction,
@@ -63,9 +62,8 @@ export function sessionSettingsPayload(
 }
 
 /**
- * Rebinds archived chips to the point where the turn stopped. The server cannot
- * observe chip outcomes, so everything before the first destructive envelope is
- * done, that envelope waits for consent, and later chips stay queued.
+ * Restores archived chips for read-only display. Pre-bridge turns that stopped
+ * for confirmation stay labelled as historical pending actions and can never run.
  */
 export function restoreActionChips(
   raw: AssistantAction[] | undefined,
@@ -73,19 +71,13 @@ export function restoreActionChips(
 ): ActionChip[] {
   const chips = hydrateActionChips(raw);
   if (!chips.length) return [];
-  if (status === 'complete') {
-    return chips.map((chip) => ({ ...chip, status: 'done' as const }));
-  }
+  if (status === 'complete') return chips;
   if (status !== 'awaiting_confirmation') return [];
-  let stopped = false;
-  return chips.map((chip) => {
-    if (stopped) return { ...chip, status: 'queued' as const };
-    if (isDestructiveEnvelope(chip.envelope)) {
-      stopped = true;
-      return { ...chip, status: 'confirmation-required' as const };
-    }
-    return { ...chip, status: 'done' as const };
-  });
+  return chips.map((chip) => ({
+    ...chip,
+    status: 'queued' as const,
+    message: `Historical action · ${chip.envelope.verb}.${chip.envelope.action}`,
+  }));
 }
 
 /** Hydrated turns plus the next free local id, so later asks cannot collide. */

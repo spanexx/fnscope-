@@ -37,13 +37,6 @@ const MAX_DIRECTIVE_CHARS: usize = 160;
 /// How many turn-map rows the rendered system prompt prints.
 const MAX_RENDERED_TURNS: usize = 12;
 
-const RECALL_CONTRACT: &str = "Session memory: earlier turns may be supplied in the conversation \
-     history or tagged with their archive id `mN`. When a Memory Hint names an older turn, call \
-     the internal envelope \
-     {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"mN\"],\"radius\":1}} only if \
-     that turn is actually needed; otherwise skip it. `session.recall` is never returned to the \
-     workspace as a UI action.";
-
 /// Token budgets for the three prompt layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerBudget {
@@ -343,8 +336,6 @@ pub fn build_layers(
 fn build_system(culture: &str, max_tokens: usize) -> (String, bool) {
     let mut text = String::with_capacity(4_096);
     text.push_str(assistant::system_prompt());
-    text.push_str("\n\n");
-    text.push_str(RECALL_CONTRACT);
 
     let remaining = max_tokens.saturating_sub(estimate_tokens(&text));
     let (rendered, culture_trimmed) = render_culture_notes(culture, remaining);
@@ -835,9 +826,8 @@ pub fn scan_memory_hints(
         let preview = first_sentence(&message.content, MAX_HINT_CHARS);
         let preview = preview.trim_end_matches('.').trim();
         hints.push(format!(
-            "[Memory Hint \u{b7} m{} ({label}): {preview}. Call session.recall(ids=[\"m{}\"], \
-             radius=1) if relevant, or skip.]",
-            message.seq, message.seq
+            "[Memory Hint \u{b7} m{} ({label}): {preview}.]",
+            message.seq
         ));
         if hints.len() >= max {
             break;
@@ -934,8 +924,8 @@ mod tests {
             3,
             50_000,
         );
-        assert!(layers.system.contains("Session memory:"));
-        assert!(layers.system.contains("session.recall"));
+        assert!(!layers.system.contains("fnscope-actions"));
+        assert!(!layers.system.contains("session.recall"));
         let context = layers.prompt.find("Scope: Demo").expect("context");
         let hints = layers.prompt.find("Memory Hints:").expect("hints");
         let digest = layers.prompt.find("Terminal tail:").expect("digest");
@@ -1185,7 +1175,8 @@ mod tests {
         assert!(hints
             .iter()
             .all(|hint| hint.starts_with("[Memory Hint \u{b7} m")));
-        assert!(hints[0].contains("Call session.recall(ids=[\"m7\"], radius=1)"));
+        assert!(hints[0].contains("m7 (user)"));
+        assert!(!hints[0].contains("session.recall"));
 
         let limited = scan_memory_hints(&messages, 7, "DictationSession", &[], &[], 0);
         assert!(limited.is_empty());

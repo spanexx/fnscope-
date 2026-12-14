@@ -5,14 +5,8 @@ import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperat
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
-import {
-  ActionBusProvider,
-  buildContextHeader,
-  createActionBus,
-  type ActionEnvelope,
-  type ActionHandler,
-} from './actions';
-import { applyToolManifest } from './actions/types';
+import { buildContextHeader } from './lib/contextHeader';
+import { UiBridgeClient } from './lib/uiBridge';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
@@ -50,7 +44,6 @@ import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
 import type { BlueprintDraft } from './lib/blueprint';
 import {
-  ackUiCommand,
   applyBlueprintPatch,
   createDraft,
   createSchema,
@@ -58,7 +51,6 @@ import {
   deleteDraft as deleteDraftRequest,
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
-  fetchToolManifest,
   fetchDrafts,
   fetchScopeGraph,
   fetchScopeList,
@@ -231,21 +223,19 @@ function WorkspaceApp() {
   const activity = scanActivity ?? terminalActivity;
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const actionHandlersRef = useRef<Record<string, ActionHandler>>({});
-  const actionBus = useMemo(
-    () => createActionBus((key) => actionHandlersRef.current[key]),
-    []
-  );
+  /** Frontend tool handlers for the UI bridge; arguments were validated server-side. */
+  const actionHandlersRef = useRef<Record<string, (args: Record<string, unknown>) => unknown>>({});
+  const uiBridgeClient = useMemo(() => new UiBridgeClient(), []);
 
-  // The Rust catalog is the one tool manifest. Replace the hand-written argument
-  // rules so a renamed field cannot drift between the model and the chip runner.
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchToolManifest(controller.signal)
-      .then(applyToolManifest)
-      .catch(() => {});
-    return () => controller.abort();
-  }, []);
+  // Desktop dispatch comes over native Tauri IPC events; the browser lane gets
+  // the same window event from the SSE listener in AssistantProvider.
+  useEffect(
+    () =>
+      uiBridgeClient.subscribe((command) => {
+        window.dispatchEvent(new CustomEvent('fnscope:app-command', { detail: command }));
+      }),
+    [uiBridgeClient]
+  );
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
   const { visual: runVisual, begin: beginRun, settle: settleRun, reset: resetRun } =
@@ -2370,18 +2360,11 @@ function WorkspaceApp() {
             break;
           }
           default:
-            // Every frontend tool now executes through the same immediate bridge.
-            // The legacy chip runner is no longer involved.
+            // Every frontend tool executes through the same immediate bridge.
             {
               const handler = actionHandlersRef.current[detail.action];
               if (handler) {
-                const separator = detail.action.indexOf('.');
-                const envelope: ActionEnvelope = {
-                  verb: (separator > 0 ? detail.action.slice(0, separator) : 'workspace') as ActionEnvelope['verb'],
-                  action: separator > 0 ? detail.action.slice(separator + 1) : detail.action,
-                  args: params,
-                };
-                const outcome = handler(params, envelope);
+                const outcome = handler(params);
                 if (outcome && typeof (outcome as Promise<unknown>).then === 'function') {
                   pending = outcome as Promise<unknown>;
                 } else {
@@ -2424,7 +2407,7 @@ function WorkspaceApp() {
             payload.image = { mime: image.mime, data: image.data };
           }
         }
-        void ackUiCommand(scope, commandId, payload).catch(() => {});
+        void uiBridgeClient.acknowledge(scope, commandId, payload).catch(() => {});
       };
       if (!failed && pending) {
         void pending.then(
@@ -2452,6 +2435,7 @@ function WorkspaceApp() {
     selectDraft,
     applyScopeFocus,
     clearSelection,
+    uiBridgeClient,
   ]);
 
   const visibleBlockIds = useMemo(
@@ -2494,10 +2478,6 @@ function WorkspaceApp() {
       drawerOpen,
       visibleBlockIds,
     ]
-  );
-  const actionBusValue = useMemo(
-    () => ({ bus: actionBus, contextHeader }),
-    [actionBus, contextHeader]
   );
   /** Chip-only navigation: select the session, never focus the xterm. */
   const showTerminalSession = useCallback((sessionId: string) => {
@@ -2603,7 +2583,6 @@ function WorkspaceApp() {
 
   return (
     <AssistantActionsProvider value={assistantActions}>
-      <ActionBusProvider value={actionBusValue}>
       <AssistantProvider
         scope={scope}
         fn={selectedFn ?? null}
@@ -2612,6 +2591,7 @@ function WorkspaceApp() {
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
         screenSnapshot={screenSnapshot}
+        contextHeader={contextHeader}
         autoSpeak={ui.liveOperatorSpeakReplies}
         onAutoSpeakChange={setAutoSpeakPreference}
       >
@@ -2960,7 +2940,6 @@ function WorkspaceApp() {
       ) : null}
       </>
       </AssistantProvider>
-      </ActionBusProvider>
     </AssistantActionsProvider>
   );
 }

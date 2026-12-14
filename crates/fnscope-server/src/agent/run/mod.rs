@@ -86,7 +86,20 @@ pub struct AgentTurnResult {
 
 /// Runs one bounded ReAct turn and persists its scope, events and reply.
 pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
+    run_turn_with_ui(input, None)
+}
+
+/// Runs one turn with an optional runtime-composed UI transport.
+///
+/// `None` keeps the default loopback SSE bridge; tests and the desktop shell
+/// inject another `UiBridgeTransport` without touching handlers or the loop.
+pub fn run_turn_with_ui(
+    input: TurnInput,
+    ui: Option<Arc<dyn UiBridgeTransport>>,
+) -> anyhow::Result<AgentTurnResult> {
     let scope_id = format!("s{}", input.assistant_seq);
+    let ui = ui
+        .unwrap_or_else(|| Arc::new(SseUiBridge::new(Arc::clone(&input.store), scope_id.clone())));
     input.store.open_agent_scope(
         &scope_id,
         &input.session_id,
@@ -122,8 +135,9 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         context: input.context.clone(),
         next_child: AtomicUsize::new(0),
         cancel: input.cancel.clone(),
+        ui: Arc::clone(&ui),
     });
-    let (outcome, wrote) = execute_scope(
+    let (outcome, wrote) = execute_scope_with_ui(
         &scope_id,
         input.assistant_seq,
         &input.mode,
@@ -141,6 +155,7 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         Some(harness),
         input.cancel.clone(),
         initial_tasks,
+        ui,
     )?;
 
     // The bridge executes every tool inside the turn; nothing is archived for a
@@ -223,50 +238,6 @@ fn execute_scope_with_ui(
         anyhow::bail!("could not persist an agent event: {error}");
     }
     Ok((outcome, sink.wrote))
-}
-
-/// Runs the controller for one scope with the shared registry and sink wiring.
-#[allow(clippy::too_many_arguments)]
-fn execute_scope(
-    scope_id: &str,
-    assistant_seq: i64,
-    mode: &str,
-    access: &str,
-    session_id: &str,
-    question: &str,
-    root: &Path,
-    terminal: &Arc<crate::terminal::SessionRegistry>,
-    store: &Arc<Store>,
-    backend: Arc<dyn AssistantBackend>,
-    system: String,
-    history: Vec<AssistantMessage>,
-    context: String,
-    image: Option<String>,
-    harness: Option<Arc<dyn ExternalHarness>>,
-    cancel: fnscope_agent::CancelToken,
-    initial_tasks: Vec<fnscope_agent::TaskItem>,
-) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let ui: Arc<dyn UiBridgeTransport> = Arc::new(SseUiBridge::new(Arc::clone(store), scope_id));
-    execute_scope_with_ui(
-        scope_id,
-        assistant_seq,
-        mode,
-        access,
-        session_id,
-        question,
-        root,
-        terminal,
-        store,
-        backend,
-        system,
-        history,
-        context,
-        image,
-        harness,
-        cancel,
-        initial_tasks,
-        ui,
-    )
 }
 
 /// Builds the tool registry for one scope; only the parent gets `task`.

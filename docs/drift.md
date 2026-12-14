@@ -247,6 +247,18 @@ D-37 is Wave 2 of the unified tool architecture: `UiBridgeTransport`/`SseUiBridg
 
 **D-37 -> Resolved 2026-12-14.** Verified by: `ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final`, `a_duplicate_call_returns_a_visible_observation_not_a_seal`, `continued_repetition_only_ends_at_the_step_limit`, `a_bridge_timeout_becomes_a_typed_failure_observation`, `tool_manifest_exposes_schema_origin_and_permission`, the UI manifest/`viewId` tests, and the full workspace/UI/culture/surfaces gates.
 
+    D-38 | 2026-12-14 | The four-wave unified tool architecture promised one `ToolDispatcher`/`ToolObservation` path and one typed `ToolSpec` source, while the server still parsed fenced `fnscope-actions` envelopes (including `session.recall`) and returned `AssistantResponse.actions`, and the UI still owned `ACTION_CATALOG`, hand-written argument validators and `ActionBus` execution | Two active tool paths could diverge: prose fences could emit actions outside `ToolDispatcher`, and UI validation/catalog rules could drift from the Rust manifest | Resolved | fnscope-agent
+
+D-38 is Wave 4 of the unified tool architecture. The fenced parser, legacy action-extraction helpers, server allowlist, active response `actions` field and recall fence loop are deleted from `assistant.rs`/`lib.rs`; `FenceModel` only turns native `BackendReply::ToolCalls` into dispatcher calls. `ui/src/actions/*` is deleted; archived `actions_json` rows render through read-only `hydrateActionChips` only, while `ui/src/lib/uiBridge.ts` answers bridge requests. `GET /api/tools` remains the single typed manifest.
+
+**D-38 -> Resolved 2026-12-14.** Verified by: `mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final` (ten observations, one per call, exact final prose), `plain_assistant_turns_archive_complete_without_actions_json`, `system_prompt_has_no_legacy_action_fence_and_keeps_new_project_guidance`, the historical read-only chip UI tests, and the repository grep showing no active fenced parser, allowlist or action catalog.
+
+    D-39 | 2026-12-14 | The desktop Tauri shell still routed `UiCommand` execution and acknowledgements through the HTTP/SSE loopback server, while the transport was documented as transport-agnostic | The desktop app could not detach the UI bridge from loopback HTTP/SSE, and parity depended on browser-only plumbing | Resolved | desktop-tauri
+
+D-39 is Wave 4 Step 13. `TauriIpcBridge` implements `UiBridgeTransport` over a `TauriIpcRuntime` event adapter using `fnscope-ui-command` / `fnscope-ui-ack` events; the desktop shell installs it at runtime through `WorkspaceServer::set_ui_bridge`, and `UiBridgeClient` selects native Tauri IPC events in the webview while keeping the browser HTTP path. `ToolDispatcher`, handlers and the agent loop are unchanged.
+
+**D-39 -> Resolved 2026-12-14.** Verified by: `tauri_ipc_bridge_emits_command_events_and_resolves_native_acks`, `tauri_ipc_bridge_times_out_and_reports_transport_errors`, `workspace_server_accepts_a_runtime_ui_bridge`, `mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final`, the `UiBridgeClient` desktop/browser UI tests, and the rebuilt desktop surface gate (`SURFACES_OK`).
+
 
 ## Review rule (non-negotiable)
 

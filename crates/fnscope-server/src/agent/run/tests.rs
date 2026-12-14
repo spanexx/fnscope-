@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::ui_bridge::{
-    BridgeError, UiBridge, UiBridgeTransport, UiCommand, UiCommandResult,
+    BridgeError, MockBridge, MockResponse, UiBridge, UiBridgeTransport, UiCommand, UiCommandResult,
 };
 use crate::assistant::{AssistantBackend, BackendReply, NativeToolCall};
 use fnscope_agent::{NoopObserver, Tool, ToolCall, ToolDispatcher};
@@ -11,8 +11,13 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+enum ScriptedReply {
+    Text(String),
+    Calls(String, Vec<NativeToolCall>),
+}
+
 struct Scripted {
-    replies: Mutex<Vec<String>>,
+    replies: Mutex<Vec<ScriptedReply>>,
 }
 
 impl AssistantBackend for Scripted {
@@ -23,11 +28,35 @@ impl AssistantBackend for Scripted {
         _prompt: &str,
         _image: Option<&str>,
     ) -> Result<String, String> {
+        Err("native tool path should be used".to_owned())
+    }
+
+    fn answer_with_tools(
+        &self,
+        _system: &str,
+        _history: &[AssistantMessage],
+        _prompt: &str,
+        _image: Option<&str>,
+        _tools: &[Value],
+    ) -> Result<BackendReply, String> {
         let mut replies = self.replies.lock().expect("replies");
         if replies.is_empty() {
-            return Ok("Done.".to_owned());
+            return Ok(BackendReply::Text {
+                text: "Done.".to_owned(),
+                reasoning: None,
+            });
         }
-        Ok(replies.remove(0))
+        Ok(match replies.remove(0) {
+            ScriptedReply::Text(text) => BackendReply::Text {
+                text,
+                reasoning: None,
+            },
+            ScriptedReply::Calls(text, calls) => BackendReply::ToolCalls {
+                text,
+                reasoning: None,
+                calls,
+            },
+        })
     }
 }
 
@@ -63,12 +92,18 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         )
         .expect("placeholder");
     let backend = Arc::new(Scripted {
-            replies: Mutex::new(vec![
-                "Reading it.\n```fnscope-actions\n[{\"verb\":\"workspace\",\"action\":\"read_file\",\"args\":{\"path\":\"src/greet.ts\"}}]\n```"
-                    .to_owned(),
-                "The file has one greeting function.".to_owned(),
-            ]),
-        });
+        replies: Mutex::new(vec![
+            ScriptedReply::Calls(
+                "Reading it.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-read".to_owned(),
+                    name: "workspace.read_file".to_owned(),
+                    arguments: json!({ "path": "src/greet.ts" }),
+                }],
+            ),
+            ScriptedReply::Text("The file has one greeting function.".to_owned()),
+        ]),
+    });
     let result = run_turn(TurnInput {
         store: Arc::clone(&store),
         session_id: session.id.clone(),
@@ -147,12 +182,18 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         )
         .expect("placeholder");
     let backend = Arc::new(Scripted {
-            replies: Mutex::new(vec![
-                "Reading.\n```fnscope-actions\n[{\"verb\":\"workspace\",\"action\":\"read_file\",\"args\":{\"path\":\"src/missing.ts\"}}]\n```"
-                    .to_owned(),
-                "I could not read it.".to_owned(),
-            ]),
-        });
+        replies: Mutex::new(vec![
+            ScriptedReply::Calls(
+                "Reading.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-read".to_owned(),
+                    name: "workspace.read_file".to_owned(),
+                    arguments: json!({ "path": "src/missing.ts" }),
+                }],
+            ),
+            ScriptedReply::Text("I could not read it.".to_owned()),
+        ]),
+    });
     let _ = run_turn(TurnInput {
         store: Arc::clone(&store),
         session_id: session.id.clone(),
@@ -388,14 +429,26 @@ fn plan_mode_denies_a_server_mutation() {
         )
         .expect("placeholder");
     let backend = Arc::new(Scripted {
-            replies: Mutex::new(vec![
-                "Loading the tool.\n```fnscope-actions\n[{\"verb\":\"tools\",\"action\":\"discover\",\"args\":{\"tools\":[\"blueprint.deleteSchema\"]}}]\n```"
-                    .to_owned(),
-                "Deleting.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"deleteSchema\",\"args\":{\"schemaId\":\"s1\"}}]\n```"
-                    .to_owned(),
-                "I did not delete it in plan mode.".to_owned(),
-            ]),
-        });
+        replies: Mutex::new(vec![
+            ScriptedReply::Calls(
+                "Loading the tool.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-discover".to_owned(),
+                    name: "tools.discover".to_owned(),
+                    arguments: json!({ "tools": ["blueprint.deleteSchema"] }),
+                }],
+            ),
+            ScriptedReply::Calls(
+                "Deleting.".to_owned(),
+                vec![NativeToolCall {
+                    id: "call-delete".to_owned(),
+                    name: "blueprint.deleteSchema".to_owned(),
+                    arguments: json!({ "schemaId": "s1" }),
+                }],
+            ),
+            ScriptedReply::Text("I did not delete it in plan mode.".to_owned()),
+        ]),
+    });
     let result = run_turn(TurnInput {
         store: Arc::clone(&store),
         session_id: session.id.clone(),
@@ -1032,6 +1085,289 @@ fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() 
         assert!(payload["output"]
             .as_str()
             .is_some_and(|output| output.contains("acknowledged") || output.contains("snapshot")));
+    }
+    let sealed = events
+        .iter()
+        .find(|event| event.kind == "ScopeSealed")
+        .expect("sealed");
+    assert!(sealed.payload_json.contains("\"reason\":\"final\""));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct MixedBackend {
+    step: std::sync::atomic::AtomicUsize,
+    images: Mutex<Vec<Vec<String>>>,
+}
+
+impl AssistantBackend for MixedBackend {
+    fn answer(
+        &self,
+        _system: &str,
+        _history: &[AssistantMessage],
+        _prompt: &str,
+        _image: Option<&str>,
+    ) -> Result<String, String> {
+        Err("native tool path should be used".to_owned())
+    }
+
+    fn answer_with_tools_streaming_with_images(
+        &self,
+        _system: &str,
+        _history: &[AssistantMessage],
+        _prompt: &str,
+        _image: Option<&str>,
+        _tools: &[Value],
+        images: &[String],
+        _on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        self.images.lock().expect("images").push(images.to_vec());
+        let phase = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match phase {
+            0 => Ok(BackendReply::ToolCalls {
+                reasoning: None,
+                text: "Loading the tools.".to_owned(),
+                calls: vec![NativeToolCall {
+                    id: "call-discover".to_owned(),
+                    name: "tools.discover".to_owned(),
+                    arguments: json!({ "tools": [
+                        "blueprint.upsertSchema",
+                        "blueprint.upsertDraft",
+                        "blueprint.wireEdge",
+                        "terminal.send",
+                        "terminal.read"
+                    ] }),
+                }],
+            }),
+            1 => Ok(BackendReply::ToolCalls {
+                reasoning: None,
+                text: "Creating the blueprint.".to_owned(),
+                calls: vec![
+                    NativeToolCall {
+                        id: "call-schema".to_owned(),
+                        name: "blueprint.upsertSchema".to_owned(),
+                        arguments: json!({
+                            "schema": {
+                                "id": "sch_guest",
+                                "name": "Guest",
+                                "fields": [
+                                    { "name": "id", "fieldType": "string", "required": true },
+                                    { "name": "fullName", "fieldType": "string", "required": true }
+                                ]
+                            }
+                        }),
+                    },
+                    NativeToolCall {
+                        id: "call-validate".to_owned(),
+                        name: "blueprint.upsertDraft".to_owned(),
+                        arguments: json!({
+                            "draft": {
+                                "id": "dfn_validate",
+                                "name": "validateGuestInput",
+                                "kind": "function",
+                                "steps": [{ "title": "Validate guest" }]
+                            }
+                        }),
+                    },
+                    NativeToolCall {
+                        id: "call-create".to_owned(),
+                        name: "blueprint.upsertDraft".to_owned(),
+                        arguments: json!({
+                            "draft": {
+                                "id": "dfn_create",
+                                "name": "createReservation",
+                                "kind": "service",
+                                "steps": [{ "title": "Create reservation" }]
+                            }
+                        }),
+                    },
+                ],
+            }),
+            2 => Ok(BackendReply::ToolCalls {
+                reasoning: None,
+                text: "Wiring and moving the screen.".to_owned(),
+                calls: vec![
+                    NativeToolCall {
+                        id: "call-wire".to_owned(),
+                        name: "blueprint.wireEdge".to_owned(),
+                        arguments: json!({
+                            "fnId": "dfn_create",
+                            "targetKind": "draft",
+                            "targetId": "dfn_validate",
+                            "kind": "calls"
+                        }),
+                    },
+                    NativeToolCall {
+                        id: "call-view".to_owned(),
+                        name: "ui.switchView".to_owned(),
+                        arguments: json!({ "view": "blueprint" }),
+                    },
+                    NativeToolCall {
+                        id: "call-select".to_owned(),
+                        name: "ui.selectBlock".to_owned(),
+                        arguments: json!({ "kind": "draft", "id": "dfn_validate" }),
+                    },
+                    NativeToolCall {
+                        id: "call-capture".to_owned(),
+                        name: "ui.captureViewport".to_owned(),
+                        arguments: json!({ "target": "canvas" }),
+                    },
+                    NativeToolCall {
+                        id: "call-send".to_owned(),
+                        name: "terminal.send".to_owned(),
+                        arguments: json!({ "sessionId": "term-1", "input": "y" }),
+                    },
+                    NativeToolCall {
+                        id: "call-read".to_owned(),
+                        name: "terminal.read".to_owned(),
+                        arguments: json!({ "sessionId": "term-1", "lines": 20 }),
+                    },
+                ],
+            }),
+            _ => Ok(BackendReply::Text {
+                reasoning: None,
+                text: "Mixed contract turn complete.".to_owned(),
+            }),
+        }
+    }
+}
+
+#[test]
+fn mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final() {
+    let root = temp_root();
+    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+    store
+        .create_project(
+            &root,
+            &fnscope_model::ProjectBlueprint {
+                name: "mixed".to_owned(),
+                language: "TypeScript".to_owned(),
+                framework: None,
+                database: None,
+                notes: None,
+            },
+        )
+        .expect("project");
+    let session = store
+        .get_or_create_assistant_session("/project/mixed")
+        .expect("session");
+    store
+        .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+        .expect("scope");
+    let bridge = Arc::new(MockBridge::new([
+        MockResponse::snapshot(json!({ "view": "node" })),
+        MockResponse::snapshot(json!({ "selection": { "nodeIds": ["dfn_validate"] } })),
+        MockResponse::image(json!({ "view": "node" }), "image/jpeg", "/9j/AAAA"),
+        MockResponse::data(
+            json!({ "terminal": { "open": true } }),
+            json!({ "status": "done", "sessionId": "term-1", "tail": "confirmed" }),
+        ),
+        MockResponse::data(
+            json!({ "terminal": { "open": true } }),
+            json!({ "status": "done", "sessionId": "term-1", "tail": "confirmed" }),
+        ),
+    ]));
+    let terminal = Arc::new(crate::terminal::SessionRegistry::new());
+    let backend = Arc::new(MixedBackend {
+        step: std::sync::atomic::AtomicUsize::new(0),
+        images: Mutex::new(Vec::new()),
+    });
+    let (outcome, _wrote) = execute_scope_with_ui(
+        "s2",
+        2,
+        "build",
+        "full",
+        &session.id,
+        "Create, wire and show the blueprint",
+        &root,
+        &terminal,
+        &store,
+        backend.clone(),
+        "system".to_owned(),
+        Vec::new(),
+        "Scope: demo".to_owned(),
+        None,
+        None,
+        fnscope_agent::CancelToken::new(),
+        Vec::new(),
+        bridge.clone(),
+    )
+    .expect("turn");
+
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "Mixed contract turn complete.");
+    assert_eq!(
+        bridge.called_actions(),
+        vec![
+            "ui.switchView",
+            "ui.selectBlock",
+            "ui.captureViewport",
+            "terminal.send",
+            "terminal.read",
+        ]
+    );
+    let calls = bridge.calls();
+    assert_eq!(calls[0].params["view"], "node");
+    assert_eq!(calls[1].params["id"], "dfn_validate");
+    assert_eq!(calls[3].params["input"], "y");
+    assert_eq!(calls[4].params["lines"], 20);
+
+    let schemas = store.list_schemas(&root).expect("schemas");
+    assert!(schemas.iter().any(|schema| schema.id == "sch_guest"));
+    let drafts = store.list_drafts(&root).expect("drafts");
+    let created = drafts
+        .iter()
+        .find(|draft| draft.id == "dfn_create")
+        .expect("created draft");
+    assert_eq!(created.edges.len(), 1);
+    assert_eq!(created.edges[0].target_kind, "draft");
+    assert_eq!(created.edges[0].target_id, "dfn_validate");
+    assert_eq!(created.edges[0].kind, "calls");
+
+    let images = backend.images.lock().expect("images");
+    assert_eq!(images.len(), 4, "one model step per reply");
+    assert!(images[0].is_empty());
+    assert!(images[1].is_empty());
+    assert!(images[2].is_empty());
+    assert_eq!(
+        images[3],
+        vec!["data:image/jpeg;base64,/9j/AAAA".to_owned()],
+        "captured image must reach the next model step"
+    );
+
+    let events = store.list_agent_events("s2", 0).expect("events");
+    let failed: Vec<&str> = events
+        .iter()
+        .filter(|event| event.kind == "ActionFailed")
+        .map(|event| event.payload_json.as_str())
+        .collect();
+    assert!(failed.is_empty(), "unexpected failures: {failed:?}");
+    let observations: Vec<&str> = events
+        .iter()
+        .filter(|event| event.kind == "Observation")
+        .filter_map(|event| event.call_id.as_deref())
+        .collect();
+    assert_eq!(
+        observations.len(),
+        10,
+        "each of the ten tool calls yields one observation"
+    );
+    for call_id in [
+        "call-discover",
+        "call-schema",
+        "call-validate",
+        "call-create",
+        "call-wire",
+        "call-view",
+        "call-select",
+        "call-capture",
+        "call-send",
+        "call-read",
+    ] {
+        assert_eq!(
+            observations.iter().filter(|id| **id == call_id).count(),
+            1,
+            "{call_id}"
+        );
     }
     let sealed = events
         .iter()

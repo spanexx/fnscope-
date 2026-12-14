@@ -100,3 +100,25 @@ multimodal parts (never `role: "tool"`); terminal verbs return real tail/digest 
 Codegen honors path-like `draft.module` paths and consolidates drafts sharing one module
 into a single file. Evidence: `docs/contract/rust-api.md` §41; drift D-34;
 `cargo test --workspace` (717 passed), UI 172 tests, `UI_CHECK_OK`, `CULTURE_OK`.
+
+## Delivery note — Wave 4 unified tool architecture sign-off (2026-12-14)
+
+Contract §42. `ui_bridge.rs` now ships `MockBridge` (scripted `MockResponse` snapshots, image/data
+payloads, simulated `bridge_timeout` / `bridge_error`, call history) and `TauriIpcBridge`
+(`TauriIpcRuntime` event adapter, `fnscope-ui-command` / `fnscope-ui-ack`, timeout and transport
+failure paths) beside `SseUiBridge`. `run_turn_with_ui` and `WorkspaceServer::set_ui_bridge` make
+the transport a runtime composition choice for parent and child scopes; the Tauri desktop shell
+installs `TauriIpcBridge` in setup and `UiBridgeClient` answers native events in the webview while
+browser tabs keep the HTTP ack path. Headless contract tests drive a multi-step turn mixing
+discovery, `blueprint.upsertSchema`/`upsertDraft`/`wireEdge`, `ui.switchView`/`selectBlock`/
+`captureViewport` and `terminal.send`/`read` through `MockBridge`, asserting one observation per
+call, image delivery on the next model step and a clean `final` seal.
+
+The server-side fenced `fnscope-actions` parser, `AssistantActionEnvelope`, `ACTION_ALLOWLIST`,
+`AssistantResponse.actions` and `session.recall` fence loop are deleted; `FenceModel` treats plain
+prose as final and only native `BackendReply::ToolCalls` reach `ToolDispatcher`. The UI action
+catalog, hand-written validators and `ActionBus` are deleted; historical `actions_json` chips are
+read-only normalized records, and `fetchToolManifest` still reads the one `GET /api/tools` manifest.
+The seven locked invariants and D-38/D-39 closure are recorded in contract §42 and `docs/drift.md`.
+Gates: `cargo test --workspace`, `cargo fmt --all -- --check`, `npm --prefix ui test`,
+`UI_CHECK_OK`, `CULTURE_OK`, `SURFACES_OK`.
