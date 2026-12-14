@@ -413,3 +413,25 @@ export function inputIdsFor(fn: FnRecord): string[] {
 export function globalStepId(fnId: string, stepId: string): string {
   return `${fnId}:${stepId}`;
 }
+
+/** What a pointer-down on the canvas viewport should begin. */
+export type CanvasGesture = 'pan' | 'marquee' | 'none';
+
+/** The pointer-down decision for the Node canvas, kept pure for regression tests. */
+export function canvasGestureFor(options: {
+  /** The native DOM target is a descendant of the viewport, not a portal. */
+  insideCanvas: boolean;
+  /** The target is a card, popover, control or other interactive canvas child. */
+  interactive: boolean;
+  button: number;
+  /** Space is held, which turns a left drag into a pan. */
+  space: boolean;
+}): CanvasGesture {
+  // React portals keep the React tree for bubbling, so a dialog appended to
+  // document.body still reaches this handler. Its native target is outside the
+  // viewport; capturing the pointer here would swallow the dialog's click.
+  if (!options.insideCanvas || options.interactive) return 'none';
+  if (options.button === 1 || (options.button === 0 && options.space)) return 'pan';
+  if (options.button === 0) return 'marquee';
+  return 'none';
+}

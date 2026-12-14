@@ -5,6 +5,12 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
 
 ## Unreleased — Blueprint workspace UI
 
+### Fixed
+
+- Canvas pan/marquee gestures no longer start from portaled dialogs, popovers or menus. React still
+  bubbles their pointer events through the Node canvas, which captured the pointer and swallowed
+  the dialog's Save/Cancel click (`Edit draft edge` could not close).
+
 ### Added
 
 - Story view renders a complete authored draft: contract table, return type, declared errors,

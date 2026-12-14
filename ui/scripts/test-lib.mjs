@@ -48,7 +48,7 @@ const {
   setAt,
   treeRowsFor,
 } = await bundle('src/lib/jsonTree.ts', 'json-tree');
-const { buildBoundaryView, buildNodeView, globalStepId } = await bundle(
+const { buildBoundaryView, buildNodeView, canvasGestureFor, globalStepId } = await bundle(
   'src/lib/nodeView.ts',
   'node-view'
 );
@@ -4548,4 +4548,33 @@ test('ui state restores panels or falls back to the docked defaults', () => {
   assert.equal(restored.panels.assistant.mode, 'docked');
   const fallback = normalizeUiState({});
   assert.equal(fallback.panels.assistant.mode, 'docked');
+});
+
+test('canvas gestures never start from a portal dialog or an interactive card', () => {
+  // The Edit draft edge dialog lives on document.body but still bubbles through
+  // the React tree; a pointerdown there must not capture the canvas pointer.
+  assert.equal(
+    canvasGestureFor({ insideCanvas: false, interactive: false, button: 0, space: false }),
+    'none'
+  );
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: true, button: 0, space: false }),
+    'none'
+  );
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: false, button: 0, space: false }),
+    'marquee'
+  );
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: false, button: 1, space: false }),
+    'pan'
+  );
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: false, button: 0, space: true }),
+    'pan'
+  );
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: false, button: 2, space: false }),
+    'none'
+  );
 });
