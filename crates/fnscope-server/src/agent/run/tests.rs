@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::assistant::{AssistantBackend, BackendReply, NativeToolCall};
-use fnscope_agent::Tool;
+use fnscope_agent::{NoopObserver, Tool, ToolCall, ToolDispatcher};
 use fnscope_store::Store;
 use serde_json::json;
 use std::sync::Mutex;
@@ -820,4 +820,107 @@ fn assistant_messages_round_trip_utf8_without_loss() {
 fn a_scope_id_is_the_assistant_seq() {
     assert_eq!(format!("s{}", 7), "s7");
     let _ = json!({});
+}
+
+#[test]
+fn wave1_golden_tool_manifest_and_typed_specs() {
+    let root = temp_root();
+    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+    let terminal = Arc::new(crate::terminal::SessionRegistry::new());
+    let ui = Arc::new(UiBridge::new(Arc::clone(&store), "s1"));
+    let cancel = fnscope_agent::CancelToken::new();
+    let registry = build_registry(&root, &terminal, &store, "build", None, ui, &cancel);
+
+    let expected = [
+        "app.focus",
+        "app.highlight",
+        "app.navigate",
+        "app.openPanel",
+        "app.selectNode",
+        "app.setInvokeMode",
+        "blueprint.deleteDraft",
+        "blueprint.deleteSchema",
+        "blueprint.listSchemas",
+        "blueprint.upsertDraft",
+        "blueprint.upsertEdge",
+        "blueprint.upsertSchema",
+        "blueprint.wireEdge",
+        "terminal.open",
+        "terminal.read",
+        "terminal.run",
+        "terminal.send",
+        "todo_write",
+        "tools.discover",
+        "ui.captureViewport",
+        "ui.closeDrawer",
+        "ui.focusBlock",
+        "ui.newProject",
+        "ui.openDrawer",
+        "ui.selectBlock",
+        "ui.switchView",
+        "ui.toggleTerminal",
+        "workspace.applyFix",
+        "workspace.checkBlueprint",
+        "workspace.clearFocus",
+        "workspace.generateCode",
+        "workspace.getFunction",
+        "workspace.invokeFn",
+        "workspace.list_dir",
+        "workspace.patch_file",
+        "workspace.read_file",
+        "workspace.scanProject",
+        "workspace.searchFunctions",
+        "workspace.setFocus",
+        "workspace.traceSymbol",
+        "workspace.write_file",
+    ];
+    let mut actual: Vec<String> = registry.specs().into_iter().map(|spec| spec.name).collect();
+    actual.sort();
+    assert_eq!(actual, expected);
+
+    let upsert = registry.spec("blueprint.upsertSchema").expect("spec");
+    let relation = &upsert.parameters["properties"]["schema"]["properties"]["relations"]["items"];
+    assert_eq!(relation["type"], "object");
+    assert!(relation["properties"]["targetSchemaId"]["type"] == "string");
+    assert!(relation["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .any(|value| value == "targetSchemaId"));
+    assert!(!relation["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .any(|value| value == "label"));
+
+    let todo = registry.spec("todo_write").expect("todo spec");
+    assert_eq!(
+        todo.parameters["properties"]["tasks"]["items"]["properties"]["status"]["enum"],
+        json!(["pending", "in_progress", "completed"])
+    );
+
+    assert!(registry.is_executable("blueprint.upsertSchema"));
+    assert!(registry.is_executable("terminal.run"));
+    assert!(registry.is_executable("todo_write"));
+    assert!(registry.is_executable("tools.discover"));
+    assert!(!registry.is_executable("ui.selectBlock"));
+    assert!(!registry.is_executable("workspace.applyFix"));
+
+    let mut gate = fnscope_agent::AllowAll;
+    let mut observer = NoopObserver;
+    let observation =
+        ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&ToolCall {
+            id: "call-invalid-schema".to_owned(),
+            name: "blueprint.upsertSchema".to_owned(),
+            args: json!({
+                "schema": {
+                    "name": "Reservation",
+                    "relations": [{ "kind": "belongsTo" }]
+                }
+            }),
+        });
+    assert!(!observation.ok);
+    assert_eq!(observation.error.expect("error").kind, "validation");
+    assert!(observation.summary.contains("targetSchemaId"));
+    let _ = std::fs::remove_dir_all(root);
 }

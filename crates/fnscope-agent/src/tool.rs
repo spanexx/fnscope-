@@ -1,0 +1,1028 @@
+//! Unified tool contract, registry and backend dispatcher.
+//!
+//! Wave 1 keeps the existing `Tool` adapters working, but every backend call now
+//! has one schema, one permission decision, one execution and one observation.
+//! Frontend-owned tools remain advertised specs until Wave 2 moves them onto the
+//! UI bridge.
+
+use crate::permission::{Effect, PermissionGate, PermissionReply};
+use crate::tools::{validate_arguments, Tool, ToolCall, ToolResult, ToolSpec};
+use schemars::schema_for;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::time::{Duration, Instant};
+
+/// Where a tool's effect actually happens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolOrigin {
+    /// Runs against the canonical workspace/store inside the Rust process.
+    Backend,
+    /// Runs in the browser/WebView and must be bridged.
+    Frontend,
+}
+
+impl ToolOrigin {
+    /// App and UI verbs are frontend effects; everything else is backend-native.
+    pub fn for_name(name: &str) -> Self {
+        if name.starts_with("app.") || name.starts_with("ui.") {
+            Self::Frontend
+        } else {
+            Self::Backend
+        }
+    }
+}
+
+/// One piece of observation content; text now, image/file for later waves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToolContent {
+    /// Plain text the model can read.
+    Text(String),
+    /// An image produced by a viewport/capture tool.
+    Image { mime: String, data: String },
+    /// A referenced file attachment.
+    File { path: String, mime: String },
+}
+
+/// Structured failure carried by an observation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolError {
+    /// Stable machine-readable kind used by the loop and clients.
+    pub kind: String,
+    /// Human/model-readable message.
+    pub message: String,
+}
+
+impl ToolError {
+    /// Build one typed error.
+    pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The single result type every tool call resolves to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolObservation {
+    /// The provider/local call id this observation answers.
+    pub call_id: String,
+    /// Tool name.
+    pub tool: String,
+    /// Whether the requested effect completed.
+    pub ok: bool,
+    /// One-line summary for scope rows and model feedback.
+    pub summary: String,
+    /// Structured data for later tools/prompt context.
+    pub data: Value,
+    /// Text/image/file attachments.
+    pub content: Vec<ToolContent>,
+    /// Freeform metadata (simulated, child scope, truncation, ...).
+    pub metadata: Value,
+    /// Backend or frontend execution.
+    pub source: ToolOrigin,
+    /// Wall-clock execution duration.
+    pub duration_ms: u64,
+    /// Present exactly when `ok == false`.
+    pub error: Option<ToolError>,
+    /// True when no real execution happened.
+    pub simulated: bool,
+}
+
+impl ToolObservation {
+    /// Convert an existing adapter result into the unified observation.
+    pub fn from_result(
+        call: &ToolCall,
+        result: ToolResult,
+        duration: Duration,
+        source: ToolOrigin,
+    ) -> Self {
+        Self {
+            call_id: call.id.clone(),
+            tool: call.name.clone(),
+            ok: result.ok,
+            summary: result.summary.clone(),
+            data: result.data,
+            content: Vec::new(),
+            metadata: json!({ "simulated": result.simulated }),
+            source,
+            duration_ms: duration.as_millis() as u64,
+            error: (!result.ok).then(|| ToolError::new("execution", result.summary.clone())),
+            simulated: result.simulated,
+        }
+    }
+
+    /// A failure that never reached a handler.
+    pub fn failed(call: &ToolCall, kind: &str, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self {
+            call_id: call.id.clone(),
+            tool: call.name.clone(),
+            ok: false,
+            summary: message.clone(),
+            data: Value::Null,
+            content: Vec::new(),
+            metadata: json!({ "simulated": false }),
+            source: ToolOrigin::for_name(&call.name),
+            duration_ms: 0,
+            error: Some(ToolError::new(kind, message)),
+            simulated: false,
+        }
+    }
+
+    /// The transcript row the model reads for this call.
+    pub fn transcript(&self) -> String {
+        let mut text = format!(
+            "{}: {} -> {}",
+            self.tool,
+            if self.ok { "ok" } else { "error" },
+            self.summary
+        );
+        if !self.data.is_null() {
+            text.push_str(" | data=");
+            text.push_str(&self.data.to_string());
+        }
+        if let Some(error) = &self.error {
+            text.push_str(" | error_kind=");
+            text.push_str(&error.kind);
+        }
+        text
+    }
+}
+
+/// One executable backend tool.
+pub trait ToolHandler: Send + Sync {
+    /// The tool's one advertised schema and description.
+    fn spec(&self) -> ToolSpec;
+
+    /// Executes one already-validated call.
+    fn execute(&self, call: &ToolCall) -> ToolResult;
+}
+
+impl<T: Tool + ?Sized> ToolHandler for T {
+    fn spec(&self) -> ToolSpec {
+        Tool::spec(self)
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        Tool::execute(self, call)
+    }
+}
+
+struct LegacyHandler {
+    spec: ToolSpec,
+    tool: Box<dyn Tool>,
+}
+
+impl ToolHandler for LegacyHandler {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        self.tool.execute(call)
+    }
+}
+
+struct RegisteredTool {
+    spec: ToolSpec,
+    handler: Option<Box<dyn ToolHandler>>,
+    origin: ToolOrigin,
+    visible: bool,
+}
+
+/// Ordered registry: one spec per name, one optional handler per spec.
+#[derive(Default)]
+pub struct ToolRegistry {
+    entries: Vec<RegisteredTool>,
+}
+
+impl ToolRegistry {
+    /// Empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a legacy adapter. A catalog spec with the same name wins so the
+    /// model sees the richer schema.
+    pub fn register(&mut self, tool: Box<dyn Tool>) {
+        let fallback = tool.spec();
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.spec.name == fallback.name)
+        {
+            let spec = entry.spec.clone();
+            entry.handler = Some(Box::new(LegacyHandler { spec, tool }));
+            return;
+        }
+        self.entries.push(RegisteredTool {
+            spec: fallback.clone(),
+            handler: Some(Box::new(LegacyHandler {
+                spec: fallback.clone(),
+                tool,
+            })),
+            origin: ToolOrigin::for_name(&fallback.name),
+            visible: false,
+        });
+    }
+
+    /// Register an explicit handler with its authoritative spec.
+    pub fn register_handler(&mut self, spec: ToolSpec, handler: Box<dyn ToolHandler>) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.spec.name == spec.name)
+        {
+            entry.spec = spec;
+            entry.handler = Some(handler);
+            return;
+        }
+        let origin = ToolOrigin::for_name(&spec.name);
+        self.entries.push(RegisteredTool {
+            spec,
+            handler: Some(handler),
+            origin,
+            visible: false,
+        });
+    }
+
+    /// Advertise a tool the server does not execute (frontend-owned in Wave 1).
+    pub fn register_spec(&mut self, spec: ToolSpec) {
+        if self.contains(&spec.name) {
+            return;
+        }
+        let origin = ToolOrigin::for_name(&spec.name);
+        self.entries.push(RegisteredTool {
+            spec,
+            handler: None,
+            origin,
+            visible: false,
+        });
+    }
+
+    /// Attach an executor while keeping the catalog spec byte-identical.
+    pub fn register_executor(&mut self, name: &str, handler: Box<dyn ToolHandler>) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.spec.name == name)
+        {
+            entry.handler = Some(handler);
+            return true;
+        }
+        false
+    }
+
+    /// All specs in registration order (the single schema source).
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.entries
+            .iter()
+            .map(|entry| entry.spec.clone())
+            .collect()
+    }
+
+    /// Specs currently visible to the model for this turn.
+    pub fn visible_specs(&self) -> Vec<ToolSpec> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.visible)
+            .map(|entry| entry.spec.clone())
+            .collect()
+    }
+
+    /// Returns one spec by name.
+    pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
+        self.entries
+            .iter()
+            .find(|entry| entry.spec.name == name)
+            .map(|entry| &entry.spec)
+    }
+
+    /// True when the registry knows the name (executable or deferred).
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.iter().any(|entry| entry.spec.name == name)
+    }
+
+    /// True when this process owns execution for the name.
+    pub fn is_executable(&self, name: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.spec.name == name && entry.handler.is_some())
+    }
+
+    /// Execution origin for a known tool.
+    pub fn origin(&self, name: &str) -> Option<ToolOrigin> {
+        self.entries
+            .iter()
+            .find(|entry| entry.spec.name == name)
+            .map(|entry| entry.origin)
+    }
+
+    /// Make a spec visible for the current turn.
+    pub fn advertise(&mut self, name: &str) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.spec.name == name)
+        {
+            entry.visible = true;
+            return true;
+        }
+        false
+    }
+
+    /// True when a spec is visible in the current turn.
+    pub fn is_visible(&self, name: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.spec.name == name && entry.visible)
+    }
+
+    /// Executes a known backend handler, or returns a failed result.
+    pub fn execute(&self, call: &ToolCall) -> ToolResult {
+        match self
+            .entries
+            .iter()
+            .find(|entry| entry.spec.name == call.name)
+            .and_then(|entry| entry.handler.as_ref())
+        {
+            Some(handler) => handler.execute(call),
+            None => ToolResult::failed(format!("tool is not server-executable: {}", call.name)),
+        }
+    }
+
+    /// Number of registered names.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when nothing is registered.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Event hooks the controller supplies so permission prompts stay visible.
+pub trait DispatchObserver {
+    /// Called after validation and before a permission decision is requested.
+    fn permission_asked(&mut self, call: &ToolCall);
+    /// Called after the user answers a permission prompt.
+    fn permission_replied(&mut self, call: &ToolCall, reply: &str, feedback: Option<&str>);
+    /// Called immediately before the handler runs.
+    fn action_started(&mut self, call: &ToolCall);
+}
+
+/// Observer for tests and headless callers.
+#[derive(Default)]
+pub struct NoopObserver;
+
+impl DispatchObserver for NoopObserver {
+    fn permission_asked(&mut self, _call: &ToolCall) {}
+    fn permission_replied(&mut self, _call: &ToolCall, _reply: &str, _feedback: Option<&str>) {}
+    fn action_started(&mut self, _call: &ToolCall) {}
+}
+
+/// The one backend execution path.
+pub struct ToolDispatcher<'a> {
+    registry: &'a ToolRegistry,
+    gate: &'a mut dyn PermissionGate,
+    observer: &'a mut dyn DispatchObserver,
+}
+
+impl<'a> ToolDispatcher<'a> {
+    /// Build a dispatcher for one controller step.
+    pub fn new(
+        registry: &'a ToolRegistry,
+        gate: &'a mut dyn PermissionGate,
+        observer: &'a mut dyn DispatchObserver,
+    ) -> Self {
+        Self {
+            registry,
+            gate,
+            observer,
+        }
+    }
+
+    /// Validate, authorize, execute and normalize exactly one call.
+    pub fn dispatch(&mut self, call: &ToolCall) -> ToolObservation {
+        if !self.registry.contains(&call.name) {
+            return ToolObservation::failed(
+                call,
+                "not_found",
+                format!("unknown tool `{}`", call.name),
+            );
+        }
+        let Some(spec) = self.registry.spec(&call.name) else {
+            return ToolObservation::failed(
+                call,
+                "not_found",
+                format!("unknown tool `{}`", call.name),
+            );
+        };
+        if let Err(error) = validate_arguments(spec, &call.args) {
+            return ToolObservation::failed(call, "validation", format!("{}: {error}", call.name));
+        }
+        if !self.registry.is_executable(&call.name) {
+            return ToolObservation::failed(
+                call,
+                "not_executable",
+                format!("tool is not server-executable: {}", call.name),
+            );
+        }
+
+        match self.gate.check(call) {
+            Effect::Allow => {}
+            Effect::Deny => {
+                return ToolObservation::failed(
+                    call,
+                    "permission",
+                    format!("permission denied: {}", call.name),
+                );
+            }
+            Effect::Ask => {
+                self.observer.permission_asked(call);
+                match self.gate.ask(call) {
+                    PermissionReply::Once => {
+                        self.observer.permission_replied(call, "once", None);
+                    }
+                    PermissionReply::Always => {
+                        self.observer.permission_replied(call, "always", None);
+                        self.gate.remember(call);
+                    }
+                    PermissionReply::Reject(feedback) => {
+                        self.observer
+                            .permission_replied(call, "reject", feedback.as_deref());
+                        let message = feedback
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or_else(|| "permission rejected".to_owned());
+                        return ToolObservation::failed(call, "permission", message);
+                    }
+                }
+            }
+        }
+
+        self.observer.action_started(call);
+        let started = Instant::now();
+        let result = self.registry.execute(call);
+        let source = self
+            .registry
+            .origin(&call.name)
+            .unwrap_or(ToolOrigin::Backend);
+        ToolObservation::from_result(call, result, started.elapsed(), source)
+    }
+}
+
+/// A typed, schema-owning `todo_write` handler.
+pub struct TodoWriteHandler;
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TodoTaskInput {
+    id: String,
+    title: String,
+    status: TodoStatus,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TodoWriteArgs {
+    tasks: Vec<TodoTaskInput>,
+}
+
+/// Typed schema for `todo_write`.
+pub fn todo_write_spec() -> ToolSpec {
+    typed_schema::<TodoWriteArgs>(
+        "todo_write",
+        "Replace the task list for this turn. Mark each task pending, in_progress or completed.",
+    )
+}
+
+impl ToolHandler for TodoWriteHandler {
+    fn spec(&self) -> ToolSpec {
+        todo_write_spec()
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        match crate::controller::parse_tasks(&call.args) {
+            Ok(tasks) => {
+                let done = tasks
+                    .iter()
+                    .filter(|task| task.status == "completed")
+                    .count();
+                ToolResult::done(
+                    format!("Tasks  {done}/{}", tasks.len()),
+                    json!({ "tasks": tasks }),
+                )
+            }
+            Err(error) => ToolResult::failed(error),
+        }
+    }
+}
+
+/// Progressive discovery over the registry's one schema list.
+pub struct DiscoverHandler {
+    specs: Vec<ToolSpec>,
+}
+
+impl DiscoverHandler {
+    /// Snapshot the registry specs so discovery never needs a second catalog.
+    pub fn new(specs: Vec<ToolSpec>) -> Self {
+        Self { specs }
+    }
+}
+
+impl ToolHandler for DiscoverHandler {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "tools.discover",
+            "Load the full JSON Schema for named tools into this turn before calling them.",
+            &[("tools", "array", true)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let mut names: Vec<String> = Vec::new();
+        match call.args.get("tools") {
+            Some(Value::Array(items)) => {
+                names.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            Some(Value::String(name)) => names.push(name.clone()),
+            _ => {}
+        }
+        if let Some(name) = call.args.get("tool").and_then(Value::as_str) {
+            names.push(name.to_owned());
+        }
+        names.sort();
+        names.dedup();
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for name in names {
+            match self.specs.iter().find(|spec| spec.name == name) {
+                Some(spec) => found.push(json!({
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                })),
+                None => missing.push(name),
+            }
+        }
+        ToolResult::done(
+            format!("loaded {} tool schema(s)", found.len()),
+            json!({ "tools": found, "missing": missing }),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Typed blueprint schemas (schemars is the one source for nested items)
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintSchemaInput {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    fields: Vec<BlueprintFieldInput>,
+    #[serde(default)]
+    relations: Vec<BlueprintRelationInput>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintFieldInput {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(rename = "fieldType", alias = "type")]
+    field_type: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    constraints: Map<String, Value>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintRelationInput {
+    #[serde(default)]
+    id: Option<String>,
+    kind: String,
+    target_schema_id: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpsertSchemaArgs {
+    schema: BlueprintSchemaInput,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintDraftInput {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    module: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    inputs: Vec<BlueprintDraftInputRow>,
+    #[serde(default)]
+    steps: Vec<BlueprintDraftStep>,
+    #[serde(default)]
+    returns: Option<String>,
+    #[serde(default)]
+    errors: Vec<String>,
+    #[serde(default)]
+    edges: Vec<BlueprintDraftEdge>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintDraftInputRow {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(rename = "fieldType", alias = "type")]
+    field_type: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    default: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintDraftStep {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueprintDraftEdge {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    fn_id: Option<String>,
+    target_schema_id: String,
+    kind: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpsertDraftArgs {
+    draft: BlueprintDraftInput,
+}
+
+fn inline_schema_refs(value: &mut Value, defs: &Map<String, Value>) {
+    if let Some(object) = value.as_object_mut() {
+        if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+            if let Some(name) = reference
+                .strip_prefix("#/$defs/")
+                .or_else(|| reference.strip_prefix("#/definitions/"))
+            {
+                if let Some(target) = defs.get(name).cloned() {
+                    *value = target;
+                    inline_schema_refs(value, defs);
+                    return;
+                }
+            }
+        }
+        for child in object.values_mut() {
+            inline_schema_refs(child, defs);
+        }
+    } else if let Some(array) = value.as_array_mut() {
+        for child in array {
+            inline_schema_refs(child, defs);
+        }
+    }
+}
+
+fn typed_schema<T: schemars::JsonSchema>(name: &str, description: &str) -> ToolSpec {
+    let mut schema = serde_json::to_value(schema_for!(T)).unwrap_or(Value::Null);
+    let defs = schema
+        .get("$defs")
+        .or_else(|| schema.get("definitions"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    inline_schema_refs(&mut schema, &defs);
+    if let Some(object) = schema.as_object_mut() {
+        object.remove("$defs");
+        object.remove("definitions");
+        object.remove("$schema");
+        object.remove("title");
+    }
+    ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        parameters: schema,
+    }
+}
+
+/// Typed schema for `blueprint.upsertSchema`; relation items are no longer bare objects.
+pub fn upsert_schema_spec() -> ToolSpec {
+    typed_schema::<UpsertSchemaArgs>(
+        "blueprint.upsertSchema",
+        "Create or update a schema. Fields use name/fieldType/required/constraints; relations use kind/targetSchemaId/label.",
+    )
+}
+
+/// Typed schema for `blueprint.upsertDraft`.
+pub fn upsert_draft_spec() -> ToolSpec {
+    typed_schema::<UpsertDraftArgs>(
+        "blueprint.upsertDraft",
+        "Create or update a function draft. Inputs, steps and edges are typed.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permission::AllowAll;
+
+    struct Echo {
+        spec: ToolSpec,
+        result: ToolResult,
+    }
+
+    impl ToolHandler for Echo {
+        fn spec(&self) -> ToolSpec {
+            self.spec.clone()
+        }
+
+        fn execute(&self, _call: &ToolCall) -> ToolResult {
+            self.result.clone()
+        }
+    }
+
+    fn registry_with(spec: ToolSpec, handler: impl ToolHandler + 'static) -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        registry.register_spec(spec.clone());
+        registry.register_handler(spec, Box::new(handler));
+        if let Some(name) = registry.specs().last().map(|spec| spec.name.clone()) {
+            registry.advertise(&name);
+        }
+        registry
+    }
+
+    #[test]
+    fn dispatcher_validates_nested_relations_before_execution() {
+        let spec = upsert_schema_spec();
+        let registry = registry_with(
+            spec,
+            Echo {
+                spec: upsert_schema_spec(),
+                result: ToolResult::done("created", json!({})),
+            },
+        );
+        let mut gate = AllowAll;
+        let mut observer = NoopObserver;
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "blueprint.upsertSchema".to_owned(),
+            args: json!({
+                "schema": {
+                    "name": "Reservation",
+                    "relations": [{ "kind": "belongsTo" }]
+                }
+            }),
+        };
+        let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
+        assert!(!observation.ok);
+        assert_eq!(observation.error.as_ref().unwrap().kind, "validation");
+        assert!(observation.summary.contains("targetSchemaId"));
+    }
+
+    #[test]
+    fn dispatcher_emits_one_observation_and_runs_a_valid_call() {
+        let registry = registry_with(
+            ToolSpec::object("echo", "Echo", &[("text", "string", true)]),
+            Echo {
+                spec: ToolSpec::object("echo", "Echo", &[("text", "string", true)]),
+                result: ToolResult::done("echoed", json!({ "text": "hi" })),
+            },
+        );
+        let mut gate = AllowAll;
+        let mut observer = NoopObserver;
+        let call = ToolCall {
+            id: "call-2".to_owned(),
+            name: "echo".to_owned(),
+            args: json!({ "text": "hi" }),
+        };
+        let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
+        assert!(observation.ok);
+        assert_eq!(observation.call_id, "call-2");
+        assert_eq!(observation.source, ToolOrigin::Backend);
+        assert_eq!(observation.data["text"], "hi");
+    }
+
+    #[test]
+    fn dispatcher_denial_is_a_structured_observation() {
+        struct Deny;
+        impl PermissionGate for Deny {
+            fn check(&self, _call: &ToolCall) -> Effect {
+                Effect::Deny
+            }
+            fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+                PermissionReply::Reject(None)
+            }
+            fn remember(&mut self, _call: &ToolCall) {}
+        }
+        let registry = registry_with(
+            ToolSpec::object("echo", "Echo", &[]),
+            Echo {
+                spec: ToolSpec::object("echo", "Echo", &[]),
+                result: ToolResult::done("should not run", json!({})),
+            },
+        );
+        let mut gate = Deny;
+        let mut observer = NoopObserver;
+        let call = ToolCall {
+            id: "call-3".to_owned(),
+            name: "echo".to_owned(),
+            args: json!({}),
+        };
+        let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
+        assert!(!observation.ok);
+        assert_eq!(observation.error.unwrap().kind, "permission");
+    }
+
+    #[test]
+    fn typed_blueprint_schema_requires_relation_targets() {
+        let spec = upsert_schema_spec();
+        assert_eq!(
+            spec.parameters["properties"]["schema"]["properties"]["relations"]["items"]["required"]
+                [1],
+            "targetSchemaId"
+        );
+        assert!(validate_arguments(
+            &spec,
+            &json!({ "schema": { "name": "X", "relations": [{ "kind": "hasOne" }] } })
+        )
+        .unwrap_err()
+        .contains("targetSchemaId"));
+    }
+
+    #[derive(Default)]
+    struct TraceObserver {
+        events: Vec<String>,
+    }
+
+    impl DispatchObserver for TraceObserver {
+        fn permission_asked(&mut self, call: &ToolCall) {
+            self.events.push(format!("asked:{}", call.name));
+        }
+        fn permission_replied(&mut self, call: &ToolCall, reply: &str, _feedback: Option<&str>) {
+            self.events.push(format!("replied:{}:{reply}", call.name));
+        }
+        fn action_started(&mut self, call: &ToolCall) {
+            self.events.push(format!("started:{}", call.name));
+        }
+    }
+
+    struct Canned {
+        spec: ToolSpec,
+        summary: &'static str,
+        data: Value,
+    }
+
+    impl ToolHandler for Canned {
+        fn spec(&self) -> ToolSpec {
+            self.spec.clone()
+        }
+        fn execute(&self, _call: &ToolCall) -> ToolResult {
+            ToolResult::done(self.summary, self.data.clone())
+        }
+    }
+
+    #[test]
+    fn wave1_golden_execution_traces_for_the_six_tools() {
+        let mut registry = ToolRegistry::new();
+        for (spec, summary, data) in [
+            (
+                ToolSpec::object("app.navigate", "Navigate", &[("view", "string", true)]),
+                "app.navigate acknowledged",
+                json!({ "snapshot": { "view": "node" } }),
+            ),
+            (
+                upsert_schema_spec(),
+                "Saved schema room",
+                json!({ "schemaId": "sch_room" }),
+            ),
+            (
+                ToolSpec::object("terminal.run", "Run", &[("command", "string", true)]),
+                "terminal finished",
+                json!({ "exitCode": 0 }),
+            ),
+        ] {
+            registry.register_spec(spec.clone());
+            registry.register_handler(
+                spec,
+                Box::new(Canned {
+                    spec: ToolSpec::object("unused", "unused", &[]),
+                    summary,
+                    data,
+                }),
+            );
+        }
+        registry.register_spec(upsert_schema_spec());
+        registry.register_spec(ToolSpec::object(
+            "ui.selectBlock",
+            "Select",
+            &[("id", "string", true)],
+        ));
+        registry.register_spec(ToolSpec::object(
+            "workspace.applyFix",
+            "Fix",
+            &[("findingId", "string", true)],
+        ));
+        let todo_spec = todo_write_spec();
+        registry.register_handler(todo_spec.clone(), Box::new(TodoWriteHandler));
+
+        let mut gate = AllowAll;
+        let mut observer = TraceObserver::default();
+        let mut dispatch = |name: &str, args: Value| {
+            ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&ToolCall {
+                id: format!("call-{name}"),
+                name: name.to_owned(),
+                args,
+            })
+        };
+
+        let navigate = dispatch("app.navigate", json!({ "view": "node" }));
+        assert!(navigate.ok);
+        assert_eq!(navigate.source, ToolOrigin::Frontend);
+        assert_eq!(navigate.summary, "app.navigate acknowledged");
+
+        let select = dispatch("ui.selectBlock", json!({ "id": "draft:fn_a" }));
+        assert!(!select.ok);
+        assert_eq!(select.error.unwrap().kind, "not_executable");
+
+        let upsert = dispatch(
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room", "relations": [{ "kind": "hasOne" }] } }),
+        );
+        assert!(!upsert.ok);
+        assert_eq!(upsert.error.unwrap().kind, "validation");
+
+        let apply = dispatch("workspace.applyFix", json!({ "findingId": "finding-1" }));
+        assert!(!apply.ok);
+        assert_eq!(apply.error.unwrap().kind, "not_executable");
+
+        let terminal = dispatch("terminal.run", json!({ "command": "echo wave1" }));
+        assert!(terminal.ok);
+        assert_eq!(terminal.source, ToolOrigin::Backend);
+
+        let todo = dispatch(
+            "todo_write",
+            json!({ "tasks": [{ "id": "t1", "title": "One", "status": "pending" }] }),
+        );
+        assert!(todo.ok);
+        assert_eq!(todo.data["tasks"][0]["id"], "t1");
+        assert!(observer
+            .events
+            .iter()
+            .any(|event| event == "started:todo_write"));
+    }
+}

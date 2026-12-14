@@ -4,7 +4,7 @@
 //! payloads. P2 still defers non-filesystem execution to the UI chip runner;
 //! P4 moves mutation tools server-side.
 
-use fnscope_agent::ToolSpec;
+use fnscope_agent::{todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec};
 use serde_json::{json, Value};
 
 fn def(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -106,7 +106,7 @@ fn all_tools() -> Vec<ToolSpec> {
         "required": ["targetSchemaId", "kind"],
         "additionalProperties": true
     });
-    vec![
+    let mut catalog = vec![
         def(
             "tools.discover",
             "Load the full JSON Schema for named tools into this turn before calling them.",
@@ -492,5 +492,13 @@ fn all_tools() -> Vec<ToolSpec> {
             "Open the terminal panel.",
             object(json!({}), &[]),
         ),
-    ]
+    ];
+    // One typed source for the nested payloads; the hand-written literals above
+    // stay as the directory entry only until the remaining tools are migrated.
+    for typed in [upsert_schema_spec(), upsert_draft_spec(), todo_write_spec()] {
+        if let Some(entry) = catalog.iter_mut().find(|spec| spec.name == typed.name) {
+            *entry = typed;
+        }
+    }
+    catalog
 }

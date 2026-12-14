@@ -127,137 +127,185 @@ pub trait Tool: Send + Sync {
     fn execute(&self, call: &ToolCall) -> ToolResult;
 }
 
-/// Ordered registry of available tools.
-#[derive(Default)]
-pub struct ToolRegistry {
-    tools: Vec<Box<dyn Tool>>,
-    advertised: Vec<ToolSpec>,
-}
-
-impl ToolRegistry {
-    /// Empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers one executable tool; a later tool with the same name wins.
-    pub fn register(&mut self, tool: Box<dyn Tool>) {
-        let spec = tool.spec();
-        if self.spec(&spec.name).is_none() {
-            self.advertised.push(spec.clone());
-        }
-        let name = tool.spec().name;
-        self.tools.retain(|existing| existing.spec().name != name);
-        self.tools.push(tool);
-    }
-
-    /// Advertises a tool the server does not execute (the UI owns it).
-    pub fn register_spec(&mut self, spec: ToolSpec) {
-        if self.contains(&spec.name) {
-            return;
-        }
-        self.advertised.push(spec);
-    }
-
-    /// Advertised specs in registration order.
-    pub fn specs(&self) -> Vec<ToolSpec> {
-        self.advertised.clone()
-    }
-
-    /// Returns one advertised spec by name.
-    pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
-        self.advertised.iter().find(|spec| spec.name == name)
-    }
-
-    /// Executes a known executable tool, or returns a failed result.
-    pub fn execute(&self, call: &ToolCall) -> ToolResult {
-        match self.tools.iter().find(|tool| tool.spec().name == call.name) {
-            Some(tool) => tool.execute(call),
-            None => ToolResult::failed(format!("tool is not server-executable: {}", call.name)),
-        }
-    }
-
-    /// True when the registry advertises this name (executable or deferred).
-    pub fn contains(&self, name: &str) -> bool {
-        self.advertised.iter().any(|spec| spec.name == name)
-    }
-
-    /// True when the server owns execution for this name.
-    pub fn is_executable(&self, name: &str) -> bool {
-        self.tools.iter().any(|tool| tool.spec().name == name)
-    }
-
-    /// Number of executable tools.
-    pub fn len(&self) -> usize {
-        self.tools.len()
-    }
-
-    /// True when no executable tool is registered.
-    pub fn is_empty(&self) -> bool {
-        self.tools.is_empty()
-    }
-}
-
-/// Minimal JSON Schema validation for the object-shaped tool arguments.
+/// Recursively validates arguments against the one advertised JSON Schema.
+///
+/// This intentionally keeps the existing dependency surface: object shape,
+/// required keys, nested `properties`/`items`, enums and the common scalar
+/// constraints are checked. A malformed nested payload (for example a relation
+/// item without `targetSchemaId`) is rejected before a handler runs, so the
+/// model receives a structured observation instead of a handler panic or a
+/// silent write.
 pub fn validate_arguments(spec: &ToolSpec, args: &Value) -> Result<(), String> {
-    let Some(object) = args.as_object() else {
-        return Err("arguments must be a JSON object".to_owned());
+    validate_schema(&spec.parameters, &spec.parameters, args, "")
+}
+
+fn join_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+fn path_label(path: &str) -> String {
+    if path.is_empty() {
+        "arguments".to_owned()
+    } else {
+        format!("field `{path}`")
+    }
+}
+
+fn schema_ref<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let name = reference
+        .strip_prefix("#/$defs/")
+        .or_else(|| reference.strip_prefix("#/definitions/"))?;
+    root.get("$defs")
+        .or_else(|| root.get("definitions"))
+        .and_then(|defs| defs.get(name))
+}
+
+fn type_matches(kind: &str, value: &Value) -> bool {
+    match kind {
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "number" => value.is_number(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+fn validate_schema(root: &Value, schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+    if schema == &Value::Bool(true) || schema.is_null() {
+        return Ok(());
+    }
+    let Some(rule) = schema.as_object() else {
+        return Ok(());
     };
-    let properties = spec.parameters.get("properties").and_then(Value::as_object);
-    let required = spec
-        .parameters
-        .get("required")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for name in required.iter().filter_map(Value::as_str) {
-        if object.get(name).is_none() {
-            return Err(format!("missing required field `{name}`"));
+    if let Some(reference) = rule.get("$ref").and_then(Value::as_str) {
+        if let Some(target) = schema_ref(root, reference) {
+            return validate_schema(root, target, value, path);
         }
     }
-    if let Some(properties) = properties {
-        for (key, value) in object {
-            let Some(rule) = properties.get(key) else {
-                if spec
-                    .parameters
-                    .get("additionalProperties")
-                    .and_then(Value::as_bool)
-                    == Some(false)
-                {
-                    return Err(format!("unexpected field `{key}`"));
-                }
-                continue;
+    if let Some(kind) = rule.get("type") {
+        let matches = match kind {
+            Value::String(kind) => type_matches(kind, value),
+            Value::Array(kinds) => kinds
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|kind| type_matches(kind, value)),
+            _ => true,
+        };
+        if !matches {
+            let expected = match kind {
+                Value::String(kind) => kind.clone(),
+                Value::Array(kinds) => kinds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+                _ => "valid".to_owned(),
             };
-            if let Some(kind) = rule.get("type").and_then(Value::as_str) {
-                let matches = match kind {
-                    "string" => value.is_string(),
-                    "boolean" => value.is_boolean(),
-                    "number" => value.is_number(),
-                    "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-                    "object" => value.is_object(),
-                    "array" => value.is_array(),
-                    _ => true,
-                };
-                if !matches {
-                    return Err(format!("field `{key}` must be a {kind}"));
+            return Err(format!("{} must be a {expected}", path_label(path)));
+        }
+    }
+    if let Some(values) = rule.get("enum").and_then(Value::as_array) {
+        if !values.contains(value) {
+            return Err(format!(
+                "{} must be one of {}",
+                path_label(path),
+                values
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    if let Some(constant) = rule.get("const") {
+        if value != constant {
+            return Err(format!("{} must equal {}", path_label(path), constant));
+        }
+    }
+    if let Some(all) = rule.get("allOf").and_then(Value::as_array) {
+        for branch in all {
+            validate_schema(root, branch, value, path)?;
+        }
+    }
+    if let Some(any) = rule
+        .get("anyOf")
+        .or_else(|| rule.get("oneOf"))
+        .and_then(Value::as_array)
+    {
+        if !any
+            .iter()
+            .any(|branch| validate_schema(root, branch, value, path).is_ok())
+        {
+            return Err(format!(
+                "{} does not match any allowed shape",
+                path_label(path)
+            ));
+        }
+    }
+
+    if value.is_object() {
+        let object = value.as_object().expect("checked object");
+        if let Some(required) = rule.get("required").and_then(Value::as_array) {
+            for name in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(name) {
+                    let field = join_path(path, name);
+                    return Err(format!("missing required field `{field}`"));
                 }
             }
-            if let Some(values) = rule.get("enum").and_then(Value::as_array) {
-                if !values.contains(value) {
-                    return Err(format!(
-                        "field `{key}` must be one of {}",
-                        values
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
+        }
+        let properties = rule.get("properties").and_then(Value::as_object);
+        for (key, entry) in object {
+            let child = join_path(path, key);
+            match properties.and_then(|properties| properties.get(key)) {
+                Some(child_schema) => validate_schema(root, child_schema, entry, &child)?,
+                None => match rule.get("additionalProperties") {
+                    Some(Value::Bool(false)) => {
+                        return Err(format!("unexpected field `{child}`"));
+                    }
+                    Some(extra) if extra.is_object() => {
+                        validate_schema(root, extra, entry, &child)?;
+                    }
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    if let Some(items) = value.as_array().and_then(|_| rule.get("items")) {
+        if let Some(array) = value.as_array() {
+            for (index, entry) in array.iter().enumerate() {
+                let child = if path.is_empty() {
+                    format!("[{index}]")
+                } else {
+                    format!("{path}[{index}]")
+                };
+                validate_schema(root, items, entry, &child)?;
+            }
+        }
+    }
+    if let Some(array) = value.as_array() {
+        if let Some(min) = rule.get("minItems").and_then(Value::as_u64) {
+            if (array.len() as u64) < min {
+                return Err(format!(
+                    "{} must have at least {min} item(s)",
+                    path_label(path)
+                ));
             }
         }
     }
     Ok(())
 }
+
+/// Ordered registry of available tools lives in `tool.rs`; re-exported here for
+/// call sites that historically imported it from `tools`.
+pub use crate::tool::ToolRegistry;
 
 #[cfg(test)]
 mod tests {

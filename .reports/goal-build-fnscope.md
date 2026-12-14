@@ -863,3 +863,19 @@ Drift D-35 opened and resolved in this change. A full Tauri reinstall is needed 
 source fingerprint changes.
 Next: PR `fix/draft-edge-dialog-capture`; rebuild and reinstall both CLIs and the desktop app after
 merge.
+
+### 106 — 2026-12-14 (Wave 1: unified tool contract and backend dispatcher)
+
+Action: Implemented Steps 0–2 of the unified tool plan. `fnscope-agent::tool` now defines
+`ToolOrigin`, `ToolObservation`, `ToolContent`, `ToolHandler`, one `ToolRegistry` and
+`ToolDispatcher`. Nested schema validation is recursive, and `blueprint.upsertSchema`,
+`blueprint.upsertDraft` and `todo_write` derive their schemas from typed `serde`/`schemars`
+structs (relation items require `kind` and `targetSchemaId`; todo status is a closed enum).
+`tools.discover` and `todo_write` are handlers over the same registry; the legacy inline
+branches remain only for unit registries without handlers. Every production backend-executable
+call runs validate → permission → execute → normalize and emits one observation, including
+validation and permission failures. Golden manifest/trace tests were added; `ui.*` bridging,
+frontend chips, D-34 model migration and loop sealing were deliberately untouched.
+Verification: `cargo test -p fnscope-agent --lib` 50 passed; `cargo test -p fnscope-server --lib`
+253 passed; `cargo fmt`; UI/unchanged assets untouched. Drift D-36 resolved.
+Next: full workspace gate; PR `feat/unified-tool-dispatcher-wave1`.

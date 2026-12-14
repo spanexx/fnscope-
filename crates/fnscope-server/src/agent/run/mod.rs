@@ -30,8 +30,8 @@ use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::agent::ui_bridge::UiBridge;
 use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
 use fnscope_agent::{
-    controller, AgentEvent, ControllerConfig, EventSink, ExternalHarness, SealingReason,
-    TaskOutcome, TaskRequest, TaskTool, ToolRegistry,
+    controller, AgentEvent, ControllerConfig, DiscoverHandler, EventSink, ExternalHarness,
+    SealingReason, TaskOutcome, TaskRequest, TaskTool, TodoWriteHandler, ToolRegistry,
 };
 use fnscope_store::Store;
 use serde_json::{Map, Value};
@@ -352,6 +352,15 @@ fn build_registry(
     }
     if let Some(harness) = harness {
         registry.register(Box::new(TaskTool::new(harness)));
+    }
+    // Attach control-plane handlers after every spec exists; discovery must see
+    // the one registry, never a second advertised catalog.
+    if let Some(spec) = registry.spec("todo_write").cloned() {
+        registry.register_handler(spec, Box::new(TodoWriteHandler));
+    }
+    if let Some(spec) = registry.spec("tools.discover").cloned() {
+        let specs = registry.specs();
+        registry.register_executor(&spec.name, Box::new(DiscoverHandler::new(specs)));
     }
     registry
 }

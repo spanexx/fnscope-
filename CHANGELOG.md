@@ -3,6 +3,26 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Unified tool contract (Wave 1)
+
+### Added
+
+- `fnscope-agent::tool` now owns `ToolOrigin`, `ToolObservation`, `ToolContent`, `ToolHandler`,
+  `ToolRegistry` and `ToolDispatcher`; backend tools share one validate → permission → execute →
+  normalize → observation lifecycle.
+- Recursive input validation covers nested `properties`, `items`, `$ref`, `required`, `enum`,
+  `allOf`/`anyOf`/`oneOf` and `additionalProperties`.
+- `blueprint.upsertSchema`, `blueprint.upsertDraft` and `todo_write` schemas are generated from
+  typed `serde`/`schemars` structs; relation items now require `kind` and `targetSchemaId`.
+- `todo_write` and `tools.discover` are registered handlers; discovery filters the same registry
+  specs instead of a second execution list.
+
+### Changed
+
+- Every backend-executable call emits exactly one transcript observation, including validation
+  errors, permission denials and execution failures. `ui.*` and the frontend `actions[]` path are
+  unchanged until Wave 2.
+
 ## Unreleased — Blueprint workspace UI
 
 ### Fixed

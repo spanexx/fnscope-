@@ -18,10 +18,12 @@ pub use contract::{
     SealingReason, TranscriptMessage,
 };
 pub use labels::describe_action;
+pub(crate) use tasks::parse_tasks;
 
 use crate::diagnostics::Diagnostics;
 use crate::events::{args_preview, AgentEvent, TaskItem};
 use crate::permission::{Effect, PermissionGate, PermissionReply};
+use crate::tool::{DispatchObserver, ToolDispatcher};
 use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
@@ -29,10 +31,42 @@ use labels::{
     describe_deferred, describe_permission, invalidated_paths, is_workspace_mutation,
     permission_resources, thought_summary,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Instant;
-use tasks::{parse_tasks, with_tasks};
+use tasks::with_tasks;
 use ui_actions::{normalize_ui_call, validate_ui_call};
+
+/// Bridges dispatcher lifecycle hooks into the existing agent event stream.
+struct ControllerObserver<'a, S: EventSink> {
+    sink: &'a mut S,
+    args_preview_chars: usize,
+}
+
+impl<S: EventSink> DispatchObserver for ControllerObserver<'_, S> {
+    fn permission_asked(&mut self, call: &ToolCall) {
+        self.sink.emit(AgentEvent::PermissionAsked {
+            call_id: call.id.clone(),
+            action: call.name.clone(),
+            resources: permission_resources(call),
+            preview: describe_permission(call, self.args_preview_chars.max(400)),
+        });
+    }
+
+    fn permission_replied(&mut self, call: &ToolCall, reply: &str, feedback: Option<&str>) {
+        self.sink.emit(AgentEvent::PermissionReplied {
+            call_id: call.id.clone(),
+            reply: reply.to_owned(),
+            feedback: feedback.map(str::to_owned),
+        });
+    }
+
+    fn action_started(&mut self, call: &ToolCall) {
+        self.sink.emit(AgentEvent::ActionStarted {
+            call_id: call.id.clone(),
+            label: describe_action(call),
+        });
+    }
+}
 
 pub fn run<M: AgentModel, S: EventSink>(
     scope_id: &str,
@@ -391,7 +425,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 risk: "unknown".to_owned(),
                 reason: None,
             });
-            if call.name == "todo_write" {
+            if call.name == "todo_write" && !registry.is_executable(&call.name) {
                 executed = true;
                 let action_started = Instant::now();
                 match parse_tasks(&call.args) {
@@ -449,7 +483,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 }
                 continue;
             }
-            if call.name == "tools.discover" {
+            if call.name == "tools.discover" && !registry.is_executable(&call.name) {
                 executed = true;
                 sink.emit(AgentEvent::ActionStarted {
                     call_id: call.id.clone(),
@@ -474,18 +508,20 @@ pub fn run<M: AgentModel, S: EventSink>(
                 signatures.push(call_signature(&call, "ok"));
                 continue;
             }
-            if let Some(spec) = registry.spec(&call.name) {
-                if let Err(error) = validate_arguments(spec, &call.args) {
-                    executed = true;
-                    let message = format!("{}: {error}", call.name);
-                    sink.emit(AgentEvent::ActionFailed {
-                        call_id: call.id.clone(),
-                        error: message.clone(),
-                        retryable: true,
-                    });
-                    signatures.push(call_signature(&call, "invalid"));
-                    transcript.push(TranscriptMessage::tool(message));
-                    continue;
+            if !registry.is_executable(&call.name) {
+                if let Some(spec) = registry.spec(&call.name) {
+                    if let Err(error) = validate_arguments(spec, &call.args) {
+                        executed = true;
+                        let message = format!("{}: {error}", call.name);
+                        sink.emit(AgentEvent::ActionFailed {
+                            call_id: call.id.clone(),
+                            error: message.clone(),
+                            retryable: true,
+                        });
+                        signatures.push(call_signature(&call, "invalid"));
+                        transcript.push(TranscriptMessage::tool(message));
+                        continue;
+                    }
                 }
             }
             if registry.contains(&call.name)
@@ -573,98 +609,69 @@ pub fn run<M: AgentModel, S: EventSink>(
                 }
                 continue;
             }
-            match gate.check(&call) {
-                Effect::Allow => {}
-                Effect::Deny => {
-                    executed = true;
-                    let message = format!("permission denied: {}", call.name);
-                    sink.emit(AgentEvent::ActionFailed {
-                        call_id: call.id.clone(),
-                        error: message.clone(),
-                        retryable: false,
-                    });
-                    signatures.push(call_signature(&call, "denied"));
-                    transcript.push(TranscriptMessage::tool(message));
-                    continue;
-                }
-                Effect::Ask => {
-                    executed = true;
-                    sink.emit(AgentEvent::PermissionAsked {
-                        call_id: call.id.clone(),
-                        action: call.name.clone(),
-                        resources: permission_resources(&call),
-                        preview: describe_permission(&call, config.args_preview_chars.max(400)),
-                    });
-                    match gate.ask(&call) {
-                        PermissionReply::Once => {
-                            sink.emit(AgentEvent::PermissionReplied {
-                                call_id: call.id.clone(),
-                                reply: "once".to_owned(),
-                                feedback: None,
-                            });
-                        }
-                        PermissionReply::Always => {
-                            sink.emit(AgentEvent::PermissionReplied {
-                                call_id: call.id.clone(),
-                                reply: "always".to_owned(),
-                                feedback: None,
-                            });
-                            gate.remember(&call);
-                        }
-                        PermissionReply::Reject(feedback) => {
-                            sink.emit(AgentEvent::PermissionReplied {
-                                call_id: call.id.clone(),
-                                reply: "reject".to_owned(),
-                                feedback: feedback.clone(),
-                            });
-                            let message = feedback
-                                .filter(|text| !text.trim().is_empty())
-                                .unwrap_or_else(|| "permission rejected".to_owned());
-                            sink.emit(AgentEvent::ActionFailed {
-                                call_id: call.id.clone(),
-                                error: message.clone(),
-                                retryable: false,
-                            });
-                            signatures.push(call_signature(&call, "rejected"));
-                            transcript.push(TranscriptMessage::tool(message));
-                            continue;
-                        }
+            let observation = {
+                let mut observer = ControllerObserver {
+                    sink,
+                    args_preview_chars: config.args_preview_chars,
+                };
+                let mut dispatcher = ToolDispatcher::new(registry, gate, &mut observer);
+                dispatcher.dispatch(&call)
+            };
+            executed = true;
+            if observation.ok {
+                if call.name == "todo_write" {
+                    if let Ok(updated) =
+                        serde_json::from_value::<Vec<TaskItem>>(observation.data["tasks"].clone())
+                    {
+                        tasks = updated;
+                        sink.emit(AgentEvent::TasksUpdated {
+                            tasks: tasks.clone(),
+                        });
                     }
                 }
-            }
-            executed = true;
-            sink.emit(AgentEvent::ActionStarted {
-                call_id: call.id.clone(),
-                label: describe_action(&call),
-            });
-            let action_started = Instant::now();
-            let result = registry.execute(&call);
-            if result.ok {
+                if call.name == "tools.discover" {
+                    if let Some(found) = observation.data.get("tools").and_then(Value::as_array) {
+                        // Visibility is a turn filter over the one registry, not a
+                        // second execution catalog.
+                        let _ = found;
+                    }
+                }
                 sink.emit(AgentEvent::Observation {
                     call_id: call.id.clone(),
                     ok: true,
-                    summary: result.summary.clone(),
-                    simulated: result.simulated,
-                    duration_ms: Some(action_started.elapsed().as_millis() as u64),
-                    child_scope_id: result
+                    summary: observation.summary.clone(),
+                    simulated: observation.simulated,
+                    duration_ms: Some(observation.duration_ms),
+                    child_scope_id: observation
                         .data
                         .get("childScopeId")
                         .and_then(|value| value.as_str())
                         .map(str::to_owned),
-                    output: (!result.data.is_null()).then(|| result.data.to_string()),
+                    output: (!observation.data.is_null()).then(|| observation.data.to_string()),
                 });
+                if call.name == "tools.discover" {
+                    if let Some(found) = observation.data.get("tools").and_then(Value::as_array) {
+                        for entry in found {
+                            if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                                if !advertised.iter().any(|spec| spec.name == name) {
+                                    if let Some(spec) = registry.spec(name) {
+                                        advertised.push(spec.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if is_workspace_mutation(&call.name) {
-                    let paths = invalidated_paths(&call, &result.data);
+                    let paths = invalidated_paths(&call, &observation.data);
                     sink.emit(AgentEvent::WorkspaceInvalidated { paths });
                 }
                 if matches!(
                     call.name.as_str(),
                     "workspace.setFocus" | "workspace.clearFocus"
                 ) {
-                    // The focus tool resolves a name to an id; the UI needs the
-                    // resolved record, not the raw arguments.
                     let field = |key: &str| {
-                        result
+                        observation
                             .data
                             .get(key)
                             .and_then(|value| value.as_str())
@@ -675,7 +682,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         target_kind: field("kind"),
                         id: field("id"),
                         name: field("name"),
-                        file: result
+                        file: observation
                             .data
                             .get("file")
                             .and_then(|value| value.as_str())
@@ -683,50 +690,56 @@ pub fn run<M: AgentModel, S: EventSink>(
                         scope_id: scope_id.to_owned(),
                     });
                 }
-            } else {
-                sink.emit(AgentEvent::ActionFailed {
-                    call_id: call.id.clone(),
-                    error: result.summary.clone(),
-                    retryable: true,
-                });
-            }
-            let mut observed = format!(
-                "{}: {} -> {}",
-                call.name,
-                if result.ok { "ok" } else { "error" },
-                result.summary
-            );
-            if !result.data.is_null() {
-                observed.push_str(" | data=");
-                observed.push_str(&result.data.to_string());
-            }
-            transcript.push(TranscriptMessage::tool(observed));
-            if result.ok && crate::diagnostics::is_mutation(&call.name) {
-                if let Some(report) = diagnostics.after_mutation(&call, &result.data) {
-                    sink.emit(AgentEvent::Diagnostics {
-                        command: report.command.clone(),
-                        ok: report.ok,
-                        errors: report.errors.clone(),
-                        checked: report.checked.clone(),
-                    });
-                    if !report.ok {
-                        impact_errors = report.errors.clone();
-                        impact_retries = 0;
-                        let mut message = format!("{} reported errors", report.command);
-                        for line in &report.errors {
-                            message.push('\n');
-                            message.push_str(line);
-                        }
-                        transcript.push(TranscriptMessage::tool(message));
-                    } else {
-                        impact_errors.clear();
-                        impact_retries = 0;
+                if call.name == "todo_write" {
+                    if !tasks_complete_nudged
+                        && !tasks.is_empty()
+                        && tasks.iter().all(|task| task.status == "completed")
+                    {
+                        tasks_complete_nudged = true;
+                        transcript.push(TranscriptMessage::system(
+                            "All tasks are complete. Reply with the final answer now; do not call more tools.",
+                        ));
                     }
                 }
+                if crate::diagnostics::is_mutation(&call.name) {
+                    if let Some(report) = diagnostics.after_mutation(&call, &observation.data) {
+                        sink.emit(AgentEvent::Diagnostics {
+                            command: report.command.clone(),
+                            ok: report.ok,
+                            errors: report.errors.clone(),
+                            checked: report.checked.clone(),
+                        });
+                        if !report.ok {
+                            impact_errors = report.errors.clone();
+                            impact_retries = 0;
+                            let mut message = format!("{} reported errors", report.command);
+                            for line in &report.errors {
+                                message.push('\n');
+                                message.push_str(line);
+                            }
+                            transcript.push(TranscriptMessage::tool(message));
+                        } else {
+                            impact_errors.clear();
+                            impact_retries = 0;
+                        }
+                    }
+                }
+            } else {
+                let retryable = observation
+                    .error
+                    .as_ref()
+                    .map(|error| error.kind != "permission")
+                    .unwrap_or(true);
+                sink.emit(AgentEvent::ActionFailed {
+                    call_id: call.id.clone(),
+                    error: observation.summary.clone(),
+                    retryable,
+                });
             }
+            transcript.push(TranscriptMessage::tool(observation.transcript()));
             signatures.push(call_signature(
                 &call,
-                if result.ok { "ok" } else { "error" },
+                if observation.ok { "ok" } else { "error" },
             ));
         }
         if !executed {
