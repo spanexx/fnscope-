@@ -29,6 +29,8 @@ pub(super) struct ChildHarness {
     pub(super) next_child: AtomicUsize,
     /// Parent turn's stop flag; a cancelled parent stops its children too.
     pub(super) cancel: fnscope_agent::CancelToken,
+    /// Same UI transport as the parent, so child frontend tools use the same runtime.
+    pub(super) ui: Arc<dyn UiBridgeTransport>,
 }
 
 impl ExternalHarness for ChildHarness {
@@ -51,7 +53,7 @@ impl ExternalHarness for ChildHarness {
                 &request.description,
             )
             .map_err(|error| error.to_string())?;
-        let (outcome, _) = execute_scope(
+        let (outcome, _) = execute_scope_with_ui(
             &scope_id,
             self.parent_seq,
             mode,
@@ -69,6 +71,7 @@ impl ExternalHarness for ChildHarness {
             None,
             self.cancel.clone(),
             Vec::new(),
+            Arc::clone(&self.ui),
         )
         .map_err(|error| error.to_string())?;
         self.store

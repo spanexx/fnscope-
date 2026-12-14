@@ -3,6 +3,35 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Unified tool architecture sign-off (Wave 4)
+
+### Added
+
+- `MockBridge` transports scripted workspace snapshots, image/data payloads, simulated
+  `bridge_timeout` and `bridge_error` replies, and exposes call history for headless contract tests.
+- `TauriIpcBridge` dispatches `UiCommand` events and resolves `fnscope-ui-ack` acknowledgements over
+  native Tauri IPC through a `TauriIpcRuntime` adapter. The desktop shell installs it at runtime via
+  `WorkspaceServer::set_ui_bridge`; `UiBridgeClient` handles native Tauri events in the webview and
+  keeps the HTTP ack path in browser tabs.
+- Headless mixed-tool contract test drives discovery, `blueprint.upsertSchema`,
+  `blueprint.upsertDraft`, `blueprint.wireEdge`, `ui.switchView`, `ui.selectBlock`,
+  `ui.captureViewport`, `terminal.send` and `terminal.read` through `MockBridge` and seals
+  `final` with one observation per call.
+
+### Removed
+
+- Legacy server-side fenced `fnscope-actions` parser, `AssistantActionEnvelope`, `ACTION_ALLOWLIST`,
+  `parse_session_recalls` loop and active `AssistantResponse.actions` field.
+- `ui/src/actions/*` catalog, hand-written argument validators, `ActionBus` and provider. Historical
+  `actions_json` chips remain read-only display records.
+
+### Changed
+
+- `ToolDispatcher` is the only validation/authorization/timeout/record path for both backend and
+  frontend tools; `GET /api/tools` remains the one typed manifest while `UiBridgeClient` answers
+  runtime bridge requests.
+- Contract §42 locks the seven unified-tool invariants; drift D-38 and D-39 are resolved.
+
 ## Unreleased — Unified blueprint architecture (Wave 3)
 
 ### Added

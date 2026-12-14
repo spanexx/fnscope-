@@ -1411,19 +1411,12 @@ pub struct AssistantRequest {
     #[serde(default)] pub include: Vec<String>,
 }
 
-pub struct AssistantActionEnvelope {
-    pub verb: String,   // ui | blueprint | workspace | terminal
-    pub action: String, // closed allowlist below
-    #[serde(default)] pub args: serde_json::Map<String, serde_json::Value>,
-    #[serde(default)] pub reason: Option<String>,
-}
-
 pub struct AssistantResponse {
     pub ok: bool,
     pub answer: Option<String>,
     pub error: Option<String>,
     pub context: Option<AssistantContextSummary>,
-    #[serde(default)] pub actions: Vec<AssistantActionEnvelope>,
+    // Wave 4 removed the active `actions` field; see §42.
 }
 ```
 
@@ -1432,23 +1425,19 @@ scope-level turn renders the project label, function/file counts and a bounded f
 instead of one function's source, callers and steps. An unknown non-empty `fn_id` still returns
 `400`.
 
-The model may append exactly one fence named `fnscope-actions` containing a JSON array of at most
-four envelopes. The server strips the fence from `answer`, validates each entry against the closed
-allowlist, drops malformed/unknown entries, and returns only the survivors in `actions`. An answer
-with no fence is byte-identical and `actions` is omitted. The UI re-validates every envelope before
-dispatch. Destructive actions (`deleteSchema`, `deleteDraft`, non-dry-run `generateCode`,
-`terminal.run`, `terminal.send`) still require explicit user consent in the UI.
+**Historical note (superseded by §42).** This section described the pre-Wave-4 fenced
+`fnscope-actions` envelope. Wave 4 removed the fenced parser, `AssistantActionEnvelope`,
+`ACTION_ALLOWLIST` and the active `AssistantResponse.actions` field. The model now calls only the
+native tools supplied by `ToolDispatcher`; a provider that returns plain prose gets a plain final
+answer and no action extraction. Archived rows that still carry `assistant_messages.actions_json`
+remain readable through `AssistantMessageView.actions` and the historical event projection, but
+the UI renders them as read-only chips and never executes them.
 
-Allowlist (additive, extended by §27): `ui.{switchView,selectBlock,openDrawer,closeDrawer,focusBlock,toggleTerminal,captureViewport,newProject}`,
-`blueprint.{upsertSchema,deleteSchema,upsertDraft,deleteDraft,wireEdge}`,
-`workspace.{checkBlueprint,applyFix,generateCode,scanProject,invokeFn}`,
-`terminal.{open,run,send,read}`.
-
-`ui.newProject` is the first-class "start a project/scope" action. Its optional `name`, `path`,
-`language`, `framework`, `database` and `notes` prefill the existing New Project dialog; it creates
-nothing until the user chooses the folder and confirms. The system prompt tells the model to use it
-for a new fnscope project instead of scaffolding a sibling through `terminal.run`, unless the user
-explicitly asks for a shell scaffold.
+Native `ui.newProject` is still the first-class "start a project/scope" tool. Its optional `name`,
+`path`, `language`, `framework`, `database` and `notes` prefill the existing New Project dialog; it
+creates nothing until the user chooses the folder and confirms. The system prompt tells the model to
+use it for a new fnscope project instead of scaffolding a sibling through `terminal.run`, unless the
+user explicitly asks for a shell scaffold.
 
 ## 24. Vision-gated viewport image (2026-12-09, additive to 0.13.1)
 
@@ -1629,7 +1618,8 @@ the same shape. Invalid ceiling/mode → 400.
 
 `POST /api/assistant` / `/api/scopes/{id}/assistant` responses add:
 `"sessionId": String`, `"userSeq": i64`, `"assistantSeq": i64`, `"assistantStatus": String`.
-Existing `ok`, `answer`, `error`, `context`, `actions` and status codes are unchanged.
+Existing `ok`, `answer`, `error`, `context` and status codes are unchanged. Wave 4 (§42) removed
+the active `actions` response field; historical archives still expose `actions` on message rows.
 
 `POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
@@ -1662,12 +1652,10 @@ workspace anchor plus up to five Memory Hints plus the terminal digest plus the 
 tokens are bounded by `token_ceiling` using `ceil(chars / 4)`. `actions_json` is never serialized
 into prompt text.
 
-`session.recall` is a server-internal envelope, not a UI verb:
-`{"verb":"session","action":"recall","args":{"ids":["m14"],"radius":1}}`,
-`{"from":"m12","to":"m18"}`, `{"query":"DictationSession","limit":6}`, optional
-`"includeActions":true`. The server resolves it against SQLite, appends the result to the recall
-slot and re-invokes the model, at most two rounds per user turn. It is removed from the response
-`actions`; the UI catalog never sees it.
+Wave 4 (§42) removed the server-internal fenced `session.recall` envelope and its recall loop.
+Memory Hints are still injected from deterministic history scanning; archived `RecallQuery` store
+helpers remain for historical data and diagnostics, but no model text is parsed into a recall
+request.
 
 ### 28.4 AI settings
 
@@ -1753,8 +1741,9 @@ as `event: agent` with a JSON body:
 ```
 
 Events are persisted before broadcast. A slow client may receive `event: gap` with `{ "missed": N }`;
-it rehydrates with the per-scope events route. The existing POST response keeps `ok`, `answer`,
-`error`, `context`, `actions`, `sessionId`, `userSeq`, `assistantSeq` and `assistantStatus`.
+it rehydrates with the per-scope events route. The POST response keeps `ok`, `answer`, `error`,
+`context`, `sessionId`, `userSeq`, `assistantSeq`, `assistantStatus` and `wrote`; the active
+`actions` field was removed in Wave 4 (§42).
 
 The UI opens the stream while a real scope is selected, buffers events by `s<seq>`, and renders
 rows inside the existing `#sN` scope. Historical turns keep the `actions_json` projection fallback.
@@ -1784,9 +1773,9 @@ step budget applies.
 
 Tools the server does not execute were originally deferred to `actions_json` only after their
 arguments passed validation; §37 replaces that deferral with `UiBridgeTransport` execution for
-`ui.*`, `app.*`, `workspace.applyFix` and terminal panel verbs. The fenced `fnscope-actions` fallback
-stays parsed through the same validator, so a provider without native tool calling gets the same
-schema errors.
+`ui.*`, `app.*`, `workspace.applyFix` and terminal panel verbs. Wave 4 (§42) removes the fenced
+`fnscope-actions` fallback entirely: only native tool calls reach the validator, dispatcher and
+observation log. A provider without native tool calling receives plain prose only.
 
 ## 32. Suspended permissions and plan/build modes (2026-12-11, additive to 0.16.4)
 
@@ -2338,3 +2327,96 @@ within the assistant image budget). The legacy snapshot-only acknowledgement is 
 
 Covered by `draft_module_paths_consolidate_exports_without_clobbering` and
 `shared_simple_module_fans_into_one_file` in `fnscope-core/src/codegen.rs`.
+
+## 42. Unified tool architecture sign-off (2026-12-14, Wave 4)
+
+Wave 4 completes the four-wave unified tool architecture. It adds pluggable transports, deletes
+the legacy fenced action system and divergent UI catalog, and locks the final invariants.
+
+### 42.1 Transport adapters
+
+`crates/fnscope-server/src/agent/ui_bridge.rs` owns one `UiBridgeTransport` and three
+hot-swappable adapters:
+
+- `SseUiBridge` (browser/CLI serving): persists `AgentEvent::UiCommand`, publishes on the existing
+  scope SSE stream, and awaits `POST /api/scopes/{id}/assistant/ui-ack/{command_id}` with
+  `ACK_TIMEOUT = 6 s`.
+- `MockBridge`: deterministic in-process scripted responses for headless contract tests. Each
+  scripted `MockResponse` is `WorkspaceSnapshot(Value)`, `ImagePayload { snapshot, image }`,
+  `DataPayload { snapshot, data }`, `BridgeTimeout` or `BridgeError(String)`; helpers
+  `snapshot/image/data/timeout/error` build them. `calls()`, `commands()` and `called_actions()`
+  expose the call history for assertions.
+- `TauriIpcBridge`: implements `UiBridgeTransport` over a `TauriIpcRuntime` event adapter
+  (`emit(event, payload)` / `listen(event, handler)`) without depending on HTTP or SSE. It emits
+  `fnscope-ui-command` with `{ commandId, action, params }` and subscribes to `fnscope-ui-ack`
+  with `{ commandId, ok, snapshot?, image?, data?, error? }`; a missing ack times out cleanly and an
+  emit failure returns `BridgeError::Transport`.
+
+The desktop shell implements `TauriIpcRuntime` with `tauri::AppHandle` (`emit` / `listen_any`) and
+installs `TauriIpcBridge` in Tauri `setup` through `WorkspaceServer::set_ui_bridge` (backed by
+`AppState.ui_bridge`). `run_turn_with_ui(turn, Option<Arc<dyn UiBridgeTransport>>)` accepts the
+same runtime composition for parent and child scopes; `None` keeps `SseUiBridge`. No handler,
+`ToolDispatcher` or controller loop branch knows which transport is active. The frontend
+`UiBridgeClient` (`ui/src/lib/uiBridge.ts`) subscribes to `fnscope-ui-command` via Tauri IPC event
+plugin when desktop, emits `fnscope-ui-ack`, and falls back to the existing HTTP `ui-ack` route in
+browser tabs.
+
+### 42.2 Removed legacy fenced actions and divergent catalog
+
+Removed in `crates/fnscope-server/src/assistant.rs`:
+
+- `AssistantActionEnvelope`, `ACTION_ALLOWLIST`, `ACTION_BLOCK_OPEN`, `parse_action_block`,
+  `parse_actions_json`, `action_is_allowed`, `action_is_destructive`, `parse_session_recalls` and
+  `recall_query`.
+- The active `AssistantResponse.actions` field and `actions_json` writing for new turns.
+- The model prompt's fenced `fnscope-actions` instructions and `session.recall` fence contract.
+
+`FenceModel::interpret` now treats `BackendReply::Text` as a plain final answer; only native
+`BackendReply::ToolCalls` reach the controller. `OpenAiAssistant` calls and fenced prose are never
+parsed into tool calls. Historical `assistant_messages.actions_json` rows remain readable through
+`AssistantMessageView.actions` and the `agent/store.rs` projection, but no active path can emit or
+execute an action from them.
+
+Removed in `ui/src/actions/*`: the hand-written `ACTION_CATALOG`, argument validators
+(`validateEnvelope`, `applyToolManifest`), destructive/preview/summary helpers, `ActionBus`,
+`ActionBusProvider` and provider hooks. `ui/src/lib/contextHeader.ts` keeps the compact surface
+header; `ui/src/assistant/actions.ts` keeps only read-only normalization of archived actions
+(`normalizeHistoricalAction`, `hydrateActionChips`), terminal-result readers, `terminalShowState`,
+`contextNote` and `spokenSummary`. Archived chips are rendered display-only and can never run.
+`GET /api/tools` remains the single typed `ToolSpec` manifest for backend and frontend tools
+(`fetchToolManifest` in `ui/src/api.ts`).
+
+### 42.3 Core invariants (locked)
+
+1. **One observation per tool call.** Every model tool-call yields exactly one `ToolObservation`
+   and one transcript tool-result, including validation, permission, transport and duplicate
+   failures.
+2. **One dispatcher lifecycle.** Only `ToolDispatcher` validates, authorizes, times out, truncates
+   and records calls; handlers never emit their own observations.
+3. **One typed spec source.** Backend and frontend tools share one `ToolSpec` catalog, exposed as
+   `GET /api/tools` and used by discovery, validation, permission and the prompt.
+4. **No frontend post-turn queue.** The frontend never owns or executes a post-seal action queue;
+   it answers `UiBridgeTransport` requests inside the turn or the call fails cleanly.
+5. **Honest sealing.** `ScopeSealed` records `final | cancelled | step_limit | error |
+   permission_denied` and never rewrites the assistant's final prose.
+6. **SQLite is canonical.** The canvas is a projection of SQLite/graph state refreshed by
+   invalidation events; UI state is not a second source of truth.
+7. **Hot-swappable transports.** `MockBridge`, `SseUiBridge` and `TauriIpcBridge` implement the same
+   `UiBridgeTransport` and swap at runtime composition without touching handlers or the agent loop.
+
+### 42.4 Verification evidence
+
+- `MockBridge` scripts and call-history tests: `mock_bridge_scripts_snapshots_images_data_timeouts_errors_and_history`.
+- `TauriIpcBridge` event/ack/timeout/transport tests:
+  `tauri_ipc_bridge_emits_command_events_and_resolves_native_acks`,
+  `tauri_ipc_bridge_times_out_and_reports_transport_errors`.
+- Headless mixed loop:
+  `mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final` (discovery,
+  `blueprint.upsertSchema`, `blueprint.upsertDraft`, `blueprint.wireEdge`, `ui.switchView`,
+  `ui.selectBlock`, `ui.captureViewport`, `terminal.send`, `terminal.read`, exact final prose,
+  ten observations, captured image delivered on the next model step).
+- Runtime composition: `workspace_server_accepts_a_runtime_ui_bridge`.
+- UI: `UiBridgeClient` desktop event/ack and browser HTTP tests, historical read-only chip tests;
+  no local action catalog or validators remain (`npm --prefix ui test`, `UI_CHECK_OK`).
+- `cargo test --workspace`, `cargo fmt --all -- --check`, `CULTURE_OK`, and
+  `bash scripts/check-surfaces.sh` (`SURFACES_OK`) are the merge/sign-off gates.

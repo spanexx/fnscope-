@@ -4,7 +4,6 @@
 //! becomes visible without restarting the server. All handlers are total: a missing
 //! or corrupt manifest produces a JSON error response instead of a panic.
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -115,6 +114,8 @@ pub(crate) struct AppState {
     terminal: Arc<terminal::SessionRegistry>,
     /// Live agent turns, so a stop or a project delete can cancel them.
     runs: Arc<agent::runs::AgentRuns>,
+    /// Runtime-composed UI transport; `None` uses the default loopback SSE bridge.
+    ui_bridge: RwLock<Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>>>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -141,7 +142,24 @@ impl AppState {
             ai_config_path,
             terminal: Arc::new(terminal::SessionRegistry::new()),
             runs: Arc::new(agent::runs::AgentRuns::new()),
+            ui_bridge: RwLock::new(None),
         }
+    }
+
+    /// Returns the runtime-composed UI transport, when an embedding installed one.
+    pub(crate) fn ui_bridge(&self) -> Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>> {
+        self.ui_bridge
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Installs a runtime UI transport without touching handlers or the agent loop.
+    pub(crate) fn set_ui_bridge(&self, bridge: Arc<dyn agent::ui_bridge::UiBridgeTransport>) {
+        *self
+            .ui_bridge
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bridge);
     }
 }
 
@@ -2439,7 +2457,7 @@ async fn answer_in_scope(
         tail_question.push_str(reply);
     }
 
-    let (mut system, mut history, mut prompt) = match archived.as_ref() {
+    let (system, history, prompt) = match archived.as_ref() {
         Some(archived) => build_archived_layers(
             archived,
             &context,
@@ -2518,7 +2536,10 @@ async fn answer_in_scope(
                 access: access.to_owned(),
                 cancel: cancel.clone(),
             };
-            let ran = tokio::task::spawn_blocking(move || agent::run::run_turn(turn)).await;
+            let ui_bridge = state.ui_bridge();
+            let ran =
+                tokio::task::spawn_blocking(move || agent::run::run_turn_with_ui(turn, ui_bridge))
+                    .await;
             // Retire the entry before replying, so a delete that observes the
             // response never waits on a turn that has already sealed.
             if !run_root.is_empty() {
@@ -2530,7 +2551,6 @@ async fn answer_in_scope(
                     answer: Some(result.answer),
                     error: None,
                     context: Some(summary),
-                    actions: Vec::new(),
                     session_id: Some(archived.session_id.clone()),
                     user_seq: Some(archived.user_seq),
                     assistant_seq: Some(archived.assistant_seq),
@@ -2552,7 +2572,7 @@ async fn answer_in_scope(
 
     let memory_backend = Arc::clone(&backend);
     let answer_backend = Arc::clone(&backend);
-    let mut answered = tokio::task::spawn_blocking({
+    let answered = tokio::task::spawn_blocking({
         let system = system.clone();
         let history = history.clone();
         let prompt = prompt.clone();
@@ -2561,109 +2581,21 @@ async fn answer_in_scope(
     })
     .await;
 
-    // Internal recall loop: at most two extra model calls per user turn.
-    let mut recall_messages: Vec<fnscope_store::AssistantMessage> = Vec::new();
-    let mut recall_seqs: HashSet<i64> = HashSet::new();
-    let mut recall_failure: Option<(StatusCode, String)> = None;
-    if let (Some(archived), Some(store)) = (archived.as_ref(), store.as_ref()) {
-        let mut rounds = 0usize;
-        while rounds < MAX_RECALL_ROUNDS {
-            let Ok(Ok(raw)) = &answered else {
-                break;
-            };
-            let requests = assistant::parse_session_recalls(raw);
-            if requests.is_empty() {
-                break;
-            }
-            rounds += 1;
-            let session_id = archived.session_id.clone();
-            let store = Arc::clone(store);
-            let fetched =
-                tokio::task::spawn_blocking(move || recall_round(&store, &session_id, &requests))
-                    .await;
-            let fetched = match fetched {
-                Ok(Ok(messages)) => messages,
-                Ok(Err(error)) => {
-                    recall_failure = Some((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("session recall failed: {error}"),
-                    ));
-                    break;
-                }
-                Err(error) => {
-                    recall_failure = Some((
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("session recall task failed: {error}"),
-                    ));
-                    break;
-                }
-            };
-            for message in fetched {
-                if recall_seqs.insert(message.seq) {
-                    recall_messages.push(message);
-                }
-            }
-            recall_messages.sort_by_key(|message| message.seq);
-            // Only the recall slot changes; system and tail stay byte-identical.
-            let (next_system, next_history, next_prompt) = build_archived_layers(
-                archived,
-                &context,
-                &tail_question,
-                &question,
-                request.terminal_digest.as_deref(),
-                &active_ids,
-                &file_paths,
-                &recall_messages,
-            );
-            system = next_system;
-            history = next_history;
-            prompt = next_prompt;
-            let answer_backend = Arc::clone(&backend);
-            answered = tokio::task::spawn_blocking({
-                let system = system.clone();
-                let history = history.clone();
-                let prompt = prompt.clone();
-                let image = image.clone();
-                move || answer_backend.answer(&system, &history, &prompt, image.as_deref())
-            })
-            .await;
-        }
-    }
-
-    let (answer, actions, status, failure) = if let Some(failure) = recall_failure {
-        (None, Vec::new(), "interrupted", Some(failure))
-    } else {
-        match answered {
-            Ok(Ok(answer)) => {
-                let (answer, actions) = assistant::parse_action_block(&answer);
-                // Recall envelopes are server-internal and never reach the browser.
-                let actions: Vec<_> = actions
-                    .into_iter()
-                    .filter(|action| action.verb != "session")
-                    .collect();
-                let status = if actions.iter().any(assistant::action_is_destructive) {
-                    "awaiting_confirmation"
-                } else {
-                    "complete"
-                };
-                (Some(answer), actions, status, None)
-            }
-            Ok(Err(message)) => (
-                None,
-                Vec::new(),
-                "interrupted",
-                Some((StatusCode::BAD_GATEWAY, message)),
-            ),
-            Err(error) => (
-                None,
-                Vec::new(),
-                "interrupted",
-                Some((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("assistant task failed: {error}"),
-                )),
-            ),
-        }
+    let (answer, status, failure) = match answered {
+        Ok(Ok(answer)) => (Some(answer), "complete", None),
+        Ok(Err(message)) => (
+            None,
+            "interrupted",
+            Some((StatusCode::BAD_GATEWAY, message)),
+        ),
+        Err(error) => (
+            None,
+            "interrupted",
+            Some((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("assistant task failed: {error}"),
+            )),
+        ),
     };
 
     let succeeded = failure.is_none();
@@ -2673,11 +2605,6 @@ async fn answer_in_scope(
             let seq = archived.assistant_seq;
             let status_owned = status.to_owned();
             let content = answer.clone();
-            let actions_json = if succeeded {
-                Some(serde_json::to_string(&actions).unwrap_or_else(|_| "[]".to_owned()))
-            } else {
-                None
-            };
             let store_for_update = Arc::clone(store);
             let updated = tokio::task::spawn_blocking(move || {
                 store_for_update.update_assistant_message(
@@ -2685,7 +2612,7 @@ async fn answer_in_scope(
                     seq,
                     &status_owned,
                     content.as_deref(),
-                    actions_json.as_deref(),
+                    None,
                 )
             })
             .await;
@@ -2771,7 +2698,6 @@ async fn answer_in_scope(
         answer,
         error: None,
         context: Some(summary),
-        actions,
         session_id,
         user_seq,
         assistant_seq,
@@ -2847,25 +2773,6 @@ fn build_archived_layers(
         ceiling,
     );
     (layers.system, layers.history, layers.prompt)
-}
-
-/// Runs every recall envelope of one round, de-duplicating rows by archived seq.
-fn recall_round(
-    store: &fnscope_store::Store,
-    session_id: &str,
-    requests: &[fnscope_store::RecallQuery],
-) -> anyhow::Result<Vec<fnscope_store::AssistantMessage>> {
-    let mut merged = Vec::new();
-    let mut seen = HashSet::new();
-    for request in requests {
-        for message in store.recall_assistant_messages(session_id, request)? {
-            if seen.insert(message.seq) {
-                merged.push(message);
-            }
-        }
-    }
-    merged.sort_by_key(|message| message.seq);
-    Ok(merged)
 }
 
 /// Trims browser history for the stateless path; the archive path uses `build_layers`.
@@ -3374,9 +3281,6 @@ async fn session_settings_response(
 /// Most archived turns returned by one session route call.
 const MAX_SESSION_MESSAGES: usize = 10_000;
 
-/// Model re-invocations allowed after recall requests in one user turn.
-const MAX_RECALL_ROUNDS: usize = 2;
-
 /// Returns an assistant-shaped error body so the panel can render one shape.
 fn assistant_error(status: StatusCode, message: String) -> Response {
     (
@@ -3386,7 +3290,6 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
             answer: None,
             error: Some(message),
             context: None,
-            actions: Vec::new(),
             session_id: None,
             user_seq: None,
             assistant_seq: None,
@@ -3411,7 +3314,6 @@ fn assistant_error_archived(
             answer: None,
             error: Some(message),
             context: None,
-            actions: Vec::new(),
             session_id: archived.map(|archived| archived.session_id.clone()),
             user_seq: archived.map(|archived| archived.user_seq),
             assistant_seq: archived.map(|archived| archived.assistant_seq),
@@ -4547,7 +4449,7 @@ mod tests {
         }
     }
 
-    /// Returns an answer plus one executable fence, for the scope-level route test.
+    /// Returns plain prose for the scope-level route test.
     struct ActionMockAssistant {
         prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -4564,24 +4466,7 @@ mod tests {
                 .lock()
                 .expect("prompt log")
                 .push(prompt.to_owned());
-            Ok("Creating the schema.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"upsertSchema\",\"args\":{\"schema\":{\"name\":\"User\"}}}]\n```"
-                .to_owned())
-        }
-    }
-
-    /// Returns a destructive instruction so the archive can prove the pending status.
-    struct DestructiveMockAssistant;
-
-    impl assistant::AssistantBackend for DestructiveMockAssistant {
-        fn answer(
-            &self,
-            _system: &str,
-            _history: &[assistant::AssistantMessage],
-            _prompt: &str,
-            _image: Option<&str>,
-        ) -> Result<String, String> {
-            Ok("Deleting the schema.\n```fnscope-actions\n[{\"verb\":\"blueprint\",\"action\":\"deleteSchema\",\"args\":{\"schemaId\":\"user\"}}]\n```"
-                .to_owned())
+            Ok("Creating the schema.".to_owned())
         }
     }
 
@@ -4909,7 +4794,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assistant_allows_a_scope_level_turn_and_returns_actions() {
+    async fn assistant_allows_a_scope_level_turn_without_legacy_actions() {
         let path = write_assistant_manifest();
         let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let app = assistant_router(
@@ -4931,14 +4816,12 @@ mod tests {
         assert_eq!(body["context"]["scopeOnly"], true);
         assert_eq!(body["context"]["fnId"], "");
         assert_eq!(body["context"]["name"], "Default");
-        assert_eq!(body["actions"][0]["verb"], "blueprint");
-        assert_eq!(body["actions"][0]["action"], "upsertSchema");
-        assert_eq!(body["actions"][0]["args"]["schema"]["name"], "User");
+        assert!(body.get("actions").is_none());
 
         let prompt = prompts.lock().expect("prompt log").join("\n");
         assert!(prompt.contains("No function is selected"));
         assert!(prompt.contains("Question: Create a User schema"));
-        assert!(!prompt.contains("```fnscope-actions"));
+        assert!(!prompt.contains("fnscope-actions"));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -7490,14 +7373,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Picks one native `workspace.list_dir` call before a final answer.
+    struct ListDirAssistant {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl assistant::AssistantBackend for ListDirAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Err("native path should be used".to_owned())
+        }
+
+        fn answer_with_tools(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+            _tools: &[Value],
+        ) -> Result<assistant::BackendReply, String> {
+            let phase = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if phase == 0 {
+                return Ok(assistant::BackendReply::ToolCalls {
+                    reasoning: None,
+                    text: "Checking the folder.".to_owned(),
+                    calls: vec![assistant::NativeToolCall {
+                        id: "call-list".to_owned(),
+                        name: "workspace.list_dir".to_owned(),
+                        arguments: json!({ "path": "." }),
+                    }],
+                });
+            }
+            Ok(assistant::BackendReply::Text {
+                reasoning: None,
+                text: "The folder is empty.".to_owned(),
+            })
+        }
+    }
+
     #[tokio::test]
     async fn agent_loop_route_runs_read_only_tools_and_streams_persisted_events() {
-        let script = ScriptedAssistant::new(vec![
-            Ok("Checking the folder.\n```fnscope-actions\n[{\"verb\":\"workspace\",\"action\":\"list_dir\",\"args\":{\"path\":\".\"}}]\n```"
-                .to_owned()),
-            Ok("The folder is empty.".to_owned()),
-        ]);
-        let (app, _root, dir) = assistant_store_router(Some(Arc::new(script)));
+        let assistant = ListDirAssistant {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(assistant)));
         let response = body_json(
             call(
                 app.clone(),
@@ -7609,249 +7533,6 @@ mod tests {
                 .is_some_and(|content| content.contains("Active context"))),
             "hidden context must never be archived"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Plays a scripted answer per call so each recall round can be asserted.
-    struct ScriptedAssistant {
-        answers: Vec<Result<String, String>>,
-        calls: std::sync::atomic::AtomicUsize,
-        histories: std::sync::Arc<std::sync::Mutex<Vec<Vec<assistant::AssistantMessage>>>>,
-    }
-
-    impl ScriptedAssistant {
-        fn new(answers: Vec<Result<String, String>>) -> Self {
-            Self {
-                answers,
-                calls: std::sync::atomic::AtomicUsize::new(0),
-                histories: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-            }
-        }
-    }
-
-    impl assistant::AssistantBackend for ScriptedAssistant {
-        fn answer(
-            &self,
-            _system: &str,
-            history: &[assistant::AssistantMessage],
-            _prompt: &str,
-            _image: Option<&str>,
-        ) -> Result<String, String> {
-            self.histories
-                .lock()
-                .expect("history log")
-                .push(history.to_vec());
-            let call = self
-                .calls
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.answers
-                .get(call)
-                .cloned()
-                .unwrap_or_else(|| Ok("scripted answer".to_owned()))
-        }
-    }
-
-    /// One fence carrying only an internal recall envelope.
-    fn recall_request(reference: &str) -> String {
-        format!(
-            "Looking it up.\n```fnscope-actions\n[{{\"verb\":\"session\",\"action\":\"recall\",\"args\":{{\"ids\":[\"{reference}\"]}}}}]\n```"
-        )
-    }
-
-    #[tokio::test]
-    async fn ask_executes_one_recall_round_and_hides_the_envelope() {
-        let script = ScriptedAssistant::new(vec![
-            Ok("seed answer".to_owned()),
-            Ok(recall_request("m1")),
-            Ok("The older turn said: first question?".to_owned()),
-        ]);
-        let histories = std::sync::Arc::clone(&script.histories);
-        let (app, root, dir) = assistant_store_router(Some(std::sync::Arc::new(script)));
-
-        let _ = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "first question?", Vec::new()),
-        )
-        .await;
-        let _ = call(
-            app.clone(),
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/assistant/session/reset?scopeId={}",
-                    encode_query(&root)
-                ))
-                .body(Body::empty())
-                .expect("valid reset"),
-        )
-        .await;
-
-        let response = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "what did I ask?", Vec::new()),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let answered = body_json(response).await;
-        assert_eq!(answered["answer"], "The older turn said: first question?");
-        assert_eq!(answered["assistantStatus"], "complete");
-        assert_eq!(
-            answered["actions"].as_array().map(Vec::len).unwrap_or(0),
-            0,
-            "recall envelopes never reach the browser"
-        );
-
-        let logged = histories.lock().expect("history log");
-        assert_eq!(logged.len(), 3, "one re-invocation");
-        assert!(!logged[1]
-            .iter()
-            .any(|message| message.content.contains("[m1]")));
-        assert!(logged[2]
-            .iter()
-            .any(|message| message.content == "[m1] user: first question?"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn two_recall_rounds_accumulate_and_a_third_request_is_dropped() {
-        let final_answer = "Done.\n```fnscope-actions\n[\
-            {\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}},\
-            {\"verb\":\"session\",\"action\":\"recall\",\"args\":{\"ids\":[\"m1\"]}}\
-        ]\n```";
-        let script = ScriptedAssistant::new(vec![
-            Ok("seed answer".to_owned()),
-            Ok(recall_request("m1")),
-            Ok(recall_request("m2")),
-            Ok(final_answer.to_owned()),
-        ]);
-        let histories = std::sync::Arc::clone(&script.histories);
-        let (app, root, dir) = assistant_store_router(Some(std::sync::Arc::new(script)));
-
-        let _ = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "first question?", Vec::new()),
-        )
-        .await;
-        let _ = call(
-            app.clone(),
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/assistant/session/reset?scopeId={}",
-                    encode_query(&root)
-                ))
-                .body(Body::empty())
-                .expect("valid reset"),
-        )
-        .await;
-
-        let response = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "what did I ask?", Vec::new()),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let answered = body_json(response).await;
-        assert_eq!(answered["answer"], "Done.");
-        let actions = answered["actions"].as_array().expect("actions");
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0]["verb"], "ui");
-        assert_eq!(actions[0]["action"], "switchView");
-
-        let logged = histories.lock().expect("history log");
-        assert_eq!(
-            logged.len(),
-            4,
-            "a third recall request must not be executed"
-        );
-        assert!(logged[2]
-            .iter()
-            .any(|message| message.content.starts_with("[m1] user:")));
-        assert!(!logged[2]
-            .iter()
-            .any(|message| message.content.starts_with("[m2]")));
-        assert!(logged[3]
-            .iter()
-            .any(|message| message.content.starts_with("[m1] user:")));
-        assert!(logged[3]
-            .iter()
-            .any(|message| message.content.starts_with("[m2] assistant:")));
-
-        let session = body_json(
-            call(
-                app,
-                Request::builder()
-                    .uri("/api/scopes/default/assistant/session")
-                    .body(Body::empty())
-                    .expect("valid session"),
-            )
-            .await,
-        )
-        .await;
-        let messages = session["messages"].as_array().expect("messages");
-        let last = messages.last().expect("assistant turn");
-        assert_eq!(last["content"], "Done.");
-        assert_eq!(last["status"], "complete");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn a_recall_round_failure_marks_the_turn_interrupted() {
-        let script = ScriptedAssistant::new(vec![
-            Ok("seed answer".to_owned()),
-            Ok(recall_request("m1")),
-            Err("provider is down".to_owned()),
-        ]);
-        let (app, root, dir) = assistant_store_router(Some(std::sync::Arc::new(script)));
-
-        let _ = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "first question?", Vec::new()),
-        )
-        .await;
-        let _ = call(
-            app.clone(),
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "/api/assistant/session/reset?scopeId={}",
-                    encode_query(&root)
-                ))
-                .body(Body::empty())
-                .expect("valid reset"),
-        )
-        .await;
-
-        let response = call(
-            app.clone(),
-            assistant_request("/api/assistant", "target", "what did I ask?", Vec::new()),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        let failed = body_json(response).await;
-        assert_eq!(failed["ok"], false);
-        assert_eq!(failed["userSeq"], 3);
-        assert_eq!(failed["assistantSeq"], 4);
-        assert_eq!(failed["assistantStatus"], "interrupted");
-
-        let session = body_json(
-            call(
-                app,
-                Request::builder()
-                    .uri("/api/scopes/default/assistant/session")
-                    .body(Body::empty())
-                    .expect("valid session"),
-            )
-            .await,
-        )
-        .await;
-        let messages = session["messages"].as_array().expect("messages");
-        let last = messages.last().expect("assistant turn");
-        assert_eq!(last["status"], "interrupted");
-        assert_eq!(last["content"], "");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8163,15 +7844,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn destructive_actions_are_archived_as_awaiting_confirmation() {
-        let (app, _root, dir) = assistant_store_router(Some(Arc::new(DestructiveMockAssistant)));
+    async fn plain_assistant_turns_archive_complete_without_actions_json() {
+        let (app, _root, dir) = assistant_store_router(Some(Arc::new(MockAssistant {
+            prompts: Arc::new(std::sync::Mutex::new(Vec::new())),
+        })));
         let response = call(
             app.clone(),
-            assistant_request("/api/assistant", "target", "Delete it", Vec::new()),
+            assistant_request("/api/assistant", "target", "Explain it", Vec::new()),
         )
         .await;
-        let asked = body_json(response).await;
-        assert_eq!(asked["assistantStatus"], "awaiting_confirmation");
+        let answered = body_json(response).await;
+        assert_eq!(answered["assistantStatus"], "complete");
+        assert!(answered.get("actions").is_none());
 
         let session = body_json(
             call(
@@ -8184,13 +7868,8 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(session["messages"][1]["status"], "awaiting_confirmation");
-        assert_eq!(
-            session["messages"][1]["actions"][0]["action"],
-            "deleteSchema"
-        );
-        assert_eq!(session["messages"][1]["actions"][0]["verb"], "blueprint");
-
+        assert_eq!(session["messages"][1]["status"], "complete");
+        assert!(session["messages"][1].get("actions").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

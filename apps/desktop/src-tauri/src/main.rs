@@ -12,12 +12,41 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use fnscope_server::agent::ui_bridge::{TauriIpcBridge, TauriIpcRuntime};
 use fnscope_server::{stored_workspace_config, InvokeMode, WorkspaceServer};
 use fnscope_store::Store;
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
+};
 use tauri_plugin_dialog::DialogExt;
 
 mod terminal;
+
+/// Native Tauri event runtime backing [`TauriIpcBridge`].
+struct TauriRuntime {
+    app: AppHandle,
+}
+
+impl TauriIpcRuntime for TauriRuntime {
+    fn emit(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+        self.app
+            .emit(event, payload)
+            .map_err(|error| format!("Tauri emit failed: {error}"))
+    }
+
+    fn listen(
+        &self,
+        event: &str,
+        handler: Arc<dyn Fn(serde_json::Value) + Send + Sync>,
+    ) -> Result<(), String> {
+        self.app.listen_any(event, move |message| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(message.payload()) {
+                handler(payload);
+            }
+        });
+        Ok(())
+    }
+}
 
 /// Keeps the server runtime and its shutdown handle alive for the window's lifetime.
 struct DesktopState {
@@ -224,6 +253,24 @@ fn main() {
             pick_folder
         ])
         .setup(move |app| {
+            // Compose the native IPC UI bridge at runtime: every frontend tool now
+            // travels as Tauri events for this desktop process, with the same
+            // dispatcher and handlers as the browser/CLI lanes.
+            let runtime: Arc<dyn TauriIpcRuntime> = Arc::new(TauriRuntime {
+                app: app.handle().clone(),
+            });
+            let bridge = TauriIpcBridge::new(runtime)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let desktop = app.state::<DesktopState>();
+            let server = desktop
+                .server
+                .lock()
+                .map_err(|_| std::io::Error::other("server state is poisoned"))?;
+            if let Some(server) = server.as_ref() {
+                server.set_ui_bridge(Arc::new(bridge));
+            }
+            drop(server);
+
             // The palette query keeps the pre-paint script in sync with the saved state.
             let mut window_url = url.clone();
             if let Some(theme) = saved_theme(app.handle()) {

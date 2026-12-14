@@ -902,6 +902,8 @@ pub fn stored_workspace_config(
 pub struct WorkspaceServer {
     /// Actual bound loopback address, with the OS-assigned port.
     addr: SocketAddr,
+    /// Shared handler state, also used to compose a runtime UI transport.
+    state: Arc<crate::AppState>,
     /// Sends the graceful-shutdown signal; `None` after shutdown was requested.
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     /// The axum task, joined after the shutdown signal.
@@ -960,7 +962,8 @@ impl WorkspaceServer {
             None => None,
         };
 
-        let router = workspace_router(config);
+        let state = Arc::new(crate::AppState::new(config));
+        let router = crate::build_router(Arc::clone(&state));
         let (shutdown, receiver) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
@@ -972,6 +975,7 @@ impl WorkspaceServer {
         });
         Ok(Self {
             addr,
+            state,
             shutdown: Some(shutdown),
             task,
             active_server,
@@ -981,6 +985,12 @@ impl WorkspaceServer {
     /// Actual listener address, including the OS-assigned port when the config used `:0`.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Replaces the UI bridge for future turns at runtime (for example Tauri IPC in
+    /// the desktop shell). Handlers, dispatcher and the agent loop stay unchanged.
+    pub fn set_ui_bridge(&self, bridge: Arc<dyn crate::agent::ui_bridge::UiBridgeTransport>) {
+        self.state.set_ui_bridge(bridge);
     }
 
     /// Waits until the server stops; used by the CLI's forever-running browser lane.
@@ -1934,6 +1944,26 @@ mod tests {
         let body = body_json(call(app, get("/api/scopes")).await).await;
         assert_eq!(body["scopes"].as_array().expect("scopes").len(), 0);
         assert_eq!(body["defaultScope"], "default");
+    }
+
+    #[tokio::test]
+    async fn workspace_server_accepts_a_runtime_ui_bridge() {
+        let temp = TempDir::new();
+        let db = temp.path().join("fnscope.db");
+        let store = fnscope_store::Store::open(&db).expect("store opens");
+        let config = stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("bind"),
+            InvokeMode::Simulate,
+        )
+        .expect("config");
+        let server = WorkspaceServer::start(config)
+            .await
+            .expect("server must start");
+        assert!(server.state.ui_bridge().is_none());
+        server.set_ui_bridge(Arc::new(crate::agent::ui_bridge::MockBridge::default()));
+        assert!(server.state.ui_bridge().is_some());
+        server.shutdown().await;
     }
 
     #[tokio::test]

@@ -1,13 +1,10 @@
 //! Server adapter from the existing OpenAI-compatible backend to the pure controller.
 //!
-//! P1 uses the existing fenced-action contract so no provider migration is needed.
-//! P2 replaces this with native tool calls behind the same `AgentModel` trait.
+//! Providers receive the native tool list from the one registry; prose is final
+//! and is never parsed for a fenced action block.
 
-use crate::assistant::{
-    parse_action_block, AssistantActionEnvelope, AssistantBackend, AssistantMessage, BackendReply,
-};
+use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
-use serde_json::Value;
 use std::sync::Arc;
 
 /// Longest rendered transcript before the model prompt is clipped.
@@ -20,7 +17,6 @@ pub struct FenceModel {
     history: Vec<AssistantMessage>,
     context: String,
     image: Option<String>,
-    calls: usize,
     last_reasoning: Option<String>,
     mode: String,
     /// Signature of the newest tool observation whose images were delivered.
@@ -42,7 +38,6 @@ impl FenceModel {
             history,
             context,
             image,
-            calls: 0,
             last_reasoning: None,
             mode: "build".to_owned(),
             last_image_signature: None,
@@ -188,10 +183,10 @@ impl FenceModel {
              a new phase of a multi-step task, write one short progress sentence for the user (no \
              plan dump), then continue with tools. Before using \
              a tool that is not in the \
-             callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use exactly one \
-             ```fnscope-actions fence for calls. The final answer must be only the answer; do not \
-             repeat the plan, numbered steps or internal notes in it. State results only from tool \
-             observations.\n\n{}",
+             callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use only the \
+             native tool-calling interface; never emit a fenced action block. The final answer \
+             must be only the answer; do not repeat the plan, numbered steps or internal notes in \
+             it. State results only from tool observations.\n\n{}",
             self.context.trim(),
             directory,
             active,
@@ -201,10 +196,10 @@ impl FenceModel {
 
     /// Turns one provider reply into the controller's final or tool-call shape.
     fn interpret(&mut self, raw: BackendReply) -> Result<ModelReply, String> {
-        let (text, actions) = match raw {
+        match raw {
             BackendReply::Text { text, reasoning } => {
                 self.last_reasoning = reasoning;
-                parse_action_block(&text)
+                Ok(ModelReply::Final(text))
             }
             BackendReply::ToolCalls {
                 text,
@@ -212,7 +207,7 @@ impl FenceModel {
                 calls,
             } => {
                 self.last_reasoning = reasoning;
-                let actions = calls
+                let calls = calls
                     .into_iter()
                     .map(|call| ToolCall {
                         id: call.id,
@@ -220,31 +215,12 @@ impl FenceModel {
                         args: call.arguments,
                     })
                     .collect::<Vec<_>>();
-                if actions.is_empty() {
-                    return Ok(ModelReply::Final(text));
+                if calls.is_empty() {
+                    Ok(ModelReply::Final(text))
+                } else {
+                    Ok(ModelReply::ToolCalls { text, calls })
                 }
-                return Ok(ModelReply::ToolCalls {
-                    text,
-                    calls: actions,
-                });
             }
-        };
-        if actions.is_empty() {
-            return Ok(ModelReply::Final(text));
-        }
-        let calls = actions
-            .iter()
-            .map(|action| self.tool_call(action))
-            .collect::<Vec<_>>();
-        Ok(ModelReply::ToolCalls { text, calls })
-    }
-
-    fn tool_call(&mut self, action: &AssistantActionEnvelope) -> ToolCall {
-        self.calls += 1;
-        ToolCall {
-            id: format!("call-{}", self.calls),
-            name: format!("{}.{}", action.verb, action.action),
-            args: Value::Object(action.args.clone()),
         }
     }
 }

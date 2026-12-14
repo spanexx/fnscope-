@@ -140,30 +140,24 @@ const {
   writeTerminalInput,
 } = await bundle('src/api.ts', 'terminal-api');
 const {
-  ACTION_CATALOG,
-  applyToolManifest,
-  isDestructiveEnvelope,
-  previewAction,
-  summarizeAction,
-  validateEnvelope,
-} = await bundle('src/actions/types.ts', 'action-types');
-const {
   MAX_HEADER_CHARS,
   MAX_VISIBLE_BLOCK_IDS,
   buildContextHeader,
   serializeContextHeader,
-} = await bundle('src/actions/contextHeader.ts', 'action-context');
-const { createActionBus } = await bundle('src/actions/bus.ts', 'action-bus');
+} = await bundle('src/lib/contextHeader.ts', 'context-header');
+const {
+  UiBridgeClient,
+  UI_ACK_EVENT,
+  UI_COMMAND_EVENT,
+  normalizeUiCommand,
+} = await bundle('src/lib/uiBridge.ts', 'ui-bridge');
 const { shouldAttachViewport, VISION_QUESTION } = await bundle('src/vision/gate.ts', 'vision-gate');
 const { imageFromDataUrl } = await bundle('src/vision/capture.ts', 'vision-capture');
 const { chooseVoiceProvider, encodeWav } = await bundle('src/voice/index.ts', 'voice');
 const {
-  applyChipOutcome,
-  cancelChip,
-  cancelSendOnTakeover,
   contextNote,
   hydrateActionChips,
-  markChipRunning,
+  normalizeHistoricalAction,
   spokenSummary,
   terminalChipData,
   terminalShowState,
@@ -634,7 +628,11 @@ test('hydrated turns keep seq and rebuild chips at the stopped confirmation', ()
   );
   assert.deepEqual(
     hydrated.turns[3].actions.map((chip) => chip.status),
-    ['done', 'confirmation-required', 'queued']
+    ['queued', 'queued', 'queued']
+  );
+  assert.ok(
+    hydrated.turns[3].actions.every((chip) => chip.message.startsWith('Historical action')),
+    'pre-bridge archived chips are read-only history'
   );
 
   // Clear Working Focus hides archived turns without deleting them.
@@ -654,7 +652,7 @@ test('hydrated turns keep seq and rebuild chips at the stopped confirmation', ()
         role: 'assistant',
         content: 'partial',
         status: 'interrupted',
-        actions: [{ verb: 'terminal', action: 'run', args: { command: '' } }],
+        actions: [{ verb: 'terminal' }],
         createdAt: '',
       },
     ],
@@ -3443,7 +3441,7 @@ test('fetchSchemaLinks stays empty for compatibility scopes and missing routes',
   }
 });
 
-test('the server tool manifest drives chip validation and fixes drifted args', async () => {
+test('the server tool manifest is the one schema for frontend and backend tools', async () => {
   const manifest = [
     {
       name: 'ui.switchView',
@@ -3454,21 +3452,6 @@ test('the server tool manifest drives chip validation and fixes drifted args', a
         required: ['view'],
       },
       origin: 'frontend',
-      permission: 'allow',
-    },
-    {
-      name: 'blueprint.wireEdge',
-      description: 'Wire a draft function to a schema block.',
-      schema: {
-        type: 'object',
-        properties: {
-          fnId: { type: 'string' },
-          targetSchemaId: { type: 'string' },
-          kind: { type: 'string' },
-        },
-        required: ['fnId', 'targetSchemaId', 'kind'],
-      },
-      origin: 'backend',
       permission: 'allow',
     },
     {
@@ -3495,277 +3478,46 @@ test('the server tool manifest drives chip validation and fixes drifted args', a
   try {
     const fetched = await fetchToolManifest();
     assert.deepEqual(requested, ['/api/tools']);
+    assert.equal(fetched[0].origin, 'frontend');
     assert.equal(fetched[0].schema.properties.view.enum.includes('node'), true);
-    applyToolManifest(fetched);
+    assert.equal(fetched[1].schema.required.includes('patch'), true);
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(validateEnvelope({ verb: 'ui', action: 'switchView', args: { view: 'node' } }).ok, true);
-  assert.equal(
-    validateEnvelope({ verb: 'blueprint', action: 'wireEdge', args: { fnId: 'dfn_1', targetSchemaId: 'sch_1', kind: 'writes' } }).ok,
-    true
-  );
-  assert.equal(
-    validateEnvelope({ verb: 'blueprint', action: 'wireEdge', args: { draftId: 'dfn_1', targetSchemaId: 'sch_1', kind: 'writes' } }).ok,
-    false
-  );
-  assert.equal(validateEnvelope({ verb: 'workspace', action: 'applyFix', args: { patch: { id: 'x' } } }).ok, true);
 });
 
-test('action catalog accepts one envelope per verb', () => {
-  const samples = [
-    { verb: 'ui', action: 'switchView', args: { view: 'map' } },
-    { verb: 'ui', action: 'newProject', args: {} },
-    { verb: 'ui', action: 'newProject', args: { language: 'TypeScript', framework: 'NestJS' } },
-    { verb: 'blueprint', action: 'upsertSchema', args: { schema: { name: 'User' } } },
-    { verb: 'workspace', action: 'generateCode', args: {} },
-    { verb: 'terminal', action: 'run', args: { command: 'cargo test' } },
-  ];
-  for (const sample of samples) {
-    const result = validateEnvelope(sample);
-    assert.equal(result.ok, true, JSON.stringify(sample));
-  }
-  assert.deepEqual(
-    Object.keys(ACTION_CATALOG).sort(),
-    ['blueprint', 'terminal', 'ui', 'workspace']
-  );
-});
-
-test('action validation rejects unknown verbs, actions, missing args and bad enums', () => {
-  const cases = [
-    [{ verb: 'shell', action: 'run', args: {} }, 'unknown action verb'],
-    [{ verb: 'ui', action: 'explode', args: {} }, 'unknown action'],
-    [{ verb: 'ui', action: 'switchView', args: {} }, 'view is required'],
-    [{ verb: 'ui', action: 'switchView', args: { view: 'sideways' } }, 'view must be one of'],
-    [{ verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 42 } }, 'schemaId must be a string'],
-    [{ verb: 'terminal', action: 'run', args: { command: '' } }, 'command must not be empty'],
-    [{ verb: 'terminal', action: 'run', args: { command: 'x'.repeat(2001) } }, 'longer than 2000'],
-    ['not-an-object', 'action must be an object'],
-  ];
-  for (const [input, fragment] of cases) {
-    const result = validateEnvelope(input);
-    assert.equal(result.ok, false, JSON.stringify(input));
-    assert.match(result.error, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  }
-});
-
-test('destructive actions are explicit and confirmation names the consequence', async () => {
-  const terminal = validateEnvelope({
-    verb: 'terminal',
-    action: 'run',
-    args: { command: 'rm -rf build' },
+test('historical action chips normalize as read-only records without a local catalog', () => {
+  const normalized = normalizeHistoricalAction({
+    verb: ' ui ',
+    action: ' switchView ',
+    args: { view: 'map' },
+    reason: ' show the map ',
   });
-  const write = validateEnvelope({
-    verb: 'workspace',
-    action: 'generateCode',
-    args: { dryRun: false, overwrite: true },
+  assert.deepEqual(normalized, {
+    verb: 'ui',
+    action: 'switchView',
+    args: { view: 'map' },
+    reason: 'show the map',
   });
-  const plan = validateEnvelope({
-    verb: 'workspace',
-    action: 'generateCode',
-    args: { dryRun: true },
-  });
-  assert.equal(isDestructiveEnvelope(terminal.envelope), true);
-  assert.equal(isDestructiveEnvelope(write.envelope), true);
-  assert.equal(isDestructiveEnvelope(plan.envelope), false);
-  assert.match(previewAction(terminal.envelope), /rm -rf build/);
-  assert.match(previewAction(write.envelope), /overwrite/);
-  assert.equal(summarizeAction(plan.envelope), 'Planned code generation (dry run)');
-});
+  assert.equal(normalizeHistoricalAction({ verb: 'ui' }), null);
+  assert.equal(normalizeHistoricalAction('not an object'), null);
 
-test('the bus gates destructive work and never throws from a handler', async () => {
-  const calls = [];
-  const bus = createActionBus({
-    'ui.switchView': (args) => {
-      calls.push(args.view);
-      return true;
-    },
-    'terminal.run': (args) => {
-      calls.push(args.command);
-    },
-    'blueprint.deleteSchema': () => {
-      throw new Error('still referenced');
-    },
-  });
-
-  const refused = await bus.dispatch({
-    verb: 'terminal',
-    action: 'run',
-    args: { command: 'echo hi' },
-  });
-  assert.equal(refused.status, 'confirmation-required');
-  assert.deepEqual(calls, []);
-
-  const allowed = await bus.dispatch(
-    { verb: 'terminal', action: 'run', args: { command: 'echo hi' } },
-    { allow: true }
-  );
-  assert.equal(allowed.status, 'done');
-  assert.deepEqual(calls, ['echo hi']);
-
-  const failed = await bus.dispatch({
-    verb: 'blueprint',
-    action: 'deleteSchema',
-    args: { schemaId: 'sch_user' },
-  }, { allow: true });
-  assert.equal(failed.status, 'failed');
-  assert.match(failed.error, /still referenced/);
-
-  const invalid = await bus.dispatch({ verb: 'ui', action: 'nope', args: {} });
-  assert.equal(invalid.status, 'failed');
-});
-
-test('dispatchAll stops at the first gate and keeps order', async () => {
-  const ran = [];
-  const bus = createActionBus({
-    'ui.switchView': (args) => ran.push(`view:${args.view}`),
-    'blueprint.deleteSchema': () => ran.push('delete'),
-    'ui.closeDrawer': () => ran.push('close'),
-  });
-  const outcomes = await bus.dispatchAll([
-    { verb: 'ui', action: 'switchView', args: { view: 'node' } },
-    { verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 'sch_x' } },
-    { verb: 'ui', action: 'closeDrawer', args: {} },
-  ]);
-  assert.deepEqual(ran, ['view:node']);
-  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['done', 'confirmation-required']);
-});
-
-test('assistant action chips drop invalid envelopes and keep valid ones', () => {
   const chips = hydrateActionChips([
     { verb: 'ui', action: 'switchView', args: { view: 'map' }, reason: 'show the map' },
     { verb: 'ui', action: 'launchMissiles', args: {} },
-    { verb: 'blueprint', action: 'deleteSchema', args: { schemaId: 'sch_user' } },
-    { verb: 'terminal', action: 'run', args: {} },
-  ]);
-  assert.equal(chips.length, 2);
-  assert.equal(chips[0].id, 'action-0');
-  assert.equal(chips[0].status, 'queued');
-  assert.equal(chips[0].message, 'Switched to map view');
-  assert.match(chips[1].preview, /Delete schema sch_user/);
-});
-
-test('chip outcomes mirror the dispatcher, including consent and failure', async () => {
-  const chips = hydrateActionChips([
+    { verb: 'blueprint' },
     { verb: 'terminal', action: 'run', args: { command: 'cargo test' } },
-    { verb: 'ui', action: 'closeDrawer', args: {} },
   ]);
-  const ran = [];
-  const bus = createActionBus({
-    'terminal.run': (args) => ran.push(args.command),
-    'ui.closeDrawer': () => ran.push('close'),
-  });
-
-  const running = markChipRunning(chips[0]);
-  assert.equal(running.status, 'running');
-
-  const gated = await bus.dispatch(chips[0].envelope);
-  const waiting = applyChipOutcome(running, gated);
-  assert.equal(waiting.status, 'confirmation-required');
-  assert.match(waiting.preview, /cargo test/);
-  assert.deepEqual(ran, []);
-
-  const allowed = await bus.dispatch(chips[0].envelope, { allow: true });
-  const done = applyChipOutcome(waiting, allowed);
-  assert.equal(done.status, 'done');
-  assert.deepEqual(ran, ['cargo test']);
-
-  const failed = applyChipOutcome(chips[1], {
-    status: 'failed',
-    message: 'No handler',
-    error: 'No handler',
-  });
-  assert.equal(failed.status, 'failed');
-  assert.equal(failed.error, 'No handler');
-  assert.equal(cancelChip(chips[1]).status, 'cancelled');
-});
-
-test('terminal run, send and read validate their arguments', () => {
-  const accepted = [
-    { verb: 'terminal', action: 'run', args: { command: 'printf hello' } },
-    {
-      verb: 'terminal',
-      action: 'run',
-      args: { command: 'printf hello', sessionId: 'term-7', timeoutMs: 5000 },
-    },
-    { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: 'y' } },
-    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
-    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7', lines: 100 } },
-  ];
-  for (const envelope of accepted) {
-    assert.equal(validateEnvelope(envelope).ok, true, JSON.stringify(envelope));
-  }
-
-  const rejected = [
-    [
-      { verb: 'terminal', action: 'run', args: { command: 'ls', timeoutMs: 'soon' } },
-      'timeoutMs must be a finite number',
-    ],
-    [
-      { verb: 'terminal', action: 'send', args: { sessionId: 'term-7' } },
-      'input is required for terminal.send',
-    ],
-    [
-      { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: '' } },
-      'input must not be empty',
-    ],
-    [
-      { verb: 'terminal', action: 'read', args: {} },
-      'sessionId is required for terminal.read',
-    ],
-    [
-      { verb: 'terminal', action: 'read', args: { sessionId: 'term-7', lines: 'many' } },
-      'lines must be a finite number',
-    ],
-  ];
-  for (const [envelope, fragment] of rejected) {
-    const result = validateEnvelope(envelope);
-    assert.equal(result.ok, false, JSON.stringify(envelope));
-    assert.match(result.error, new RegExp(fragment));
-  }
-});
-
-test('terminal send and targeted run are destructive; read is read-only', async () => {
-  const send = validateEnvelope({
-    verb: 'terminal',
-    action: 'send',
-    args: { sessionId: 'term-7', input: 'y' },
-  });
-  const targetRun = validateEnvelope({
-    verb: 'terminal',
-    action: 'run',
-    args: { command: 'printf hi', sessionId: 'term-7' },
-  });
-  const read = validateEnvelope({
-    verb: 'terminal',
-    action: 'read',
-    args: { sessionId: 'term-7' },
-  });
-  assert.equal(isDestructiveEnvelope(send.envelope), true);
-  assert.equal(isDestructiveEnvelope(targetRun.envelope), true);
-  assert.equal(isDestructiveEnvelope(read.envelope), false);
-  assert.match(previewAction(send.envelope), /term-7/);
-  assert.match(previewAction(send.envelope), /"y"/);
-  assert.match(previewAction(send.envelope), /No newline is added/);
-  assert.match(previewAction(targetRun.envelope), /"printf hi\\r"/);
-  assert.equal(summarizeAction(targetRun.envelope), 'Sent to term-7: printf hi');
-
-  const writes = [];
-  const bus = createActionBus({
-    'terminal.send': (args) => writes.push(args.input),
-  });
-  const gated = await bus.dispatch(send.envelope);
-  assert.equal(gated.status, 'confirmation-required');
-  assert.deepEqual(writes, []);
-  const allowed = await bus.dispatch(send.envelope, { allow: true });
-  assert.equal(allowed.status, 'done');
-  assert.deepEqual(writes, ['y']);
+  assert.equal(chips.length, 3);
+  assert.equal(chips[0].id, 'action-0');
+  assert.equal(chips[0].status, 'done');
+  assert.equal(chips[0].message, 'ui.switchView');
+  assert.equal(chips[0].envelope.reason, 'show the map');
+  assert.equal(chips[1].message, 'ui.launchMissiles');
+  assert.equal(chips[2].message, 'terminal.run');
 });
 
 test('terminal chip data keeps digest and tail separately, digest first', () => {
-  const chip = hydrateActionChips([
-    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
-  ])[0];
   const payload = {
     status: 'done',
     sessionId: 'term-7',
@@ -3773,11 +3525,7 @@ test('terminal chip data keeps digest and tail separately, digest first', () => 
     digest: 'printf hi | exit 0 | 12 ms\nhi',
     tail: 'hi',
   };
-  const done = applyChipOutcome(chip, { status: 'done', message: 'Read term-7', data: payload });
-  assert.equal(done.status, 'done');
-  assert.deepEqual(done.data, payload);
-
-  const rendered = terminalChipData(done.data);
+  const rendered = terminalChipData(payload);
   assert.equal(rendered.status, 'done');
   assert.equal(rendered.sessionId, 'term-7');
   assert.equal(rendered.digest, payload.digest);
@@ -3795,34 +3543,90 @@ test('terminal chip data keeps digest and tail separately, digest first', () => 
   assert.equal(terminalChipData({ status: 'idle' }), null);
 });
 
-test('a takeover cancels each successive pending send prompt', () => {
-  const prompts = hydrateActionChips([
-    { verb: 'terminal', action: 'send', args: { sessionId: 'term-7', input: 'y' } },
-    { verb: 'terminal', action: 'send', args: { sessionId: 'term-8', input: 'n' } },
-    { verb: 'terminal', action: 'read', args: { sessionId: 'term-7' } },
+test('UiBridgeClient dispatches Tauri command events and emits native acks', async () => {
+  const calls = [];
+  let callback = null;
+  const internals = {
+    invoke: async (command, args) => {
+      calls.push([command, args]);
+      if (command === 'plugin:event|listen') return 42;
+      return null;
+    },
+    transformCallback: (fn) => {
+      callback = fn;
+      return 7;
+    },
+  };
+  const httpAcks = [];
+  const client = new UiBridgeClient({
+    desktop: true,
+    internals,
+    acknowledgeHttp: async (...args) => httpAcks.push(args),
+  });
+  assert.equal(client.usesDesktopIpc(), true);
+  const seen = [];
+  const unsubscribe = client.subscribe((command) => seen.push(command));
+  await Promise.resolve();
+  await Promise.resolve();
+  const listen = calls.find(([command]) => command === 'plugin:event|listen');
+  assert.equal(listen[1].event, UI_COMMAND_EVENT);
+  assert.deepEqual(listen[1].target, { kind: 'Any' });
+  assert.equal(listen[1].handler, 7);
+
+  callback({
+    payload: { commandId: 'c1', action: 'ui.switchView', params: { view: 'blueprint' } },
+  });
+  callback({ payload: { commandId: '', action: 'ui.switchView', params: {} } });
+  assert.deepEqual(seen, [
+    { commandId: 'c1', action: 'ui.switchView', params: { view: 'blueprint' } },
   ]);
-
-  const first = applyChipOutcome(markChipRunning(prompts[0]), {
-    status: 'confirmation-required',
-    message: 'Confirm',
-    preview: 'Write "y" to term-7',
+  assert.deepEqual(normalizeUiCommand({ commandId: 'c2', action: 'x', params: [] }), {
+    commandId: 'c2',
+    action: 'x',
+    params: {},
   });
-  const firstCancel = cancelSendOnTakeover(first, 'term-7');
-  assert.equal(firstCancel.status, 'cancelled');
-  assert.equal(firstCancel.message, 'You took over this prompt');
 
-  // A second send prompt in the same mount must still be cancellable.
-  const second = applyChipOutcome(markChipRunning(prompts[1]), {
-    status: 'confirmation-required',
-    message: 'Confirm',
-    preview: 'Write "n" to term-8',
+  await client.acknowledge(null, 'c1', {
+    ok: true,
+    snapshot: { view: 'node' },
+    image: { mime: 'image/jpeg', data: '/9j/AAAA' },
   });
-  const secondCancel = cancelSendOnTakeover(second, 'term-8');
-  assert.equal(secondCancel.status, 'cancelled');
-  assert.equal(secondCancel.message, 'You took over this prompt');
+  const emit = calls.find(([command]) => command === 'plugin:event|emit');
+  assert.equal(emit[1].event, UI_ACK_EVENT);
+  assert.deepEqual(emit[1].payload, {
+    commandId: 'c1',
+    ok: true,
+    snapshot: { view: 'node' },
+    image: { mime: 'image/jpeg', data: '/9j/AAAA' },
+  });
+  assert.deepEqual(httpAcks, []);
+  unsubscribe();
+  await Promise.resolve();
+  assert.ok(calls.some(([command]) => command === 'plugin:event|unlisten'));
+});
 
-  assert.equal(cancelSendOnTakeover(first, 'term-8'), null);
-  assert.equal(cancelSendOnTakeover(prompts[2], 'term-7'), null);
+test('UiBridgeClient keeps the browser HTTP acknowledgement path', async () => {
+  const httpAcks = [];
+  const client = new UiBridgeClient({
+    desktop: false,
+    internals: null,
+    acknowledgeHttp: async (scope, commandId, payload) =>
+      httpAcks.push({ scope: scope.id, commandId, payload }),
+  });
+  assert.equal(client.usesDesktopIpc(), false);
+  assert.equal(typeof client.subscribe(() => assert.fail('browser uses SSE')), 'function');
+  await client.acknowledge({ id: 'project-1' }, 'c2', {
+    ok: false,
+    snapshot: {},
+    error: 'nope',
+  });
+  assert.deepEqual(httpAcks, [
+    {
+      scope: 'project-1',
+      commandId: 'c2',
+      payload: { ok: false, snapshot: {}, error: 'nope' },
+    },
+  ]);
 });
 
 test('Show Terminal selects the PTY session without focusing the xterm', () => {
@@ -4083,20 +3887,6 @@ test('vision gate attaches only for a vision model and a visual turn', () => {
   assert.equal(VISION_QUESTION.test('the drawer overlaps the footer'), true);
 });
 
-test('the viewport action is part of the closed catalog', () => {
-  const parsed = validateEnvelope({
-    verb: 'ui',
-    action: 'captureViewport',
-    args: { target: 'drawer' },
-  });
-  assert.equal(parsed.ok, true);
-  assert.equal(summarizeAction(parsed.envelope), 'Captured the drawer viewport');
-  assert.equal(
-    validateEnvelope({ verb: 'ui', action: 'captureViewport', args: { target: 'monitor' } }).ok,
-    false
-  );
-});
-
 test('voice provider resolution prefers Speech Spark and hides the mic otherwise', () => {
   const full = { available: true, provider: 'speechspark', tts: true, stt: true };
   assert.equal(chooseVoiceProvider(full), 'speechspark');
@@ -4163,16 +3953,6 @@ test('a long header drops ids from the tail instead of corrupting the line', () 
   const parsed = JSON.parse(serialized);
   assert.equal(parsed.visibleBlockIds[0], header.visibleBlockIds[0]);
   assert.ok(parsed.visibleBlockIds.length < MAX_VISIBLE_BLOCK_IDS);
-});
-
-test('every catalog action has a human summary and a validation rule set', () => {
-  for (const [verb, actions] of Object.entries(ACTION_CATALOG)) {
-    for (const [action, spec] of Object.entries(actions)) {
-      const envelope = { verb, action, args: {} };
-      assert.match(summarizeAction(envelope), /\S/, `${verb}.${action}`);
-      assert.equal(typeof spec.args, 'object');
-    }
-  }
 });
 
 rmSync(outDir, { recursive: true, force: true });
