@@ -89,6 +89,27 @@ pub struct ToolObservation {
     pub simulated: bool,
 }
 
+/// Observations are normalized to a bounded payload before they reach the model.
+pub const MAX_OBSERVATION_CHARS: usize = 50_000;
+
+fn bounded_data(data: Value) -> (Value, bool, usize) {
+    let text = data.to_string();
+    let full = text.chars().count();
+    if full <= MAX_OBSERVATION_CHARS {
+        return (data, false, full);
+    }
+    let preview: String = text.chars().take(MAX_OBSERVATION_CHARS).collect();
+    (
+        json!({
+            "truncated": true,
+            "fullChars": full,
+            "preview": preview,
+        }),
+        true,
+        full,
+    )
+}
+
 impl ToolObservation {
     /// Convert an existing adapter result into the unified observation.
     pub fn from_result(
@@ -97,14 +118,20 @@ impl ToolObservation {
         duration: Duration,
         source: ToolOrigin,
     ) -> Self {
+        let (data, truncated, full_chars) = bounded_data(result.data);
+        let mut metadata = json!({ "simulated": result.simulated });
+        if truncated {
+            metadata["truncated"] = json!(true);
+            metadata["fullChars"] = json!(full_chars);
+        }
         Self {
             call_id: call.id.clone(),
             tool: call.name.clone(),
             ok: result.ok,
             summary: result.summary.clone(),
-            data: result.data,
+            data,
             content: Vec::new(),
-            metadata: json!({ "simulated": result.simulated }),
+            metadata,
             source,
             duration_ms: duration.as_millis() as u64,
             error: (!result.ok).then(|| ToolError::new("execution", result.summary.clone())),
@@ -832,6 +859,25 @@ mod tests {
         assert!(!observation.ok);
         assert_eq!(observation.error.as_ref().unwrap().kind, "validation");
         assert!(observation.summary.contains("targetSchemaId"));
+    }
+
+    #[test]
+    fn observations_are_bounded_before_the_model_sees_them() {
+        let call = ToolCall {
+            id: "call-big".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({}),
+        };
+        let big = "x".repeat(MAX_OBSERVATION_CHARS + 100);
+        let observation = ToolObservation::from_result(
+            &call,
+            ToolResult::done("read", json!({ "text": big })),
+            Duration::from_millis(1),
+            ToolOrigin::Backend,
+        );
+        assert!(observation.metadata["truncated"].as_bool().unwrap_or(false));
+        assert_eq!(observation.data["truncated"], true);
+        assert!(observation.data["fullChars"].as_u64().unwrap_or(0) > 50_000);
     }
 
     #[test]

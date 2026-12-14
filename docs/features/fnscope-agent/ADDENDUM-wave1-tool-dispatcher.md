@@ -30,6 +30,9 @@ status is a closed `pending | in_progress | completed` enum.
    duration, structured data and transcript text.
 6. The controller emits exactly one `Observation` or `ActionFailed` and one
    transcript row from that result.
+7. Data larger than 50,000 characters is replaced by a bounded preview plus
+   `metadata.truncated` and `fullChars`; raw payloads are never forwarded
+   unbounded to the model.
 
 `todo_write` and `tools.discover` are registered handlers. Discovery reads only
 registry specs; the controller applies the returned names to its visibility
