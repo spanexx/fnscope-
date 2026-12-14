@@ -58,3 +58,13 @@ Gate: parent→child delegation, isolated context, MCP schema + permission; full
 
 Six branches, each based on the previous: `feat/agent-p0` … `feat/agent-p5`. PRs are opened
 bottom-to-top; the stack is registered with `gh stack`; merge is a human gate.
+
+## Delivery note — Wave 1 unified tool contract (2026-12-14)
+
+`crates/fnscope-agent/src/tool.rs` now owns the one `ToolSpec`/`ToolHandler`/
+`ToolRegistry`/`ToolDispatcher` contract; nested schema validation is recursive;
+the blueprint and todo schemas are schemars-generated; and every backend-executable
+call goes through one dispatch lifecycle returning a structured `ToolObservation`.
+`tools.discover` and `todo_write` are handlers over the same registry. `ui.*`
+bridging, frontend chips and D-34 remain out of scope. Details and evidence:
+`ADDENDUM-wave1-tool-dispatcher.md`; drift D-36.

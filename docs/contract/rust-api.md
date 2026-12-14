@@ -2129,3 +2129,30 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
 - Multi-step sequences are supported for TypeScript/JavaScript classes; other runtimes reject them
   with an explicit reason. `live:false` simulates each step, and a missing runtime returns a
   labelled simulation.
+
+## 36. Unified tool contract and backend dispatcher (2026-12-14, Wave 1)
+
+`fnscope-agent::tool` is the single registry and execution contract for backend tools:
+
+- `ToolOrigin { Backend, Frontend }`; `ToolSpec` remains the one advertised schema.
+- `ToolObservation { callId, tool, ok, summary, data, content, metadata, source, durationMs,
+  error, simulated }` is returned for every dispatched call. `error` is a structured
+  `ToolError { kind, message }`; Wave 1 kinds are `not_found`, `validation`, `not_executable`,
+  `permission` and `execution`.
+- `ToolHandler` has `spec()` and `execute(&ToolCall) -> ToolResult`; existing `Tool` adapters are
+  wrapped by `LegacyHandler`. `ToolRegistry` holds exactly one spec per name plus an optional
+  handler and visibility flag.
+- `ToolDispatcher::dispatch` performs the only backend lifecycle: schema validation, permission
+  check/ask, one handler call, normalization and one observation. It never returns a deferred
+  result.
+- `validate_arguments` is recursive: nested `properties`, `items`, `$ref`, `required`, `enum`,
+  `const`, `allOf`/`anyOf`/`oneOf`, `additionalProperties` and `minItems` are checked. The typed
+  `blueprint.upsertSchema`, `blueprint.upsertDraft` and `todo_write` schemas are generated with
+  `schemars` and flattened; relation items therefore require `kind` and `targetSchemaId`.
+- `tools.discover` and `todo_write` are registered handlers. Discovery reads only registry specs;
+  the controller updates its visibility list from the observation and never executes a second
+  catalog. The controller emits exactly one `Observation` or `ActionFailed` row per dispatched
+  call, including validation and permission failures.
+
+Wave 1 deliberately leaves `ui.*`, `ui.captureViewport`, `workspace.applyFix` and the frontend
+`actions[]` path unchanged; those move to `UiBridgeTransport` in Wave 2.

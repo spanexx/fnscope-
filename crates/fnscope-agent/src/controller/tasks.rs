@@ -5,7 +5,7 @@ use crate::events::TaskItem;
 use serde_json::Value;
 
 /// Parses and validates the 	odo_write payload.
-pub(super) fn parse_tasks(args: &Value) -> Result<Vec<TaskItem>, String> {
+pub(crate) fn parse_tasks(args: &Value) -> Result<Vec<TaskItem>, String> {
     let Some(items) = args.get("tasks").and_then(Value::as_array) else {
         return Err("tasks must be an array".to_owned());
     };

@@ -233,6 +233,13 @@ D-35 is the "Edit draft edge will not close" report. A React portal keeps the Re
 
 **D-35 -> Resolved 2026-12-14.** Verified by: a real `Input.dispatchMouseEvent` in the installed Tauri WebView reproduced the retarget (`pointerdown` on Save, `pointerup`/`click` on the canvas), the same real-mouse path in Chromium against a rebuilt server now closes through Save and Cancel, and the new `canvas gestures never start from a portal dialog or an interactive card` test (168 UI tests). The branch build was installed on this machine for operator confirmation.
 
+    D-36 | 2026-12-14 | The agent catalog and each executable adapter each carried a `ToolSpec`, while validation only checked top-level keys | A nested payload could pass validation and fail inside a handler; the registry also kept a separate advertised list and executable list, so `tools.discover` was a second execution path | Resolved | fnscope-agent
+
+D-36 is Wave 1 of the unified tool architecture. `crates/fnscope-agent/src/tool.rs` now defines one `ToolSpec`/`ToolHandler`/`ToolRegistry`/`ToolDispatcher`; `validate_arguments` is recursive; `blueprint.upsertSchema`, `blueprint.upsertDraft` and `todo_write` schemas are generated from `schemars`; and every backend-executable call goes through one dispatch lifecycle that returns a structured `ToolObservation` (including validation and permission failures). `tools.discover` reads the same registry specs and only changes the turn's visibility list.
+
+**D-36 -> Resolved 2026-12-14.** Verified by: `wave1_golden_tool_manifest_and_typed_specs` (41 registry specs; relation item requires `targetSchemaId`; todo status enum), `wave1_golden_execution_traces_for_the_six_tools`, `dispatcher_validates_nested_relations_before_execution`, `dispatcher_emits_one_observation_and_runs_a_valid_call`, `dispatcher_denial_is_a_structured_observation`, plus `cargo test -p fnscope-agent --lib` (50) and `cargo test -p fnscope-server --lib` (253).
+
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry
