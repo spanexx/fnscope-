@@ -13,6 +13,7 @@ import {
 } from './actions';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
+import DetachablePanel from './components/DetachablePanel';
 import Button from './components/Button';
 import ConfirmDialog from './components/ConfirmDialog';
 import type { Crumb } from './components/BreadcrumbBar';
@@ -83,7 +84,7 @@ import {
   type BlueprintPatch,
   type BlueprintSeverity,
 } from './lib/blueprintCheck';
-import { desktopInvoke, isDesktopShell } from './lib/desktop';
+import { desktopInvoke, createPanelWindow, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
@@ -115,7 +116,11 @@ import {
   hydrateUiState,
   setUiState,
   subscribeUiState,
+  type PanelBounds,
+  type PanelId,
+  type PanelMode,
 } from './state/uiState';
+import { openWorkspaceSync, type WorkspaceSnapshot } from './lib/panelSync';
 import { pickInitialScopeId, rememberScopeId } from './state/scope';
 import { useInvocationVisual } from './state/useInvocationVisual';
 import { useMediaQuery } from './state/useMediaQuery';
@@ -127,6 +132,29 @@ import {
   type TerminalAgentApi,
 } from './terminal/agent';
 import CanvasViews from './views';
+
+/** The panel a native pop-out window was asked to show; null in the main window. */
+function readPanelWindow(): PanelId | null {
+  if (typeof window === 'undefined') return null;
+  const value = new URLSearchParams(window.location.search).get('panel');
+  return value === 'assistant' || value === 'terminal' || value === 'inspector' ? value : null;
+}
+
+/** The selected block encoded for a pop-out URL, so an inspector opens on the same target. */
+function readPanelSelection(): { kind: string; id: string } | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const kind = params.get('kind');
+  const id = params.get('id');
+  return kind && id ? { kind, id } : null;
+}
+
+const PANEL_WINDOW = readPanelWindow();
+const PANEL_SELECTION = PANEL_WINDOW ? readPanelSelection() : null;
+const PANEL_SCOPE =
+  PANEL_WINDOW && typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('scope')
+    : null;
 
 type Boot =
   | { status: 'loading' }
@@ -265,6 +293,188 @@ function WorkspaceApp() {
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
   scopeIdRef.current = scopeId;
+
+  const panels = ui.panels;
+  const canPopOut = isDesktopShell();
+  const updatePanel = useCallback((panelId: PanelId, patch: Partial<{ mode: PanelMode; bounds: PanelBounds }>) => {
+    const currentPanels = getUiState().panels;
+    setUiState({
+      panels: {
+        ...currentPanels,
+        [panelId]: { ...currentPanels[panelId], ...patch },
+      },
+    });
+  }, []);
+  const setPanelMode = useCallback(
+    (panelId: PanelId, mode: PanelMode) => updatePanel(panelId, { mode }),
+    [updatePanel]
+  );
+  const setPanelBounds = useCallback(
+    (panelId: PanelId, bounds: PanelBounds) => updatePanel(panelId, { bounds }),
+    [updatePanel]
+  );
+  const popOutPanel = useCallback(
+    async (panelId: PanelId) => {
+      if (!canPopOut) return;
+      const url = new URL(`${window.location.origin}/`);
+      url.searchParams.set('panel', panelId);
+      if (scopeId) url.searchParams.set('scope', scopeId);
+      if (panelId === 'inspector') {
+        if (draftSelectedIds[0]) {
+          url.searchParams.set('kind', 'draft');
+          url.searchParams.set('id', draftSelectedIds[0]);
+        } else if (schemaSelectedIds[0]) {
+          url.searchParams.set('kind', 'schema');
+          url.searchParams.set('id', schemaSelectedIds[0]);
+        } else if (selectedId) {
+          url.searchParams.set('kind', 'fn');
+          url.searchParams.set('id', selectedId);
+        }
+      }
+      const opened = await createPanelWindow(
+        `fnscope-panel-${panelId}`,
+        url.toString(),
+        `fnscope · ${panelId}`
+      );
+      if (opened) updatePanel(panelId, { mode: 'window' });
+    },
+    [canPopOut, scopeId, draftSelectedIds, schemaSelectedIds, selectedId, updatePanel]
+  );
+
+  // A pop-out window renders one panel only; the data hooks still run.
+  useEffect(() => {
+    if (!PANEL_WINDOW) return;
+    const root = document.documentElement;
+    root.dataset.panelWindow = PANEL_WINDOW;
+    if (PANEL_SCOPE) {
+      setScopeId(PANEL_SCOPE);
+      rememberScopeId(PANEL_SCOPE);
+    }
+    if (PANEL_WINDOW === 'assistant') setAssistantOpen(true);
+    if (PANEL_WINDOW === 'terminal') {
+      setUiState({ terminalOpen: true, terminalMaximized: false });
+    }
+    if (PANEL_WINDOW === 'inspector') {
+      setDrawerOpen(true);
+      if (PANEL_SELECTION?.kind === 'draft') {
+        setDraftEditor({ mode: 'edit', fnId: PANEL_SELECTION.id });
+        setDraftSelectedIds([PANEL_SELECTION.id]);
+      } else if (PANEL_SELECTION?.kind === 'schema') {
+        setSchemaEditor({ mode: 'edit', schemaId: PANEL_SELECTION.id });
+        setSchemaSelectedIds([PANEL_SELECTION.id]);
+      } else if (PANEL_SELECTION?.kind === 'fn') {
+        setSelectedId(PANEL_SELECTION.id);
+      }
+    }
+    return () => {
+      delete root.dataset.panelWindow;
+    };
+  }, []);
+
+  // A panel whose pop-out vanished (crash, force-quit) must come back to the dock.
+  useEffect(() => {
+    if (PANEL_WINDOW) return;
+    const current = getUiState().panels;
+    const repaired = { ...current };
+    let changed = false;
+    for (const id of ['assistant', 'terminal', 'inspector'] as PanelId[]) {
+      if (repaired[id].mode === 'window') {
+        repaired[id] = { ...repaired[id], mode: 'docked' };
+        changed = true;
+      }
+    }
+    if (changed) setUiState({ panels: repaired });
+  }, []);
+
+  // Re-apply the pop-out target once the scope data arrives; boot may clear an
+  // editor that was requested before the schema/draft list existed.
+  useEffect(() => {
+    if (!PANEL_WINDOW || !PANEL_SELECTION) return;
+    if (PANEL_SELECTION.kind === 'schema' && schemas.some((schema) => schema.id === PANEL_SELECTION.id)) {
+      setSchemaSelectedIds([PANEL_SELECTION.id]);
+      setSchemaEditor((current) =>
+        current?.schemaId === PANEL_SELECTION.id ? current : { mode: 'edit', schemaId: PANEL_SELECTION.id }
+      );
+      setDrawerOpen(true);
+    } else if (
+      PANEL_SELECTION.kind === 'draft' &&
+      drafts.some((draft) => draft.id === PANEL_SELECTION.id)
+    ) {
+      setDraftSelectedIds([PANEL_SELECTION.id]);
+      setDraftEditor((current) =>
+        current?.fnId === PANEL_SELECTION.id ? current : { mode: 'edit', fnId: PANEL_SELECTION.id }
+      );
+      setDrawerOpen(true);
+    }
+  }, [schemas, drafts]);
+
+  // Re-clamp the terminal height to the live viewport after a window resize.
+  useEffect(() => {
+    const onResize = () => {
+      const available = window.innerHeight - 46 - 26 - 32;
+      const next = clampTerminalHeight(Math.min(getUiState().terminalHeight, available));
+      if (next !== getUiState().terminalHeight) setUiState({ terminalHeight: next });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const syncRef = useRef<ReturnType<typeof openWorkspaceSync> | null>(null);
+  const workspaceState = useMemo<WorkspaceSnapshot>(
+    () => ({
+      scopeId,
+      selectedId,
+      draftSelectedIds,
+      schemaSelectedIds,
+      view,
+      theme: ui.theme,
+    }),
+    [scopeId, selectedId, draftSelectedIds, schemaSelectedIds, view, ui.theme]
+  );
+  const workspaceStateRef = useRef(workspaceState);
+  workspaceStateRef.current = workspaceState;
+
+  useEffect(() => {
+    const sync = openWorkspaceSync((message) => {
+      if (message.type === 'hello') {
+        sync.post({ type: 'state', state: workspaceStateRef.current });
+        return;
+      }
+      if (message.type === 'panel-closed') {
+        if (!PANEL_WINDOW && (message.panel === 'assistant' || message.panel === 'terminal' || message.panel === 'inspector')) {
+          updatePanel(message.panel, { mode: 'docked' });
+        }
+        return;
+      }
+      if (!PANEL_WINDOW) return;
+      const state = message.state;
+      if (state.view) setView(state.view as ViewId);
+      if (state.theme === 'paper' || state.theme === 'graphite') {
+        setUiState({ theme: state.theme });
+      }
+      if (state.selectedId) setSelectedId(state.selectedId);
+      setDraftSelectedIds(state.draftSelectedIds);
+      setSchemaSelectedIds(state.schemaSelectedIds);
+      setSchemaSelectedId(state.schemaSelectedIds[0] ?? null);
+    });
+    syncRef.current = sync;
+    sync.post({ type: 'hello' });
+    return () => {
+      sync.close();
+      syncRef.current = null;
+    };
+  }, [updatePanel]);
+
+  useEffect(() => {
+    syncRef.current?.post({ type: 'state', state: workspaceState });
+  }, [workspaceState]);
+
+  useEffect(() => {
+    if (!PANEL_WINDOW) return;
+    const sendClose = () => syncRef.current?.post({ type: 'panel-closed', panel: PANEL_WINDOW });
+    window.addEventListener('beforeunload', sendClose);
+    return () => window.removeEventListener('beforeunload', sendClose);
+  }, []);
 
   const narrowSidebar = useMediaQuery('(max-width: 979px)');
   const narrowDrawer = useMediaQuery('(max-width: 1179px)');
@@ -2165,6 +2375,100 @@ function WorkspaceApp() {
     setUiState(terminalShowState(id));
   }, []);
 
+  const panelDocked = (panelId: PanelId) =>
+    !PANEL_WINDOW ? panels[panelId].mode === 'docked' : PANEL_WINDOW === panelId;
+
+  const assistantContent =
+    scope && graph ? (
+      <AssistantPanel
+        key={scope.id}
+        open={
+          assistantOpen ||
+          panels.assistant.mode === 'floating' ||
+          PANEL_WINDOW === 'assistant'
+        }
+        onClose={() => {
+          setAssistantOpen(false);
+          setAssistantMention(null);
+          setAssistantHighlightSeq(null);
+          if (panels.assistant.mode === 'floating') setPanelMode('assistant', 'docked');
+        }}
+        mention={assistantMention}
+        onOpenSettings={openAiSettings}
+        highlightSeq={assistantHighlightSeq}
+        onFloat={() => setPanelMode('assistant', 'floating')}
+        onPopOut={() => void popOutPanel('assistant')}
+        canPopOut={canPopOut}
+      />
+    ) : null;
+
+  const drawerContent =
+    draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
+      <DraftInspector
+        key={`draft:${draftEditor.mode}:${draftEditor.fnId ?? 'new'}`}
+        scope={scope}
+        mode={draftEditor.mode}
+        draft={editorDraft}
+        schemas={schemas}
+        onClose={closeDraftEditor}
+        onSaved={handleDraftSaved}
+        onDeleted={handleDraftDeleted}
+      />
+    ) : schemaEditor && scope && (schemaEditor.mode === 'create' || editorSchema) ? (
+      <SchemaInspector
+        key={`${schemaEditor.mode}:${schemaEditor.schemaId ?? 'new'}`}
+        scope={scope}
+        mode={schemaEditor.mode}
+        schema={editorSchema}
+        schemas={schemas}
+        onClose={closeSchemaEditor}
+        onSaved={handleSchemaSaved}
+        onDeleted={handleSchemaDeleted}
+      />
+    ) : scope && selectedFn ? (
+      <InvokeDrawer
+        key={`${scope.id}:${selectedFn.id}`}
+        scope={scope}
+        fn={selectedFn}
+        compatibility={compatibility}
+        runSignal={runSignal}
+        expanded={drawerExpanded}
+        onToggleExpanded={() => setDrawerExpanded((value) => !value)}
+        runVisual={runVisual}
+        onRunStart={beginRun}
+        onRunSettled={settleRun}
+        onRunReset={resetRun}
+        onClose={closeDrawer}
+        modeOverride={invokeOverride}
+        onModeChange={setInvokeOverride}
+      />
+    ) : (
+      <InvokeEmpty
+        scope={scope}
+        compatibility={compatibility}
+        status={status}
+        onClose={closeDrawer}
+      />
+    );
+
+  const terminalContent = (
+    <Terminal
+      open={ui.terminalOpen || panels.terminal.mode === 'floating' || PANEL_WINDOW === 'terminal'}
+      height={ui.terminalHeight}
+      cwd={terminalCwd}
+      onClose={() => {
+        setUiState({ terminalOpen: false, terminalMaximized: false });
+        if (panels.terminal.mode === 'floating') setPanelMode('terminal', 'docked');
+      }}
+      onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
+      onWorkspaceChanged={refreshAfterTerminal}
+      onActivity={handleTerminalActivity}
+      onFloat={() => setPanelMode('terminal', 'floating')}
+      onPopOut={() => void popOutPanel('terminal')}
+      canPopOut={canPopOut}
+    />
+  );
+
   return (
     <AssistantActionsProvider value={assistantActions}>
       <ActionBusProvider value={actionBusValue}>
@@ -2358,72 +2662,44 @@ function WorkspaceApp() {
           </div>
         </div>
       }
-      assistant={
-        scope && graph ? (
-          <AssistantPanel
-            key={scope.id}
-            open={assistantOpen}
-            onClose={() => {
-              setAssistantOpen(false);
-              setAssistantMention(null);
-              setAssistantHighlightSeq(null);
-            }}
-            mention={assistantMention}
-            onOpenSettings={openAiSettings}
-            highlightSeq={assistantHighlightSeq}
-          />
+      assistant={panelDocked('assistant') ? assistantContent : null}
+      assistantOpen={
+        Boolean(scope) &&
+        (PANEL_WINDOW === 'assistant'
+          ? true
+          : assistantOpen && panels.assistant.mode === 'docked')
+      }
+      drawer={panelDocked('inspector') ? drawerContent : null}
+      drawerActions={
+        drawerOpen && panels.inspector.mode === 'docked' && !PANEL_WINDOW ? (
+          <div className="flex h-7 shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-faint">
+              Inspector
+            </span>
+            <span className="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                data-inspector-float
+                onClick={() => setPanelMode('inspector', 'floating')}
+                className="rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-accent/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                Float
+              </button>
+              {canPopOut ? (
+                <button
+                  type="button"
+                  data-inspector-popout
+                  onClick={() => void popOutPanel('inspector')}
+                  className="rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-accent/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  Pop out
+                </button>
+              ) : null}
+            </span>
+          </div>
         ) : null
       }
-      assistantOpen={assistantOpen && Boolean(scope)}
-      drawer={
-        draftEditor && scope && (draftEditor.mode === 'create' || editorDraft) ? (
-          <DraftInspector
-            key={`draft:${draftEditor.mode}:${draftEditor.fnId ?? 'new'}`}
-            scope={scope}
-            mode={draftEditor.mode}
-            draft={editorDraft}
-            schemas={schemas}
-            onClose={closeDraftEditor}
-            onSaved={handleDraftSaved}
-            onDeleted={handleDraftDeleted}
-          />
-        ) : schemaEditor && scope && (schemaEditor.mode === 'create' || editorSchema) ? (
-          <SchemaInspector
-            key={`${schemaEditor.mode}:${schemaEditor.schemaId ?? 'new'}`}
-            scope={scope}
-            mode={schemaEditor.mode}
-            schema={editorSchema}
-            schemas={schemas}
-            onClose={closeSchemaEditor}
-            onSaved={handleSchemaSaved}
-            onDeleted={handleSchemaDeleted}
-          />
-        ) : scope && selectedFn ? (
-          <InvokeDrawer
-            key={`${scope.id}:${selectedFn.id}`}
-            scope={scope}
-            fn={selectedFn}
-            compatibility={compatibility}
-            runSignal={runSignal}
-            expanded={drawerExpanded}
-            onToggleExpanded={() => setDrawerExpanded((value) => !value)}
-            runVisual={runVisual}
-            onRunStart={beginRun}
-            onRunSettled={settleRun}
-            onRunReset={resetRun}
-            onClose={closeDrawer}
-            modeOverride={invokeOverride}
-            onModeChange={setInvokeOverride}
-          />
-        ) : (
-          <InvokeEmpty
-            scope={scope}
-            compatibility={compatibility}
-            status={status}
-            onClose={closeDrawer}
-          />
-        )
-      }
+      drawerOpen={drawerOpen && (panels.inspector.mode === 'docked' || PANEL_WINDOW === 'inspector')}
       provenance={
         <ProvenanceStrip
           status={status}
@@ -2435,17 +2711,7 @@ function WorkspaceApp() {
           onToggleLiveOperator={toggleLiveOperator}
         />
       }
-      terminal={
-        <Terminal
-          open={ui.terminalOpen}
-          height={ui.terminalHeight}
-          cwd={terminalCwd}
-          onClose={() => setUiState({ terminalOpen: false })}
-          onHeightChange={(height) => setUiState({ terminalHeight: clampTerminalHeight(height) })}
-          onWorkspaceChanged={refreshAfterTerminal}
-          onActivity={handleTerminalActivity}
-        />
-      }
+      terminal={panelDocked('terminal') ? terminalContent : null}
         sidebarOpen={sidebarOpen}
         sidebarWidth={ui.sidebarWidth}
         onSidebarWidthChange={(width) => setUiState({ sidebarWidth: clampSidebarWidth(width) })}
@@ -2453,11 +2719,67 @@ function WorkspaceApp() {
         onAssistantWidthChange={(width) =>
           setUiState({ assistantWidth: clampAssistantWidth(width) })
         }
-        drawerOpen={drawerOpen}
         drawerExpanded={drawerExpanded}
         onCloseSidebar={() => setSidebarOpen(false)}
         onCloseDrawer={closeDrawer}
       />
+      {!PANEL_WINDOW && assistantContent && panels.assistant.mode === 'floating' ? (
+        <DetachablePanel
+          panelId="assistant"
+          title="Assistant"
+          mode="floating"
+          bounds={panels.assistant.bounds}
+          open
+          canPopOut={canPopOut}
+          onModeChange={(mode) => setPanelMode('assistant', mode)}
+          onBoundsChange={(bounds) => setPanelBounds('assistant', bounds)}
+          onPopOut={() => void popOutPanel('assistant')}
+          onClose={() => {
+            setAssistantOpen(false);
+            setPanelMode('assistant', 'docked');
+          }}
+        >
+          {assistantContent}
+        </DetachablePanel>
+      ) : null}
+      {!PANEL_WINDOW && drawerContent && panels.inspector.mode === 'floating' ? (
+        <DetachablePanel
+          panelId="inspector"
+          title="Inspector"
+          mode="floating"
+          bounds={panels.inspector.bounds}
+          open={drawerOpen}
+          canPopOut={canPopOut}
+          onModeChange={(mode) => setPanelMode('inspector', mode)}
+          onBoundsChange={(bounds) => setPanelBounds('inspector', bounds)}
+          onPopOut={() => void popOutPanel('inspector')}
+          onClose={() => {
+            closeDrawer();
+            setPanelMode('inspector', 'docked');
+          }}
+        >
+          {drawerContent}
+        </DetachablePanel>
+      ) : null}
+      {!PANEL_WINDOW && terminalContent && panels.terminal.mode === 'floating' ? (
+        <DetachablePanel
+          panelId="terminal"
+          title="Terminal"
+          mode="floating"
+          bounds={panels.terminal.bounds}
+          open={ui.terminalOpen}
+          canPopOut={canPopOut}
+          onModeChange={(mode) => setPanelMode('terminal', mode)}
+          onBoundsChange={(bounds) => setPanelBounds('terminal', bounds)}
+          onPopOut={() => void popOutPanel('terminal')}
+          onClose={() => {
+            setUiState({ terminalOpen: false, terminalMaximized: false });
+            setPanelMode('terminal', 'docked');
+          }}
+        >
+          {terminalContent}
+        </DetachablePanel>
+      ) : null}
       <AiSettingsDialog
         open={aiSettingsOpen}
         onClose={() => setAiSettingsOpen(false)}

@@ -362,3 +362,20 @@ session-recall -> session-ui.
 
 Shared locks: contract §28, `docs/drift.md`, `docs/STATUS.md`, `docs/features/session-memory/`,
 `Cargo.toml/lock`, `ui/dist`, `App.tsx` (one owner per layer).
+
+## Goal run - blueprint workspace UI (2026-12-14)
+
+Source: the operator's three-part prompt. Goal contract:
+`.reports/goal-blueprint-workspace-ui.md`. Base: `main` @ `7ba2d55` (PR #42 merged).
+Serial orchestrator lane; no child commits. Stack #45.
+
+| Layer | Branch / PR | Work | Gate |
+|---|---|---|---|
+| 1 Draft views | `feat/blueprint-draft-views` / #43 | Story + 1-Hop draft renderers, Blueprint Overview, `draftStory` | 155 UI, `UI_CHECK_OK (154)`, `CULTURE_OK` |
+| 2 Node canvas | `feat/node-swimlane-canvas` / #44 | `blueprintLayout`, swimlanes, Auto-Arrange, side-aware wires, 1-hop focus, marquee/shift/Alt-drag, rAF | 162 UI, `UI_CHECK_OK (155)`, `CULTURE_OK` |
+| 3 Panels | `feat/detachable-panels` / #45 | containment, terminal reset/clamp, `DetachablePanel`, bounds, Tauri pop-outs, sync | 167 UI, `UI_CHECK_OK (157)`, `CULTURE_OK`, `DESKTOP_ACL_OK` |
+
+Decisions: draft targets resolve drafts before schemas (D-34 logs the store gap);
+swimlane columns come from naming/topology; panel bounds live in `UiState`; Tauri
+pop-outs open `/?panel=<id>` on the same loopback origin and sync over
+`BroadcastChannel('fnscope-workspace-sync')`. No Rust, store or route change.

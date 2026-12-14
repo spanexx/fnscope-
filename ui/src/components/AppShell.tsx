@@ -14,6 +14,8 @@ interface AppShellProps {
   canvas: React.ReactNode;
   assistant: React.ReactNode;
   drawer: React.ReactNode;
+  /** Optional slim toolbar above the drawer body (panel launch controls). */
+  drawerActions?: React.ReactNode;
   provenance: React.ReactNode;
   terminal: React.ReactNode;
   sidebarOpen: boolean;
@@ -40,6 +42,7 @@ export default function AppShell({
   canvas,
   assistant,
   drawer,
+  drawerActions,
   provenance,
   terminal,
   sidebarOpen,
@@ -238,7 +241,7 @@ export default function AppShell({
           data-expanded={drawerExpanded ? 'true' : 'false'}
           aria-hidden={!drawerOpen}
         >
-          <div className="ws-drawer-inner">{drawer}</div>
+          <div className="ws-drawer-inner">{drawerActions}{drawer}</div>
         </aside>
       </div>
 

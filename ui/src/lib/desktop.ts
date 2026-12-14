@@ -48,3 +48,34 @@ export async function desktopInvoke<T = unknown>(
   if (!internals) throw new Error('the desktop shell is not available');
   return (await internals.invoke(command, args)) as T;
 }
+
+/**
+ * Open one native panel window on the same loopback origin. The caller supplies
+ * the full URL so the pop-out can carry its panel id and current focus.
+ */
+export async function createPanelWindow(
+  label: string,
+  url: string,
+  title: string
+): Promise<boolean> {
+  const internals = bridge();
+  if (!internals) return false;
+  try {
+    await internals.invoke('plugin:webview|create_webview_window', {
+      options: {
+        label,
+        url,
+        title,
+        width: 520,
+        height: 720,
+        minWidth: 320,
+        minHeight: 260,
+        resizable: true,
+        focus: true,
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -19,6 +19,7 @@ import {
   Lock,
   Mic,
   MicOff,
+  PictureInPicture2,
   Reply,
   Settings2,
   ShieldAlert,
@@ -59,6 +60,11 @@ export interface AssistantPanelProps {
   onOpenSettings?: () => void;
   /** Assistant seq the HUD asked to reveal; the drawer scrolls and flashes it. */
   highlightSeq?: number | null;
+  /** Float the assistant over the canvas. */
+  onFloat?: () => void;
+  /** Open the assistant in a native window (Tauri only). */
+  onPopOut?: () => void;
+  canPopOut?: boolean;
 }
 
 const MAX_INCLUDED = 3;
@@ -92,6 +98,9 @@ export default function AssistantPanel({
   mention,
   onOpenSettings,
   highlightSeq = null,
+  onFloat,
+  onPopOut,
+  canPopOut = false,
 }: AssistantPanelProps) {
   const { push } = useToast();
   const {
@@ -1096,6 +1105,26 @@ export default function AssistantPanel({
                 </div>
               ) : null}
             </div>
+            {onFloat ? (
+              <IconButton
+                label="Float assistant"
+                size="sm"
+                onClick={onFloat}
+                title="Float the assistant over the canvas"
+              >
+                <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            ) : null}
+            {canPopOut && onPopOut ? (
+              <IconButton
+                label="Pop out assistant"
+                size="sm"
+                onClick={onPopOut}
+                title="Pop out to a native window"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            ) : null}
             {onOpenSettings ? (
               <IconButton
                 label="AI setup"

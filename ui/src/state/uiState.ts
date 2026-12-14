@@ -71,6 +71,115 @@ export type DraftPositions = Record<string, Record<string, DraftPosition>>;
 /** Saved draft sizes keyed by scope id, then draft id. */
 export type DraftSizes = Record<string, Record<string, DraftSize>>;
 
+/** The three surfaces that can detach from the workspace shell. */
+export type PanelId = 'assistant' | 'terminal' | 'inspector';
+
+/** A panel either sits in its shell slot, floats over the canvas, or owns an OS window. */
+export type PanelMode = 'docked' | 'floating' | 'window';
+
+/** One floating panel's viewport rectangle, persisted across launches. */
+export interface PanelBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Persisted mode and floating bounds for one panel. */
+export interface PanelState {
+  mode: PanelMode;
+  bounds: PanelBounds;
+}
+
+/** All three panel states, keyed by id. */
+export type PanelStates = Record<PanelId, PanelState>;
+
+/** Floating panels never shrink below a usable editing surface. */
+export const PANEL_MIN_WIDTH = 280;
+/** Enough for a terminal prompt and several log rows. */
+export const PANEL_MIN_HEIGHT = 220;
+
+/** First-float defaults; the wrapper clamps these to the live viewport. */
+export function defaultPanelState(panelId: PanelId): PanelState {
+  switch (panelId) {
+    case 'assistant':
+      return { mode: 'docked', bounds: { x: 80, y: 72, width: 460, height: 620 } };
+    case 'terminal':
+      return { mode: 'docked', bounds: { x: 120, y: 110, width: 780, height: 400 } };
+    default:
+      return { mode: 'docked', bounds: { x: 200, y: 64, width: 480, height: 720 } };
+  }
+}
+
+/** A complete, independent default for all three panels. */
+export function defaultPanelStates(): PanelStates {
+  return {
+    assistant: defaultPanelState('assistant'),
+    terminal: defaultPanelState('terminal'),
+    inspector: defaultPanelState('inspector'),
+  };
+}
+
+/** Keep a floating rectangle inside the viewport and above the minimum size. */
+export function clampPanelBounds(
+  bounds: PanelBounds,
+  viewportWidth: number,
+  viewportHeight: number
+): PanelBounds {
+  const maxWidth = Math.max(PANEL_MIN_WIDTH, viewportWidth);
+  const maxHeight = Math.max(PANEL_MIN_HEIGHT, viewportHeight);
+  const width = Math.min(Math.max(PANEL_MIN_WIDTH, Math.round(bounds.width)), maxWidth);
+  const height = Math.min(Math.max(PANEL_MIN_HEIGHT, Math.round(bounds.height)), maxHeight);
+  return {
+    width,
+    height,
+    x: Math.min(Math.max(0, Math.round(bounds.x)), Math.max(0, viewportWidth - width)),
+    y: Math.min(Math.max(0, Math.round(bounds.y)), Math.max(0, viewportHeight - height)),
+  };
+}
+
+function isPanelMode(value: unknown): value is PanelMode {
+  return value === 'docked' || value === 'floating' || value === 'window';
+}
+
+/** Validate stored panel state; one bad panel never poisons the other two. */
+export function normalizePanelStates(value: unknown): PanelStates {
+  const base = defaultPanelStates();
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return base;
+  const record = value as Record<string, unknown>;
+  for (const panelId of ['assistant', 'terminal', 'inspector'] as PanelId[]) {
+    const raw = record[panelId];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const bounds =
+      typeof entry.bounds === 'object' && entry.bounds !== null && !Array.isArray(entry.bounds)
+        ? (entry.bounds as Record<string, unknown>)
+        : {};
+    if (
+      typeof bounds.x === 'number' &&
+      Number.isFinite(bounds.x) &&
+      typeof bounds.y === 'number' &&
+      Number.isFinite(bounds.y) &&
+      typeof bounds.width === 'number' &&
+      Number.isFinite(bounds.width) &&
+      typeof bounds.height === 'number' &&
+      Number.isFinite(bounds.height) &&
+      isPanelMode(entry.mode)
+    ) {
+      base[panelId] = {
+        mode: entry.mode,
+        bounds: {
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.round(bounds.width),
+          height: Math.round(bounds.height),
+        },
+      };
+    }
+  }
+  return base;
+}
+
 /** Everything restored on launch. */
 export interface UiState {
   scopeId: string | null;
@@ -101,6 +210,8 @@ export interface UiState {
   draftPositions: DraftPositions;
   /** User-resized draft blocks; the saved footprint beats the default card. */
   draftSizes: DraftSizes;
+  /** Docked/floating/window mode and floating bounds for the three panels. */
+  panels: PanelStates;
   /** Whether the floating Live Operator surface is on. */
   liveOperatorEnabled: boolean;
   /** Last pointer-up position of the floating icon; null means bottom-right. */
@@ -130,6 +241,7 @@ export function defaultUiState(): UiState {
     schemaSizes: {},
     draftPositions: {},
     draftSizes: {},
+    panels: defaultPanelStates(),
     liveOperatorEnabled: false,
     liveOperatorPos: null,
     liveOperatorSpeakReplies: true,
@@ -365,6 +477,7 @@ export function normalizeUiState(raw: unknown): UiState {
     schemaSizes: normalizeSchemaSizes(record.schemaSizes),
     draftPositions: normalizeDraftPositions(record.draftPositions),
     draftSizes: normalizeDraftSizes(record.draftSizes),
+    panels: normalizePanelStates(record.panels),
     liveOperatorEnabled: record.liveOperatorEnabled === true,
     liveOperatorPos: normalizeLiveOperatorPos(record.liveOperatorPos),
     liveOperatorSpeakReplies:
@@ -420,6 +533,7 @@ function sameState(left: UiState, right: UiState): boolean {
     JSON.stringify(left.schemaSizes) === JSON.stringify(right.schemaSizes) &&
     JSON.stringify(left.draftPositions) === JSON.stringify(right.draftPositions) &&
     JSON.stringify(left.draftSizes) === JSON.stringify(right.draftSizes) &&
+    JSON.stringify(left.panels) === JSON.stringify(right.panels) &&
     left.liveOperatorEnabled === right.liveOperatorEnabled &&
     JSON.stringify(left.liveOperatorPos) === JSON.stringify(right.liveOperatorPos) &&
     left.liveOperatorSpeakReplies === right.liveOperatorSpeakReplies

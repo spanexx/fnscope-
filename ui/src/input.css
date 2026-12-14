@@ -67,6 +67,8 @@
   body,
   #root {
     height: 100%;
+    overflow: hidden;
+    margin: 0;
   }
 
   body {
@@ -139,6 +141,8 @@
   display: flex;
   height: 100vh;
   height: 100dvh;
+  min-height: 0;
+  min-width: 0;
   flex-direction: column;
   overflow: hidden;
   background: rgb(var(--bg));
@@ -219,6 +223,7 @@
   position: relative;
   display: flex;
   min-height: 0;
+  min-width: 0;
   flex: 1;
 }
 
@@ -226,6 +231,7 @@
   width: var(--ws-sidebar-width, 270px);
   flex: 0 0 var(--ws-sidebar-width, 270px);
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
   border-right: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
@@ -278,6 +284,7 @@
   width: 320px;
   flex: 0 0 320px;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
   border-left: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
@@ -303,6 +310,7 @@
 
 .ws-canvas {
   min-width: 0;
+  min-height: 0;
   flex: 1;
   overflow-y: auto;
   background: rgb(var(--bg));
@@ -371,6 +379,7 @@
   position: fixed;
   left: 0.75rem;
   right: 0.75rem;
+  top: auto;
   bottom: calc(var(--ws-footer-h) + 0.75rem);
   z-index: 57;
   display: flex;
@@ -400,6 +409,7 @@
 .ws-terminal[data-maximized='true'] {
   left: 0;
   right: 0;
+  top: var(--ws-header-h);
   bottom: var(--ws-footer-h);
   height: calc(100dvh - var(--ws-header-h) - var(--ws-footer-h));
   max-height: none;
@@ -465,6 +475,7 @@
   width: var(--ws-assistant-width, 340px);
   flex: 0 0 var(--ws-assistant-width, 340px);
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
   border-left: 1px solid rgb(var(--line));
   background: rgb(var(--surface));
@@ -918,4 +929,105 @@ mark {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/*
+ * Detachable panels. The floating frame owns the geometry, so the panel bodies
+ * drop their fixed/docked positioning and fill the frame instead.
+ */
+.detachable-body > * {
+  height: 100%;
+  min-height: 0;
+}
+
+.detachable-body .ws-terminal {
+  position: static;
+  inset: auto;
+  width: 100%;
+  height: 100% !important;
+  max-height: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.detachable-body .ws-terminal-resizer {
+  display: none;
+}
+
+.detachable-body .ws-assistant-dock,
+.detachable-body .ws-drawer {
+  position: static;
+  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+}
+
+.detachable-body .ws-assistant-panel {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+}
+
+/*
+ * A pop-out window renders one panel only. The shell still loads scope/data,
+ * but every unrelated surface is hidden and the chosen panel fills the window.
+ */
+html[data-panel-window] .ws-topbar,
+html[data-panel-window] .ws-sidebar,
+html[data-panel-window] .ws-sidebar-resizer,
+html[data-panel-window] .ws-canvas,
+html[data-panel-window] .ws-provenance,
+html[data-panel-window] .ws-backdrop {
+  display: none;
+}
+
+html[data-panel-window] .ws-body {
+  height: 100dvh;
+  min-height: 0;
+}
+
+html[data-panel-window='assistant'] .ws-assistant-dock {
+  position: static;
+  width: 100vw;
+  flex-basis: 100vw;
+  border-left: 0;
+}
+
+html[data-panel-window='assistant'] .ws-assistant-panel {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+}
+
+html[data-panel-window='assistant'] .ws-assistant-resizer,
+html[data-panel-window='assistant'] .ws-drawer {
+  display: none;
+}
+
+html[data-panel-window='inspector'] .ws-drawer {
+  position: static;
+  width: 100vw;
+  flex-basis: 100vw;
+  border-left: 0;
+}
+
+html[data-panel-window='inspector'] .ws-assistant-dock,
+html[data-panel-window='inspector'] .ws-assistant-resizer {
+  display: none;
+}
+
+html[data-panel-window='terminal'] .ws-body {
+  display: none;
+}
+
+html[data-panel-window='terminal'] .ws-terminal {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh !important;
+  max-height: none;
+  border: 0;
 }

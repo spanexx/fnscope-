@@ -69,7 +69,11 @@ const {
   layoutBlueprintSwimlanes,
   SWIMLANE_COLUMN_STEP,
   SWIMLANE_ROW_GAP,
-} = await bundle('src/lib/blueprintLayout.ts', 'blueprint-layout');const {
+} = await bundle('src/lib/blueprintLayout.ts', 'blueprint-layout');
+const { normalizeWorkspaceMessage, normalizeWorkspaceSnapshot } = await bundle(
+  'src/lib/panelSync.ts',
+  'panel-sync'
+);const {
   boundaryTrail,
   moduleOfFile,
   resolveScopeBoundary,
@@ -91,11 +95,16 @@ const {
   ASSISTANT_MAX,
   ASSISTANT_MIN,
   clampAssistantWidth,
+  clampPanelBounds,
   clampSidebarWidth,
   clampTerminalHeight,
+  defaultPanelStates,
   normalizeDraftPositions,
   normalizeDraftSizes,
+  normalizePanelStates,
   normalizeUiState,
+  PANEL_MIN_HEIGHT,
+  PANEL_MIN_WIDTH,
 } = await bundle('src/state/uiState.ts', 'ui-state');
 const { isWorkspaceCommand, pathCompletionContext, promptFor, quoteCompletion, shortCwd, suggestCommands, tokenizeCommand } = await bundle(
   'src/lib/terminal.ts',
@@ -4464,4 +4473,79 @@ test('edge verbs map to the four colour families', () => {
   assert.equal(blueprintEdgeClass('writes'), 'text-warn');
   assert.equal(blueprintEdgeClass('reads'), 'text-ok');
   assert.equal(blueprintEdgeClass('relation'), 'text-muted');
+});
+
+test('panels default to docked with usable isolated bounds', () => {
+  const panels = defaultPanelStates();
+  assert.deepEqual(Object.keys(panels).sort(), ['assistant', 'inspector', 'terminal']);
+  for (const panel of Object.values(panels)) {
+    assert.equal(panel.mode, 'docked');
+    assert.ok(panel.bounds.width >= PANEL_MIN_WIDTH);
+    assert.ok(panel.bounds.height >= PANEL_MIN_HEIGHT);
+  }
+});
+
+test('floating panel bounds stay inside the viewport and above the minimum', () => {
+  const clamped = clampPanelBounds({ x: -40, y: 900, width: 100, height: 100 }, 900, 700);
+  assert.equal(clamped.width, PANEL_MIN_WIDTH);
+  assert.equal(clamped.height, PANEL_MIN_HEIGHT);
+  assert.equal(clamped.x, 0);
+  assert.equal(clamped.y, 700 - PANEL_MIN_HEIGHT);
+  const tooBig = clampPanelBounds({ x: 50, y: 50, width: 2000, height: 2000 }, 900, 700);
+  assert.equal(tooBig.width, 900);
+  assert.equal(tooBig.height, 700);
+  assert.equal(tooBig.x, 0);
+  assert.equal(tooBig.y, 0);
+});
+
+test('panel state validation keeps one bad panel from poisoning the others', () => {
+  const panels = normalizePanelStates({
+    assistant: { mode: 'floating', bounds: { x: 10, y: 20, width: 400, height: 500 } },
+    terminal: { mode: 'bogus', bounds: { x: 0, y: 0, width: 1, height: 1 } },
+    inspector: 'nope',
+  });
+  assert.equal(panels.assistant.mode, 'floating');
+  assert.deepEqual(panels.assistant.bounds, { x: 10, y: 20, width: 400, height: 500 });
+  assert.equal(panels.terminal.mode, 'docked');
+  assert.equal(panels.terminal.bounds.width, 780);
+  assert.equal(panels.inspector.mode, 'docked');
+});
+
+test('workspace sync accepts a complete snapshot and drops a malformed one', () => {
+  const valid = normalizeWorkspaceSnapshot({
+    scopeId: 'default',
+    selectedId: 'fn_a',
+    draftSelectedIds: ['fn_a'],
+    schemaSelectedIds: ['sch_b'],
+    view: 'node',
+    theme: 'graphite',
+  });
+  assert.deepEqual(valid, {
+    scopeId: 'default',
+    selectedId: 'fn_a',
+    draftSelectedIds: ['fn_a'],
+    schemaSelectedIds: ['sch_b'],
+    view: 'node',
+    theme: 'graphite',
+  });
+  assert.equal(normalizeWorkspaceSnapshot({ ...valid, draftSelectedIds: ['fn_a', 3] }), null);
+  assert.equal(normalizeWorkspaceSnapshot({ ...valid, view: '' }), null);
+  assert.deepEqual(normalizeWorkspaceMessage({ type: 'hello' }), { type: 'hello' });
+  assert.deepEqual(normalizeWorkspaceMessage({ type: 'panel-closed', panel: 'terminal' }), {
+    type: 'panel-closed',
+    panel: 'terminal',
+  });
+  assert.equal(normalizeWorkspaceMessage({ type: 'state', state: { view: 'node' } }), null);
+  assert.equal(normalizeWorkspaceMessage({ type: 'unknown' }), null);
+});
+
+test('ui state restores panels or falls back to the docked defaults', () => {
+  const restored = normalizeUiState({
+    panels: { terminal: { mode: 'window', bounds: { x: 2, y: 3, width: 600, height: 400 } } },
+  });
+  assert.equal(restored.panels.terminal.mode, 'window');
+  assert.deepEqual(restored.panels.terminal.bounds, { x: 2, y: 3, width: 600, height: 400 });
+  assert.equal(restored.panels.assistant.mode, 'docked');
+  const fallback = normalizeUiState({});
+  assert.equal(fallback.panels.assistant.mode, 'docked');
 });
