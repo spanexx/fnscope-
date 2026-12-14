@@ -1,4 +1,4 @@
-import type { ViewId } from '../lib/types';
+import type { ToolManifestEntry, ViewId } from '../lib/types';
 
 /**
  * Four verbs replace the MCP tool catalog, so one assistant turn stays compact.
@@ -15,7 +15,7 @@ export interface ActionEnvelope {
   reason?: string;
 }
 
-export type ArgType = 'string' | 'boolean' | 'number' | 'object';
+export type ArgType = 'string' | 'boolean' | 'number' | 'object' | 'array';
 
 /** Declarative argument rule; unknown extra keys are ignored for forward compatibility. */
 export interface ArgRule {
@@ -151,7 +151,7 @@ export const ACTION_CATALOG: Record<ActionVerb, Record<string, ActionSpec>> = {
     },
     wireEdge: {
       args: {
-        draftId: { type: 'string' },
+        fnId: { type: 'string' },
         targetSchemaId: { type: 'string' },
         kind: { type: 'string' },
         label: { type: 'string', optional: true },
@@ -256,6 +256,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function schemaType(rule: Record<string, unknown>): ArgType {
+  const type = Array.isArray(rule.type) ? rule.type.find((value) => value !== 'null') : rule.type;
+  if (type === 'boolean') return 'boolean';
+  if (type === 'number' || type === 'integer') return 'number';
+  if (type === 'array') return 'array';
+  if (type === 'object') return 'object';
+  return 'string';
+}
+
+function rulesFromSchema(parameters: Record<string, unknown>): Record<string, ArgRule> | null {
+  const properties = isRecord(parameters.properties) ? parameters.properties : {};
+  const required = Array.isArray(parameters.required)
+    ? parameters.required.filter((value): value is string => typeof value === 'string')
+    : [];
+  const rules: Record<string, ArgRule> = {};
+  for (const [name, raw] of Object.entries(properties)) {
+    if (!isRecord(raw)) continue;
+    const rule: ArgRule = {
+      type: schemaType(raw),
+      optional: !required.includes(name),
+    };
+    if (Array.isArray(raw.enum)) {
+      const values = raw.enum.filter((value): value is string => typeof value === 'string');
+      if (values.length) rule.values = values;
+    }
+    if (typeof raw.maxLength === 'number') rule.maxLength = raw.maxLength;
+    rules[name] = rule;
+  }
+  return rules;
+}
+
+/**
+ * Replace the hand-written argument rules with the server's manifest.
+ *
+ * Hand-written summaries and confirmation copy stay because they are human
+ * wording; only argument names/types/enums come from the one Rust catalog.
+ */
+export function applyToolManifest(entries: ToolManifestEntry[]): void {
+  for (const entry of entries) {
+    const separator = entry.name.indexOf('.');
+    if (separator <= 0) continue;
+    const verb = entry.name.slice(0, separator) as ActionVerb;
+    const action = entry.name.slice(separator + 1);
+    const spec = ACTION_CATALOG[verb]?.[action];
+    if (!spec || !isRecord(entry.schema)) continue;
+    const rules = rulesFromSchema(entry.schema);
+    if (rules) spec.args = rules;
+  }
+}
+
 function checkArg(name: string, rule: ArgRule, value: unknown): string | null {
   switch (rule.type) {
     case 'string':
@@ -267,6 +317,9 @@ function checkArg(name: string, rule: ArgRule, value: unknown): string | null {
         return `${name} must be one of ${rule.values.join(', ')}`;
       }
       if (!rule.optional && !value.trim()) return `${name} must not be empty`;
+      return null;
+    case 'array':
+      if (!Array.isArray(value)) return `${name} must be an array`;
       return null;
     case 'boolean':
       return typeof value === 'boolean' ? null : `${name} must be a boolean`;

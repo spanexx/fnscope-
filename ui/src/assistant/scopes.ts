@@ -104,7 +104,11 @@ export function executionScopeEventMeta(
   const tasks = scopeTasks(events);
   const summary = scopeToolSummary(events);
   const reason = events.find((event) => event.kind === 'ScopeSealed')?.payload.reason;
-  const stuck = reason === 'stuck' || reason === 'interrupted';
+  const stuck =
+    reason === 'cancelled' ||
+    reason === 'step_limit' ||
+    reason === 'error' ||
+    reason === 'permission_denied';
   const failed =
     hasUnresolvedFailures(events) ||
     events.some((event) => event.kind === 'Diagnostics' && event.payload.ok === false);

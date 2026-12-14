@@ -299,6 +299,39 @@ fn all_tools() -> Vec<ToolSpec> {
             object(json!({}), &[]),
         ),
         def(
+            "workspace.read_file",
+            "Read a UTF-8 text file inside the project, with line numbers.",
+            object(json!({ "path": { "type": "string" } }), &["path"]),
+        ),
+        def(
+            "workspace.list_dir",
+            "List entries in one project directory. A trailing slash marks a directory.",
+            object(json!({ "path": { "type": "string" } }), &["path"]),
+        ),
+        def(
+            "workspace.write_file",
+            "Write a UTF-8 file inside the project, then rescan the graph.",
+            object(
+                json!({
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                }),
+                &["path", "content"],
+            ),
+        ),
+        def(
+            "workspace.patch_file",
+            "Replace one exact fragment in a UTF-8 file, then rescan.",
+            object(
+                json!({
+                    "path": { "type": "string" },
+                    "find": { "type": "string" },
+                    "replace": { "type": "string" }
+                }),
+                &["path", "find", "replace"],
+            ),
+        ),
+        def(
             "workspace.searchFunctions",
             "Find functions by name, id, module or file. Returns fnId and signature.",
             object(
@@ -408,8 +441,8 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.applyFix",
-            "Apply a deterministic blueprint fix.",
-            object(json!({ "findingId": { "type": "string" } }), &["findingId"]),
+            "Apply a deterministic blueprint fix using the patch returned by the audit.",
+            object(json!({ "patch": { "type": "object" } }), &["patch"]),
         ),
         def(
             "workspace.generateCode",

@@ -36,6 +36,7 @@ import type {
   TerminalOwner,
   TerminalSessionView,
   TerminalStatus,
+  ToolManifestEntry,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
@@ -1166,6 +1167,29 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthStatus> {
     throw new SyntaxError('/api/health did not return a status');
   }
   return raw as unknown as HealthStatus;
+}
+
+/** Read the one server-driven tool manifest used by the chip validator. */
+export async function fetchToolManifest(signal?: AbortSignal): Promise<ToolManifestEntry[]> {
+  const raw = await requestJson('/api/tools', { signal });
+  if (!isRecord(raw) || !Array.isArray(raw.tools)) {
+    throw new SyntaxError('/api/tools did not return a tool list');
+  }
+  return raw.tools.filter(isRecord).flatMap((entry) => {
+    const name = asString(entry.name);
+    const description = asString(entry.description);
+    const schema = isRecord(entry.schema)
+      ? entry.schema
+      : isRecord(entry.parameters)
+        ? entry.parameters
+        : null;
+    if (!name || !schema) return [];
+    const origin = entry.origin === 'frontend' ? 'frontend' : 'backend';
+    const permission = entry.permission === 'ask' || entry.permission === 'deny'
+      ? entry.permission
+      : 'allow';
+    return [{ name, description, schema, origin, permission }];
+  });
 }
 
 const TERMINAL_SESSIONS_URL = '/api/terminal/sessions';

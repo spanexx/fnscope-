@@ -22,14 +22,14 @@ pub(crate) use tasks::parse_tasks;
 
 use crate::diagnostics::Diagnostics;
 use crate::events::{args_preview, AgentEvent, TaskItem};
-use crate::permission::{Effect, PermissionGate, PermissionReply};
-use crate::tool::{DispatchObserver, ToolDispatcher};
-use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
+use crate::permission::PermissionGate;
+use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
+use crate::tools::{ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
 use labels::{
-    describe_deferred, describe_permission, invalidated_paths, is_workspace_mutation,
-    permission_resources, thought_summary,
+    describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
+    thought_summary,
 };
 use serde_json::{json, Value};
 use std::time::Instant;
@@ -88,76 +88,24 @@ pub fn run<M: AgentModel, S: EventSink>(
     });
     model.set_mode(mode);
     let mut transcript = vec![TranscriptMessage::user(question)];
-    let mut deferred: Vec<ToolCall> = Vec::new();
     let mut signatures: Vec<String> = Vec::new();
-    let mut nudged = false;
     let mut last_text = String::new();
-    // Last Thought row, used only when a UI-only turn produced no prose at all.
-    let mut last_summary: Option<String>;
     let mut advertised = core_tools(registry);
     // A session's checklist survives the previous scope; the server hydrates it
     // from the latest TasksUpdated event before the first model call.
     let mut tasks: Vec<TaskItem> = config.initial_tasks.clone();
     let mut tasks_complete_nudged = false;
-    // Two chances to finish an open checklist before the scope seals with issues.
-    let mut incomplete_nudged = 0usize;
     let mut empty_reply_retried = false;
-    // A failed pre-seal impact check must not let the scope seal as clean.
-    let mut impact_errors: Vec<String> = Vec::new();
-    let mut impact_retries = 0usize;
 
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
-            return finish(sink, interrupted(deferred, transcript, step - 1));
+            return finish(sink, cancelled(transcript, step - 1));
         }
         sink.emit(AgentEvent::StepStarted {
             step,
             max_steps: config.max_steps,
         });
-        let repeat = trailing_repeat(&signatures);
-        if repeat >= config.repeat_seal {
-            return finish(
-                sink,
-                ControllerOutcome {
-                    answer: format!(
-                        "Stopped: the same call repeated {} times without progress.",
-                        repeat
-                    ),
-                    actions: deferred,
-                    reason: SealingReason::Stuck,
-                    steps: step,
-                    transcript,
-                },
-            );
-        }
-        if repeat >= config.repeat_threshold && !nudged {
-            nudged = true;
-            sink.emit(AgentEvent::ThoughtSummary {
-                summary: "You are repeating the same call. Change the call or finish.".to_owned(),
-            });
-        }
-        if alternating(&signatures, config.alternating_threshold) {
-            if nudged {
-                return finish(
-                    sink,
-                    ControllerOutcome {
-                        answer: "Stopped: the assistant is alternating between the same calls."
-                            .to_owned(),
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
-                        steps: step,
-                        transcript,
-                    },
-                );
-            }
-            nudged = true;
-            sink.emit(AgentEvent::ThoughtSummary {
-                summary:
-                    "You are alternating between the same two calls. Break the loop or finish."
-                        .to_owned(),
-            });
-        }
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
         let prompt_transcript = with_tasks(&transcript, &tasks);
@@ -209,8 +157,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     sink,
                     ControllerOutcome {
                         answer: format!("The assistant could not continue: {error}"),
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
+                        reason: SealingReason::Error,
                         steps: step,
                         transcript,
                     },
@@ -221,8 +168,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     sink,
                     ControllerOutcome {
                         answer: "The assistant returned no reply.".to_owned(),
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
+                        reason: SealingReason::Error,
                         steps: step,
                         transcript,
                     },
@@ -238,60 +184,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                     duration_ms: thought_started.elapsed().as_millis() as u64,
                     summary,
                 });
-                if !impact_errors.is_empty() {
-                    if impact_retries < 2 {
-                        impact_retries += 1;
-                        sink.emit(AgentEvent::ThoughtSummary {
-                            summary: "Pre-seal impact check found external breakage; repair it before sealing."
-                                .to_owned(),
-                        });
-                        let mut message =
-                            "Pre-seal impact check blocked sealing. Fix these external caller errors, then finish:\n"
-                                .to_owned();
-                        for line in &impact_errors {
-                            message.push_str(line);
-                            message.push('\n');
-                        }
-                        transcript.push(TranscriptMessage::tool(message));
-                        continue;
-                    }
-                    let answer = format!(
-                        "Stopped before sealing: the pre-seal impact check still fails.\n{}",
-                        impact_errors.join("\n")
-                    );
-                    return finish(
-                        sink,
-                        ControllerOutcome {
-                            answer,
-                            actions: deferred,
-                            reason: SealingReason::Stuck,
-                            steps: step,
-                            transcript,
-                        },
-                    );
-                }
-                // Unfinished tasks outrank a final reply: ask once more instead of
-                // sealing while the model's own checklist still has open items.
-                if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
-                    continue;
-                }
-                let pending = unfinished_titles(&tasks);
-                if !pending.is_empty() {
-                    let answer = unfinished_answer(&text, &pending);
-                    sink.emit(AgentEvent::FinalReply {
-                        content: answer.clone(),
-                    });
-                    return finish(
-                        sink,
-                        ControllerOutcome {
-                            answer,
-                            actions: deferred,
-                            reason: SealingReason::Stuck,
-                            steps: step,
-                            transcript,
-                        },
-                    );
-                }
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
                 });
@@ -299,7 +191,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                     sink,
                     ControllerOutcome {
                         answer: text,
-                        actions: deferred,
                         reason: SealingReason::Final,
                         steps: step,
                         transcript,
@@ -309,7 +200,6 @@ pub fn run<M: AgentModel, S: EventSink>(
             ModelReply::ToolCalls { text, calls } => (text, calls),
         };
         let summary = thought_summary(reasoning.as_deref(), &text);
-        last_summary = Some(summary.clone());
         sink.emit(AgentEvent::ThoughtCompleted {
             step,
             duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -328,58 +218,6 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript.push(TranscriptMessage::assistant(text.clone()));
         }
         if calls.is_empty() {
-            if !impact_errors.is_empty() {
-                if impact_retries < 2 {
-                    impact_retries += 1;
-                    sink.emit(AgentEvent::ThoughtSummary {
-                        summary: "Pre-seal impact check found external breakage; repair it before sealing."
-                            .to_owned(),
-                    });
-                    let mut message =
-                        "Pre-seal impact check blocked sealing. Fix these external caller errors, then finish:\n"
-                            .to_owned();
-                    for line in &impact_errors {
-                        message.push_str(line);
-                        message.push('\n');
-                    }
-                    transcript.push(TranscriptMessage::tool(message));
-                    continue;
-                }
-                let answer = format!(
-                    "Stopped before sealing: the pre-seal impact check still fails.\n{}",
-                    impact_errors.join("\n")
-                );
-                return finish(
-                    sink,
-                    ControllerOutcome {
-                        answer,
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
-                        steps: step,
-                        transcript,
-                    },
-                );
-            }
-            if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
-                continue;
-            }
-            let pending = unfinished_titles(&tasks);
-            if !pending.is_empty() {
-                let answer = unfinished_answer(&text, &pending);
-                sink.emit(AgentEvent::FinalReply {
-                    content: answer.clone(),
-                });
-                return finish(
-                    sink,
-                    ControllerOutcome {
-                        answer,
-                        actions: deferred,
-                        reason: SealingReason::Stuck,
-                        steps: step,
-                        transcript,
-                    },
-                );
-            }
             sink.emit(AgentEvent::FinalReply {
                 content: text.clone(),
             });
@@ -387,7 +225,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                 sink,
                 ControllerOutcome {
                     answer: text,
-                    actions: deferred,
                     reason: SealingReason::Final,
                     steps: step,
                     transcript,
@@ -395,18 +232,16 @@ pub fn run<M: AgentModel, S: EventSink>(
             );
         }
 
-        let mut executed = false;
         for mut call in calls {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
-                return finish(sink, interrupted(deferred, transcript, step));
+                return finish(sink, cancelled(transcript, step));
             }
             // Browser-owned actions are validated here so a bad view or block id
             // becomes a repairable failure instead of a post-seal UI error.
             if call.name.starts_with("ui.") {
                 normalize_ui_call(&mut call);
                 if let Err(error) = validate_ui_call(&call) {
-                    executed = true;
                     let message = format!("{}: {error}", call.name);
                     sink.emit(AgentEvent::ActionFailed {
                         call_id: call.id.clone(),
@@ -426,7 +261,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                 reason: None,
             });
             if call.name == "todo_write" && !registry.is_executable(&call.name) {
-                executed = true;
                 let action_started = Instant::now();
                 match parse_tasks(&call.args) {
                     Ok(updated) => {
@@ -484,7 +318,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                 continue;
             }
             if call.name == "tools.discover" && !registry.is_executable(&call.name) {
-                executed = true;
                 sink.emit(AgentEvent::ActionStarted {
                     call_id: call.id.clone(),
                     label: "Loading tool schemas...".to_owned(),
@@ -508,27 +341,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                 signatures.push(call_signature(&call, "ok"));
                 continue;
             }
-            if !registry.is_executable(&call.name) {
-                if let Some(spec) = registry.spec(&call.name) {
-                    if let Err(error) = validate_arguments(spec, &call.args) {
-                        executed = true;
-                        let message = format!("{}: {error}", call.name);
-                        sink.emit(AgentEvent::ActionFailed {
-                            call_id: call.id.clone(),
-                            error: message.clone(),
-                            retryable: true,
-                        });
-                        signatures.push(call_signature(&call, "invalid"));
-                        transcript.push(TranscriptMessage::tool(message));
-                        continue;
-                    }
-                }
-            }
             if registry.contains(&call.name)
                 && registry.is_executable(&call.name)
                 && !advertised.iter().any(|spec| spec.name == call.name)
             {
-                executed = true;
                 let message = format!(
                     "{} is not loaded in this turn; call tools.discover with that name first",
                     call.name
@@ -542,74 +358,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                 signatures.push(call_signature(&call, "not-loaded"));
                 continue;
             }
-            if !registry.contains(&call.name) || !registry.is_executable(&call.name) {
-                match gate.check(&call) {
-                    Effect::Allow => {
-                        signatures.push(call_signature(&call, "deferred"));
-                        deferred.push(call);
-                    }
-                    Effect::Deny => {
-                        executed = true;
-                        let message = format!("permission denied: {}", call.name);
-                        sink.emit(AgentEvent::ActionFailed {
-                            call_id: call.id.clone(),
-                            error: message.clone(),
-                            retryable: false,
-                        });
-                        signatures.push(call_signature(&call, "denied"));
-                        transcript.push(TranscriptMessage::tool(message));
-                    }
-                    Effect::Ask => {
-                        executed = true;
-                        sink.emit(AgentEvent::PermissionAsked {
-                            call_id: call.id.clone(),
-                            action: call.name.clone(),
-                            resources: permission_resources(&call),
-                            preview: describe_permission(&call, config.args_preview_chars.max(400)),
-                        });
-                        match gate.ask(&call) {
-                            PermissionReply::Once => {
-                                sink.emit(AgentEvent::PermissionReplied {
-                                    call_id: call.id.clone(),
-                                    reply: "once".to_owned(),
-                                    feedback: None,
-                                });
-                                signatures.push(call_signature(&call, "deferred"));
-                                deferred.push(call);
-                            }
-                            PermissionReply::Always => {
-                                sink.emit(AgentEvent::PermissionReplied {
-                                    call_id: call.id.clone(),
-                                    reply: "always".to_owned(),
-                                    feedback: None,
-                                });
-                                gate.remember(&call);
-                                signatures.push(call_signature(&call, "deferred"));
-                                deferred.push(call);
-                            }
-                            PermissionReply::Reject(feedback) => {
-                                sink.emit(AgentEvent::PermissionReplied {
-                                    call_id: call.id.clone(),
-                                    reply: "reject".to_owned(),
-                                    feedback: feedback.clone(),
-                                });
-                                let message = feedback
-                                    .filter(|text| !text.trim().is_empty())
-                                    .unwrap_or_else(|| "permission rejected".to_owned());
-                                sink.emit(AgentEvent::ActionFailed {
-                                    call_id: call.id.clone(),
-                                    error: message.clone(),
-                                    retryable: false,
-                                });
-                                signatures.push(call_signature(&call, "rejected"));
-                                transcript.push(TranscriptMessage::tool(message));
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-            let observation = {
+            let repeat = trailing_repeat(&signatures) + 1 >= config.repeat_threshold;
+            let repeated = repeat || alternating(&signatures, config.alternating_threshold);
+            let observation = if repeated {
+                ToolObservation::failed(
+                    &call,
+                    "duplicate",
+                    "Duplicate tool call with identical arguments; inspect current state or change approach.",
+                )
+            } else {
                 let mut observer = ControllerObserver {
                     sink,
                     args_preview_chars: config.args_preview_chars,
@@ -617,7 +374,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                 let mut dispatcher = ToolDispatcher::new(registry, gate, &mut observer);
                 dispatcher.dispatch(&call)
             };
-            executed = true;
             if observation.ok {
                 if call.name == "todo_write" {
                     if let Ok(updated) =
@@ -710,20 +466,27 @@ pub fn run<M: AgentModel, S: EventSink>(
                             checked: report.checked.clone(),
                         });
                         if !report.ok {
-                            impact_errors = report.errors.clone();
-                            impact_retries = 0;
                             let mut message = format!("{} reported errors", report.command);
                             for line in &report.errors {
                                 message.push('\n');
                                 message.push_str(line);
                             }
                             transcript.push(TranscriptMessage::tool(message));
-                        } else {
-                            impact_errors.clear();
-                            impact_retries = 0;
                         }
                     }
                 }
+            } else if repeated {
+                // A duplicate does not reach a handler; it still produces one
+                // synthetic failed observation the model and scope can see.
+                sink.emit(AgentEvent::Observation {
+                    call_id: call.id.clone(),
+                    ok: false,
+                    summary: observation.summary.clone(),
+                    simulated: false,
+                    duration_ms: Some(observation.duration_ms),
+                    child_scope_id: None,
+                    output: None,
+                });
             } else {
                 let retryable = observation
                     .error
@@ -737,74 +500,36 @@ pub fn run<M: AgentModel, S: EventSink>(
                 });
             }
             transcript.push(TranscriptMessage::tool(observation.transcript()));
-            signatures.push(call_signature(
-                &call,
-                if observation.ok { "ok" } else { "error" },
-            ));
-        }
-        if !executed {
-            // Only calls the UI owns. With unfinished tasks, ask once more first;
-            // once that budget is spent, seal honestly instead of claiming a
-            // clean finish.
-            if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
-                continue;
-            }
-            let pending = unfinished_titles(&tasks);
-            let mut answer =
-                deferred_answer(&deferred, &last_text, last_summary.as_deref().unwrap_or(""));
-            if !pending.is_empty() {
-                answer.push_str(&unfinished_clause(&pending));
-            }
-            sink.emit(AgentEvent::FinalReply {
-                content: answer.clone(),
-            });
-            return finish(
-                sink,
-                ControllerOutcome {
-                    answer,
-                    actions: deferred,
-                    reason: if pending.is_empty() {
-                        SealingReason::Final
-                    } else {
-                        SealingReason::Stuck
-                    },
-                    steps: step,
-                    transcript,
-                },
-            );
+            // Keep a repeated call's trailing signature stable so the guard does
+            // not reset after injecting its synthetic observation.
+            let outcome_label = if repeat {
+                signatures
+                    .last()
+                    .and_then(|signature| signature.rsplit_once('|'))
+                    .map(|(_, outcome)| outcome.to_owned())
+                    .unwrap_or_else(|| "duplicate".to_owned())
+            } else if repeated {
+                "duplicate".to_owned()
+            } else if observation.ok {
+                "ok".to_owned()
+            } else {
+                "error".to_owned()
+            };
+            signatures.push(call_signature(&call, &outcome_label));
         }
     }
 
-    let answer = if last_text.trim().is_empty() {
-        format!(
-            "Stopped after {} steps without a final reply.",
-            config.max_steps
-        )
-    } else {
-        last_text
-    };
-    let answer = if impact_errors.is_empty() {
-        answer
-    } else {
-        format!(
-            "Stopped after {} steps; the pre-seal impact check still fails.\n{}",
-            config.max_steps,
-            impact_errors.join("\n")
-        )
-    };
-    sink.emit(AgentEvent::FinalReply {
-        content: answer.clone(),
-    });
+    let answer = last_text;
+    if !answer.trim().is_empty() {
+        sink.emit(AgentEvent::FinalReply {
+            content: answer.clone(),
+        });
+    }
     finish(
         sink,
         ControllerOutcome {
             answer,
-            actions: deferred,
-            reason: if impact_errors.is_empty() {
-                SealingReason::MaxSteps
-            } else {
-                SealingReason::Stuck
-            },
+            reason: SealingReason::StepLimit,
             steps: config.max_steps,
             transcript,
         },
@@ -818,128 +543,12 @@ fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerO
     outcome
 }
 
-/// Seals the turn as `interrupted`, keeping whatever the model already said.
-///
-/// The answer is deliberately plain: the UI shows it under a sealed scope and
-/// the archived message status, not a provider error, tells the user why.
-fn interrupted(
-    deferred: Vec<ToolCall>,
-    transcript: Vec<TranscriptMessage>,
-    steps: usize,
-) -> ControllerOutcome {
+/// Seals the turn as cancelled without inventing a final answer.
+fn cancelled(transcript: Vec<TranscriptMessage>, steps: usize) -> ControllerOutcome {
     ControllerOutcome {
-        answer: "Stopped: the turn was cancelled.".to_owned(),
-        actions: deferred,
-        reason: SealingReason::Interrupted,
+        answer: String::new(),
+        reason: SealingReason::Cancelled,
         steps,
         transcript,
     }
-}
-
-/// A real sentence for a turn whose calls the browser runs after the seal.
-///
-/// Model prose wins. Otherwise the deferred calls say what they will do, and the
-/// last Thought is the final fallback, so a UI-only turn never answers with the
-/// old literal "Deferred workspace actions." placeholder.
-fn deferred_answer(calls: &[ToolCall], last_text: &str, last_summary: &str) -> String {
-    if !last_text.trim().is_empty() {
-        return last_text.to_owned();
-    }
-    let phrases: Vec<String> = calls.iter().take(3).map(describe_deferred).collect();
-    if !phrases.is_empty() {
-        return sentence(&phrases);
-    }
-    let summary = last_summary
-        .trim()
-        .trim_end_matches(|value: char| matches!(value, ',' | ';' | ':'));
-    if !summary.is_empty() {
-        let clipped: String = summary.chars().take(160).collect();
-        let clipped = clipped.trim_end();
-        return if clipped.ends_with('.') || clipped.ends_with('!') || clipped.ends_with('?') {
-            clipped.to_owned()
-        } else {
-            format!("{clipped}.")
-        };
-    }
-    "Updated the workspace view.".to_owned()
-}
-
-/// Capitalised, comma-joined sentence from short verb phrases.
-fn sentence(phrases: &[String]) -> String {
-    let joined = match phrases {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    let mut chars = joined.chars();
-    let text = match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => return String::new(),
-    };
-    if text.ends_with('.') || text.ends_with('!') || text.ends_with('?') {
-        text
-    } else {
-        format!("{text}.")
-    }
-}
-
-/// Titles still open in the model's task list, bounded for one prompt line.
-fn unfinished_titles(tasks: &[TaskItem]) -> Vec<String> {
-    tasks
-        .iter()
-        .filter(|task| task.status != "completed")
-        .map(|task| task.title.clone())
-        .take(4)
-        .collect()
-}
-
-/// One sentence fragment naming what the model left open.
-fn unfinished_clause(titles: &[String]) -> String {
-    if titles.is_empty() {
-        String::new()
-    } else {
-        format!(" Still unfinished: {}.", titles.join(", "))
-    }
-}
-
-/// The model's prose plus an honest note about open tasks.
-fn unfinished_answer(text: &str, titles: &[String]) -> String {
-    let clause = unfinished_clause(titles);
-    let text = text.trim();
-    if text.is_empty() {
-        format!("Stopped early.{clause}")
-    } else {
-        format!("{text}{clause}")
-    }
-}
-
-/// Asks the model to finish its checklist before sealing; false when the budget
-/// is spent or nothing is open.
-fn nudge_incomplete_tasks<S: EventSink>(
-    sink: &mut S,
-    transcript: &mut Vec<TranscriptMessage>,
-    tasks: &[TaskItem],
-    nudged: &mut usize,
-) -> bool {
-    if *nudged >= 2 {
-        return false;
-    }
-    let pending = unfinished_titles(tasks);
-    if pending.is_empty() {
-        return false;
-    }
-    *nudged += 1;
-    sink.emit(AgentEvent::ThoughtSummary {
-        summary: format!(
-            "Still unfinished: {}. Finish them or update the task list.",
-            pending.join(", ")
-        ),
-    });
-    transcript.push(TranscriptMessage::system(format!(
-        "You still have {} incomplete task(s): {}. Do not finish yet: complete them, or update todo_write so it matches reality, then reply.",
-        pending.len(),
-        pending.join(", ")
-    )));
-    true
 }

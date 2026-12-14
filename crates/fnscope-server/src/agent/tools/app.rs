@@ -1,140 +1,165 @@
-//! Server-routed `app.*` UI commands.
+//! Frontend-owned tools executed through the UI bridge.
 //!
-//! Each tool emits one `UiCommand` over the live stream, waits for the browser's
-//! ack and returns the refreshed `ScreenSnapshot` as its observation.
+//! `app.*`, `ui.*`, terminal panel verbs and the blueprint fix action all use the
+//! same typed handler. The browser applies the command and acknowledges with its
+//! refreshed snapshot; the handler turns that into one observation.
 
-use crate::agent::ui_bridge::UiBridge;
-use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
+use crate::agent::ui_bridge::{BridgeError, UiBridgeTransport, UiCommand, ACK_TIMEOUT};
+use fnscope_agent::{ToolCall, ToolHandler, ToolResult, ToolSpec};
 use serde_json::json;
 use std::sync::Arc;
 
-/// One executable UI command.
-pub struct AppTool {
-    action: &'static str,
-    description: &'static str,
-    ui: Arc<UiBridge>,
+/// One executable frontend command.
+pub struct UiTool {
+    spec: ToolSpec,
+    bridge: Arc<dyn UiBridgeTransport>,
 }
 
-impl AppTool {
-    /// Builds one command tool.
-    pub fn new(action: &'static str, description: &'static str, ui: Arc<UiBridge>) -> Self {
-        Self {
-            action,
-            description,
-            ui,
-        }
+impl UiTool {
+    /// Build one command tool from its authoritative catalog spec.
+    pub fn new(spec: ToolSpec, bridge: Arc<dyn UiBridgeTransport>) -> Self {
+        Self { spec, bridge }
     }
 }
 
-impl Tool for AppTool {
+impl ToolHandler for UiTool {
     fn spec(&self) -> ToolSpec {
-        let parameters = match self.action {
-            "app.navigate" => json!({
-                "type": "object",
-                "properties": { "view": { "type": "string", "enum": [
-                    "story", "map", "split", "raw", "node",
-                    "graph", "blueprint", "code", "diff", "terminal"
-                ] } },
-                "required": ["view"],
-                "additionalProperties": false
-            }),
-            "app.focus" => json!({
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "enum": ["function", "class", "file", "module", "project"] },
-                    "target": { "type": "string" }
-                },
-                "required": ["target"],
-                "additionalProperties": false
-            }),
-            "app.openPanel" => json!({
-                "type": "object",
-                "properties": {
-                    "panel": { "type": "string", "enum": ["assistant", "terminal", "inspector", "diff", "breadcrumbs"] },
-                    "open": { "type": "boolean" }
-                },
-                "required": ["panel"],
-                "additionalProperties": false
-            }),
-            "app.highlight" => json!({
-                "type": "object",
-                "properties": {
-                    "nodeIds": { "type": "array", "items": { "type": "string" } },
-                    "edgeIds": { "type": "array", "items": { "type": "string" } },
-                    "file": { "type": "string" },
-                    "line": { "type": "integer" },
-                    "reason": { "type": "string" }
-                },
-                "additionalProperties": false
-            }),
-            "app.selectNode" => json!({
-                "type": "object",
-                "properties": { "nodeId": { "type": "string" } },
-                "required": ["nodeId"],
-                "additionalProperties": false
-            }),
-            _ => json!({
-                "type": "object",
-                "properties": { "mode": { "type": "string", "enum": ["simulate", "live"] } },
-                "required": ["mode"],
-                "additionalProperties": false
-            }),
-        };
-        ToolSpec {
-            name: self.action.to_owned(),
-            description: self.description.to_owned(),
-            parameters,
-        }
+        self.spec.clone()
     }
 
     fn execute(&self, call: &ToolCall) -> ToolResult {
-        let result = self.ui.command(self.action, call.args.clone());
-        if result["ok"] == true {
-            ToolResult::done(format!("{} acknowledged", self.action), result)
-        } else {
-            ToolResult::failed_with(
-                result["error"]
-                    .as_str()
-                    .unwrap_or("the UI did not acknowledge the command")
-                    .to_owned(),
-                result,
-            )
+        let command = UiCommand::new(self.spec.name.clone(), call.args.clone());
+        let outcome = pollster::block_on(self.bridge.execute(command, ACK_TIMEOUT));
+        match outcome {
+            Ok(result) if result.ok => ToolResult::done(
+                format!("{} acknowledged", self.spec.name),
+                json!({
+                    "ok": true,
+                    "commandId": result.command_id,
+                    "action": result.action,
+                    "params": result.params,
+                    "snapshot": result.snapshot,
+                }),
+            ),
+            Ok(result) => {
+                let kind = if result.timed_out {
+                    "bridge_timeout"
+                } else {
+                    "bridge_error"
+                };
+                let message = result
+                    .error
+                    .unwrap_or_else(|| "the browser did not acknowledge the UI command".to_owned());
+                ToolResult::failed_with(
+                    message.clone(),
+                    json!({
+                        "ok": false,
+                        "commandId": result.command_id,
+                        "action": result.action,
+                        "params": result.params,
+                        "timedOut": result.timed_out,
+                        "errorKind": kind,
+                        "error": message,
+                    }),
+                )
+            }
+            Err(BridgeError::Transport(error)) => ToolResult::failed_with(
+                error.clone(),
+                json!({
+                    "ok": false,
+                    "action": self.spec.name,
+                    "errorKind": "bridge_error",
+                    "error": error,
+                }),
+            ),
         }
     }
 }
 
-/// The six commands every scope may issue.
-pub fn app_tools(ui: Arc<UiBridge>) -> Vec<Box<dyn Tool>> {
-    vec![
-        Box::new(AppTool::new(
-            "app.navigate",
-            "Switch the canvas view: story, map, split, raw or node (graph/blueprint alias map, code aliases story, diff aliases split). 'terminal' opens the terminal panel.",
-            Arc::clone(&ui),
-        )),
-        Box::new(AppTool::new(
-            "app.focus",
-            "Focus a function, class, file, module or the project.",
-            Arc::clone(&ui),
-        )),
-        Box::new(AppTool::new(
-            "app.openPanel",
-            "Open or close a workspace panel.",
-            Arc::clone(&ui),
-        )),
-        Box::new(AppTool::new(
-            "app.highlight",
-            "Highlight nodes, edges or a source line on the canvas.",
-            Arc::clone(&ui),
-        )),
-        Box::new(AppTool::new(
-            "app.selectNode",
-            "Select one node on the canvas.",
-            Arc::clone(&ui),
-        )),
-        Box::new(AppTool::new(
-            "app.setInvokeMode",
-            "Switch the next invoke between simulate and live.",
-            ui,
-        )),
-    ]
+/// Names whose effect belongs to the browser, not the Rust workspace.
+pub const FRONTEND_TOOLS: [&str; 18] = [
+    "app.navigate",
+    "app.focus",
+    "app.openPanel",
+    "app.highlight",
+    "app.selectNode",
+    "app.setInvokeMode",
+    "ui.switchView",
+    "ui.selectBlock",
+    "ui.focusBlock",
+    "ui.openDrawer",
+    "ui.closeDrawer",
+    "ui.toggleTerminal",
+    "ui.captureViewport",
+    "ui.newProject",
+    "workspace.applyFix",
+    "terminal.send",
+    "terminal.read",
+    "terminal.open",
+];
+
+/// Build one handler per frontend-owned catalog spec.
+pub fn frontend_tools(bridge: Arc<dyn UiBridgeTransport>, specs: &[ToolSpec]) -> Vec<UiTool> {
+    specs
+        .iter()
+        .filter(|spec| FRONTEND_TOOLS.contains(&spec.name.as_str()))
+        .cloned()
+        .map(|spec| UiTool::new(spec, Arc::clone(&bridge)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::ui_bridge::{BridgeError, UiCommandResult};
+    use serde_json::Value;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    struct TimeoutBridge {
+        seen_timeout: Mutex<Option<Duration>>,
+    }
+
+    #[async_trait::async_trait]
+    impl UiBridgeTransport for TimeoutBridge {
+        async fn execute(
+            &self,
+            command: UiCommand,
+            timeout: Duration,
+        ) -> Result<UiCommandResult, BridgeError> {
+            *self.seen_timeout.lock().expect("timeout") = Some(timeout);
+            Ok(UiCommandResult {
+                ok: false,
+                command_id: "cmd-timeout".to_owned(),
+                action: command.action,
+                params: command.params,
+                snapshot: Value::Null,
+                timed_out: true,
+                error: Some("timed out".to_owned()),
+            })
+        }
+    }
+
+    #[test]
+    fn a_bridge_timeout_becomes_a_typed_failure_observation() {
+        let bridge = Arc::new(TimeoutBridge {
+            seen_timeout: Mutex::new(None),
+        });
+        let spec = ToolSpec::object("ui.selectBlock", "Select", &[("kind", "string", true)]);
+        let tool = UiTool::new(spec, bridge.clone());
+        let result = tool.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "ui.selectBlock".to_owned(),
+            args: json!({ "kind": "schema", "id": "Order" }),
+        });
+        assert!(!result.ok);
+        assert_eq!(result.summary, "timed out");
+        assert_eq!(result.data["errorKind"], "bridge_timeout");
+        assert_eq!(result.data["timedOut"], true);
+        assert_eq!(
+            *bridge.seen_timeout.lock().expect("timeout"),
+            Some(ACK_TIMEOUT)
+        );
+        assert_eq!(ACK_TIMEOUT, Duration::from_secs(6));
+    }
 }

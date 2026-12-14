@@ -9,8 +9,10 @@ import {
   ActionBusProvider,
   buildContextHeader,
   createActionBus,
+  type ActionEnvelope,
   type ActionHandler,
 } from './actions';
+import { applyToolManifest } from './actions/types';
 import { captureViewport } from './vision';
 import AppShell from './components/AppShell';
 import DetachablePanel from './components/DetachablePanel';
@@ -56,6 +58,7 @@ import {
   deleteDraft as deleteDraftRequest,
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
+  fetchToolManifest,
   fetchDrafts,
   fetchScopeGraph,
   fetchScopeList,
@@ -233,6 +236,16 @@ function WorkspaceApp() {
     () => createActionBus((key) => actionHandlersRef.current[key]),
     []
   );
+
+  // The Rust catalog is the one tool manifest. Replace the hand-written argument
+  // rules so a renamed field cannot drift between the model and the chip runner.
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchToolManifest(controller.signal)
+      .then(applyToolManifest)
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [focusSearchRequested, setFocusSearchRequested] = useState(false);
   const [runSignal, setRunSignal] = useState(0);
   const { visual: runVisual, begin: beginRun, settle: settleRun, reset: resetRun } =
@@ -2101,7 +2114,7 @@ function WorkspaceApp() {
     },
     'blueprint.wireEdge': (args) => {
       addDraftEdge(
-        String(args.draftId),
+        String(args.fnId ?? args.draftId),
         String(args.targetSchemaId),
         String(args.kind),
         typeof args.label === 'string' ? args.label : undefined
@@ -2234,83 +2247,124 @@ function WorkspaceApp() {
       const target = String(params.target ?? '');
       const nodeId = String(params.nodeId ?? '');
       const mode = String(params.mode ?? '');
-      // Commit the command's state changes synchronously, so the snapshot
-      // acknowledged below is built from the view the user now sees.
-      flushSync(() => {
-        switch (detail.action) {
-        case 'app.navigate': {
-          const next = normalizeViewId(params.view);
-          if (next) setView(next);
-          else if (String(params.view ?? '') === 'terminal') setUiState({ terminalOpen: true });
-          break;
-        }
-        case 'app.focus': {
-          const kind = String(params.kind ?? 'function');
-          if (kind === 'project') {
-            applyScopeFocus('project', '');
+      let pending: Promise<unknown> | null = null;
+      let failed = false;
+      try {
+        // Commit synchronous state changes before reading the snapshot. Async
+        // frontend handlers (captureViewport, applyFix, terminal verbs) finish
+        // before the acknowledgement is posted.
+        flushSync(() => {
+          switch (detail.action) {
+          case 'app.navigate': {
+            const next = normalizeViewId(params.view);
+            if (next) setView(next);
+            else if (String(params.view ?? '') === 'terminal') setUiState({ terminalOpen: true });
             break;
           }
-          if (['function', 'class', 'file', 'module'].includes(kind)) {
-            applyScopeFocus(kind as ScopeLevel, target);
+          case 'app.focus': {
+            const kind = String(params.kind ?? 'function');
+            if (kind === 'project') {
+              applyScopeFocus('project', '');
+              break;
+            }
+            if (['function', 'class', 'file', 'module'].includes(kind)) {
+              applyScopeFocus(kind as ScopeLevel, target);
+            }
+            break;
           }
-          break;
-        }
-        case 'app.openPanel': {
-          const open = params.open !== false;
-          const panel = String(params.panel ?? '');
-          if (panel === 'assistant') setAssistantOpen(open);
-          else if (panel === 'terminal') setUiState({ terminalOpen: open });
-          else if (panel === 'diff') setView(open ? 'split' : 'map');
-          else if (panel === 'inspector') {
-            setDrawerOpen(open);
-            if (open) setDrawerExpanded(true);
-          } else if (panel === 'breadcrumbs') setView('story');
-          break;
-        }
-        case 'app.highlight': {
-          const nodeIds = Array.isArray(params.nodeIds)
-            ? params.nodeIds.map((id) => String(id))
-            : [];
-          const edgeIds = Array.isArray(params.edgeIds)
-            ? params.edgeIds.map((id) => String(id))
-            : [];
-          setAppHighlight({
-            nodeIds,
-            edgeIds,
-            ...(typeof params.file === 'string' ? { file: params.file } : {}),
-            ...(typeof params.line === 'number' ? { line: params.line } : {}),
-            ...(typeof params.reason === 'string' ? { reason: params.reason } : {}),
-          });
-          if (nodeIds.length || edgeIds.length) setView('node');
-          else if (typeof params.file === 'string') setView('story');
-          break;
-        }
-        case 'app.selectNode': {
-          if (graphIndex?.has(nodeId)) {
-            selectFunction(nodeId);
-            setView('story');
-          } else if (schemas.some((schema) => schema.id === nodeId)) {
-            selectSchema(nodeId, false);
-            setView('map');
-          } else if (drafts.some((draft) => draft.id === nodeId)) {
-            selectDraft(nodeId, false);
-            setView('map');
+          case 'app.openPanel': {
+            const open = params.open !== false;
+            const panel = String(params.panel ?? '');
+            if (panel === 'assistant') setAssistantOpen(open);
+            else if (panel === 'terminal') setUiState({ terminalOpen: open });
+            else if (panel === 'diff') setView(open ? 'split' : 'map');
+            else if (panel === 'inspector') {
+              setDrawerOpen(open);
+              if (open) setDrawerExpanded(true);
+            } else if (panel === 'breadcrumbs') setView('story');
+            break;
           }
-          break;
-        }
-        case 'app.setInvokeMode': {
-          if (mode === 'simulate' || mode === 'live') {
-            setInvokeOverride(mode);
-            setDrawerOpen(true);
+          case 'app.highlight': {
+            const nodeIds = Array.isArray(params.nodeIds)
+              ? params.nodeIds.map((id) => String(id))
+              : [];
+            const edgeIds = Array.isArray(params.edgeIds)
+              ? params.edgeIds.map((id) => String(id))
+              : [];
+            setAppHighlight({
+              nodeIds,
+              edgeIds,
+              ...(typeof params.file === 'string' ? { file: params.file } : {}),
+              ...(typeof params.line === 'number' ? { line: params.line } : {}),
+              ...(typeof params.reason === 'string' ? { reason: params.reason } : {}),
+            });
+            if (nodeIds.length || edgeIds.length) setView('node');
+            else if (typeof params.file === 'string') setView('story');
+            break;
           }
-          break;
+          case 'app.selectNode': {
+            if (graphIndex?.has(nodeId)) {
+              selectFunction(nodeId);
+              setView('story');
+            } else if (schemas.some((schema) => schema.id === nodeId)) {
+              selectSchema(nodeId, false);
+              setView('map');
+            } else if (drafts.some((draft) => draft.id === nodeId)) {
+              selectDraft(nodeId, false);
+              setView('map');
+            }
+            break;
+          }
+          case 'app.setInvokeMode': {
+            if (mode === 'simulate' || mode === 'live') {
+              setInvokeOverride(mode);
+              setDrawerOpen(true);
+            }
+            break;
+          }
+          default:
+            // Every frontend tool now executes through the same immediate bridge.
+            // The legacy chip runner is no longer involved.
+            {
+              const handler = actionHandlersRef.current[detail.action];
+              if (handler) {
+                const separator = detail.action.indexOf('.');
+                const envelope: ActionEnvelope = {
+                  verb: (separator > 0 ? detail.action.slice(0, separator) : 'workspace') as ActionEnvelope['verb'],
+                  action: separator > 0 ? detail.action.slice(separator + 1) : detail.action,
+                  args: params,
+                };
+                const outcome = handler(params, envelope);
+                if (outcome && typeof (outcome as Promise<unknown>).then === 'function') {
+                  pending = outcome as Promise<unknown>;
+                }
+              }
+            }
+            break;
+          }
+        });
+      } catch {
+        failed = true;
+      }
+      const acknowledge = () => {
+        if (!scope) return;
+        try {
+          // Flush state updates scheduled by an awaited async handler so the
+          // snapshot reflects what the user now sees.
+          flushSync(() => {});
+        } catch {
+          // A handler error already became the failed acknowledgement state.
         }
-        default:
-          break;
-        }
-      });
-      if (!scope) return;
-      void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
+        void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
+      };
+      if (!failed && pending) {
+        void pending.then(acknowledge, () => {
+          failed = true;
+          acknowledge();
+        });
+      } else {
+        acknowledge();
+      }
     };
     window.addEventListener('fnscope:app-command', handler);
     return () => window.removeEventListener('fnscope:app-command', handler);

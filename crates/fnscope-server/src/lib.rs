@@ -190,6 +190,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/workspace/blueprint", get(workspace_blueprint))
         .route("/api/env/probe", get(env_probe_handler))
         .route("/api/scopes", get(scopes))
+        .route("/api/tools", get(tool_manifest))
         .route("/api/scopes/{id}", delete(remove_scope))
         .route("/api/scopes/{id}/fn-graph.json", get(scoped_fn_graph))
         .route("/api/scopes/{id}/blueprint", get(scoped_blueprint))
@@ -445,6 +446,36 @@ pub fn ui_build_hash() -> String {
         return "unknown".to_owned();
     };
     rest[..end].to_owned()
+}
+
+/// One server-driven tool manifest for the frontend chip validator.
+///
+/// It is built from the same catalog the agent advertises, so argument names and
+/// enum values cannot drift between the model and the UI.
+async fn tool_manifest() -> Json<Value> {
+    let policy = fnscope_agent::Policy::build();
+    let tools: Vec<Value> = crate::agent::catalog::tools_for_mode("build")
+        .into_iter()
+        .map(|spec| {
+            let frontend = crate::agent::tools::app::FRONTEND_TOOLS.contains(&spec.name.as_str())
+                || spec.name.starts_with("app.")
+                || spec.name.starts_with("ui.");
+            let permission = match policy.evaluate(&spec.name, "*") {
+                fnscope_agent::Effect::Allow => "allow",
+                fnscope_agent::Effect::Ask => "ask",
+                fnscope_agent::Effect::Deny => "deny",
+            };
+            json!({
+                "name": spec.name,
+                "description": spec.description,
+                "schema": &spec.parameters,
+                "parameters": &spec.parameters,
+                "origin": if frontend { "frontend" } else { "backend" },
+                "permission": permission,
+            })
+        })
+        .collect();
+    Json(json!({ "tools": tools }))
 }
 
 /// Reports liveness plus whether an assistant model backend is configured.
@@ -2451,7 +2482,7 @@ async fn answer_in_scope(
                     answer: Some(result.answer),
                     error: None,
                     context: Some(summary),
-                    actions: result.actions,
+                    actions: Vec::new(),
                     session_id: Some(archived.session_id.clone()),
                     user_seq: Some(archived.user_seq),
                     assistant_seq: Some(archived.assistant_seq),
@@ -3913,6 +3944,46 @@ mod tests {
         assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(body["ui_hash"], ui_build_hash());
         assert_ne!(body["ui_hash"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn tool_manifest_exposes_schema_origin_and_permission() {
+        let app = router(config(PathBuf::from("absent.json"), InvokeMode::Simulate));
+        let response = call(
+            app,
+            Request::builder()
+                .uri("/api/tools")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).expect("valid JSON");
+        let tools = body["tools"].as_array().expect("tools array");
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("missing manifest entry {name}"))
+        };
+        let switch = find("ui.switchView");
+        assert_eq!(switch["origin"], "frontend");
+        assert_eq!(switch["permission"], "allow");
+        let views = switch["schema"]["properties"]["view"]["enum"]
+            .as_array()
+            .expect("view enum");
+        assert!(views.iter().any(|value| value == "node"));
+        let apply = find("workspace.applyFix");
+        assert_eq!(apply["origin"], "frontend");
+        assert_eq!(apply["schema"]["required"], json!(["patch"]));
+        let wire = find("blueprint.wireEdge");
+        assert!(wire["schema"]["properties"].get("fnId").is_some());
+        assert!(wire["schema"]["properties"].get("draftId").is_none());
+        let send = find("terminal.send");
+        assert_eq!(send["origin"], "frontend");
+        assert_eq!(send["permission"], "ask");
+        assert_eq!(find("terminal.run")["permission"], "ask");
+        assert_eq!(find("workspace.read_file")["origin"], "backend");
     }
 
     #[tokio::test]

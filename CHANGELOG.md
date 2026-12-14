@@ -3,6 +3,30 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Unified tool bridge (Wave 2)
+
+### Added
+
+- `UiBridgeTransport`/`SseUiBridge` execute every frontend tool (`app.*`, `ui.*`,
+  `workspace.applyFix`, `terminal.send/read/open`) inside the active turn: the server persists a
+  `UiCommand`, the browser applies it and acknowledges with its refreshed `ScreenSnapshot`, and the
+  tool records exactly one observation. A missing ack times out cleanly after 6 s as
+  `bridge_timeout`.
+- `GET /api/tools` returns the server-driven tool manifest (`name`, `description`, `schema`,
+  `origin`, `permission`) from the catalog; the UI consumes it for chip validation.
+
+### Changed
+
+- `ui.switchView` normalizes `blueprint` to the Node canvas (`node`) and `graph` to `map`; all
+  `ui.*` tools are core and callable without discovery.
+- `workspace.applyFix` advertises `{ patch }` and `blueprint.wireEdge` advertises `fnId`, matching
+  their handlers.
+- `todo_write` no longer blocks completion or rewrites final replies; unfinished/deferred nudges
+  and the deferred `actions[]` queue are removed, and archived chips are display-only.
+- `ScopeSealed.reason` is now `final | cancelled | step_limit | error | permission_denied`.
+- The repeat guard from the third identical call injects a synthetic `ok:false` observation
+  instead of sealing; continued repetition ends only at `step_limit`.
+
 ## Unreleased — Unified tool contract (Wave 1)
 
 ### Added

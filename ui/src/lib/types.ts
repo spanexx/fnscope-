@@ -457,6 +457,15 @@ export interface AssistantRequest {
   screenSnapshot?: ScreenSnapshot;
 }
 
+/** One server-advertised tool; the UI uses this instead of a duplicate catalog. */
+export interface ToolManifestEntry {
+  name: string;
+  description: string;
+  schema: Record<string, unknown>;
+  origin: 'backend' | 'frontend';
+  permission: 'allow' | 'ask' | 'deny';
+}
+
 /** Prompt budget the server enforces for one scope's session. */
 export type AssistantTokenCeiling = 16000 | 50000 | 100000;
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
-use crate::permission::AllowAll;
+use crate::permission::{AllowAll, Effect, PermissionReply};
 use crate::tools::{Tool, ToolResult, ToolSpec};
 use serde_json::json;
 use std::collections::VecDeque;
@@ -270,103 +270,6 @@ fn tools_discover_loads_a_schema_for_the_next_step() {
 }
 
 #[test]
-fn a_failed_pre_seal_check_blocks_final_until_repaired() {
-    struct Writer;
-    impl Tool for Writer {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec::object(
-                "workspace.write_file",
-                "Write a file",
-                &[("path", "string", true), ("content", "string", true)],
-            )
-        }
-        fn execute(&self, call: &ToolCall) -> ToolResult {
-            ToolResult::done("wrote", call.args.clone())
-        }
-    }
-    struct Flaky {
-        calls: usize,
-    }
-    impl Diagnostics for Flaky {
-        fn after_mutation(
-            &mut self,
-            _call: &ToolCall,
-            _data: &serde_json::Value,
-        ) -> Option<DiagnosticsReport> {
-            self.calls += 1;
-            if self.calls == 1 {
-                Some(DiagnosticsReport {
-                    command: "cargo check --quiet --all-targets".to_owned(),
-                    ok: false,
-                    errors: vec![
-                        "src/handler.rs:4: error[E0308]: arguments to this function are incorrect"
-                            .to_owned(),
-                    ],
-                    checked: vec!["src/handler.rs".to_owned()],
-                })
-            } else {
-                Some(DiagnosticsReport {
-                    command: "cargo check --quiet --all-targets".to_owned(),
-                    ok: true,
-                    errors: Vec::new(),
-                    checked: vec!["src/handler.rs".to_owned()],
-                })
-            }
-        }
-    }
-    let mut registry = ToolRegistry::new();
-    registry.register(Box::new(Writer));
-    let write = || ModelReply::ToolCalls {
-        text: "Writing.".to_owned(),
-        calls: vec![ToolCall {
-            id: "write".to_owned(),
-            name: "workspace.write_file".to_owned(),
-            args: json!({ "path": "src/lib.rs", "content": "changed" }),
-        }],
-    };
-    let mut model = Scripted::new(vec![
-        ModelReply::ToolCalls {
-            text: "Discover.".to_owned(),
-            calls: vec![ToolCall {
-                id: "discover".to_owned(),
-                name: "tools.discover".to_owned(),
-                args: json!({ "tools": ["workspace.write_file"] }),
-            }],
-        },
-        write(),
-        ModelReply::Final("Done.".to_owned()),
-        write(),
-        ModelReply::Final("Fixed.".to_owned()),
-    ]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s2",
-        2,
-        "build",
-        "Change the signature",
-        &mut model,
-        &registry,
-        &mut AllowAll,
-        &mut sink,
-        &mut Flaky { calls: 0 },
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.reason, SealingReason::Final);
-    assert_eq!(outcome.answer, "Fixed.");
-    assert!(sink.events.iter().any(|event| matches!(
-        event,
-        AgentEvent::Diagnostics { ok: false, checked, .. } if checked == &["src/handler.rs"]
-    )));
-    assert!(sink
-        .events
-        .iter()
-        .any(|event| matches!(event, AgentEvent::Diagnostics { ok: true, .. })));
-    assert!(model.transcripts[3].iter().any(|message| message
-        .content
-        .contains("Pre-seal impact check blocked sealing")));
-}
-
-#[test]
 fn a_tool_cannot_run_before_it_is_discovered() {
     struct Writer;
     impl Tool for Writer {
@@ -492,60 +395,6 @@ fn todo_write_updates_tasks_and_injects_them_into_the_next_step() {
 }
 
 #[test]
-fn repeated_rejected_calls_seal_as_stuck() {
-    struct Reject;
-    impl PermissionGate for Reject {
-        fn check(&self, _call: &ToolCall) -> Effect {
-            Effect::Ask
-        }
-        fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
-            PermissionReply::Reject(None)
-        }
-        fn remember(&mut self, _call: &ToolCall) {}
-    }
-    let mut registry = ToolRegistry::new();
-    registry.register_spec(ToolSpec::object(
-        "terminal.run",
-        "Run a shell command",
-        &[("command", "string", true)],
-    ));
-    let repeated = || ModelReply::ToolCalls {
-        text: "Running it.".to_owned(),
-        calls: vec![ToolCall {
-            id: "call-1".to_owned(),
-            name: "terminal.run".to_owned(),
-            args: json!({ "command": "echo hi" }),
-        }],
-    };
-    let mut model = Scripted::new(vec![
-        repeated(),
-        repeated(),
-        repeated(),
-        repeated(),
-        repeated(),
-    ]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s2",
-        2,
-        "build",
-        "Run it",
-        &mut model,
-        &registry,
-        &mut Reject,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.reason, SealingReason::Stuck);
-    assert!(outcome.answer.contains("same call repeated"));
-    assert!(sink.events.iter().any(|event| matches!(
-        event,
-        AgentEvent::PermissionReplied { reply, .. } if reply == "reject"
-    )));
-}
-
-#[test]
 fn a_successful_file_mutation_emits_workspace_invalidated() {
     struct Writer;
     impl Tool for Writer {
@@ -638,7 +487,6 @@ fn invalid_tool_arguments_are_fed_back_before_deferring() {
         &ControllerConfig::default(),
     );
     assert_eq!(outcome.answer, "Fixed.");
-    assert!(outcome.actions.is_empty());
     assert!(sink.events.iter().any(|event| matches!(
         event,
         AgentEvent::ActionFailed { error, .. }
@@ -675,7 +523,6 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
     assert_eq!(outcome.reason, SealingReason::Final);
     assert_eq!(outcome.answer, "The file has three lines.");
     assert_eq!(outcome.steps, 2);
-    assert!(outcome.actions.is_empty());
     assert_eq!(model.transcripts.len(), 2);
     assert!(model.transcripts[1]
         .iter()
@@ -711,111 +558,6 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
         event,
         AgentEvent::InterimMessage { content, .. } if content == "Let me read it."
     )));
-}
-
-#[test]
-fn a_repeated_call_nudges_once_then_seals_stuck() {
-    let repeated = || ModelReply::ToolCalls {
-        text: "Trying again.".to_owned(),
-        calls: vec![call("call-1", "read_file", "src/greet.ts")],
-    };
-    let mut model = Scripted::new(vec![repeated(), repeated(), repeated(), repeated()]);
-    let mut sink = Recorder::default();
-    let config = ControllerConfig {
-        repeat_threshold: 2,
-        repeat_seal: 3,
-        ..ControllerConfig::default()
-    };
-    let outcome = run(
-        "s2",
-        2,
-        "build",
-        "Loop",
-        &mut model,
-        &registry(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &config,
-    );
-    assert_eq!(outcome.reason, SealingReason::Stuck);
-    assert!(outcome.answer.contains("same call repeated"));
-    assert_eq!(
-        sink.events
-            .iter()
-            .filter(|event| matches!(event, AgentEvent::ThoughtSummary { .. }))
-            .count(),
-        1
-    );
-    assert!(matches!(
-        sink.events.last(),
-        Some(AgentEvent::ScopeSealed { reason }) if reason == "stuck"
-    ));
-}
-
-#[test]
-fn a_tool_the_server_does_not_own_is_deferred_to_the_ui() {
-    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
-        text: "I will switch the view.".to_owned(),
-        calls: vec![ToolCall {
-            id: "call-ui".to_owned(),
-            name: "ui.switchView".to_owned(),
-            args: json!({ "view": "map" }),
-        }],
-    }]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s2",
-        2,
-        "build",
-        "Show the map",
-        &mut model,
-        &registry(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.reason, SealingReason::Final);
-    assert_eq!(outcome.actions.len(), 1);
-    assert_eq!(outcome.actions[0].name, "ui.switchView");
-    assert_eq!(outcome.answer, "I will switch the view.");
-}
-
-#[test]
-fn max_steps_seals_without_looping_forever() {
-    let mut model = Scripted::new(
-        (0..5)
-            .map(|index| ModelReply::ToolCalls {
-                text: String::new(),
-                calls: vec![call(&format!("call-{index}"), "read_file", "src/a.ts")],
-            })
-            .collect(),
-    );
-    let mut sink = Recorder::default();
-    let config = ControllerConfig {
-        max_steps: 3,
-        ..ControllerConfig::default()
-    };
-    let outcome = run(
-        "s2",
-        2,
-        "build",
-        "Keep reading",
-        &mut model,
-        &registry(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &config,
-    );
-    assert_eq!(outcome.reason, SealingReason::MaxSteps);
-    assert_eq!(outcome.steps, 3);
-    assert!(outcome.answer.contains("Stopped after 3 steps"));
-    assert!(matches!(
-        sink.events.last(),
-        Some(AgentEvent::ScopeSealed { reason }) if reason == "stuck"
-    ));
 }
 
 #[test]
@@ -1026,30 +768,6 @@ fn a_focus_tool_emits_the_resolved_target() {
 }
 
 #[test]
-fn a_cancelled_turn_seals_before_any_model_call() {
-    let mut model = Scripted::new(Vec::new());
-    let mut sink = Recorder::default();
-    let config = ControllerConfig::default();
-    config.cancel.cancel();
-    let outcome = run(
-        "s8",
-        8,
-        "build",
-        "Do the work",
-        &mut model,
-        &registry(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &config,
-    );
-    assert_eq!(outcome.reason, SealingReason::Interrupted);
-    assert_eq!(outcome.answer, "Stopped: the turn was cancelled.");
-    assert!(model.transcripts.is_empty(), "no model call after a cancel");
-    assert_eq!(sealed_reason(&sink), Some("interrupted".to_owned()));
-}
-
-#[test]
 fn a_cancel_during_the_model_reply_stops_before_the_tool_runs() {
     struct PanicTool;
     impl Tool for PanicTool {
@@ -1100,11 +818,11 @@ fn a_cancel_during_the_model_reply_stops_before_the_tool_runs() {
         &mut NoDiagnostics,
         &config,
     );
-    assert_eq!(outcome.reason, SealingReason::Interrupted);
+    assert_eq!(outcome.reason, SealingReason::Cancelled);
     let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
     assert!(!kinds.contains(&"ActionProposed"));
     assert!(!kinds.contains(&"Observation"));
-    assert_eq!(sealed_reason(&sink), Some("interrupted".to_owned()));
+    assert_eq!(sealed_reason(&sink), Some("cancelled".to_owned()));
 }
 
 /// Reads the seal reason the sink recorded, so tests assert the wire value.
@@ -1113,246 +831,6 @@ fn sealed_reason(sink: &Recorder) -> Option<String> {
         AgentEvent::ScopeSealed { reason } => Some(reason.clone()),
         _ => None,
     })
-}
-
-#[test]
-fn ui_only_actions_answer_with_what_they_do() {
-    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
-        text: String::new(),
-        calls: vec![
-            ToolCall {
-                id: "call-1".to_owned(),
-                name: "ui.selectBlock".to_owned(),
-                args: json!({ "kind": "function", "id": "parse_tasks" }),
-            },
-            ToolCall {
-                id: "call-2".to_owned(),
-                name: "ui.switchView".to_owned(),
-                args: json!({ "view": "map" }),
-            },
-        ],
-    }]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s10",
-        10,
-        "build",
-        "Select the function and switch to map",
-        &mut model,
-        &ToolRegistry::new(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(
-        outcome.answer,
-        "Selected function parse_tasks and switched to the map view."
-    );
-    assert_eq!(outcome.reason, SealingReason::Final);
-    assert_eq!(outcome.actions.len(), 2);
-    assert!(!outcome.answer.contains("Deferred"));
-}
-
-#[test]
-fn model_prose_survives_when_the_calls_are_deferred() {
-    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
-        text: "Selecting the function now.".to_owned(),
-        calls: vec![ToolCall {
-            id: "call-1".to_owned(),
-            name: "ui.selectBlock".to_owned(),
-            args: json!({ "kind": "function", "id": "clamp" }),
-        }],
-    }]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s11",
-        11,
-        "build",
-        "Select clamp",
-        &mut model,
-        &ToolRegistry::new(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.answer, "Selecting the function now.");
-    assert_eq!(outcome.actions.len(), 1);
-}
-
-#[test]
-fn a_generic_deferred_call_still_answers_with_a_sentence() {
-    struct Thinking {
-        replied: bool,
-    }
-    impl AgentModel for Thinking {
-        fn complete(
-            &mut self,
-            _transcript: &[TranscriptMessage],
-            _capabilities: &[ToolSpec],
-            _advertised: &[ToolSpec],
-        ) -> Result<ModelReply, String> {
-            if self.replied {
-                return Err("no second reply".to_owned());
-            }
-            self.replied = true;
-            Ok(ModelReply::ToolCalls {
-                text: String::new(),
-                calls: vec![ToolCall {
-                    id: "call-x".to_owned(),
-                    name: "ui.unknownAction".to_owned(),
-                    args: json!({}),
-                }],
-            })
-        }
-
-        fn last_reasoning(&self) -> Option<String> {
-            Some("I will select the requested block.".to_owned())
-        }
-    }
-    let mut model = Thinking { replied: false };
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s12",
-        12,
-        "build",
-        "Select it",
-        &mut model,
-        &ToolRegistry::new(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    // The generic call has a row label, so it wins over the thought fallback,
-    // but the result is still a sentence, never the old placeholder.
-    assert!(outcome.answer.ends_with('.'));
-    assert!(!outcome.answer.contains("Deferred"));
-    assert_eq!(outcome.actions.len(), 1);
-}
-
-fn task_update_call(id: &str, statuses: &[(&str, &str)]) -> ToolCall {
-    let tasks: Vec<serde_json::Value> = statuses
-        .iter()
-        .map(|(id, status)| json!({ "id": id, "title": id, "status": status }))
-        .collect();
-    ToolCall {
-        id: id.to_owned(),
-        name: "todo_write".to_owned(),
-        args: json!({ "tasks": tasks }),
-    }
-}
-
-#[test]
-fn unfinished_tasks_get_one_more_chance_before_a_final_reply() {
-    let mut registry = ToolRegistry::new();
-    registry.register_spec(ToolSpec::object(
-        "todo_write",
-        "Tasks",
-        &[("tasks", "array", true)],
-    ));
-    let mut model = Scripted::new(vec![
-        ModelReply::ToolCalls {
-            text: "Planning.".to_owned(),
-            calls: vec![task_update_call(
-                "call-1",
-                &[("Ship it", "in_progress"), ("Test it", "pending")],
-            )],
-        },
-        ModelReply::Final("All done.".to_owned()),
-        ModelReply::ToolCalls {
-            text: "Closing the checklist.".to_owned(),
-            calls: vec![task_update_call(
-                "call-2",
-                &[("Ship it", "completed"), ("Test it", "completed")],
-            )],
-        },
-        ModelReply::Final("Everything is done now.".to_owned()),
-    ]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s13",
-        13,
-        "build",
-        "Ship it",
-        &mut model,
-        &registry,
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.answer, "Everything is done now.");
-    assert_eq!(outcome.reason, SealingReason::Final);
-    assert_eq!(model.replies.len(), 0, "the nudge was actually used");
-    assert!(model.transcripts[2].iter().any(|message| {
-        message.role == "system" && message.content.contains("incomplete task")
-    }));
-}
-
-#[test]
-fn tasks_left_open_seal_as_issues_instead_of_a_clean_finish() {
-    let mut registry = ToolRegistry::new();
-    registry.register_spec(ToolSpec::object(
-        "todo_write",
-        "Tasks",
-        &[("tasks", "array", true)],
-    ));
-    let mut model = Scripted::new(vec![
-        ModelReply::ToolCalls {
-            text: "Planning.".to_owned(),
-            calls: vec![task_update_call("call-1", &[("Ship it", "pending")])],
-        },
-        ModelReply::Final("All done.".to_owned()),
-        ModelReply::Final("Done anyway.".to_owned()),
-        ModelReply::Final("Still done.".to_owned()),
-    ]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s14",
-        14,
-        "build",
-        "Ship it",
-        &mut model,
-        &registry,
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.reason, SealingReason::Stuck);
-    assert!(outcome.answer.contains("Still unfinished: Ship it"));
-    assert!(!outcome.answer.contains("Deferred"));
-}
-
-#[test]
-fn a_legacy_ui_view_name_is_normalized_before_deferral() {
-    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
-        text: String::new(),
-        calls: vec![ToolCall {
-            id: "call-1".to_owned(),
-            name: "ui.switchView".to_owned(),
-            args: json!({ "view": "blueprint" }),
-        }],
-    }]);
-    let mut sink = Recorder::default();
-    let outcome = run(
-        "s15",
-        15,
-        "build",
-        "Open the blueprint",
-        &mut model,
-        &ToolRegistry::new(),
-        &mut AllowAll,
-        &mut sink,
-        &mut NoDiagnostics,
-        &ControllerConfig::default(),
-    );
-    assert_eq!(outcome.reason, SealingReason::Final);
-    assert_eq!(outcome.actions.len(), 1);
-    assert_eq!(outcome.actions[0].args["view"], "map");
-    assert_eq!(outcome.answer, "Switched to the map view.");
 }
 
 #[test]
@@ -1382,10 +860,6 @@ fn an_invalid_ui_block_is_a_repairable_failure_not_a_deferral() {
         &ControllerConfig::default(),
     );
     assert_eq!(outcome.answer, "Fixed.");
-    assert!(
-        outcome.actions.is_empty(),
-        "invalid actions never reach the UI"
-    );
     assert!(sink.events.iter().any(|event| matches!(
         event,
         AgentEvent::ActionFailed { error, .. } if error.contains("field `kind`")
@@ -1461,5 +935,203 @@ fn an_empty_provider_reply_is_retried_once() {
     assert!(sink.events.iter().any(|event| matches!(
         event,
         AgentEvent::ThoughtSummary { summary } if summary.contains("empty reply")
+    )));
+}
+
+#[test]
+fn a_cancelled_turn_seals_cancelled_without_an_invented_answer() {
+    let registry = registry();
+    let mut model = Scripted::new(vec![ModelReply::Final("never".to_owned())]);
+    let mut sink = Recorder::default();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Stop",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig {
+            cancel,
+            ..ControllerConfig::default()
+        },
+    );
+    assert_eq!(outcome.reason, SealingReason::Cancelled);
+    assert_eq!(outcome.answer, "");
+    assert!(matches!(
+        sink.events.last(),
+        Some(AgentEvent::ScopeSealed { reason }) if reason == "cancelled"
+    ));
+}
+
+#[test]
+fn max_steps_seals_step_limit_without_overwriting_prose() {
+    let registry = registry();
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Working on it.".to_owned(),
+            calls: vec![call("call-1", "read_file", "src/a.ts")],
+        },
+        ModelReply::ToolCalls {
+            text: "Still working.".to_owned(),
+            calls: vec![call("call-2", "read_file", "src/b.ts")],
+        },
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Read",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig {
+            max_steps: 2,
+            ..ControllerConfig::default()
+        },
+    );
+    assert_eq!(outcome.reason, SealingReason::StepLimit);
+    assert_eq!(outcome.answer, "Still working.");
+    assert!(matches!(
+        sink.events.last(),
+        Some(AgentEvent::ScopeSealed { reason }) if reason == "step_limit"
+    ));
+}
+
+#[test]
+fn an_open_todo_does_not_block_or_rewrite_a_final_reply() {
+    let registry = registry();
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Planning.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "todo_write".to_owned(),
+                args: json!({ "tasks": [
+                    { "id": "t1", "title": "Unfinished", "status": "in_progress" }
+                ]}),
+            }],
+        },
+        ModelReply::Final("The exact final summary.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Do it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "The exact final summary.");
+    assert!(!sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ThoughtSummary { summary } if summary.contains("Still unfinished")
+    )));
+}
+
+#[test]
+fn a_duplicate_call_returns_a_visible_observation_not_a_seal() {
+    let registry = registry();
+    let repeat = || ModelReply::ToolCalls {
+        text: "Checking.".to_owned(),
+        calls: vec![call("call-x", "read_file", "src/a.ts")],
+    };
+    let mut model = Scripted::new(vec![
+        repeat(),
+        repeat(),
+        repeat(),
+        ModelReply::Final("Read it.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Read",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "Read it.");
+    assert!(model.transcripts.iter().flatten().any(|message| {
+        message
+            .content
+            .contains("Duplicate tool call with identical arguments")
+    }));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Observation {
+            call_id,
+            ok: false,
+            summary,
+            ..
+        } if call_id == "call-x" && summary.contains("Duplicate tool call")
+    )));
+    assert!(!sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ScopeSealed { reason } if reason != "final"
+    )));
+}
+
+#[test]
+fn continued_repetition_only_ends_at_the_step_limit() {
+    let registry = registry();
+    let repeat = || ModelReply::ToolCalls {
+        text: "Checking again.".to_owned(),
+        calls: vec![call("call-x", "read_file", "src/a.ts")],
+    };
+    let mut model = Scripted::new(vec![repeat(), repeat(), repeat(), repeat(), repeat()]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Read",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig {
+            max_steps: 5,
+            ..ControllerConfig::default()
+        },
+    );
+    assert_eq!(outcome.reason, SealingReason::StepLimit);
+    let duplicates = sink
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                AgentEvent::Observation {
+                    ok: false,
+                    summary,
+                    ..
+                } if summary.contains("Duplicate tool call")
+            )
+        })
+        .count();
+    assert_eq!(duplicates, 3, "calls 3, 4 and 5 are synthetic failures");
+    assert!(!sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ScopeSealed { reason } if reason != "step_limit"
     )));
 }

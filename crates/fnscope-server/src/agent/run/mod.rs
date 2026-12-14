@@ -16,7 +16,7 @@ use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
 use crate::agent::stream;
-use crate::agent::tools::app::app_tools;
+use crate::agent::tools::app::frontend_tools;
 use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, ListSchemasTool,
     UpsertDraftTool, UpsertSchemaTool,
@@ -27,14 +27,13 @@ use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
 use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::trace::TraceSymbolTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
-use crate::agent::ui_bridge::UiBridge;
-use crate::assistant::{AssistantActionEnvelope, AssistantBackend, AssistantMessage};
+use crate::agent::ui_bridge::{SseUiBridge, UiBridgeTransport};
+use crate::assistant::{AssistantBackend, AssistantMessage};
 use fnscope_agent::{
     controller, AgentEvent, ControllerConfig, DiscoverHandler, EventSink, ExternalHarness,
-    SealingReason, TaskOutcome, TaskRequest, TaskTool, TodoWriteHandler, ToolRegistry,
+    SealingReason, TaskOutcome, TaskRequest, TaskTool, TodoWriteHandler, ToolHandler, ToolRegistry,
 };
 use fnscope_store::Store;
-use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -77,14 +76,11 @@ pub struct AgentTurnResult {
     pub scope_id: String,
     /// Final prose reply.
     pub answer: String,
-    /// Deferred UI actions archived with the message.
-    pub actions: Vec<AssistantActionEnvelope>,
     /// Final assistant message status.
     pub status: String,
-    /// Sealing reason (`final`, `stuck`, ...).
+    /// Sealing reason (`final`, `cancelled`, `step_limit`, `error`, `permission_denied`).
     pub reason: &'static str,
     /// True when a write/patch tool changed the workspace.
-    /// True when a tool invalidated the workspace.
     pub wrote: bool,
 }
 
@@ -147,43 +143,18 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
         initial_tasks,
     )?;
 
-    let actions: Vec<AssistantActionEnvelope> = outcome
-        .actions
-        .iter()
-        .map(|call| {
-            let (verb, action) = call
-                .name
-                .rsplit_once('.')
-                .map(|(verb, action)| (verb.to_owned(), action.to_owned()))
-                .unwrap_or_else(|| ("workspace".to_owned(), call.name.clone()));
-            AssistantActionEnvelope {
-                verb,
-                action,
-                args: match &call.args {
-                    Value::Object(map) => map.clone(),
-                    _ => Map::new(),
-                },
-                reason: None,
-            }
-        })
-        .collect();
-    let actions_json = if actions.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&actions)?)
-    };
+    // The bridge executes every tool inside the turn; nothing is archived for a
+    // post-seal UI chip runner anymore. Historical rows may still carry actions.
     let status = match outcome.reason {
         SealingReason::Final => "complete",
-        SealingReason::Stuck | SealingReason::MaxSteps | SealingReason::Interrupted => {
-            "interrupted"
-        }
+        _ => "interrupted",
     };
     input.store.update_assistant_message(
         &input.session_id,
         input.assistant_seq,
         status,
         Some(&outcome.answer),
-        actions_json.as_deref(),
+        None,
     )?;
     input
         .store
@@ -192,7 +163,6 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
     Ok(AgentTurnResult {
         scope_id,
         answer: outcome.answer,
-        actions,
         status: status.to_owned(),
         reason: outcome.reason.as_str(),
         wrote,
@@ -201,8 +171,9 @@ pub fn run_turn(input: TurnInput) -> anyhow::Result<AgentTurnResult> {
 
 /// Everything one controller run needs, shared by the parent and its children.
 #[allow(clippy::too_many_arguments)]
-/// Runs the controller for one scope with the shared registry and sink wiring.
-fn execute_scope(
+/// Runs one controller turn with an injected UI transport (tests or embedders).
+#[allow(clippy::too_many_arguments)]
+fn execute_scope_with_ui(
     scope_id: &str,
     assistant_seq: i64,
     mode: &str,
@@ -220,8 +191,8 @@ fn execute_scope(
     harness: Option<Arc<dyn ExternalHarness>>,
     cancel: fnscope_agent::CancelToken,
     initial_tasks: Vec<fnscope_agent::TaskItem>,
+    ui: Arc<dyn UiBridgeTransport>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let ui = Arc::new(UiBridge::new(Arc::clone(store), scope_id));
     let registry = build_registry(root, terminal, store, mode, harness, ui, &cancel);
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
@@ -254,6 +225,50 @@ fn execute_scope(
     Ok((outcome, sink.wrote))
 }
 
+/// Runs the controller for one scope with the shared registry and sink wiring.
+#[allow(clippy::too_many_arguments)]
+fn execute_scope(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    access: &str,
+    session_id: &str,
+    question: &str,
+    root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
+    store: &Arc<Store>,
+    backend: Arc<dyn AssistantBackend>,
+    system: String,
+    history: Vec<AssistantMessage>,
+    context: String,
+    image: Option<String>,
+    harness: Option<Arc<dyn ExternalHarness>>,
+    cancel: fnscope_agent::CancelToken,
+    initial_tasks: Vec<fnscope_agent::TaskItem>,
+) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
+    let ui: Arc<dyn UiBridgeTransport> = Arc::new(SseUiBridge::new(Arc::clone(store), scope_id));
+    execute_scope_with_ui(
+        scope_id,
+        assistant_seq,
+        mode,
+        access,
+        session_id,
+        question,
+        root,
+        terminal,
+        store,
+        backend,
+        system,
+        history,
+        context,
+        image,
+        harness,
+        cancel,
+        initial_tasks,
+        ui,
+    )
+}
+
 /// Builds the tool registry for one scope; only the parent gets `task`.
 fn build_registry(
     root: &Path,
@@ -261,7 +276,7 @@ fn build_registry(
     store: &Arc<Store>,
     mode: &str,
     harness: Option<Arc<dyn ExternalHarness>>,
-    ui: Arc<UiBridge>,
+    ui: Arc<dyn UiBridgeTransport>,
     cancel: &fnscope_agent::CancelToken,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
@@ -338,8 +353,9 @@ fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(TraceSymbolTool::new(Arc::clone(store))));
-    for tool in app_tools(ui) {
-        registry.register(tool);
+    for handler in frontend_tools(Arc::clone(&ui), &registry.specs()) {
+        let name = handler.spec().name;
+        registry.register_frontend_executor(&name, Box::new(handler));
     }
     registry.register(Box::new(SetFocusTool::new(
         root.to_path_buf(),

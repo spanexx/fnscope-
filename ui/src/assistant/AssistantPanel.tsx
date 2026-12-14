@@ -138,8 +138,6 @@ export default function AssistantPanel({
     severityCounts,
     ask,
     stop,
-    allowChip,
-    cancelPending,
     runBlueprintCheck,
     applyFinding,
     clearWorkingFocus,
@@ -939,22 +937,6 @@ export default function AssistantPanel({
                         <p className="whitespace-pre-wrap break-words rounded bg-warn/5 px-1.5 py-1 font-mono text-[12px] leading-4 text-ink">
                           {chip.preview ?? chip.message}
                         </p>
-                        <div className="mt-1.5 flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => allowChip(turn.id, chip.id)}
-                            className="rounded border border-accent bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                          >
-                            Allow
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => cancelPending(turn.id, chip.id)}
-                            className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                          >
-                            Cancel
-                          </button>
-                        </div>
                       </div>
                     ) : null}
                     {terminalResult ? (

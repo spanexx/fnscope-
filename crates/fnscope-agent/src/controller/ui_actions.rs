@@ -1,9 +1,10 @@
 //! Validation and normalization for the browser-owned `ui.*` actions.
 //!
-//! The server never executes these calls; it hands them to the browser action
-//! runner after the scope seals. Validating here turns an invalid view or block
-//! id into a repairable `ActionFailed` row inside the turn instead of a silent
-//! post-seal failure the model never sees.
+//! Every `ui.*` call is dispatched through the UI bridge; normalization keeps
+//! legacy spellings from reaching the browser action runner as unknown values.
+//! Validating here turns an invalid view or block id into a repairable
+//! `ActionFailed` row inside the turn instead of a silent bridge failure the
+//! model never sees.
 
 use crate::tools::ToolCall;
 use serde_json::Value;
@@ -19,8 +20,9 @@ const VIEWPORT_TARGETS: &[&str] = &["canvas", "drawer", "auto"];
 
 /// Rewrites a legacy `ui.switchView` value onto the canonical view ids.
 ///
-/// `goals`-era prompts used `graph`/`blueprint`, and older catalogue examples
-/// used `code`/`diff`; the action runner only understands the canonical five.
+/// `goals`-era prompts used `graph`/`blueprint`; `blueprint` now means the Node
+/// swimlane canvas, and older catalogue examples used `code`/`diff`. The action
+/// runner only understands the canonical five.
 pub(super) fn normalize_ui_call(call: &mut ToolCall) {
     if call.name != "ui.switchView" {
         return;
@@ -30,7 +32,8 @@ pub(super) fn normalize_ui_call(call: &mut ToolCall) {
     };
     let lowered = raw.trim().to_ascii_lowercase();
     let canonical = match lowered.as_str() {
-        "graph" | "blueprint" => Some("map"),
+        "graph" => Some("map"),
+        "blueprint" => Some("node"),
         "code" => Some("story"),
         "diff" => Some("split"),
         other if VIEWS.contains(&other) => Some(other),
@@ -123,7 +126,10 @@ mod tests {
     fn legacy_view_names_normalize_to_the_canonical_set() {
         let mut legacy = call("ui.switchView", json!({ "view": "blueprint" }));
         normalize_ui_call(&mut legacy);
-        assert_eq!(legacy.args["view"], "map");
+        assert_eq!(legacy.args["view"], "node");
+        let mut graph = call("ui.switchView", json!({ "view": "graph" }));
+        normalize_ui_call(&mut graph);
+        assert_eq!(graph.args["view"], "map");
         let mut code = call("ui.switchView", json!({ "view": "code" }));
         normalize_ui_call(&mut code);
         assert_eq!(code.args["view"], "story");

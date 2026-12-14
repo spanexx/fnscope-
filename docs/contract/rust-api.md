@@ -1687,7 +1687,7 @@ agent_scopes(
   title TEXT NOT NULL,
   opened_at TEXT NOT NULL,
   sealed_at TEXT,
-  seal_reason TEXT                  -- final | stuck | interrupted | cancelled
+  seal_reason TEXT                  -- final | cancelled | step_limit | error | permission_denied
 );
 
 agent_events(
@@ -1718,7 +1718,7 @@ Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtStarted`, `Though
 `ThoughtCompleted`, `ThoughtSummary`, `InterimMessage`, `TasksUpdated`, `ActionProposed`,
 `PermissionAsked`,
 `PermissionReplied`, `ActionStarted`, `Observation`, `WorkspaceInvalidated`, `Diagnostics`,
-`ActionFailed`, `FocusChanged`, `ScopeSealed`, `FinalReply`.
+`ActionFailed`, `FocusChanged`, `UiCommand`, `ScopeSealed`, `FinalReply`.
 
 When a scope has no event rows, the route projects the archived `assistant_messages.actions_json`
 into the same event view and sets `"projected": true`; the UI keeps its action-chip fallback for
@@ -1736,10 +1736,11 @@ P1 server tools are read-only and root-contained:
 - `workspace.list_dir { path }` -> sorted entries, directories suffixed `/`.
 
 The controller loops model -> tool -> observation -> model. Calls to tools the server does not own
-(for example `ui.switchView` or `blueprint.upsertSchema`) are deferred: the scope seals with the
-normal `FinalReply`, the envelopes are archived in `actions_json`, and the UI chip runner executes
-them exactly as before. A repeated `(tool, args, result)` signature nudges once at 3 and seals
-`stuck` at 4; `max_steps` seals `stuck` rather than looping.
+were originally deferred to `actions_json`; §37 supersedes that path for the agent loop. All
+catalog tools are executable through the one registry, and `ui.*`/frontend tools are bridged to
+the browser inside the turn. A repeated `(tool, args, result)` signature injects a synthetic
+`ok:false` observation from 3 repeats instead of sealing; `max_steps` seals `step_limit` rather
+than looping.
 
 `GET /api/scopes/{id}/assistant/stream?scopeId=s2` is the SSE feed. Each persisted event is sent
 as `event: agent` with a JSON body:
@@ -1778,9 +1779,11 @@ missing/wrong field emits an `ActionFailed` observation with the exact message a
 `role: "tool"` transcript entry; the model gets the next step to correct it. At most the normal
 step budget applies.
 
-Tools the server does not execute are deferred to `actions_json` only after their arguments pass
-validation. The fenced `fnscope-actions` fallback is parsed through the same validator, so a
-provider without native tool calling gets the same schema errors.
+Tools the server does not execute were originally deferred to `actions_json` only after their
+arguments passed validation; §37 replaces that deferral with `UiBridgeTransport` execution for
+`ui.*`, `app.*`, `workspace.applyFix` and terminal panel verbs. The fenced `fnscope-actions` fallback
+stays parsed through the same validator, so a provider without native tool calling gets the same
+schema errors.
 
 ## 32. Suspended permissions and plan/build modes (2026-12-11, additive to 0.16.4)
 
@@ -1805,8 +1808,9 @@ body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
   given to the model.
 - An unknown/expired call returns 404; a 600-second wait becomes a rejection, never a silent allow.
 
-Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation and
-never archives it as an action. `build` defers it to the existing chip runner.
+Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation
+and never archives it as an action. In Wave 2 (§37) frontend tools execute inside the active scope
+through the bridge after the same permission check; no action is deferred or archived.
 
 ## 33. Real mutations, code bodies, live invoke and diagnostics (2026-12-11, additive to 0.16.4)
 
@@ -1891,12 +1895,8 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
   executable tool that is not loaded fails with a repair observation.
 - `todo_write { tasks }` replaces the task list, emits `TasksUpdated`, and injects the live list into
   the model tail. When every task is completed the controller appends one system nudge to finish.
-  When a final reply (or a batch of UI-only calls) arrives while tasks are still open, the
-  controller pushes one system nudge to finish them, at most twice. If the model still stops, the
-  scope seals with reason `stuck` and the reply names the open tasks (`Still unfinished: ...`); it
-  never reports a clean finish over an open checklist. A turn whose only calls are deferred to the
-  UI answers with the actions it will run (for example `Selected the block and switched to the map
-  view.`), not a placeholder.
+  In Wave 2 (§37) an open task never blocks or rewrites a final model reply: the scope seals
+  `final` with the exact model text. Deferred UI-only batches no longer exist.
 
 ### Graph and blueprint tools
 
@@ -1912,10 +1912,10 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
 ### Policy, loop control and diagnostics
 
 - The model adapter receives the mode (`plan`/`build`) and states the allowed/denied boundary.
-- The doom guard counts deferred, denied, rejected and failed calls with normalized arguments. One
-  nudge at three repeats, `Stuck` at four; alternating calls nudge then seal at the configured
-  threshold. The default step budget is 24: a seven-task module build legitimately needs more than
-  16 steps, and a budget that small sealed `Stuck` in the middle of correct work.
+- The doom guard counts denied, rejected and failed calls with normalized arguments. At three
+  repeats it injects a synthetic `ok:false` observation; repeated or alternating calls never seal
+  on their own, only the step budget can end a still-repeating turn (`step_limit`). The default
+  step budget is 24: a seven-task module build legitimately needs more than 16 steps.
 - Diagnostics select a command whose binary and target exist. Python uses pytest only when it is
   installed and tests exist, otherwise `py_compile` on changed files; TypeScript uses `tsc` only with
   a tsconfig and local tsc, otherwise `node --check` for JS; Go/Rust check their manifests. A failed
@@ -2154,5 +2154,49 @@ Store schema version is **13**: `symbol_breadcrumbs` stores one pointer per row
   catalog. The controller emits exactly one `Observation` or `ActionFailed` row per dispatched
   call, including validation and permission failures.
 
-Wave 1 deliberately leaves `ui.*`, `ui.captureViewport`, `workspace.applyFix` and the frontend
-`actions[]` path unchanged; those move to `UiBridgeTransport` in Wave 2.
+Wave 2 (§37) moves `ui.*`, `ui.captureViewport`, `workspace.applyFix`, terminal panel verbs and
+the frontend `actions[]` path onto `UiBridgeTransport` inside the turn.
+
+## 37. Unified tool bridge and loop sealing (2026-12-14, Wave 2)
+
+`crates/fnscope-server/src/agent/ui_bridge.rs` owns the asynchronous `UiBridgeTransport`:
+
+```rust
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[async_trait]
+pub trait UiBridgeTransport: Send + Sync {
+    async fn execute(
+        &self,
+        command: UiCommand,
+        timeout: Duration,
+    ) -> Result<UiCommandResult, BridgeError>;
+}
+```
+
+- `SseUiBridge` persists a `UiCommand { commandId, action, params }`, publishes it on the existing
+  scope SSE stream, and waits up to 6 s for `POST /api/scopes/{id}/assistant/ui-ack/{command_id}`.
+  A missing acknowledgement returns a typed timeout (`bridge_timeout`); transport failures return
+  `bridge_error`.
+- `app.*` (6), `ui.*` (8), `workspace.applyFix` and `terminal.send/read/open` are registered with
+  catalog specs and execute as frontend-origin `ToolHandler`s through the same `ToolDispatcher`.
+  The browser applies the command, awaits async handlers, flushes React state and acknowledges with
+  its refreshed `ScreenSnapshot`; every call yields exactly one `Observation` row.
+- `ui.switchView` normalizes `blueprint` to the Node swimlane canvas (`node`) and `graph` to `map`
+  before validation/execution. All `ui.*` tools are core (callable without discovery).
+- The deferred `ControllerOutcome.actions` queue is gone. `AgentTurnResult` and the agent response
+  carry no new deferred actions, `actions_json` is left unset for new turns, and the UI no longer
+  runs post-seal chips (archived chips may still render read-only for historical turns).
+- `GET /api/tools` returns one server-driven manifest from the catalog: each entry carries
+  `name`, `description`, `schema` (the same JSON Schema the model receives, also mirrored as
+  `parameters`), `origin` (`backend` or `frontend`) and `permission` (`allow`/`ask`/`deny` from the
+  build policy). The UI fetches it at startup and replaces the chip validator's argument rules so
+  `workspace.applyFix` uses `{ patch }` and `blueprint.wireEdge` uses `fnId`.
+- `todo_write` no longer blocks completion: the unfinished-task nudge, deferred-batch nudge and
+  unfinished-answer rewrite are removed. An open task never changes a final reply.
+- `ScopeSealed.reason` is one of `final`, `cancelled`, `step_limit`, `error` or
+  `permission_denied`; the store validates the same set. A cancellation keeps no invented final
+  text; a final reply is emitted byte-for-byte.
+- The repeat guard injects a synthetic `Observation { ok: false }` from the third identical call
+  (and on alternating calls). It never seals; only the configured `max_steps` can terminate a turn
+  that keeps repeating (`step_limit`).
