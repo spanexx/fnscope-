@@ -204,3 +204,74 @@ pub(super) fn invalidated_paths(call: &ToolCall, data: &Value) -> Vec<String> {
     }
     paths
 }
+
+/// One short phrase for a call the browser runs after the turn seals.
+///
+/// Mirrors the action catalog's summaries for `ui.*`; any other deferred call
+/// reuses its tool row label. The caller joins these into a real sentence, so a
+/// UI-only turn never answers with the old "Deferred workspace actions." line.
+pub(super) fn describe_deferred(call: &ToolCall) -> String {
+    let arg = |key: &str| {
+        call.args
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+    };
+    match call.name.as_str() {
+        "ui.switchView" => {
+            let view = arg("view");
+            if view.is_empty() {
+                "switched the view".to_owned()
+            } else {
+                format!("switched to the {view} view")
+            }
+        }
+        "ui.selectBlock" | "ui.focusBlock" => {
+            let verb = if call.name == "ui.selectBlock" {
+                "selected"
+            } else {
+                "focused"
+            };
+            let kind = arg("kind");
+            let id = arg("id");
+            match (kind.is_empty(), id.is_empty()) {
+                (false, false) => format!("{verb} {kind} {id}"),
+                (false, true) => format!("{verb} a {kind}"),
+                _ => format!("{verb} the block"),
+            }
+        }
+        "ui.openDrawer" => {
+            let drawer = arg("drawer");
+            if drawer.is_empty() {
+                "opened the panel".to_owned()
+            } else {
+                format!("opened the {drawer} drawer")
+            }
+        }
+        "ui.closeDrawer" => "closed the drawer".to_owned(),
+        "ui.toggleTerminal" => match call.args.get("open").and_then(Value::as_bool) {
+            Some(true) => "opened the terminal".to_owned(),
+            Some(false) => "closed the terminal".to_owned(),
+            None => "toggled the terminal".to_owned(),
+        },
+        "ui.captureViewport" => {
+            let target = arg("target");
+            format!(
+                "captured the {} viewport",
+                if target.is_empty() { "canvas" } else { target }
+            )
+        }
+        "ui.newProject" => "opened the new project dialog".to_owned(),
+        _ => {
+            // A permission-deferred server call: its row label already names the
+            // action, so reuse it in lower case instead of inventing a verb.
+            let label = describe_action(call).replace("  ", " ");
+            let mut chars = label.chars();
+            match chars.next() {
+                Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
+                None => "ran the action".to_owned(),
+            }
+        }
+    }
+}

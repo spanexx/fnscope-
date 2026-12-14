@@ -31,6 +31,10 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   seals as `interrupted` and a deleted project can no longer be re-registered by its own scan.
 - With no project open, the Live Operator card and composer state that a project is required
   instead of greying out with no explanation.
+- A turn that stops while its task list is still open no longer seals as a clean finish: the
+  controller nudges it to finish (twice at most), then seals with `issues` and a reply naming the
+  open tasks. A UI-only turn answers with the actions it ran instead of the
+  "Deferred workspace actions." placeholder.
 
 ## v0.18.0 — Agent lifecycle, embodied control and release hardening
 
