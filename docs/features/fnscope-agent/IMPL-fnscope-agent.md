@@ -68,3 +68,16 @@ call goes through one dispatch lifecycle returning a structured `ToolObservation
 `tools.discover` and `todo_write` are handlers over the same registry. `ui.*`
 bridging, frontend chips and D-34 remain out of scope. Details and evidence:
 `ADDENDUM-wave1-tool-dispatcher.md`; drift D-36.
+
+## Delivery note — Wave 2 unified tool bridge (2026-12-14)
+
+`UiBridgeTransport` now executes every frontend tool (`app.*`, `ui.*`,
+`workspace.applyFix`, `terminal.send/read/open`) inside the turn through the
+same dispatcher: SSR command → browser apply → `ui-ack` snapshot → one
+observation, with a clean 6 s `bridge_timeout`. The deferred `actions[]`
+queue and post-seal chip runner are removed; archived chips remain display-only.
+`GET /api/tools` is the one manifest for frontend chip validation. `todo_write`
+no longer blocks or rewrites a final reply, `ScopeSealed` reasons are
+`final | cancelled | step_limit | error | permission_denied`, and the repeat
+guard injects a synthetic failed observation instead of sealing. Details and
+evidence: `ADDENDUM-wave1-tool-dispatcher.md`; drift D-37.

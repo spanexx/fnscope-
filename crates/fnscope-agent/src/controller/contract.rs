@@ -139,11 +139,9 @@ pub trait EventSink {
 pub struct ControllerConfig {
     /// Maximum model steps.
     pub max_steps: usize,
-    /// Identical `(tool, args, result)` repeats that trigger one nudge.
+    /// Identical `(tool, args, result)` repeats that inject a synthetic failure.
     pub repeat_threshold: usize,
-    /// Repeats after the nudge that seal the scope as stuck.
-    pub repeat_seal: usize,
-    /// A,B,A,B repeats that trigger one nudge.
+    /// A,B,A,B repeats that inject a synthetic failure.
     pub alternating_threshold: usize,
     /// Longest argument preview in an `ActionProposed` event.
     pub args_preview_chars: usize,
@@ -158,7 +156,6 @@ impl Default for ControllerConfig {
         Self {
             max_steps: 24,
             repeat_threshold: 3,
-            repeat_seal: 4,
             alternating_threshold: 4,
             args_preview_chars: 600,
             cancel: CancelToken::new(),
@@ -171,9 +168,10 @@ impl Default for ControllerConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealingReason {
     Final,
-    Stuck,
-    MaxSteps,
-    Interrupted,
+    Cancelled,
+    StepLimit,
+    Error,
+    PermissionDenied,
 }
 
 impl SealingReason {
@@ -181,9 +179,10 @@ impl SealingReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Final => "final",
-            Self::Stuck => "stuck",
-            Self::MaxSteps => "stuck",
-            Self::Interrupted => "interrupted",
+            Self::Cancelled => "cancelled",
+            Self::StepLimit => "step_limit",
+            Self::Error => "error",
+            Self::PermissionDenied => "permission_denied",
         }
     }
 }
@@ -193,8 +192,6 @@ impl SealingReason {
 pub struct ControllerOutcome {
     /// Human-readable reply.
     pub answer: String,
-    /// Calls the UI still owns (unknown to the server registry).
-    pub actions: Vec<ToolCall>,
     /// Why the scope sealed.
     pub reason: SealingReason,
     /// Steps actually used.

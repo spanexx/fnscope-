@@ -1,10 +1,12 @@
 //! Server-owned UI command bridge.
 //!
-//! A tool arms one command, the browser executes it and posts an acknowledgement
-//! with its refreshed screen snapshot, and the tool returns that snapshot as its
-//! observation. A timeout is a clean observation, never a hung turn.
+//! A frontend tool arms one command, the browser executes it and posts an
+//! acknowledgement with its refreshed screen snapshot, and the tool returns that
+//! snapshot as its observation. Transport is a trait so SSE/HTTP can be replaced
+//! with Tauri IPC or a headless mock without touching the agent loop.
 
 use crate::agent::stream;
+use async_trait::async_trait;
 use fnscope_agent::AgentEvent;
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -13,7 +15,67 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long a tool waits for the browser acknowledgement.
-const ACK_TIMEOUT: Duration = Duration::from_secs(6);
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// One command sent to the WebView/browser.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCommand {
+    /// Correlates the command with its acknowledgement.
+    pub command_id: String,
+    /// Tool name, for example `ui.selectBlock` or `app.navigate`.
+    pub action: String,
+    /// Tool arguments, forwarded unchanged.
+    pub params: Value,
+}
+
+impl UiCommand {
+    /// Build a command; the transport fills an empty id.
+    pub fn new(action: impl Into<String>, params: Value) -> Self {
+        Self {
+            command_id: String::new(),
+            action: action.into(),
+            params,
+        }
+    }
+}
+
+/// Typed result of one UI command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCommandResult {
+    /// True only after the acknowledgement arrived.
+    pub ok: bool,
+    /// Command id used on the wire.
+    pub command_id: String,
+    /// Tool/action name.
+    pub action: String,
+    /// Original arguments.
+    pub params: Value,
+    /// Screen snapshot returned by the browser.
+    pub snapshot: Value,
+    /// True when the bounded wait expired.
+    pub timed_out: bool,
+    /// Transport or timeout message.
+    pub error: Option<String>,
+}
+
+/// Transport-level failure; timeout is normally represented in the result so the
+/// tool can return a normal failed observation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BridgeError {
+    /// The command could not be emitted/recorded at all.
+    Transport(String),
+}
+
+/// One decoupled UI execution transport.
+#[async_trait]
+pub trait UiBridgeTransport: Send + Sync {
+    /// Emit one command and wait for the frontend acknowledgement.
+    async fn execute(
+        &self,
+        command: UiCommand,
+        timeout: Duration,
+    ) -> Result<UiCommandResult, BridgeError>;
+}
 
 fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<Value>>> {
     static PENDING: OnceLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> = OnceLock::new();
@@ -32,14 +94,17 @@ pub fn reply(command_id: &str, snapshot: Value) -> bool {
     }
 }
 
-/// One turn's command issuer, bound to its scope.
-pub struct UiBridge {
+/// SSE + `POST ui-ack` transport for one turn/scope.
+pub struct SseUiBridge {
     store: Arc<Store>,
     scope_id: String,
 }
 
-impl UiBridge {
-    /// Builds the bridge for one scope.
+/// Historical name kept for tests and small embeddings.
+pub type UiBridge = SseUiBridge;
+
+impl SseUiBridge {
+    /// Builds the SSE bridge for one scope.
     pub fn new(store: Arc<Store>, scope_id: impl Into<String>) -> Self {
         Self {
             store,
@@ -47,61 +112,109 @@ impl UiBridge {
         }
     }
 
-    /// Emits one UI command and waits for the browser's snapshot.
+    /// Blocking form used by the legacy `Tool` adapters and its tests.
     pub fn command(&self, action: &str, params: Value) -> Value {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let command_id = format!("ui-{}-{nanos:x}", std::process::id());
+        match pollster::block_on(self.execute(UiCommand::new(action, params), ACK_TIMEOUT)) {
+            Ok(result) if result.ok => json!({
+                "ok": true,
+                "commandId": result.command_id,
+                "action": result.action,
+                "params": result.params,
+                "snapshot": result.snapshot,
+            }),
+            Ok(result) => json!({
+                "ok": false,
+                "commandId": result.command_id,
+                "action": result.action,
+                "params": result.params,
+                "timedOut": result.timed_out,
+                "error": result.error.unwrap_or_else(|| "the UI command failed".to_owned()),
+            }),
+            Err(BridgeError::Transport(error)) => json!({
+                "ok": false,
+                "action": action,
+                "error": error,
+            }),
+        }
+    }
+
+    fn emit(&self, action: &str, params: Value, command_id: String) -> Result<(), BridgeError> {
         let event = AgentEvent::UiCommand {
-            command_id: command_id.clone(),
+            command_id,
             action: action.to_owned(),
-            params: params.clone(),
+            params,
         };
-        let stored = match self.store.append_agent_event(
-            &self.scope_id,
-            event.kind(),
-            None,
-            &event.payload().to_string(),
-        ) {
-            Ok(stored) => stored,
-            Err(error) => {
-                return json!({
-                    "ok": false,
-                    "action": action,
-                    "error": format!("could not record the UI command: {error}"),
-                })
-            }
-        };
+        let stored = self
+            .store
+            .append_agent_event(
+                &self.scope_id,
+                event.kind(),
+                None,
+                &event.payload().to_string(),
+            )
+            .map_err(|error| {
+                BridgeError::Transport(format!("could not record the UI command: {error}"))
+            })?;
         stream::publish(&stored);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl UiBridgeTransport for SseUiBridge {
+    async fn execute(
+        &self,
+        command: UiCommand,
+        timeout: Duration,
+    ) -> Result<UiCommandResult, BridgeError> {
+        let command_id = if command.command_id.trim().is_empty() {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("ui-{}-{nanos:x}", std::process::id())
+        } else {
+            command.command_id.clone()
+        };
         let (sender, receiver) = mpsc::channel();
+        // Register before emitting: the browser may acknowledge as soon as the
+        // SSE frame arrives, and a late insert would turn a valid ack into a timeout.
         pending()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(command_id.clone(), sender);
-        let outcome = receiver.recv_timeout(ACK_TIMEOUT);
+        if let Err(error) = self.emit(&command.action, command.params.clone(), command_id.clone()) {
+            pending()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&command_id);
+            return Err(error);
+        }
+        let outcome = receiver.recv_timeout(timeout);
         pending()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&command_id);
-        match outcome {
-            Ok(snapshot) => json!({
-                "ok": true,
-                "commandId": command_id,
-                "action": action,
-                "params": params,
-                "snapshot": snapshot,
-            }),
-            Err(_) => json!({
-                "ok": false,
-                "commandId": command_id,
-                "action": action,
-                "params": params,
-                "timedOut": true,
-                "error": "the browser did not acknowledge the UI command in time",
-            }),
-        }
+        Ok(match outcome {
+            Ok(snapshot) => UiCommandResult {
+                ok: true,
+                command_id,
+                action: command.action,
+                params: command.params,
+                snapshot,
+                timed_out: false,
+                error: None,
+            },
+            Err(_) => UiCommandResult {
+                ok: false,
+                command_id,
+                action: command.action,
+                params: command.params,
+                snapshot: Value::Null,
+                timed_out: true,
+                error: Some("the browser did not acknowledge the UI command in time".to_owned()),
+            },
+        })
     }
 }
 
@@ -129,7 +242,7 @@ mod tests {
     #[test]
     fn an_acknowledgement_is_delivered_to_the_waiting_tool() {
         let (root, store) = store();
-        let bridge = UiBridge::new(Arc::clone(&store), "s2");
+        let bridge = SseUiBridge::new(Arc::clone(&store), "s2");
         let handle =
             std::thread::spawn(move || bridge.command("navigate", json!({ "view": "graph" })));
         std::thread::sleep(Duration::from_millis(80));
@@ -155,9 +268,23 @@ mod tests {
     #[test]
     fn a_missing_acknowledgement_times_out_cleanly() {
         let (root, store) = store();
-        let result = UiBridge::new(store, "s2").command("highlight", json!({}));
+        let result = SseUiBridge::new(store, "s2").command("highlight", json!({}));
         assert_eq!(result["ok"], false);
         assert_eq!(result["timedOut"], true);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_async_transport_returns_a_typed_timeout() {
+        let (root, store) = store();
+        let bridge = SseUiBridge::new(store, "s2");
+        let result = pollster::block_on(bridge.execute(
+            UiCommand::new("ui.selectBlock", json!({})),
+            Duration::from_millis(5),
+        ))
+        .expect("transport");
+        assert!(!result.ok);
+        assert!(result.timed_out);
         let _ = std::fs::remove_dir_all(root);
     }
 }

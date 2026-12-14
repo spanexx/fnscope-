@@ -119,6 +119,11 @@ impl ToolObservation {
         source: ToolOrigin,
     ) -> Self {
         let (data, truncated, full_chars) = bounded_data(result.data);
+        let error_kind = data
+            .get("errorKind")
+            .and_then(Value::as_str)
+            .unwrap_or("execution")
+            .to_owned();
         let mut metadata = json!({ "simulated": result.simulated });
         if truncated {
             metadata["truncated"] = json!(true);
@@ -134,7 +139,7 @@ impl ToolObservation {
             metadata,
             source,
             duration_ms: duration.as_millis() as u64,
-            error: (!result.ok).then(|| ToolError::new("execution", result.summary.clone())),
+            error: (!result.ok).then(|| ToolError::new(error_kind, result.summary.clone())),
             simulated: result.simulated,
         }
     }
@@ -184,16 +189,6 @@ pub trait ToolHandler: Send + Sync {
 
     /// Executes one already-validated call.
     fn execute(&self, call: &ToolCall) -> ToolResult;
-}
-
-impl<T: Tool + ?Sized> ToolHandler for T {
-    fn spec(&self) -> ToolSpec {
-        Tool::spec(self)
-    }
-
-    fn execute(&self, call: &ToolCall) -> ToolResult {
-        Tool::execute(self, call)
-    }
 }
 
 struct LegacyHandler {
@@ -296,6 +291,25 @@ impl ToolRegistry {
             .find(|entry| entry.spec.name == name)
         {
             entry.handler = Some(handler);
+            return true;
+        }
+        false
+    }
+
+    /// Attach a browser-executed handler and mark its origin frontend, even when
+    /// the tool name has no `ui.`/`app.` prefix (`workspace.applyFix`, terminal verbs).
+    pub fn register_frontend_executor(
+        &mut self,
+        name: &str,
+        handler: Box<dyn ToolHandler>,
+    ) -> bool {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.spec.name == name)
+        {
+            entry.handler = Some(handler);
+            entry.origin = ToolOrigin::Frontend;
             return true;
         }
         false

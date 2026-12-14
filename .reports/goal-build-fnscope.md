@@ -879,3 +879,22 @@ frontend chips, D-34 model migration and loop sealing were deliberately untouche
 Verification: `cargo test -p fnscope-agent --lib` 50 passed; `cargo test -p fnscope-server --lib`
 253 passed; `cargo fmt`; UI/unchanged assets untouched. Drift D-36 resolved.
 Next: full workspace gate; PR `feat/unified-tool-dispatcher-wave1`.
+
+### 107 — 2026-12-14 (Wave 2: unified tool bridge, UI manifest and loop sealing)
+
+Action: Completed Steps 3–7 of the unified tool plan. `ui_bridge.rs` now owns async
+`UiBridgeTransport::execute(command, timeout)` and `SseUiBridge` over `UiCommand` → SSE →
+`POST ui-ack/{command_id}` with a 6 s `bridge_timeout`. `app.*`, all `ui.*`, `workspace.applyFix`
+and `terminal.send/read/open` are executable frontend `ToolHandler`s dispatched through the one
+`ToolDispatcher`; `blueprint` normalizes to `node`; every call produces exactly one observation.
+The deferred `ControllerOutcome.actions` queue, post-seal chip execution and unfinished/deferred
+nudges were removed, so `todo_write` never blocks or rewrites a final reply. `ScopeSealed.reason`
+is `final | cancelled | step_limit | error | permission_denied`; the repeat guard from 3 identical
+calls injects a synthetic `ok:false` observation and never seals (only `step_limit` terminates).
+`GET /api/tools` publishes the catalog manifest consumed by the UI, replacing duplicate chip arg
+rules and aligning `workspace.applyFix {patch}` and `blueprint.wireEdge {fnId}`. Store seal-reason
+validation and UI status mapping follow the new reasons; archived chips render display-only.
+Verification: full `cargo test --workspace` (699 passed); UI 169 tests (including manifest fetch);
+`UI_CHECK_OK (157 source files)`; UI asset rebuild; Drift D-37 resolved.
+Next: full gates (`CULTURE_OK`, `SURFACES_OK` after UI reinstall) and PR
+`feat/unified-tool-bridge-wave2`.

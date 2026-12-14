@@ -25,12 +25,8 @@ import {
 import { useActionBus } from '../actions';
 import { captureViewport, shouldAttachViewport } from '../vision';
 import {
-  applyChipOutcome,
-  cancelChip,
-  cancelSendOnTakeover,
   contextNote,
   hydrateActionChips,
-  markChipRunning,
   spokenSummary,
   type ActionChip,
 } from './actions';
@@ -59,7 +55,6 @@ import { scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
-import { subscribeTakeover } from '../terminal/takeover';
 
 /** One rendered conversation entry; chips update by turn id, not list position. */
 export interface Turn {
@@ -163,8 +158,6 @@ export interface AssistantRuntime {
   ask(text: string): Promise<void>;
   /** Aborts the in-flight answer and returns the composer to idle. */
   stop(): void;
-  allowChip(turnId: number, chipId: string): void;
-  cancelPending(turnId: number, chipId: string): void;
   runBlueprintCheck(): Promise<void>;
   applyFinding(finding: BlueprintFinding): Promise<void>;
   /** Clear Working Focus: keeps SQLite history, empties the working view. */
@@ -552,79 +545,6 @@ export function AssistantProvider({
   }, []);
   useEffect(() => () => checkRef.current?.abort(), []);
 
-  const updateChip = useCallback(
-    (turnId: number, chipId: string, update: (chip: ActionChip) => ActionChip) => {
-      setTurns((previous) =>
-        previous.map((turn) =>
-          turn.id === turnId && turn.actions
-            ? {
-                ...turn,
-                actions: turn.actions.map((chip) =>
-                  chip.id === chipId ? update(chip) : chip
-                ),
-              }
-            : turn
-        )
-      );
-    },
-    []
-  );
-
-  /** Runs chips in order and stops at a confirmation or the first failure. */
-  const runChips = useCallback(
-    async (turnId: number, chips: ActionChip[], start = 0, allowFirst = false) => {
-      const bus = actionBus?.bus;
-      if (!bus) return;
-      let allow = allowFirst;
-      for (let index = start; index < chips.length; index += 1) {
-        const chip = chips[index];
-        if (chip.status === 'done' || chip.status === 'cancelled') {
-          allow = false;
-          continue;
-        }
-        updateChip(turnId, chip.id, markChipRunning);
-        const outcome = await bus.dispatch(chip.envelope, { allow });
-        allow = false;
-        updateChip(turnId, chip.id, (current) => applyChipOutcome(current, outcome));
-        if (outcome.status !== 'done') return;
-      }
-    },
-    [actionBus, updateChip]
-  );
-
-  const cancelChips = useCallback(
-    (turnId: number, chips: ActionChip[], start = 0) => {
-      for (const chip of chips.slice(start)) updateChip(turnId, chip.id, cancelChip);
-    },
-    [updateChip]
-  );
-
-  // Typing in the target session is consent withdrawal: the pending send chip
-  // is cancelled before its Allow click can race the user's own keystrokes.
-  useEffect(
-    () =>
-      subscribeTakeover((sessionId) => {
-        setTurns((previous) => {
-          let anyChanged = false;
-          const nextTurns = previous.map((turn) => {
-            if (!turn.actions?.length) return turn;
-            let changed = false;
-            const actions = turn.actions.map((chip) => {
-              const cancelled = cancelSendOnTakeover(chip, sessionId);
-              if (!cancelled) return chip;
-              changed = true;
-              return cancelled;
-            });
-            if (!changed) return turn;
-            anyChanged = true;
-            return { ...turn, actions };
-          });
-          return anyChanged ? nextTurns : previous;
-        });
-      }),
-    []
-  );
-
   /** Starts one dictation window, or stops the active one. */
   const toggleVoice = useCallback(async () => {
     if (!voicePlugin) return;
@@ -796,7 +716,6 @@ export function AssistantProvider({
             }
             return [...withUser, nextTurn];
           });
-          if (chips.length) void runChips(assistantTurnId, chips);
           if (response.wrote) {
             // Server-owned tools changed files; App reloads the graph and keyed views.
             window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
@@ -862,7 +781,6 @@ export function AssistantProvider({
       scope,
       turns,
       actionBus,
-      runChips,
       vision,
       attachViewport,
       autoSpeak,
@@ -941,30 +859,6 @@ export function AssistantProvider({
     [applyingFix, runBlueprintCheck, scope]
   );
 
-  /** Allow runs from the clicked consent chip with consent, then later chips. */
-  const allowChip = useCallback(
-    (turnId: number, chipId: string) => {
-      const turn = turns.find((entry) => entry.id === turnId);
-      if (!turn?.actions) return;
-      const index = turn.actions.findIndex((chip) => chip.id === chipId);
-      if (index < 0) return;
-      void runChips(turnId, turn.actions, index, true);
-    },
-    [runChips, turns]
-  );
-
-  /** Cancel drops the clicked chip and every instruction after it. */
-  const cancelPending = useCallback(
-    (turnId: number, chipId: string) => {
-      const turn = turns.find((entry) => entry.id === turnId);
-      if (!turn?.actions) return;
-      const index = turn.actions.findIndex((chip) => chip.id === chipId);
-      if (index < 0) return;
-      cancelChips(turnId, turn.actions, index);
-    },
-    [cancelChips, turns]
-  );
-
   const showTerminal = useCallback(
     (sessionId: string) => {
       onShowTerminal?.(sessionId);
@@ -1034,8 +928,6 @@ export function AssistantProvider({
       severityCounts,
       ask,
       stop,
-      allowChip,
-      cancelPending,
       runBlueprintCheck,
       applyFinding,
       clearWorkingFocus,
@@ -1081,8 +973,6 @@ export function AssistantProvider({
       severityCounts,
       ask,
       stop,
-      allowChip,
-      cancelPending,
       runBlueprintCheck,
       applyFinding,
       clearWorkingFocus,

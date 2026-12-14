@@ -29,7 +29,6 @@ import {
   isHudDrag,
   latestReply,
   latestReplySeq,
-  pendingChips,
   showsComposerToggle,
   type HudPoint,
 } from './hud';
@@ -143,7 +142,6 @@ export default function LiveOperatorHud({
   const floatBelow = shown.y < 220;
   const reply = latestReply(assistant.turns);
   const chips = reply?.actions ?? [];
-  const pending = pendingChips(reply);
   const showReply = Boolean(expanded && reply && dismissedId !== reply.id);
   const replyText = showReply && reply ? hudPresentationText(reply.content) : '';
 
@@ -206,13 +204,13 @@ export default function LiveOperatorHud({
     setContentRows(composerRows(content, true));
   }, [assistant.question, inputExpanded, expanded]);
 
-  // A pending consent card never times out on its own; resolving it starts the
-  // same 6 s soft-dismiss the text reply uses.
+  // Archived action chips are display-only; the live bridge executes tools
+  // inside the turn, so the reply soft-dismisses on the normal 6 s hold.
   useEffect(() => {
-    if (!expanded || !reply || dismissedId === reply.id || pending.length > 0) return;
+    if (!expanded || !reply || dismissedId === reply.id) return;
     const timer = window.setTimeout(() => setDismissedId(reply.id), 6000);
     return () => window.clearTimeout(timer);
-  }, [expanded, reply?.id, pending.length, dismissedId]);
+  }, [expanded, reply?.id, dismissedId]);
 
   // The mini-peek closes on an outside pointer so the canvas stays usable.
   useEffect(() => {
@@ -465,22 +463,6 @@ export default function LiveOperatorHud({
                               <p className="min-w-0 flex-1 text-[12px] leading-[1.5] text-ink">
                                 {chip.preview ?? chip.message}
                               </p>
-                            </div>
-                            <div className="mt-1.5 flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => assistant.allowChip(reply.id, chip.id)}
-                                className="rounded border border-accent bg-accent px-2 py-0.5 text-[11.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                              >
-                                Allow
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => assistant.cancelPending(reply.id, chip.id)}
-                                className="rounded border border-line bg-surface px-2 py-0.5 text-[11.5px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                              >
-                                Cancel
-                              </button>
                             </div>
                           </>
                         ) : (

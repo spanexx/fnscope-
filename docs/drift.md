@@ -239,6 +239,12 @@ D-36 is Wave 1 of the unified tool architecture. `crates/fnscope-agent/src/tool.
 
 **D-36 -> Resolved 2026-12-14.** Verified by: `wave1_golden_tool_manifest_and_typed_specs` (41 registry specs; relation item requires `targetSchemaId`; todo status enum), `wave1_golden_execution_traces_for_the_six_tools`, `dispatcher_validates_nested_relations_before_execution`, `dispatcher_emits_one_observation_and_runs_a_valid_call`, `dispatcher_denial_is_a_structured_observation`, plus `cargo test -p fnscope-agent --lib` (50) and `cargo test -p fnscope-server --lib` (253).
 
+    D-37 | 2026-12-14 | `docs/contract/rust-api.md` §30–§36 and the UI action catalog promised full `ui.*`/frontend migration, one manifest, no deferred batch, exact final text over open todos, and explicit seal reasons, while `ui.*` calls were deferred to `actions_json` and the UI re-ran them after sealing; `applyFix`/`wireEdge` schemas had drifted | `ControllerOutcome` kept a deferred `actions: Vec<ToolCall>`, the chip runner executed post-seal actions, the repeat guard sealed at 4, the unfinished-task nudge rewrote final text, seal reasons stayed `stuck`/`interrupted`, and `GET /api/tools` did not exist | Resolved | fnscope-agent
+
+D-37 is Wave 2 of the unified tool architecture: `UiBridgeTransport`/`SseUiBridge` executes every frontend tool inside the turn with a 6 s ack timeout; `actions[]`/deferred/post-seal execution are removed; `GET /api/tools` publishes the catalog manifest consumed by the UI; `todo_write` no longer blocks completion; `ScopeSealed.reason` is `final | cancelled | step_limit | error | permission_denied`; and the repeat guard injects a synthetic `ok:false` observation rather than sealing.
+
+**D-37 -> Resolved 2026-12-14.** Verified by: `ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final`, `a_duplicate_call_returns_a_visible_observation_not_a_seal`, `continued_repetition_only_ends_at_the_step_limit`, `a_bridge_timeout_becomes_a_typed_failure_observation`, `tool_manifest_exposes_schema_origin_and_permission`, the UI manifest/`viewId` tests, and the full workspace/UI/culture/surfaces gates.
+
 
 ## Review rule (non-negotiable)
 

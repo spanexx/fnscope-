@@ -2663,7 +2663,10 @@ impl Store {
         if !matches!(status, "open" | "awaiting_approval" | "sealed") {
             bail!("unknown scope status: {status}");
         }
-        if !matches!(reason, "final" | "stuck" | "interrupted" | "cancelled") {
+        if !matches!(
+            reason,
+            "final" | "cancelled" | "step_limit" | "error" | "permission_denied"
+        ) {
             bail!("unknown seal reason: {reason}");
         }
         let mut connection = self.lock();
@@ -5421,7 +5424,7 @@ mod tests {
         assert!(sealed.sealed_at.is_some());
         // A second seal cannot rewrite the original reason.
         store
-            .seal_agent_scope("s2", "sealed", "stuck")
+            .seal_agent_scope("s2", "sealed", "step_limit")
             .expect("idempotent seal");
         let again = store.get_agent_scope("s2").expect("scope").expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));

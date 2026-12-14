@@ -1,12 +1,15 @@
 //! Server agent-turn tests.
 
 use super::*;
+use crate::agent::ui_bridge::{
+    BridgeError, UiBridge, UiBridgeTransport, UiCommand, UiCommandResult,
+};
 use crate::assistant::{AssistantBackend, BackendReply, NativeToolCall};
 use fnscope_agent::{NoopObserver, Tool, ToolCall, ToolDispatcher};
 use fnscope_store::Store;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Scripted {
     replies: Mutex<Vec<String>>,
@@ -87,7 +90,6 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
     assert_eq!(result.scope_id, "s2");
     assert_eq!(result.status, "complete");
     assert_eq!(result.reason, "final");
-    assert!(result.actions.is_empty());
     assert_eq!(result.answer, "The file has one greeting function.");
 
     let archived = store
@@ -121,63 +123,6 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
             "ScopeSealed"
         ]
     );
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn a_deferred_ui_action_round_trips_into_actions_json() {
-    let root = temp_root();
-    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
-    let session = store
-        .get_or_create_assistant_session("/project/deferred")
-        .expect("session");
-    let user = store
-        .append_assistant_message(&session.id, "user", "Map", "complete", None, None)
-        .expect("user");
-    let assistant = store
-        .append_assistant_message(
-            &session.id,
-            "assistant",
-            "",
-            "streaming",
-            None,
-            Some(&user.id),
-        )
-        .expect("placeholder");
-    let backend = Arc::new(Scripted {
-            replies: Mutex::new(vec![
-                "Switching.\n```fnscope-actions\n[{\"verb\":\"ui\",\"action\":\"switchView\",\"args\":{\"view\":\"map\"}}]\n```"
-                    .to_owned(),
-            ]),
-        });
-    let result = run_turn(TurnInput {
-        store: Arc::clone(&store),
-        session_id: session.id.clone(),
-        assistant_seq: assistant.seq,
-        scan_root: root.clone(),
-        terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
-        mode: "build".to_owned(),
-        access: "full".to_owned(),
-        backend,
-        system: "system".to_owned(),
-        history: Vec::new(),
-        context: "Scope: demo".to_owned(),
-        question: "Show map".to_owned(),
-        image: None,
-        cancel: fnscope_agent::CancelToken::new(),
-    })
-    .expect("turn");
-    assert_eq!(result.actions.len(), 1);
-    assert_eq!(result.actions[0].verb, "ui");
-    assert_eq!(result.actions[0].action, "switchView");
-    let archived = store
-        .get_assistant_message(&session.id, assistant.seq)
-        .expect("message")
-        .expect("row");
-    let actions: Value =
-        serde_json::from_str(archived.actions_json.as_deref().expect("actions")).expect("json");
-    assert_eq!(actions[0]["action"], "switchView");
-    assert_eq!(actions[0]["args"]["view"], "map");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -248,7 +193,7 @@ fn read_file_failure_is_an_observation_not_a_claim() {
 }
 
 #[test]
-fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() {
+fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() {
     struct Native {
         calls: std::sync::atomic::AtomicUsize,
     }
@@ -387,10 +332,6 @@ fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() 
         cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
-    assert!(
-        result.actions.is_empty(),
-        "blueprint tools run on the server now"
-    );
     assert_eq!(result.status, "complete");
     let schemas = store.list_schemas(&root).expect("schemas");
     assert!(schemas.iter().any(|schema| schema.name == "User"));
@@ -427,7 +368,7 @@ fn native_tool_calls_for_blueprint_are_validated_and_deferred_without_a_fence() 
 }
 
 #[test]
-fn plan_mode_denies_a_deferred_mutation() {
+fn plan_mode_denies_a_server_mutation() {
     let root = temp_root();
     let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
     let session = store
@@ -472,7 +413,7 @@ fn plan_mode_denies_a_deferred_mutation() {
         cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
-    assert!(result.actions.is_empty());
+    assert_eq!(result.answer, "I did not delete it in plan mode.");
     let events = store.list_agent_events("s2", 0).expect("events");
     assert!(
         events.iter().any(|event| {
@@ -903,8 +844,16 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(registry.is_executable("terminal.run"));
     assert!(registry.is_executable("todo_write"));
     assert!(registry.is_executable("tools.discover"));
-    assert!(!registry.is_executable("ui.selectBlock"));
-    assert!(!registry.is_executable("workspace.applyFix"));
+    assert!(registry.is_executable("ui.selectBlock"));
+    assert!(registry.is_executable("workspace.applyFix"));
+    assert_eq!(
+        registry.origin("ui.selectBlock"),
+        Some(fnscope_agent::ToolOrigin::Frontend)
+    );
+    assert_eq!(
+        registry.origin("workspace.applyFix"),
+        Some(fnscope_agent::ToolOrigin::Frontend)
+    );
 
     let mut gate = fnscope_agent::AllowAll;
     let mut observer = NoopObserver;
@@ -922,5 +871,164 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(!observation.ok);
     assert_eq!(observation.error.expect("error").kind, "validation");
     assert!(observation.summary.contains("targetSchemaId"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct AckBridge {
+    commands: Mutex<Vec<UiCommand>>,
+}
+
+#[async_trait::async_trait]
+impl UiBridgeTransport for AckBridge {
+    async fn execute(
+        &self,
+        command: UiCommand,
+        _timeout: Duration,
+    ) -> Result<UiCommandResult, BridgeError> {
+        self.commands
+            .lock()
+            .expect("commands")
+            .push(command.clone());
+        Ok(UiCommandResult {
+            ok: true,
+            command_id: format!("cmd-{}", command.action),
+            snapshot: json!({
+                "action": command.action,
+                "params": command.params,
+            }),
+            action: command.action,
+            params: command.params,
+            timed_out: false,
+            error: None,
+        })
+    }
+}
+
+struct UiAndTodo {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl AssistantBackend for UiAndTodo {
+    fn answer(
+        &self,
+        _system: &str,
+        _history: &[AssistantMessage],
+        _prompt: &str,
+        _image: Option<&str>,
+    ) -> Result<String, String> {
+        Err("native path should be used".to_owned())
+    }
+
+    fn answer_with_tools(
+        &self,
+        _system: &str,
+        _history: &[AssistantMessage],
+        _prompt: &str,
+        _image: Option<&str>,
+        _tools: &[Value],
+    ) -> Result<BackendReply, String> {
+        let phase = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if phase == 0 {
+            return Ok(BackendReply::ToolCalls {
+                reasoning: None,
+                text: "Moving the view.".to_owned(),
+                calls: vec![
+                    NativeToolCall {
+                        id: "call-todo".to_owned(),
+                        name: "todo_write".to_owned(),
+                        arguments: json!({ "tasks": [
+                            { "id": "t1", "title": "Still open", "status": "in_progress" }
+                        ]}),
+                    },
+                    NativeToolCall {
+                        id: "call-view".to_owned(),
+                        name: "ui.switchView".to_owned(),
+                        arguments: json!({ "view": "blueprint" }),
+                    },
+                    NativeToolCall {
+                        id: "call-select".to_owned(),
+                        name: "ui.selectBlock".to_owned(),
+                        arguments: json!({ "kind": "schema", "id": "Order" }),
+                    },
+                ],
+            });
+        }
+        Ok(BackendReply::Text {
+            text: "The exact model summary.".to_owned(),
+            reasoning: None,
+        })
+    }
+}
+
+#[test]
+fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() {
+    let root = temp_root();
+    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+    let session = store
+        .get_or_create_assistant_session("/project/ui-bridge")
+        .expect("session");
+    store
+        .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+        .expect("scope");
+    let bridge = Arc::new(AckBridge {
+        commands: Mutex::new(Vec::new()),
+    });
+    let terminal = Arc::new(crate::terminal::SessionRegistry::new());
+    let (outcome, _wrote) = execute_scope_with_ui(
+        "s2",
+        2,
+        "build",
+        "full",
+        &session.id,
+        "Move the view and select Order",
+        &root,
+        &terminal,
+        &store,
+        Arc::new(UiAndTodo {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }),
+        "system".to_owned(),
+        Vec::new(),
+        "Scope: demo".to_owned(),
+        None,
+        None,
+        fnscope_agent::CancelToken::new(),
+        Vec::new(),
+        bridge.clone(),
+    )
+    .expect("turn");
+
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "The exact model summary.");
+
+    let commands = bridge.commands.lock().expect("commands");
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].action, "ui.switchView");
+    assert_eq!(commands[0].params["view"], "node");
+    assert_eq!(commands[1].action, "ui.selectBlock");
+    assert_eq!(commands[1].params["kind"], "schema");
+    assert_eq!(commands[1].params["id"], "Order");
+    drop(commands);
+
+    let events = store.list_agent_events("s2", 0).expect("events");
+    for call_id in ["call-view", "call-select"] {
+        let observations: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.kind == "Observation" && event.call_id.as_deref() == Some(call_id)
+            })
+            .collect();
+        assert_eq!(observations.len(), 1, "{call_id} must have one observation");
+        let payload: Value = serde_json::from_str(&observations[0].payload_json).expect("json");
+        assert_eq!(payload["ok"], true);
+        assert!(payload["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("acknowledged") || output.contains("snapshot")));
+    }
+    let sealed = events
+        .iter()
+        .find(|event| event.kind == "ScopeSealed")
+        .expect("sealed");
+    assert!(sealed.payload_json.contains("\"reason\":\"final\""));
     let _ = std::fs::remove_dir_all(root);
 }

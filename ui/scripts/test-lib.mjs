@@ -141,6 +141,7 @@ const {
 } = await bundle('src/api.ts', 'terminal-api');
 const {
   ACTION_CATALOG,
+  applyToolManifest,
   isDestructiveEnvelope,
   previewAction,
   summarizeAction,
@@ -302,7 +303,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, normalizeScopeList } = await bundle(
+const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchToolManifest, normalizeScopeList } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -1346,7 +1347,7 @@ test('legacy view names normalize onto the canonical canvas views', () => {
   assert.equal(normalizeViewId('story'), 'story');
   assert.equal(normalizeViewId('node'), 'node');
   assert.equal(normalizeViewId('graph'), 'map');
-  assert.equal(normalizeViewId('blueprint'), 'map');
+  assert.equal(normalizeViewId('blueprint'), 'node');
   assert.equal(normalizeViewId('code'), 'story');
   assert.equal(normalizeViewId('diff'), 'split');
   assert.equal(normalizeViewId('terminal'), null);
@@ -3427,6 +3428,75 @@ test('fetchSchemaLinks stays empty for compatibility scopes and missing routes',
   }
 });
 
+test('the server tool manifest drives chip validation and fixes drifted args', async () => {
+  const manifest = [
+    {
+      name: 'ui.switchView',
+      description: 'Switch the canvas view.',
+      schema: {
+        type: 'object',
+        properties: { view: { type: 'string', enum: ['story', 'map', 'split', 'raw', 'node'] } },
+        required: ['view'],
+      },
+      origin: 'frontend',
+      permission: 'allow',
+    },
+    {
+      name: 'blueprint.wireEdge',
+      description: 'Wire a draft function to a schema block.',
+      schema: {
+        type: 'object',
+        properties: {
+          fnId: { type: 'string' },
+          targetSchemaId: { type: 'string' },
+          kind: { type: 'string' },
+        },
+        required: ['fnId', 'targetSchemaId', 'kind'],
+      },
+      origin: 'backend',
+      permission: 'allow',
+    },
+    {
+      name: 'workspace.applyFix',
+      description: 'Apply a deterministic blueprint fix.',
+      schema: {
+        type: 'object',
+        properties: { patch: { type: 'object' } },
+        required: ['patch'],
+      },
+      origin: 'frontend',
+      permission: 'allow',
+    },
+  ];
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return new Response(JSON.stringify({ tools: manifest }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const fetched = await fetchToolManifest();
+    assert.deepEqual(requested, ['/api/tools']);
+    assert.equal(fetched[0].schema.properties.view.enum.includes('node'), true);
+    applyToolManifest(fetched);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(validateEnvelope({ verb: 'ui', action: 'switchView', args: { view: 'node' } }).ok, true);
+  assert.equal(
+    validateEnvelope({ verb: 'blueprint', action: 'wireEdge', args: { fnId: 'dfn_1', targetSchemaId: 'sch_1', kind: 'writes' } }).ok,
+    true
+  );
+  assert.equal(
+    validateEnvelope({ verb: 'blueprint', action: 'wireEdge', args: { draftId: 'dfn_1', targetSchemaId: 'sch_1', kind: 'writes' } }).ok,
+    false
+  );
+  assert.equal(validateEnvelope({ verb: 'workspace', action: 'applyFix', args: { patch: { id: 'x' } } }).ok, true);
+});
+
 test('action catalog accepts one envelope per verb', () => {
   const samples = [
     { verb: 'ui', action: 'switchView', args: { view: 'map' } },
@@ -4187,7 +4257,7 @@ test('a sealed turn reports Done then settles back to idle', () => {
 });
 
 test('a stuck turn needs attention instead of a clean completion', () => {
-  const events = [agentEvent(1, 'ScopeSealed', { reason: 'stuck' }, 1000)];
+  const events = [agentEvent(1, 'ScopeSealed', { reason: 'step_limit' }, 1000)];
   const status = deriveLiveStatus([liveTurn(6, events, 'interrupted')], LIVE_NOW + 2000);
   assert.equal(status.phase, 'issues');
   assert.equal(status.label, 'Needs attention');
