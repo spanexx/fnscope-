@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Core window permissions for the fnscope desktop shell, including the loopback UI it serves.",
-  "windows": ["main"],
+  "windows": ["main", "fnscope-panel-*"],
   "remote": {
     "urls": ["http://127.0.0.1:*"]
   },
@@ -14,6 +14,9 @@
     "core:window:allow-close",
     "core:window:allow-is-maximized",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-focus",
+    "core:webview:allow-create-webview-window",
+    "core:webview:allow-webview-close",
     "dialog:default",
     "window-state:default",
     "allow-desktop-commands"

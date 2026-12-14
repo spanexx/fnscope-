@@ -24,6 +24,13 @@ versioning and keeps one committed release note per tag in `docs/releases/`.
   rest; plain drag on empty canvas is a marquee, Shift-click toggles cards, Alt-drag moves a
   card's downstream subtree, and drags paint through `requestAnimationFrame` before committing
   on pointerup.
+- The shell, canvas and every flex child now enforce `min-height: 0`/`min-width: 0` inside a
+  non-scrolling document, so the terminal can never push the header or footer off-screen; closing
+  it clears the maximized flag and a window resize re-clamps the stored height.
+- Assistant, Terminal and Inspector share a `DetachablePanel`: docked in their slot, floating as
+  a draggable/resizable in-viewport window with persisted bounds, or popped out to a native Tauri
+  window on `/?panel=<id>` that syncs scope, selection, view and theme over
+  `BroadcastChannel('fnscope-workspace-sync')` and re-docks when it closes.
 
 ## Unreleased — Assistant session export
 

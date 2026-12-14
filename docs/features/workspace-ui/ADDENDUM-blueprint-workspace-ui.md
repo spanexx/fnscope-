@@ -79,5 +79,40 @@ downstream reachability, isolation, label reveal and colour families.
 
 ## Layer 3 — terminal containment and detachable panels
 
-To be filled by the layer 3 commit: strict overflow containment, terminal height reset,
-`DetachablePanel` modes and bounds, Tauri pop-out permissions and workspace sync.
+**Problem.** The terminal is a fixed dock, but the document and flex children did not all pin
+`overflow`/`min-height`, so a tall or maximized terminal could shift the header/footer. Panels
+could not leave their slot, and a second monitor had no way to hold the assistant.
+
+**Design.**
+
+- `html`, `body` and `#root` are `height: 100%; overflow: hidden; margin: 0`; `.ws-shell`,
+  `.ws-body`, `.ws-canvas`, the explorer, drawer and assistant dock all carry
+  `min-height: 0; min-width: 0`. The terminal keeps a header/footer-bounded `max-height` and its
+  maximized rule pins `top` to the header.
+- Closing the terminal clears `terminalMaximized`, and the app re-clamps `terminalHeight` against
+  the live viewport on `resize`.
+- `UiState.panels` stores `{ mode: 'docked' | 'floating' | 'window', bounds }` for `assistant`,
+  `terminal` and `inspector`. `normalizePanelStates` rejects a bad panel without touching the
+  other two; `clampPanelBounds` keeps a floating frame inside the viewport and above the minimum
+  size.
+- `DetachablePanel` renders docked as a passthrough, floating as a fixed draggable/resizable
+  frame with Dock/Pop Out/Close and persisted bounds (rAF during the gesture, commit on pointerup),
+  and window as nothing in the main shell. Floating bodies drop their fixed/docked CSS so the
+  terminal, assistant and inspectors fill the frame.
+- Assistant and Terminal headers gain Float/Pop Out buttons; the Inspector gains the same controls
+  in a slim drawer toolbar. Browser mode hides the native pop-out.
+- Tauri gains `core:webview:allow-create-webview-window`, `core:webview:allow-webview-close`,
+  `core:window:allow-set-focus` and a capability match for `fnscope-panel-*`. `createPanelWindow`
+  invokes the v2 webview window command with the same loopback origin and `?panel=<id>`.
+- `panelSync` carries `{scopeId, selectedId, draftSelectedIds, schemaSelectedIds, view, theme}` on
+  `fnscope-workspace-sync`; malformed messages are dropped. A pop-out posts `hello` and receives
+  the current snapshot, and posts `panel-closed` on `beforeunload` so the main window re-docks.
+  A lost window is repaired to `docked` on the next launch.
+- A `?panel=` window renders one surface only: CSS hides the top bar, explorer, canvas, provenance
+  and unrelated panels, and the selected panel fills the window.
+
+**Acceptance.** Terminal open/resize/maximize/close never moves the header or footer; closing
+clears the maximized flag; a viewport resize re-clamps. Assistant and Terminal float, drag, resize,
+dock and keep bounds; in Tauri they open one native window each and the main slot collapses until
+the window closes. Selection/view/theme changes reach the pop-out and the close event re-docks.
+Pure tests cover panel defaults, clamping, validation, sync normalization and UI-state fallback.

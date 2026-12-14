@@ -28,6 +28,23 @@ inside one window.
    in-process server and sync scope, selection and theme through a BroadcastChannel,
    re-docking automatically when the OS window closes.
 
+## Result (2026-12-14)
+
+- Layer 1: `feat/blueprint-draft-views` / PR #43 — Story and 1-Hop draft renderers,
+  Blueprint Overview, `draftStory` resolver. 155 UI tests.
+- Layer 2: `feat/node-swimlane-canvas` / PR #44 — `blueprintLayout`, swimlanes,
+  Auto-Arrange, side-aware wires, 1-hop focus, marquee/shift/Alt-drag, rAF. 162 UI tests.
+- Layer 3: `feat/detachable-panels` / PR #45 — containment, terminal reset/clamp,
+  `DetachablePanel`, panel state/bounds, Tauri pop-outs and workspace sync. 167 UI tests.
+
+Browser evidence on the nine-block hotel blueprint: three swimlane columns; Auto-Arrange
+persisted; resting labels absent; hover dimmed non-neighbours and revealed labels; marquee
+and Shift selected across kinds; Alt-drag moved the downstream subtree; terminal stayed
+between header/footer while open, maximized and closed and cleared the maximized flag;
+Assistant/Terminal/Inspector floated, dragged, persisted and docked; `/?panel=terminal`,
+`/?panel=assistant` and `/?panel=inspector&scope=default&kind=schema&id=sch_room` each
+filled the window with the correct surface and zero console errors.
+
 ## Evidence
 
 - UI tests in `ui/scripts/test-lib.mjs` for every new pure rule (layering, edge

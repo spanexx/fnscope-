@@ -844,4 +844,6 @@ layer, recorded in the board; the maintainer keeps the merge gate.
 Decision: draft-to-draft `calls` resolve by matching an edge target against draft ids before schema
 ids; the store only validates schema targets today, so this is forward-compatible UI and the server
 limitation is logged in `docs/drift.md` as D-30.
-Status: layer 1 in progress.
+Status: all three layers implemented and verified in the browser; stack #45 awaits review.
+Layer 3 passed 167 UI tests, `UI_CHECK_OK (157 source files)`, `CULTURE_OK`, `DESKTOP_ACL_OK`
+and the full Rust workspace suite (see the ledger for the final count).

@@ -7,7 +7,18 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { Eye, History, Maximize2, Minimize2, Square, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import {
+  ExternalLink,
+  Eye,
+  History,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
+  Square,
+  Terminal as TerminalIcon,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   ApiError,
   createTerminalSession,
@@ -119,6 +130,11 @@ export interface TerminalProps {
   cwd: string | null;
   onClose: () => void;
   onHeightChange: (height: number) => void;
+  /** Float the terminal over the canvas instead of docking it to the bottom. */
+  onFloat?: () => void;
+  /** Open the terminal in a native window (Tauri only). */
+  onPopOut?: () => void;
+  canPopOut?: boolean;
   /** Called after a successful fnscope scan/open so the workspace can reload. */
   onWorkspaceChanged: () => void | Promise<void>;
   /** Reports the running command so the status bar can show it. */
@@ -201,6 +217,9 @@ export default function Terminal({
   cwd,
   onClose,
   onHeightChange,
+  onFloat,
+  onPopOut,
+  canPopOut = false,
   onWorkspaceChanged,
   onActivity,
 }: TerminalProps) {
@@ -210,6 +229,10 @@ export default function Terminal({
   const uiState = useSyncExternalStore(subscribeUiState, getUiState, getUiState);
   const history = uiState.terminalHistory;
   const maximized = uiState.terminalMaximized;
+  // A closed terminal must not remember the full-workspace flag and reopen huge.
+  useEffect(() => {
+    if (!open && maximized) setUiState({ terminalMaximized: false });
+  }, [open, maximized]);
   const terminalTab = uiState.terminalTab;
   const terminalSessionId = uiState.terminalSessionId;
   const [ptySessions, setPtySessions] = useState<TerminalSessionView[]>([]);
@@ -1008,6 +1031,30 @@ export default function Terminal({
             <Trash2 className="h-3 w-3" aria-hidden="true" />
           </button>
             </>
+          ) : null}
+          {onFloat ? (
+            <button
+              type="button"
+              onClick={onFloat}
+              title="Float the terminal over the canvas"
+              aria-label="Float terminal"
+              data-terminal-float
+              className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <PictureInPicture2 className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
+          {canPopOut && onPopOut ? (
+            <button
+              type="button"
+              onClick={onPopOut}
+              title="Pop out to a native window"
+              aria-label="Pop out terminal to a native window"
+              data-terminal-popout
+              className="grid h-6 w-6 place-items-center text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </button>
           ) : null}
           <button
             type="button"
