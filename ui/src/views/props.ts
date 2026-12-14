@@ -1,5 +1,5 @@
 import type { Crumb } from '../components/BreadcrumbBar';
-import type { BlueprintSeverity } from '../lib/blueprintCheck';
+import type { BlueprintFinding, BlueprintSeverity } from '../lib/blueprintCheck';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
 import type { ScopeBoundaryView, ScopeLevel } from '../lib/scopeBoundary';
@@ -45,6 +45,8 @@ export interface CanvasViewProps {
   blueprint?: ProjectBlueprint;
   /** Which of the five canvases to render. */
   view: ViewId;
+  /** Switch canvases without changing the selection (quick actions). */
+  onViewChange?: (view: ViewId) => void;
   /** Follow an incoming caller (prepend to the call path). */
   onCaller: (fnId: string) => void;
   /** Follow an outgoing callee (append to the call path). */
@@ -98,6 +100,8 @@ export interface CanvasViewProps {
   drafts: DraftFnRecord[];
   /** Worst blueprint finding severity per draft card id; absent means clean. */
   draftSeverities?: Record<string, BlueprintSeverity>;
+  /** Latest full audit, filtered per draft by the Story and 1-Hop panes. */
+  blueprintFindings?: BlueprintFinding[];
   /** Saved freeform positions for drafts, keyed by draft id. */
   draftPositions: Record<string, { x: number; y: number }>;
   /** Saved footprints for drafts, keyed by draft id. */

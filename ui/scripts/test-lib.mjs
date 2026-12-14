@@ -53,6 +53,12 @@ const { buildBoundaryView, buildNodeView, globalStepId } = await bundle(
   'node-view'
 );
 const {
+  draftFindings,
+  incomingDrafts,
+  inputsWithDefaults,
+  isEntryDraft,
+  resolveDraftEdgeTargets,
+} = await bundle('src/lib/draftStory.ts', 'draft-story');const {
   boundaryTrail,
   moduleOfFile,
   resolveScopeBoundary,
@@ -4215,4 +4221,96 @@ test('the composer padding is not counted as an extra text row', () => {
   assert.equal(composerRows(composerContentHeight(24), false), 1);
   assert.equal(composerRows(composerContentHeight(164), false), 6);
   assert.equal(composerWide('short', composerRows(composerContentHeight(24), false)), false);
+});
+
+test('draft edge targets dedupe verbs and prefer a draft over a schema', () => {
+  const order = draftOf({
+    id: 'dfn_order',
+    name: 'Order',
+    edges: [
+      { id: 'e1', fnId: 'dfn_order', targetSchemaId: 'sch_invoice', kind: 'writes' },
+      { id: 'e2', fnId: 'dfn_order', targetSchemaId: 'sch_invoice', kind: 'reads', label: 'price' },
+      { id: 'e3', fnId: 'dfn_order', targetSchemaId: 'sch_invoice', kind: 'reads' },
+      { id: 'e4', fnId: 'dfn_order', targetSchemaId: 'dfn_audit', kind: 'calls' },
+      { id: 'e5', fnId: 'dfn_order', targetSchemaId: 'missing', kind: 'reads' },
+    ],
+  });
+  const invoice = { id: 'sch_invoice', name: 'Invoice', fields: [], relations: [] };
+  const audit = draftOf({ id: 'dfn_audit', name: 'Audit' });
+  const targets = resolveDraftEdgeTargets(order, [invoice], [order, audit]);
+
+  assert.deepEqual(
+    targets.map((target) => [target.kind, target.id, target.name]),
+    [
+      ['schema', 'sch_invoice', 'Invoice'],
+      ['draft', 'dfn_audit', 'Audit'],
+    ]
+  );
+  assert.deepEqual(targets[0].kinds, ['writes', 'reads']);
+  assert.deepEqual(targets[0].labels, ['price']);
+  assert.equal(targets[1].kinds[0], 'calls');
+});
+
+test('a draft id wins when it collides with a schema id', () => {
+  const shared = 'same';
+  const draft = draftOf({
+    id: 'dfn_owner',
+    edges: [{ id: 'e1', fnId: 'dfn_owner', targetSchemaId: shared, kind: 'calls' }],
+  });
+  const other = draftOf({ id: shared, name: 'Colliding draft' });
+  const schema = { id: shared, name: 'Colliding schema', fields: [], relations: [] };
+  const [target] = resolveDraftEdgeTargets(draft, [schema], [draft, other]);
+  assert.equal(target.kind, 'draft');
+  assert.equal(target.name, 'Colliding draft');
+});
+
+test('incoming drafts are derived from real edges and mark entry drafts', () => {
+  const caller = draftOf({
+    id: 'dfn_caller',
+    name: 'Caller',
+    edges: [{ id: 'e1', fnId: 'dfn_caller', targetSchemaId: 'dfn_target', kind: 'calls' }],
+  });
+  const target = draftOf({ id: 'dfn_target', name: 'Target' });
+  const lonely = draftOf({ id: 'dfn_lonely', name: 'Lonely' });
+
+  const callers = incomingDrafts(target, [caller, target, lonely]);
+  assert.deepEqual(callers.map((entry) => entry.id), ['dfn_caller']);
+  assert.deepEqual(callers[0].kinds, ['calls']);
+  assert.equal(isEntryDraft(target, [caller, target, lonely]), false);
+  assert.equal(isEntryDraft(lonely, [caller, target, lonely]), true);
+  // A draft never calls itself into the caller list.
+  assert.deepEqual(incomingDrafts(caller, [caller]), []);
+});
+
+test('draft findings include direct targets and findings on its own steps', () => {
+  const draft = draftOf({
+    id: 'dfn_order',
+    steps: [{ id: 'stp_create', title: 'Create order' }],
+  });
+  const findings = [
+    { id: 'f1', severity: 'warning', rule: 'draft.returns', targetId: 'dfn_order', targetKind: 'draft', message: 'no returns' },
+    { id: 'f2', severity: 'error', rule: 'step.empty', targetId: 'stp_create', targetKind: 'step', message: 'empty step' },
+    { id: 'f3', severity: 'info', rule: 'step.other', targetId: 'stp_else', targetKind: 'step', message: 'other draft' },
+    { id: 'f4', severity: 'info', rule: 'schema.field', targetId: 'sch_x', targetKind: 'schema', message: 'schema' },
+  ];
+  assert.deepEqual(
+    draftFindings(findings, draft).map((finding) => finding.id),
+    ['f1', 'f2']
+  );
+});
+
+test('input rows keep defaults and stable fallback keys', () => {
+  const draft = draftOf({
+    id: 'dfn_inputs',
+    inputs: [
+      { name: 'roomId', fieldType: 'string', required: true },
+      { id: 'in_guests', name: 'guests', fieldType: 'integer', required: false, default: '2' },
+    ],
+  });
+  const rows = inputsWithDefaults(draft);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 'roomId-0');
+  assert.equal(rows[0].required, true);
+  assert.equal(rows[0].default, '');
+  assert.equal(rows[1].default, '2');
 });

@@ -6,9 +6,10 @@ import InspectSwitcher from './InspectSwitcher';
 import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';
 import { StepList } from './StepList';
 import { SchemaStory, ScopeStory } from './StorySelection';
+import DraftStory from './drafts/DraftStory';
 import type { CanvasViewProps } from './props';
 
-/** Story canvas: function narrative, schema lifecycle, or the scope overview. */
+/** Story canvas: function narrative, schema lifecycle, draft story, or scope overview. */
 export default function StoryView(props: CanvasViewProps) {
   const { graph, fn, onCaller, onCallee, onInvoke, run } = props;
   const resolved = resolveSelection(
@@ -17,6 +18,9 @@ export default function StoryView(props: CanvasViewProps) {
   );
   if (resolved.kind === 'schema' && resolved.schema) {
     return <SchemaStory {...props} schema={resolved.schema} />;
+  }
+  if (resolved.kind === 'draft' && resolved.draft) {
+    return <DraftStory {...props} draft={resolved.draft} />;
   }
   if (resolved.kind === 'scope') return <ScopeStory {...props} />;
   if (!fn) return null;

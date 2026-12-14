@@ -832,3 +832,16 @@ Decision: pin the generated harness to the un-yanked `serde = "=1.0.228"` (verif
 
 Action: PR #12's CI Verify job failed on the six Rust runner tests again, this time on the yanked `serde` after the pin. Log: `cargo 'cargo' build failed ... (error: failed to select a version for 'serde'. ... versions that meet the requirements '^1.0.220' are: 1.0.229)`. The runner builds the generated harness with `--offline`. CI's registry cache has the workspace's locked `serde 1.0.229` but not the pinned `1.0.228` that was only fetched on the development machine.
 Decision: stop resolving a fresh graph. The harness copies the nearest `Cargo.lock` from the target crate's tree and uses the project's locked versions; a yanked version already present in the lock is valid. The pins are removed. New unit test: `workspace_lock_is_found_above_a_nested_crate`.
+
+### 104 — 2026-12-14 (goal: blueprint workspace UI, three stacked layers)
+
+Action: Accepted the operator's three-part UI prompt under `goal-stack-delivery`; the repo has no
+goal skill, so the documented equivalent (this ledger plus `.reports/goal-blueprint-workspace-ui.md`)
+drives the run. Base: `main` @ `7ba2d55` (PR #42 merged). Stack in the prompt's order:
+`feat/blueprint-draft-views` (bottom) → `feat/node-swimlane-canvas` → `feat/detachable-panels`.
+Owner: orchestrator (serial lane, no child commits). Review: self-review with diff and gates per
+layer, recorded in the board; the maintainer keeps the merge gate.
+Decision: draft-to-draft `calls` resolve by matching an edge target against draft ids before schema
+ids; the store only validates schema targets today, so this is forward-compatible UI and the server
+limitation is logged in `docs/drift.md` as D-30.
+Status: layer 1 in progress.
