@@ -1888,6 +1888,12 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
   executable tool that is not loaded fails with a repair observation.
 - `todo_write { tasks }` replaces the task list, emits `TasksUpdated`, and injects the live list into
   the model tail. When every task is completed the controller appends one system nudge to finish.
+  When a final reply (or a batch of UI-only calls) arrives while tasks are still open, the
+  controller pushes one system nudge to finish them, at most twice. If the model still stops, the
+  scope seals with reason `stuck` and the reply names the open tasks (`Still unfinished: ...`); it
+  never reports a clean finish over an open checklist. A turn whose only calls are deferred to the
+  UI answers with the actions it will run (for example `Selected the block and switched to the map
+  view.`), not a placeholder.
 
 ### Graph and blueprint tools
 

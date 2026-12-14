@@ -442,6 +442,17 @@ fn todo_write_updates_tasks_and_injects_them_into_the_next_step() {
                 ]}),
             }],
         },
+        ModelReply::ToolCalls {
+            text: "The draft is done.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-2".to_owned(),
+                name: "todo_write".to_owned(),
+                args: json!({ "tasks": [
+                    { "id": "t1", "title": "Create the schema", "status": "completed" },
+                    { "id": "t2", "title": "Create the draft", "status": "completed" }
+                ]}),
+            }],
+        },
         ModelReply::Final("Done.".to_owned()),
     ]);
     let mut sink = Recorder::default();
@@ -1102,4 +1113,215 @@ fn sealed_reason(sink: &Recorder) -> Option<String> {
         AgentEvent::ScopeSealed { reason } => Some(reason.clone()),
         _ => None,
     })
+}
+
+#[test]
+fn ui_only_actions_answer_with_what_they_do() {
+    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
+        text: String::new(),
+        calls: vec![
+            ToolCall {
+                id: "call-1".to_owned(),
+                name: "ui.selectBlock".to_owned(),
+                args: json!({ "kind": "function", "id": "parse_tasks" }),
+            },
+            ToolCall {
+                id: "call-2".to_owned(),
+                name: "ui.switchView".to_owned(),
+                args: json!({ "view": "map" }),
+            },
+        ],
+    }]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s10",
+        10,
+        "build",
+        "Select the function and switch to map",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(
+        outcome.answer,
+        "Selected function parse_tasks and switched to the map view."
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.actions.len(), 2);
+    assert!(!outcome.answer.contains("Deferred"));
+}
+
+#[test]
+fn model_prose_survives_when_the_calls_are_deferred() {
+    let mut model = Scripted::new(vec![ModelReply::ToolCalls {
+        text: "Selecting the function now.".to_owned(),
+        calls: vec![ToolCall {
+            id: "call-1".to_owned(),
+            name: "ui.selectBlock".to_owned(),
+            args: json!({ "kind": "function", "id": "clamp" }),
+        }],
+    }]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s11",
+        11,
+        "build",
+        "Select clamp",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Selecting the function now.");
+    assert_eq!(outcome.actions.len(), 1);
+}
+
+#[test]
+fn a_generic_deferred_call_still_answers_with_a_sentence() {
+    struct Thinking {
+        replied: bool,
+    }
+    impl AgentModel for Thinking {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            if self.replied {
+                return Err("no second reply".to_owned());
+            }
+            self.replied = true;
+            Ok(ModelReply::ToolCalls {
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: "call-x".to_owned(),
+                    name: "ui.unknownAction".to_owned(),
+                    args: json!({}),
+                }],
+            })
+        }
+
+        fn last_reasoning(&self) -> Option<String> {
+            Some("I will select the requested block.".to_owned())
+        }
+    }
+    let mut model = Thinking { replied: false };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s12",
+        12,
+        "build",
+        "Select it",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    // The generic call has a row label, so it wins over the thought fallback,
+    // but the result is still a sentence, never the old placeholder.
+    assert!(outcome.answer.ends_with('.'));
+    assert!(!outcome.answer.contains("Deferred"));
+    assert_eq!(outcome.actions.len(), 1);
+}
+
+fn task_update_call(id: &str, statuses: &[(&str, &str)]) -> ToolCall {
+    let tasks: Vec<serde_json::Value> = statuses
+        .iter()
+        .map(|(id, status)| json!({ "id": id, "title": id, "status": status }))
+        .collect();
+    ToolCall {
+        id: id.to_owned(),
+        name: "todo_write".to_owned(),
+        args: json!({ "tasks": tasks }),
+    }
+}
+
+#[test]
+fn unfinished_tasks_get_one_more_chance_before_a_final_reply() {
+    let mut registry = ToolRegistry::new();
+    registry.register_spec(ToolSpec::object(
+        "todo_write",
+        "Tasks",
+        &[("tasks", "array", true)],
+    ));
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Planning.".to_owned(),
+            calls: vec![task_update_call(
+                "call-1",
+                &[("Ship it", "in_progress"), ("Test it", "pending")],
+            )],
+        },
+        ModelReply::Final("All done.".to_owned()),
+        ModelReply::ToolCalls {
+            text: "Closing the checklist.".to_owned(),
+            calls: vec![task_update_call(
+                "call-2",
+                &[("Ship it", "completed"), ("Test it", "completed")],
+            )],
+        },
+        ModelReply::Final("Everything is done now.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s13",
+        13,
+        "build",
+        "Ship it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Everything is done now.");
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(model.replies.len(), 0, "the nudge was actually used");
+    assert!(model.transcripts[2].iter().any(|message| {
+        message.role == "system" && message.content.contains("incomplete task")
+    }));
+}
+
+#[test]
+fn tasks_left_open_seal_as_issues_instead_of_a_clean_finish() {
+    let mut registry = ToolRegistry::new();
+    registry.register_spec(ToolSpec::object(
+        "todo_write",
+        "Tasks",
+        &[("tasks", "array", true)],
+    ));
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Planning.".to_owned(),
+            calls: vec![task_update_call("call-1", &[("Ship it", "pending")])],
+        },
+        ModelReply::Final("All done.".to_owned()),
+        ModelReply::Final("Done anyway.".to_owned()),
+        ModelReply::Final("Still done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s14",
+        14,
+        "build",
+        "Ship it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Stuck);
+    assert!(outcome.answer.contains("Still unfinished: Ship it"));
+    assert!(!outcome.answer.contains("Deferred"));
 }

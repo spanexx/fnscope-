@@ -25,8 +25,8 @@ use crate::tools::{validate_arguments, ToolCall, ToolRegistry};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
 use labels::{
-    describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
-    thought_summary,
+    describe_deferred, describe_permission, invalidated_paths, is_workspace_mutation,
+    permission_resources, thought_summary,
 };
 use serde_json::json;
 use std::time::Instant;
@@ -56,9 +56,13 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut signatures: Vec<String> = Vec::new();
     let mut nudged = false;
     let mut last_text = String::new();
+    // Last Thought row, used only when a UI-only turn produced no prose at all.
+    let mut last_summary = String::new();
     let mut advertised = core_tools(registry);
     let mut tasks: Vec<TaskItem> = Vec::new();
     let mut tasks_complete_nudged = false;
+    // Two chances to finish an open checklist before the scope seals with issues.
+    let mut incomplete_nudged = 0usize;
     // A failed pre-seal impact check must not let the scope seal as clean.
     let mut impact_errors: Vec<String> = Vec::new();
     let mut impact_retries = 0usize;
@@ -177,10 +181,12 @@ pub fn run<M: AgentModel, S: EventSink>(
         let reasoning = model.last_reasoning();
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
+                let summary = thought_summary(reasoning.as_deref(), &text);
+                last_summary = summary.clone();
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
-                    summary: thought_summary(reasoning.as_deref(), &text),
+                    summary,
                 });
                 if !impact_errors.is_empty() {
                     if impact_retries < 2 {
@@ -214,6 +220,28 @@ pub fn run<M: AgentModel, S: EventSink>(
                         },
                     );
                 }
+                // Unfinished tasks outrank a final reply: ask once more instead of
+                // sealing while the model's own checklist still has open items.
+                if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
+                    continue;
+                }
+                let pending = unfinished_titles(&tasks);
+                if !pending.is_empty() {
+                    let answer = unfinished_answer(&text, &pending);
+                    sink.emit(AgentEvent::FinalReply {
+                        content: answer.clone(),
+                    });
+                    return finish(
+                        sink,
+                        ControllerOutcome {
+                            answer,
+                            actions: deferred,
+                            reason: SealingReason::Stuck,
+                            steps: step,
+                            transcript,
+                        },
+                    );
+                }
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
                 });
@@ -230,10 +258,12 @@ pub fn run<M: AgentModel, S: EventSink>(
             }
             ModelReply::ToolCalls { text, calls } => (text, calls),
         };
+        let summary = thought_summary(reasoning.as_deref(), &text);
+        last_summary = summary.clone();
         sink.emit(AgentEvent::ThoughtCompleted {
             step,
             duration_ms: thought_started.elapsed().as_millis() as u64,
-            summary: thought_summary(reasoning.as_deref(), &text),
+            summary,
         });
         if !text.trim().is_empty() {
             // The model said something before continuing with tools; surface it
@@ -269,6 +299,26 @@ pub fn run<M: AgentModel, S: EventSink>(
                     "Stopped before sealing: the pre-seal impact check still fails.\n{}",
                     impact_errors.join("\n")
                 );
+                return finish(
+                    sink,
+                    ControllerOutcome {
+                        answer,
+                        actions: deferred,
+                        reason: SealingReason::Stuck,
+                        steps: step,
+                        transcript,
+                    },
+                );
+            }
+            if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
+                continue;
+            }
+            let pending = unfinished_titles(&tasks);
+            if !pending.is_empty() {
+                let answer = unfinished_answer(&text, &pending);
+                sink.emit(AgentEvent::FinalReply {
+                    content: answer.clone(),
+                });
                 return finish(
                     sink,
                     ControllerOutcome {
@@ -647,13 +697,17 @@ pub fn run<M: AgentModel, S: EventSink>(
             ));
         }
         if !executed {
-            // Only calls the UI owns: seal now and let the existing chip runner
-            // execute them, preserving the historical action contract.
-            let answer = if last_text.trim().is_empty() {
-                "Deferred workspace actions.".to_owned()
-            } else {
-                last_text.clone()
-            };
+            // Only calls the UI owns. With unfinished tasks, ask once more first;
+            // once that budget is spent, seal honestly instead of claiming a
+            // clean finish.
+            if nudge_incomplete_tasks(sink, &mut transcript, &tasks, &mut incomplete_nudged) {
+                continue;
+            }
+            let pending = unfinished_titles(&tasks);
+            let mut answer = deferred_answer(&deferred, &last_text, &last_summary);
+            if !pending.is_empty() {
+                answer.push_str(&unfinished_clause(&pending));
+            }
             sink.emit(AgentEvent::FinalReply {
                 content: answer.clone(),
             });
@@ -662,7 +716,11 @@ pub fn run<M: AgentModel, S: EventSink>(
                 ControllerOutcome {
                     answer,
                     actions: deferred,
-                    reason: SealingReason::Final,
+                    reason: if pending.is_empty() {
+                        SealingReason::Final
+                    } else {
+                        SealingReason::Stuck
+                    },
                     steps: step,
                     transcript,
                 },
@@ -729,4 +787,112 @@ fn interrupted(
         steps,
         transcript,
     }
+}
+
+/// A real sentence for a turn whose calls the browser runs after the seal.
+///
+/// Model prose wins. Otherwise the deferred calls say what they will do, and the
+/// last Thought is the final fallback, so a UI-only turn never answers with the
+/// old literal "Deferred workspace actions." placeholder.
+fn deferred_answer(calls: &[ToolCall], last_text: &str, last_summary: &str) -> String {
+    if !last_text.trim().is_empty() {
+        return last_text.to_owned();
+    }
+    let phrases: Vec<String> = calls.iter().take(3).map(describe_deferred).collect();
+    if !phrases.is_empty() {
+        return sentence(&phrases);
+    }
+    let summary = last_summary
+        .trim()
+        .trim_end_matches(|value: char| matches!(value, ',' | ';' | ':'));
+    if !summary.is_empty() {
+        let clipped: String = summary.chars().take(160).collect();
+        let clipped = clipped.trim_end();
+        return if clipped.ends_with('.') || clipped.ends_with('!') || clipped.ends_with('?') {
+            clipped.to_owned()
+        } else {
+            format!("{clipped}.")
+        };
+    }
+    "Updated the workspace view.".to_owned()
+}
+
+/// Capitalised, comma-joined sentence from short verb phrases.
+fn sentence(phrases: &[String]) -> String {
+    let joined = match phrases {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut chars = joined.chars();
+    let text = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => return String::new(),
+    };
+    if text.ends_with('.') || text.ends_with('!') || text.ends_with('?') {
+        text
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// Titles still open in the model's task list, bounded for one prompt line.
+fn unfinished_titles(tasks: &[TaskItem]) -> Vec<String> {
+    tasks
+        .iter()
+        .filter(|task| task.status != "completed")
+        .map(|task| task.title.clone())
+        .take(4)
+        .collect()
+}
+
+/// One sentence fragment naming what the model left open.
+fn unfinished_clause(titles: &[String]) -> String {
+    if titles.is_empty() {
+        String::new()
+    } else {
+        format!(" Still unfinished: {}.", titles.join(", "))
+    }
+}
+
+/// The model's prose plus an honest note about open tasks.
+fn unfinished_answer(text: &str, titles: &[String]) -> String {
+    let clause = unfinished_clause(titles);
+    let text = text.trim();
+    if text.is_empty() {
+        format!("Stopped early.{clause}")
+    } else {
+        format!("{text}{clause}")
+    }
+}
+
+/// Asks the model to finish its checklist before sealing; false when the budget
+/// is spent or nothing is open.
+fn nudge_incomplete_tasks<S: EventSink>(
+    sink: &mut S,
+    transcript: &mut Vec<TranscriptMessage>,
+    tasks: &[TaskItem],
+    nudged: &mut usize,
+) -> bool {
+    if *nudged >= 2 {
+        return false;
+    }
+    let pending = unfinished_titles(tasks);
+    if pending.is_empty() {
+        return false;
+    }
+    *nudged += 1;
+    sink.emit(AgentEvent::ThoughtSummary {
+        summary: format!(
+            "Still unfinished: {}. Finish them or update the task list.",
+            pending.join(", ")
+        ),
+    });
+    transcript.push(TranscriptMessage::system(format!(
+        "You still have {} incomplete task(s): {}. Do not finish yet: complete them, or update todo_write so it matches reality, then reply.",
+        pending.len(),
+        pending.join(", ")
+    )));
+    true
 }
