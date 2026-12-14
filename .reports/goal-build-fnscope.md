@@ -843,7 +843,23 @@ Owner: orchestrator (serial lane, no child commits). Review: self-review with di
 layer, recorded in the board; the maintainer keeps the merge gate.
 Decision: draft-to-draft `calls` resolve by matching an edge target against draft ids before schema
 ids; the store only validates schema targets today, so this is forward-compatible UI and the server
-limitation is logged in `docs/drift.md` as D-30.
+limitation is logged in `docs/drift.md` as D-34.
 Status: all three layers implemented and verified in the browser; stack #45 awaits review.
 Layer 3 passed 167 UI tests, `UI_CHECK_OK (157 source files)`, `CULTURE_OK`, `DESKTOP_ACL_OK`
 and the full Rust workspace suite (see the ledger for the final count).
+
+### 105 — 2026-12-14 (fix: canvas gestures swallowed portaled dialog clicks)
+
+Action: The operator reported that `Edit draft edge` would not close or save, repeatedly. Root
+cause: `DraftEdgeDialog` is appended to `document.body`, but React still bubbles its pointer events
+through the React tree into `NodeView.onPointerDown`. That handler started a marquee and called
+`setPointerCapture` on the canvas, so the button's `pointerup`/`click` retargeted to the canvas and
+Save/Cancel never fired. Decision: the canvas gesture decision moved into the pure
+`canvasGestureFor` helper, which requires the native target to be a descendant of the viewport and
+lets interactive children opt out. Touch pinch uses the same guard.
+Verification: real `Input.dispatchMouseEvent` clicks in the Tauri WebView and in the browser now
+close the dialog through Save and Cancel; 168 UI tests; `UI_CHECK_OK`, `CULTURE_OK`, `cargo fmt`.
+Drift D-35 opened and resolved in this change. A full Tauri reinstall is needed after merge; the UI
+source fingerprint changes.
+Next: PR `fix/draft-edge-dialog-capture`; rebuild and reinstall both CLIs and the desktop app after
+merge.

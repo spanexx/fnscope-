@@ -227,6 +227,12 @@ D-33 is the orphaned-run incident: Stop and project delete only affected the bro
 
 D-34 is a model gap, not a UI invention. Story and 1-Hop resolve an edge target against drafts before schemas, so the views are ready the moment the server accepts a draft target; nothing writes a draft-targeted edge from the UI. The server lane needs an explicit edge-target kind (or a second table) before generated call graphs can be authored here.
 
+    D-35 | 2026-12-14 | The workspace UI addendum promises that plain drag on empty canvas is a marquee while dialogs and popovers keep their own clicks | `NodeView.onPointerDown` accepted every React-bubbled pointer event, including events from `createPortal` dialogs appended to `document.body`; it called `setPointerCapture` on the canvas, so the dialog's `pointerup`/`click` retargeted to the canvas and Save/Cancel appeared dead | Resolved | blueprint-workspace-ui
+
+D-35 is the "Edit draft edge will not close" report. A React portal keeps the React tree for event bubbling even though the DOM node is outside the canvas, so the marquee/pan handler must require that the native event target is inside the canvas element. The guard applies to pointer and touch starts; dialogs, popovers and menus outside the canvas no longer begin a canvas gesture.
+
+**D-35 -> Resolved 2026-12-14.** Verified by: a real `Input.dispatchMouseEvent` click on Save and Cancel in the Tauri WebView (both now receive `pointerup`/`click` and close the dialog), the same real-mouse check in the browser against a rebuilt server, and the new `canvas gestures never start from a portal dialog or an interactive card` test (168 UI tests).
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

@@ -5,6 +5,7 @@ import Button from '../components/Button';
 import {
   buildBoundaryView,
   buildNodeView,
+  canvasGestureFor,
   clampZoom,
   fitCanvas,
   isLeafFunction,
@@ -611,22 +612,26 @@ export default function NodeView({
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
-    if (
+    const insideCanvas = target instanceof Node && event.currentTarget.contains(target);
+    const interactive = Boolean(
       target.closest('[data-node-card]') ||
-      target.closest('[data-schema-card]') ||
-      target.closest('[data-draft-card]') ||
-      target.closest('[data-node-popover]') ||
-      target.closest('[data-zoom-controls]') ||
-      target.closest('[data-canvas-toolbar]')
-    ) {
-      return;
-    }
-    // A wire's hit area is a real SVG path; it owns its click, not a marquee.
-    if (target.tagName.toLowerCase() === 'path' || target.tagName.toLowerCase() === 'text') {
-      return;
-    }
-    const pan = event.button === 1 || (event.button === 0 && spaceRef.current);
-    if (pan) {
+        target.closest('[data-schema-card]') ||
+        target.closest('[data-draft-card]') ||
+        target.closest('[data-node-popover]') ||
+        target.closest('[data-zoom-controls]') ||
+        target.closest('[data-canvas-toolbar]') ||
+        // A wire's hit area is a real SVG path; it owns its click, not a marquee.
+        target.tagName.toLowerCase() === 'path' ||
+        target.tagName.toLowerCase() === 'text'
+    );
+    const gesture = canvasGestureFor({
+      insideCanvas,
+      interactive,
+      button: event.button,
+      space: spaceRef.current,
+    });
+    if (gesture === 'none') return;
+    if (gesture === 'pan') {
       dragRef.current = {
         startX: event.clientX,
         startY: event.clientY,
@@ -639,7 +644,6 @@ export default function NodeView({
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
-    if (event.button !== 0) return;
     const point = scenePoint(event.clientX, event.clientY);
     marqueeRef.current = {
       startX: event.clientX,
@@ -729,6 +733,8 @@ export default function NodeView({
 
   const onTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
     if (event.touches.length !== 2) return;
+    const target = event.target as HTMLElement;
+    if (!(target instanceof Node) || !event.currentTarget.contains(target)) return;
     const element = viewportRef.current;
     if (!element) return;
     const rect = element.getBoundingClientRect();

@@ -77,6 +77,15 @@ card dims its non-neighbours and reveals its labels, and marquee/Shift/Alt-drag 
 described. Pure tests cover column classification, column positions, data-only offset,
 downstream reachability, isolation, label reveal and colour families.
 
+**Follow-up 2026-12-14 (D-35).** React portals keep the React tree for event bubbling, so a
+dialog appended to `document.body` still reached `NodeView.onPointerDown`; the canvas captured
+the pointer and the dialog's Save/Cancel click was retargeted to the canvas. `canvasGestureFor`
+now requires the native target to be a descendant of the viewport, and interactive children
+(cards, popovers, controls, wire paths) still opt out. Regression test:
+`canvas gestures never start from a portal dialog or an interactive card`. The pointer guard
+applies to touch pinch too. Verified with a real `Input.dispatchMouseEvent` click in the Tauri
+WebView: Save and Cancel now receive the full pointerup/click and close the dialog.
+
 ## Layer 3 — terminal containment and detachable panels
 
 **Problem.** The terminal is a fixed dock, but the document and flex children did not all pin
