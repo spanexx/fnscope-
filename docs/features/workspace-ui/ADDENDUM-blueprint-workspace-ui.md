@@ -83,8 +83,10 @@ the pointer and the dialog's Save/Cancel click was retargeted to the canvas. `ca
 now requires the native target to be a descendant of the viewport, and interactive children
 (cards, popovers, controls, wire paths) still opt out. Regression test:
 `canvas gestures never start from a portal dialog or an interactive card`. The pointer guard
-applies to touch pinch too. Verified with a real `Input.dispatchMouseEvent` click in the Tauri
-WebView: Save and Cancel now receive the full pointerup/click and close the dialog.
+applies to touch pinch too. Verified with a real `Input.dispatchMouseEvent` click in Chromium
+against a rebuilt server: Save and Cancel now receive the full pointerup/click and close the
+dialog. The Tauri WebView reproduced the original retarget; the branch build is installed for
+operator confirmation.
 
 ## Layer 3 — terminal containment and detachable panels
 

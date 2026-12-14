@@ -231,7 +231,7 @@ D-34 is a model gap, not a UI invention. Story and 1-Hop resolve an edge target 
 
 D-35 is the "Edit draft edge will not close" report. A React portal keeps the React tree for event bubbling even though the DOM node is outside the canvas, so the marquee/pan handler must require that the native event target is inside the canvas element. The guard applies to pointer and touch starts; dialogs, popovers and menus outside the canvas no longer begin a canvas gesture.
 
-**D-35 -> Resolved 2026-12-14.** Verified by: a real `Input.dispatchMouseEvent` click on Save and Cancel in the Tauri WebView (both now receive `pointerup`/`click` and close the dialog), the same real-mouse check in the browser against a rebuilt server, and the new `canvas gestures never start from a portal dialog or an interactive card` test (168 UI tests).
+**D-35 -> Resolved 2026-12-14.** Verified by: a real `Input.dispatchMouseEvent` in the installed Tauri WebView reproduced the retarget (`pointerdown` on Save, `pointerup`/`click` on the canvas), the same real-mouse path in Chromium against a rebuilt server now closes through Save and Cancel, and the new `canvas gestures never start from a portal dialog or an interactive card` test (168 UI tests). The branch build was installed on this machine for operator confirmation.
 
 ## Review rule (non-negotiable)
 
