@@ -1,4 +1,4 @@
-import { DRAFT_CARD_HEIGHT, DRAFT_CARD_WIDTH } from './drafts';
+import { DRAFT_CARD_HEIGHT, DRAFT_CARD_WIDTH, edgeTargetId } from './drafts';
 import { SCHEMA_CARD_HEIGHT, SCHEMA_CARD_WIDTH } from './schema';
 import type { DraftFnRecord, SchemaRecord } from './types';
 
@@ -32,8 +32,8 @@ const ENTRY_NAME = /^(validate|handler|handle|controller|resolve|receive|accept|
 const SERVICE_NAME =
   /^(create|update|delete|transition|calculate|cancel|process|submit|publish|notify|schedule|apply|execute|run|build|generate)/i;
 
-function edgeTarget(edge: { targetSchemaId?: string }): string {
-  return String(edge?.targetSchemaId ?? '').trim();
+function edgeTarget(edge: { targetId?: string; targetSchemaId?: string; targetDraftId?: string }): string {
+  return edgeTargetId(edge as Parameters<typeof edgeTargetId>[0]);
 }
 
 function draftTargets(draft: DraftFnRecord, draftIds: Set<string>): string[] {

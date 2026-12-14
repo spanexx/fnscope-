@@ -255,10 +255,13 @@ impl Tool for EdgeTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             self.name,
-            "Wire a draft function to a schema block.",
+            "Wire a draft function to a schema or peer draft.",
             &[
                 ("fnId", "string", true),
-                ("targetSchemaId", "string", true),
+                ("targetKind", "string", false),
+                ("targetId", "string", false),
+                ("targetSchemaId", "string", false),
+                ("targetDraftId", "string", false),
                 ("kind", "string", true),
                 ("label", "string", false),
             ],
@@ -272,12 +275,10 @@ impl Tool for EdgeTool {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let target = call
-            .args
-            .get("targetSchemaId")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
+        let (target_kind, target) = match edge_target(&call.args) {
+            Ok(value) => value,
+            Err(message) => return ToolResult::failed(message),
+        };
         let kind = call
             .args
             .get("kind")
@@ -285,48 +286,52 @@ impl Tool for EdgeTool {
             .unwrap_or("")
             .trim();
         if fn_id.is_empty() || target.is_empty() || kind.is_empty() {
-            return ToolResult::failed("fnId, targetSchemaId and kind are required");
+            return ToolResult::failed("fnId, target and kind are required");
         }
         let mut draft = match self.store.get_draft(&self.root, fn_id) {
             Ok(Some(draft)) => draft,
             Ok(None) => return ToolResult::failed(format!("unknown draft: {fn_id}")),
             Err(error) => return ToolResult::failed(format!("could not load the draft: {error}")),
         };
-        let schemas = match self.store.list_schemas(&self.root) {
-            Ok(schemas) => schemas,
-            Err(error) => return ToolResult::failed(format!("could not list schemas: {error}")),
+        let target_exists = if target_kind == "draft" {
+            match self.store.list_drafts(&self.root) {
+                Ok(drafts) => drafts.iter().any(|entry| entry.id == target),
+                Err(error) => return ToolResult::failed(format!("could not list drafts: {error}")),
+            }
+        } else {
+            match self.store.list_schemas(&self.root) {
+                Ok(schemas) => schemas.iter().any(|schema| schema.id == target),
+                Err(error) => {
+                    return ToolResult::failed(format!("could not list schemas: {error}"))
+                }
+            }
         };
-        if !schemas.iter().any(|schema| schema.id == target) {
-            return ToolResult::failed(format!("unknown schema: {target}"));
+        if !target_exists {
+            return ToolResult::failed(format!("unknown {target_kind}: {target}"));
         }
-        if draft
-            .edges
-            .iter()
-            .any(|edge| edge.target_schema_id == target && edge.kind == kind)
-        {
+        if draft.edges.iter().any(|edge| {
+            edge.target_kind == target_kind && edge.target_id == target && edge.kind == kind
+        }) {
             let existing = draft
                 .edges
                 .iter()
-                .find(|edge| edge.target_schema_id == target && edge.kind == kind)
+                .find(|edge| {
+                    edge.target_kind == target_kind && edge.target_id == target && edge.kind == kind
+                })
                 .expect("edge exists");
             return ToolResult::done(
                 "the edge already exists",
                 json!({
                     "fnId": fn_id,
-                    "edge": {
-                        "id": existing.id,
-                        "fnId": existing.fn_id,
-                        "target": existing.target_schema_id,
-                        "kind": existing.kind,
-                        "label": existing.label,
-                    }
+                    "edge": edge_json(existing),
                 }),
             );
         }
         draft.edges.push(FnSchemaEdge {
             id: String::new(),
             fn_id: fn_id.to_owned(),
-            target_schema_id: target.to_owned(),
+            target_kind: target_kind.clone(),
+            target_id: target.to_owned(),
             kind: kind.to_owned(),
             label: call
                 .args
@@ -339,19 +344,15 @@ impl Tool for EdgeTool {
                 let edge = saved
                     .edges
                     .iter()
-                    .find(|edge| edge.target_schema_id == target && edge.kind == kind)
-                    .map(|edge| {
-                        json!({
-                            "id": edge.id,
-                            "fnId": edge.fn_id,
-                            "target": edge.target_schema_id,
-                            "kind": edge.kind,
-                            "label": edge.label,
-                        })
+                    .find(|edge| {
+                        edge.target_kind == target_kind
+                            && edge.target_id == target
+                            && edge.kind == kind
                     })
+                    .map(edge_json)
                     .unwrap_or(Value::Null);
                 ToolResult::done(
-                    format!("linked {} to {}", saved.name, target),
+                    format!("linked {} to {target_kind} {target}", saved.name),
                     json!({
                         "fnId": saved.id,
                         "name": saved.name,
@@ -362,6 +363,57 @@ impl Tool for EdgeTool {
             Err(error) => ToolResult::failed(format!("could not save the edge: {error}")),
         }
     }
+}
+
+/// Parses an edge target from `{ targetKind, targetId }`, `targetSchemaId` or `targetDraftId`.
+fn edge_target(args: &Value) -> Result<(String, &str), &'static str> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+    };
+    let explicit_kind = text("targetKind").to_ascii_lowercase();
+    let explicit_id = text("targetId");
+    if !explicit_kind.is_empty() || !explicit_id.is_empty() {
+        let kind = if explicit_kind.is_empty() {
+            "schema".to_owned()
+        } else {
+            explicit_kind
+        };
+        if kind != "schema" && kind != "draft" {
+            return Err("targetKind must be schema or draft");
+        }
+        if explicit_id.is_empty() {
+            return Err("targetId must not be empty");
+        }
+        return Ok((kind, explicit_id));
+    }
+    let draft_id = text("targetDraftId");
+    if !draft_id.is_empty() {
+        return Ok(("draft".to_owned(), draft_id));
+    }
+    let schema_id = text("targetSchemaId");
+    if !schema_id.is_empty() {
+        return Ok(("schema".to_owned(), schema_id));
+    }
+    Err("targetSchemaId, targetDraftId or targetKind/targetId is required")
+}
+
+/// Canonical edge payload returned to the model; legacy aliases stay visible.
+fn edge_json(edge: &FnSchemaEdge) -> Value {
+    let draft = edge.target_kind == "draft";
+    json!({
+        "id": edge.id,
+        "fnId": edge.fn_id,
+        "targetKind": edge.target_kind,
+        "targetId": edge.target_id,
+        "target": edge.target_id,
+        "targetSchemaId": (!draft).then_some(edge.target_id.as_str()),
+        "targetDraftId": draft.then_some(edge.target_id.as_str()),
+        "kind": edge.kind,
+        "label": edge.label,
+    })
 }
 
 /// Runs the deterministic blueprint audit.
@@ -439,6 +491,133 @@ impl Tool for ListSchemasTool {
                 ToolResult::done(summary, json!({ "schemas": schemas }))
             }
             Err(error) => ToolResult::failed(format!("could not list schemas: {error}")),
+        }
+    }
+}
+
+/// Lists every draft in the blueprint for read-after-write parity.
+pub struct ListDraftsTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl ListDraftsTool {
+    /// Builds the tool for one project root.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for ListDraftsTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "blueprint.listDrafts",
+            "List every function draft with ids, names, kinds, modules, inputs, steps and edges.",
+            &[],
+        )
+    }
+
+    fn execute(&self, _call: &ToolCall) -> ToolResult {
+        match self.store.list_drafts(&self.root) {
+            Ok(drafts) => {
+                let summary = format!("{} draft(s)", drafts.len());
+                ToolResult::done(summary, json!({ "drafts": drafts }))
+            }
+            Err(error) => ToolResult::failed(format!("could not list drafts: {error}")),
+        }
+    }
+}
+
+/// Reads one draft by `fnId` or `draftId`.
+pub struct GetDraftTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl GetDraftTool {
+    /// Builds the tool for one project root.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for GetDraftTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "blueprint.getDraft",
+            "Read one function draft by fnId or draftId, including inputs, steps and edges.",
+            &[("fnId", "string", false), ("draftId", "string", false)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let id = ["fnId", "draftId"]
+            .iter()
+            .find_map(|key| call.args.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() {
+            return ToolResult::failed("fnId or draftId is required");
+        }
+        match self.store.get_draft(&self.root, id) {
+            Ok(Some(draft)) => ToolResult::done(
+                format!("draft {}", draft.name),
+                json!({ "fnId": draft.id, "draft": draft }),
+            ),
+            Ok(None) => ToolResult::failed(format!("unknown draft: {id}")),
+            Err(error) => ToolResult::failed(format!("could not read the draft: {error}")),
+        }
+    }
+}
+
+/// Reads one schema by id for read-after-write parity.
+pub struct GetSchemaTool {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl GetSchemaTool {
+    /// Builds the tool for one project root.
+    pub fn new(root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
+        Self {
+            root: root.into(),
+            store,
+        }
+    }
+}
+
+impl Tool for GetSchemaTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "blueprint.getSchema",
+            "Read one schema by schemaId with fields, relations and source fields.",
+            &[("schemaId", "string", true)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let schema_id = call
+            .args
+            .get("schemaId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if schema_id.is_empty() {
+            return ToolResult::failed("schemaId is required");
+        }
+        match self.store.get_schema(&self.root, schema_id) {
+            Ok(Some(schema)) => ToolResult::done(
+                format!("schema {}", schema.name),
+                json!({ "schemaId": schema.id, "schema": schema }),
+            ),
+            Ok(None) => ToolResult::failed(format!("unknown schema: {schema_id}")),
+            Err(error) => ToolResult::failed(format!("could not read the schema: {error}")),
         }
     }
 }
@@ -530,7 +709,8 @@ mod tests {
 
         let saved = store.get_draft(&root, &fn_id).expect("draft").expect("row");
         assert_eq!(saved.steps[0].code, "return email");
-        assert_eq!(saved.edges[0].target_schema_id, schema_id);
+        assert_eq!(saved.edges[0].target_id, schema_id);
+        assert_eq!(saved.edges[0].target_kind, "schema");
 
         let listed = ListSchemasTool::new(root.clone(), Arc::clone(&store))
             .execute(&call("blueprint.listSchemas", json!({})));
@@ -550,6 +730,142 @@ mod tests {
             json!({ "schemaId": schema_id }),
         ));
         assert!(deleted.ok, "{}", deleted.summary);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_parity_tools_and_source_field_survive_save() {
+        let root = temp_root();
+        let store = test_store(&root);
+        let schema = UpsertSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertSchema",
+            json!({ "schema": {
+                "id": "sch_guest",
+                "name": "Guest",
+                "fields": [{ "name": "id", "fieldType": "string", "required": true }]
+            }}),
+        ));
+        assert!(schema.ok, "{}", schema.summary);
+        let schema = UpsertSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertSchema",
+            json!({ "schema": {
+                "id": "sch_reservation",
+                "name": "Reservation",
+                "fields": [{ "name": "guestId", "fieldType": "string", "required": true }],
+                "relations": [{
+                    "kind": "belongsTo",
+                    "targetSchemaId": "sch_guest",
+                    "sourceField": "guestId",
+                    "label": "guest"
+                }]
+            }}),
+        ));
+        assert!(schema.ok, "{}", schema.summary);
+        let fetched = GetSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.getSchema",
+            json!({ "schemaId": "sch_reservation" }),
+        ));
+        assert!(fetched.ok, "{}", fetched.summary);
+        assert_eq!(
+            fetched.data["schema"]["relations"][0]["sourceField"],
+            "guestId"
+        );
+
+        let draft = UpsertDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertDraft",
+            json!({ "draft": {
+                "id": "dfn_validate",
+                "name": "validateGuestInput",
+                "kind": "function",
+                "steps": [{ "title": "Validate guest" }]
+            }}),
+        ));
+        assert!(draft.ok, "{}", draft.summary);
+        let listed = ListDraftsTool::new(root.clone(), Arc::clone(&store))
+            .execute(&call("blueprint.listDrafts", json!({})));
+        assert!(listed.ok, "{}", listed.summary);
+        assert_eq!(listed.data["drafts"][0]["id"], "dfn_validate");
+        assert_eq!(listed.data["drafts"][0]["name"], "validateGuestInput");
+        assert_eq!(
+            listed.data["drafts"][0]["steps"][0]["title"],
+            "Validate guest"
+        );
+        let one = GetDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.getDraft",
+            json!({ "draftId": "dfn_validate" }),
+        ));
+        assert!(one.ok, "{}", one.summary);
+        assert_eq!(one.data["fnId"], "dfn_validate");
+        let missing = GetDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.getDraft",
+            json!({ "fnId": "dfn_missing" }),
+        ));
+        assert!(!missing.ok);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn peer_draft_edges_accept_both_target_forms_and_persist() {
+        let root = temp_root();
+        let store = test_store(&root);
+        for id in ["dfn_create", "dfn_validate", "dfn_total"] {
+            let result = UpsertDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+                "blueprint.upsertDraft",
+                json!({ "draft": {
+                    "id": id,
+                    "name": id,
+                    "kind": "function",
+                    "steps": [{ "title": "Work" }]
+                }}),
+            ));
+            assert!(result.ok, "{}", result.summary);
+        }
+        let edge = EdgeTool::new(root.clone(), Arc::clone(&store));
+        let first = edge.execute(&call(
+            "blueprint.wireEdge",
+            json!({
+                "fnId": "dfn_create",
+                "targetKind": "draft",
+                "targetId": "dfn_validate",
+                "kind": "calls"
+            }),
+        ));
+        assert!(first.ok, "{}", first.summary);
+        assert_eq!(first.data["edge"]["targetKind"], "draft");
+        assert_eq!(first.data["edge"]["targetId"], "dfn_validate");
+        let second = edge.execute(&call(
+            "blueprint.upsertEdge",
+            json!({
+                "fnId": "dfn_create",
+                "targetDraftId": "dfn_total",
+                "kind": "calls"
+            }),
+        ));
+        assert!(second.ok, "{}", second.summary);
+        let saved = store
+            .get_draft(&root, "dfn_create")
+            .expect("draft")
+            .expect("row");
+        assert_eq!(saved.edges.len(), 2);
+        assert!(saved.edges.iter().all(|entry| entry.target_kind == "draft"));
+        assert!(saved
+            .edges
+            .iter()
+            .any(|entry| entry.target_id == "dfn_validate"));
+        assert!(saved
+            .edges
+            .iter()
+            .any(|entry| entry.target_id == "dfn_total"));
+        let missing = edge.execute(&call(
+            "blueprint.wireEdge",
+            json!({
+                "fnId": "dfn_create",
+                "targetDraftId": "dfn_missing",
+                "kind": "calls"
+            }),
+        ));
+        assert!(!missing.ok);
+        assert!(missing.summary.contains("unknown draft"));
         let _ = std::fs::remove_dir_all(root);
     }
 

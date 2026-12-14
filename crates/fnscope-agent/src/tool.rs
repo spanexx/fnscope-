@@ -10,6 +10,7 @@ use crate::tools::{validate_arguments, Tool, ToolCall, ToolResult, ToolSpec};
 use schemars::schema_for;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// Where a tool's effect actually happens.
@@ -135,7 +136,7 @@ impl ToolObservation {
             ok: result.ok,
             summary: result.summary.clone(),
             data,
-            content: Vec::new(),
+            content: result.content,
             metadata,
             source,
             duration_ms: duration.as_millis() as u64,
@@ -177,6 +178,20 @@ impl ToolObservation {
         if let Some(error) = &self.error {
             text.push_str(" | error_kind=");
             text.push_str(&error.kind);
+        }
+        for part in &self.content {
+            match part {
+                ToolContent::Text(value) => {
+                    text.push_str(" | text=");
+                    text.push_str(value);
+                }
+                ToolContent::Image { mime, data } => {
+                    text.push_str(&format!(" | image={mime} ({} bytes)", data.len()));
+                }
+                ToolContent::File { path, mime } => {
+                    text.push_str(&format!(" | file={path} ({mime})"));
+                }
+            }
         }
         text
     }
@@ -669,6 +684,10 @@ struct BlueprintRelationInput {
     kind: String,
     target_schema_id: String,
     #[serde(default)]
+    source_field: Option<String>,
+    #[serde(default)]
+    field: Option<String>,
+    #[serde(default)]
     label: Option<String>,
 }
 
@@ -742,10 +761,44 @@ struct BlueprintDraftEdge {
     id: Option<String>,
     #[serde(default)]
     fn_id: Option<String>,
-    target_schema_id: String,
+    #[serde(default)]
+    target_kind: Option<String>,
+    #[serde(default)]
+    target_id: Option<String>,
+    #[serde(default)]
+    target_schema_id: Option<String>,
+    #[serde(default)]
+    target_draft_id: Option<String>,
     kind: String,
     #[serde(default)]
     label: Option<String>,
+}
+
+/// Typed arguments for `workspace.invokeFn`, including stateful method sequences.
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InvokeFnArgs {
+    fn_id: String,
+    #[serde(default)]
+    args: BTreeMap<String, Value>,
+    #[serde(default)]
+    class_name: Option<String>,
+    #[serde(default)]
+    receiver_args: BTreeMap<String, Value>,
+    #[serde(default)]
+    live: Option<bool>,
+    #[serde(default)]
+    calls: Vec<InvokeCallInput>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InvokeCallInput {
+    method: String,
+    #[serde(default)]
+    args: BTreeMap<String, Value>,
 }
 
 #[allow(dead_code)]
@@ -805,7 +858,7 @@ fn typed_schema<T: schemars::JsonSchema>(name: &str, description: &str) -> ToolS
 pub fn upsert_schema_spec() -> ToolSpec {
     typed_schema::<UpsertSchemaArgs>(
         "blueprint.upsertSchema",
-        "Create or update a schema. Fields use name/fieldType/required/constraints; relations use kind/targetSchemaId/label.",
+        "Create or update a schema. Fields use name/fieldType/required/constraints; relations use kind/targetSchemaId/sourceField/label.",
     )
 }
 
@@ -813,7 +866,15 @@ pub fn upsert_schema_spec() -> ToolSpec {
 pub fn upsert_draft_spec() -> ToolSpec {
     typed_schema::<UpsertDraftArgs>(
         "blueprint.upsertDraft",
-        "Create or update a function draft. Inputs, steps and edges are typed.",
+        "Create or update a function draft. Inputs, steps and edges are typed; edges target schemas or peer drafts.",
+    )
+}
+
+/// Typed schema for `workspace.invokeFn`, including stateful method sequences.
+pub fn invoke_fn_spec() -> ToolSpec {
+    typed_schema::<InvokeFnArgs>(
+        "workspace.invokeFn",
+        "Invoke one function, or instantiate a class once and run a stateful method sequence; args and receiverArgs are objects keyed by parameter name.",
     )
 }
 
@@ -946,6 +1007,47 @@ mod tests {
         let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
         assert!(!observation.ok);
         assert_eq!(observation.error.unwrap().kind, "permission");
+    }
+
+    #[test]
+    fn typed_invoke_schema_accepts_stateful_sequences_and_rejects_malformed_rows() {
+        let spec = invoke_fn_spec();
+        assert_eq!(
+            spec.parameters["properties"]["args"]["type"],
+            json!("object")
+        );
+        assert_eq!(
+            spec.parameters["properties"]["receiverArgs"]["type"],
+            json!("object")
+        );
+        assert_eq!(
+            spec.parameters["properties"]["calls"]["items"]["properties"]["method"]["type"],
+            json!("string")
+        );
+        assert!(validate_arguments(
+            &spec,
+            &json!({
+                "fnId": "Svc.checkIn",
+                "className": "Svc",
+                "receiverArgs": { "guestId": "g1" },
+                "calls": [
+                    { "method": "checkIn", "args": { "room": "101" } },
+                    { "method": "total" }
+                ],
+                "live": true
+            })
+        )
+        .is_ok());
+        assert!(validate_arguments(&spec, &json!({ "className": "Svc" }))
+            .unwrap_err()
+            .contains("fnId"));
+        assert!(validate_arguments(&spec, &json!({ "fnId": "x", "args": "not-object" })).is_err());
+        assert!(validate_arguments(
+            &spec,
+            &json!({ "fnId": "x", "calls": [{ "args": { "x": 1 } }] })
+        )
+        .unwrap_err()
+        .contains("method"));
     }
 
     #[test]

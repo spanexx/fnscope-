@@ -136,6 +136,11 @@ pub fn check_blueprint(snapshot: &BlueprintSnapshot) -> BlueprintCheck {
         .iter()
         .map(|schema| schema.id.as_str())
         .collect();
+    let known_drafts: HashSet<&str> = snapshot
+        .drafts
+        .iter()
+        .map(|draft| draft.id.as_str())
+        .collect();
 
     for schema in &snapshot.schemas {
         if schema.fields.is_empty() {
@@ -247,26 +252,40 @@ pub fn check_blueprint(snapshot: &BlueprintSnapshot) -> BlueprintCheck {
         if let Some(unknown) = draft
             .edges
             .iter()
-            .find(|edge| !known_schemas.contains(edge.target_schema_id.as_str()))
+            .find(|edge| !match edge.target_kind.as_str() {
+                "draft" => known_drafts.contains(edge.target_id.as_str()),
+                "schema" => known_schemas.contains(edge.target_id.as_str()),
+                _ => false,
+            })
         {
+            let target = if unknown.target_kind == "draft" {
+                "draft"
+            } else {
+                "schema"
+            };
             findings.push(finding(
                 "error",
                 "unknown_edge_target",
                 &draft.id,
                 "draft",
                 format!(
-                    "edge to {} does not resolve to a schema in this project",
-                    unknown.target_schema_id
+                    "edge to {} does not resolve to a {target} in this project",
+                    unknown.target_id
                 ),
                 None,
             ));
         }
 
-        let mut seen: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+        let mut seen: BTreeMap<(&str, &str, &str, &str), usize> = BTreeMap::new();
         for edge in &draft.edges {
             let label = edge.label.as_deref().unwrap_or("");
             *seen
-                .entry((edge.target_schema_id.as_str(), edge.kind.as_str(), label))
+                .entry((
+                    edge.target_kind.as_str(),
+                    edge.target_id.as_str(),
+                    edge.kind.as_str(),
+                    label,
+                ))
                 .or_insert(0) += 1;
         }
         let duplicates = seen.values().filter(|count| **count > 1).count();
@@ -364,7 +383,8 @@ mod tests {
         FnSchemaEdge {
             id: id.to_owned(),
             fn_id: draft_id.to_owned(),
-            target_schema_id: target.to_owned(),
+            target_kind: "schema".to_owned(),
+            target_id: target.to_owned(),
             kind: kind.to_owned(),
             label: Some(label.to_owned()),
         }
@@ -635,7 +655,7 @@ mod tests {
         assert_eq!(check.findings[0].severity, "error", "errors sort first");
 
         let mut quiet = snapshot;
-        quiet.drafts[0].edges[0].target_schema_id = "sch_order".to_owned();
+        quiet.drafts[0].edges[0].target_id = "sch_order".to_owned();
         assert!(!rules(&check_blueprint(&quiet)).contains(&"unknown_edge_target"));
     }
 
@@ -704,6 +724,48 @@ mod tests {
         assert_eq!(first.checked.schemas, 2);
         assert_eq!(first.checked.drafts, 1);
         assert_eq!(first.checked.edges, 1);
+    }
+
+    #[test]
+    fn peer_draft_call_edge_is_valid_and_clears_draft_not_wired() {
+        let mut caller = draft(
+            "dfn_create",
+            vec![step("stp_one", "Create reservation")],
+            vec![FnSchemaEdge {
+                id: "fse_call".to_owned(),
+                fn_id: "dfn_create".to_owned(),
+                target_kind: "draft".to_owned(),
+                target_id: "dfn_validate".to_owned(),
+                kind: "calls".to_owned(),
+                label: None,
+            }],
+        );
+        caller.errors = vec!["UnexpectedError".to_owned()];
+        let mut callee = draft(
+            "dfn_validate",
+            vec![step("stp_validate", "Validate guest")],
+            vec![edge(
+                "fse_schema",
+                "dfn_validate",
+                "sch_guest",
+                "reads",
+                "guest",
+            )],
+        );
+        callee.errors = vec!["UnexpectedError".to_owned()];
+        let snapshot = BlueprintSnapshot {
+            blueprint: None,
+            schemas: vec![schema(
+                "sch_guest",
+                "Guest",
+                vec![field("fld_id", "id", "string")],
+            )],
+            drafts: vec![caller, callee],
+        };
+        let result = check_blueprint(&snapshot);
+        let found = rules(&result);
+        assert!(!found.contains(&"unknown_edge_target"), "{found:?}");
+        assert!(!found.contains(&"draft_not_wired"), "{found:?}");
     }
 
     #[test]

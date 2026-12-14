@@ -124,12 +124,13 @@ export interface CanvasViewProps {
   generatedFnIds: string[];
   /** Present when the server can plan and apply code; hides the header action otherwise. */
   onGenerateCode?: () => void;
-  /** Persist a new draft-to-schema edge. */
+  /** Persist a new draft-to-schema or draft-to-draft edge. */
   onAddDraftEdge: (
     draftId: string,
-    targetSchemaId: string,
+    targetId: string,
     kind: string,
-    label?: string
+    label?: string,
+    targetKind?: 'schema' | 'draft'
   ) => void;
   /** Persist a changed draft edge by id. */
   onUpdateDraftEdge: (draftId: string, edge: FnSchemaEdge) => void;

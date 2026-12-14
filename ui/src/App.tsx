@@ -1234,27 +1234,40 @@ function WorkspaceApp() {
     () =>
       buildScreenSnapshot({
         view,
+        theme: ui.theme,
         terminalOpen: ui.terminalOpen,
+        terminalTab: ui.terminalTab,
+        terminalSessionId: ui.terminalSessionId,
         fn: selectedFn
           ? { id: selectedFn.id, name: selectedFn.name, filePath: selectedFn.filePath }
           : null,
         schemaIds: schemaSelectedIds,
         draftIds: draftSelectedIds,
+        edgeIds: appHighlight?.edgeIds ?? [],
         assistantOpen,
         drawerOpen,
         inspectorOpen: Boolean(schemaEditor || draftEditor),
         hasBlueprint: schemas.length > 0 || drafts.length > 0,
         invokeMode: effectiveInvokeMode,
+        panelModes: {
+          assistant: panels.assistant.mode,
+          terminal: panels.terminal.mode,
+          inspector: panels.inspector.mode,
+        },
         boundary: scopeBoundary,
         highlight: appHighlight,
         error: error?.message ?? null,
       }),
     [
       view,
+      ui.theme,
       ui.terminalOpen,
+      ui.terminalTab,
+      ui.terminalSessionId,
       selectedFn,
       schemaSelectedIds,
       draftSelectedIds,
+      appHighlight,
       assistantOpen,
       drawerOpen,
       schemaEditor,
@@ -1262,8 +1275,8 @@ function WorkspaceApp() {
       effectiveInvokeMode,
       schemas,
       drafts,
+      panels,
       scopeBoundary,
-      appHighlight,
       error?.message,
     ]
   );
@@ -1792,10 +1805,16 @@ function WorkspaceApp() {
   );
 
   const addDraftEdge = useCallback(
-    (draftId: string, targetSchemaId: string, kind: string, label?: string) => {
+    (
+      draftId: string,
+      targetId: string,
+      kind: string,
+      label?: string,
+      targetKind: 'schema' | 'draft' = 'schema'
+    ) => {
       changeDraftEdges(draftId, (edges) => [
         ...edges,
-        newDraftEdge(draftId, targetSchemaId, kind, label),
+        newDraftEdge(draftId, targetId, kind, label, targetKind),
       ]);
     },
     [changeDraftEdges]
@@ -2113,11 +2132,23 @@ function WorkspaceApp() {
       handleDraftDeleted(draftId);
     },
     'blueprint.wireEdge': (args) => {
+      const explicitKind =
+        args.targetKind === 'draft' || args.targetKind === 'schema' ? args.targetKind : null;
+      const draftId =
+        typeof args.targetDraftId === 'string' ? args.targetDraftId.trim() : '';
+      const schemaId =
+        typeof args.targetSchemaId === 'string' ? args.targetSchemaId.trim() : '';
+      const rawTarget = typeof args.targetId === 'string' ? args.targetId.trim() : '';
+      const targetKind =
+        explicitKind ?? (draftId && !schemaId ? 'draft' : 'schema');
+      const targetId =
+        rawTarget || ((targetKind === 'draft' ? draftId : schemaId) || schemaId || draftId);
       addDraftEdge(
         String(args.fnId ?? args.draftId),
-        String(args.targetSchemaId),
+        targetId,
         String(args.kind),
-        typeof args.label === 'string' ? args.label : undefined
+        typeof args.label === 'string' ? args.label : undefined,
+        targetKind
       );
     },
     'workspace.checkBlueprint': async () => {
@@ -2187,13 +2218,27 @@ function WorkspaceApp() {
         invokeOverride === 'live' ? true : invokeOverride === 'simulate' ? false : undefined
       );
     },
-    'terminal.open': () => {
+    'terminal.open': async () => {
       setUiState({ terminalOpen: true });
+      const sessionId = getUiState().terminalSessionId?.trim() ?? '';
+      if (!sessionId) return { status: 'done', sessionId: '', tail: '' };
+      return readTerminalTail(terminalAgentApi, sessionId, 25);
     },
     'terminal.run': (args) => runTerminalCommand(terminalAgentApi, args),
-    'terminal.send': (args) => sendTerminalBytes(terminalAgentApi, args),
-    'terminal.read': (args) =>
-      readTerminalTail(terminalAgentApi, String(args.sessionId), args.lines),
+    'terminal.send': (args) => {
+      const requested =
+        typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+      const sessionId = requested || getUiState().terminalSessionId?.trim() || '';
+      if (!sessionId) throw new Error('No active terminal session.');
+      return sendTerminalBytes(terminalAgentApi, { ...args, sessionId });
+    },
+    'terminal.read': (args) => {
+      const requested =
+        typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+      const sessionId = requested || getUiState().terminalSessionId?.trim() || '';
+      if (!sessionId) throw new Error('No active terminal session.');
+      return readTerminalTail(terminalAgentApi, sessionId, args.lines);
+    },
   };
 
   /** The agent isolated a target; apply it to the canvas without another ask. */
@@ -2248,7 +2293,9 @@ function WorkspaceApp() {
       const nodeId = String(params.nodeId ?? '');
       const mode = String(params.mode ?? '');
       let pending: Promise<unknown> | null = null;
+      let resultValue: unknown;
       let failed = false;
+      let failure: string | null = null;
       try {
         // Commit synchronous state changes before reading the snapshot. Async
         // frontend handlers (captureViewport, applyFix, terminal verbs) finish
@@ -2337,16 +2384,19 @@ function WorkspaceApp() {
                 const outcome = handler(params, envelope);
                 if (outcome && typeof (outcome as Promise<unknown>).then === 'function') {
                   pending = outcome as Promise<unknown>;
+                } else {
+                  resultValue = outcome;
                 }
               }
             }
             break;
           }
         });
-      } catch {
+      } catch (error) {
         failed = true;
+        failure = errorMessage(error);
       }
-      const acknowledge = () => {
+      const acknowledge = (value: unknown) => {
         if (!scope) return;
         try {
           // Flush state updates scheduled by an awaited async handler so the
@@ -2355,15 +2405,38 @@ function WorkspaceApp() {
         } catch {
           // A handler error already became the failed acknowledgement state.
         }
-        void ackUiCommand(scope, commandId, screenSnapshotRef.current).catch(() => {});
+        const payload: Record<string, unknown> = {
+          ok: !failed,
+          snapshot: screenSnapshotRef.current,
+          ...(failed && failure ? { error: failure } : {}),
+        };
+        if (detail.action.startsWith('terminal.') && value && typeof value === 'object') {
+          payload.data = value;
+        }
+        if (detail.action === 'ui.captureViewport' && value && typeof value === 'object') {
+          const image = (value as { image?: { mime?: unknown; data?: unknown } }).image;
+          if (
+            image &&
+            typeof image.mime === 'string' &&
+            typeof image.data === 'string' &&
+            image.data.length > 0
+          ) {
+            payload.image = { mime: image.mime, data: image.data };
+          }
+        }
+        void ackUiCommand(scope, commandId, payload).catch(() => {});
       };
       if (!failed && pending) {
-        void pending.then(acknowledge, () => {
-          failed = true;
-          acknowledge();
-        });
+        void pending.then(
+          (value) => acknowledge(value),
+          (error) => {
+            failed = true;
+            failure = errorMessage(error);
+            acknowledge(undefined);
+          }
+        );
       } else {
-        acknowledge();
+        acknowledge(resultValue);
       }
     };
     window.addEventListener('fnscope:app-command', handler);
@@ -2468,6 +2541,7 @@ function WorkspaceApp() {
         mode={draftEditor.mode}
         draft={editorDraft}
         schemas={schemas}
+        drafts={drafts}
         onClose={closeDraftEditor}
         onSaved={handleDraftSaved}
         onDeleted={handleDraftDeleted}

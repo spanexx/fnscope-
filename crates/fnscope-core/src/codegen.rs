@@ -5,7 +5,7 @@
 //! reach [`safe_join`], which canonicalizes the deepest existing ancestor so a
 //! symlinked directory cannot escape the project root.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,14 +28,14 @@ pub struct GenerateInput<'a> {
     pub overwrite: bool,
 }
 
-/// One rendered file plus the draft link it contributes, if any.
+/// One rendered file plus the draft links it contributes.
 struct RenderedFile {
     /// Project-relative forward-slash path.
     path: String,
     /// Complete file body including the ownership marker.
     content: String,
-    /// Continuity link when this file represents a draft.
-    link: Option<GeneratedLink>,
+    /// Continuity links when this file represents one or more drafts.
+    links: Vec<GeneratedLink>,
 }
 
 /// Supported template families; unknown languages use the neutral fallback.
@@ -563,13 +563,16 @@ fn emit_code(out: &mut String, code: &str, indent: &str) {
     }
 }
 
-/// Renders one draft file for one stack.
-fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
+/// Renders one draft block without the shared module header.
+fn render_draft_block(
+    stack: Stack,
+    draft: &DraftFnRecord,
+    symbol: &str,
+    emit_package: bool,
+) -> String {
     let prefix = comment(stack);
     let has_body = draft.steps.iter().any(|step| !step.code.trim().is_empty());
     let mut out = String::new();
-    out.push_str(marker(stack));
-    out.push('\n');
     out.push_str(&format!("{prefix} fnscope:fn={}\n", draft.id));
     if let Some(description) = draft
         .description
@@ -686,14 +689,16 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
             out.push_str("}\n");
         }
         Stack::Go => {
-            let package = draft
-                .module
-                .as_deref()
-                .and_then(slug)
-                .map(|module| module.replace('-', "_"))
-                .filter(|module| is_identifier(module))
-                .unwrap_or_else(|| "core".to_owned());
-            out.push_str(&format!("package {package}\n\n"));
+            if emit_package {
+                let package = draft
+                    .module
+                    .as_deref()
+                    .and_then(slug)
+                    .map(|module| module.replace('-', "_"))
+                    .filter(|module| is_identifier(module))
+                    .unwrap_or_else(|| "core".to_owned());
+                out.push_str(&format!("package {package}\n\n"));
+            }
             let params: Vec<String> = draft
                 .inputs
                 .iter()
@@ -750,6 +755,28 @@ fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
     out
 }
 
+/// Renders one single-draft file for one stack (kept for unit tests and callers).
+#[cfg(test)]
+fn render_draft(stack: Stack, draft: &DraftFnRecord, symbol: &str) -> String {
+    let mut out = String::new();
+    out.push_str(marker(stack));
+    out.push('\n');
+    out.push_str(&render_draft_block(stack, draft, symbol, true));
+    out
+}
+
+/// Renders one module file containing every draft assigned to it.
+fn render_draft_module(stack: Stack, entries: &[(&DraftFnRecord, String)]) -> String {
+    let mut out = String::new();
+    out.push_str(marker(stack));
+    out.push('\n');
+    for (index, (draft, symbol)) in entries.iter().enumerate() {
+        out.push('\n');
+        out.push_str(&render_draft_block(stack, draft, symbol, index == 0));
+    }
+    out
+}
+
 /// Collapses a step or error line so it stays inside one comment.
 fn one_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -790,53 +817,116 @@ fn render_files(input: &GenerateInput<'_>) -> Result<Vec<RenderedFile>> {
         out.push(RenderedFile {
             path: schema_rel,
             content: schema_content,
-            link: None,
+            links: Vec::new(),
         });
     }
 
     let mut used: HashSet<String> = out.iter().map(|file| file.path.clone()).collect();
+    let ext = match stack {
+        Stack::TypeScript => "ts",
+        Stack::Python => "py",
+        Stack::Rust => "rs",
+        Stack::Go => "go",
+        Stack::Other => fallback_ext(&language),
+    };
+    let module_counts = {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for draft in input.drafts {
+            let key = draft
+                .module
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            if let Some(key) = key {
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        counts
+    };
+
+    // Group drafts that share one module file so every export stays in the same file.
+    let mut groups: Vec<(String, Vec<(&DraftFnRecord, String)>)> = Vec::new();
     for draft in input.drafts {
+        let symbol = draft_symbol(stack, draft);
         let module = draft
             .module
             .as_deref()
-            .and_then(slug)
-            .unwrap_or_else(|| "core".to_owned());
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         let base = slug(draft.name.as_str())
             .or_else(|| slug(draft.id.as_str()))
             .unwrap_or_else(|| "draft".to_owned());
-        let ext = match stack {
-            Stack::TypeScript => "ts",
-            Stack::Python => "py",
-            Stack::Rust => "rs",
-            Stack::Go => "go",
-            Stack::Other => fallback_ext(&language),
-        };
-        let mut name = base.clone();
-        let mut suffix = 2;
-        let path = loop {
-            let candidate = match stack {
-                Stack::TypeScript => format!("src/{module}/{name}.ts"),
-                Stack::Python => format!("app/{module}/{name}.py"),
-                Stack::Rust => format!("src/generated/{module}/{name}.rs"),
-                Stack::Go => format!("internal/{module}/{name}.go"),
-                Stack::Other => format!("{module}/{name}.{ext}"),
-            };
-            if used.insert(candidate.clone()) {
-                break candidate;
+        let path = if let Some(module) = module {
+            let normalized = module.replace('\\', "/");
+            let trimmed = normalized.trim_start_matches("./");
+            let has_extension = Path::new(trimmed).extension().is_some();
+            let path_like = trimmed.contains('/') || has_extension;
+            if path_like {
+                if has_extension {
+                    trimmed.to_owned()
+                } else {
+                    format!("{trimmed}.{ext}")
+                }
+            } else if module_counts.get(module).copied().unwrap_or(0) > 1 {
+                let slugged = slug(module).unwrap_or_else(|| "core".to_owned());
+                match stack {
+                    Stack::TypeScript => format!("src/{slugged}.ts"),
+                    Stack::Python => format!("app/{slugged}.py"),
+                    Stack::Rust => format!("src/generated/{slugged}.rs"),
+                    Stack::Go => format!("internal/{slugged}/{slugged}.go"),
+                    Stack::Other => format!("{slugged}.{ext}"),
+                }
+            } else {
+                let slugged = slug(module).unwrap_or_else(|| "core".to_owned());
+                match stack {
+                    Stack::TypeScript => format!("src/{slugged}/{base}.ts"),
+                    Stack::Python => format!("app/{slugged}/{base}.py"),
+                    Stack::Rust => format!("src/generated/{slugged}/{base}.rs"),
+                    Stack::Go => format!("internal/{slugged}/{base}.go"),
+                    Stack::Other => format!("{slugged}/{base}.{ext}"),
+                }
             }
-            name = format!("{base}-{suffix}");
-            suffix += 1;
+        } else {
+            let slugged = "core";
+            match stack {
+                Stack::TypeScript => format!("src/{slugged}/{base}.ts"),
+                Stack::Python => format!("app/{slugged}/{base}.py"),
+                Stack::Rust => format!("src/generated/{slugged}/{base}.rs"),
+                Stack::Go => format!("internal/{slugged}/{base}.go"),
+                Stack::Other => format!("{slugged}/{base}.{ext}"),
+            }
         };
-        let symbol = draft_symbol(stack, draft);
-        let content = render_draft(stack, draft, &symbol);
-        out.push(RenderedFile {
-            path: path.clone(),
-            content,
-            link: Some(GeneratedLink {
+        if let Some((_, entries)) = groups.iter_mut().find(|(group, _)| *group == path) {
+            entries.push((draft, symbol));
+            continue;
+        }
+        let mut unique = path;
+        if used.contains(&unique) {
+            let stem = unique
+                .rsplit_once('.')
+                .map(|(stem, suffix)| format!("{stem}-2.{suffix}"))
+                .unwrap_or_else(|| format!("{unique}-2"));
+            unique = stem;
+        }
+        used.insert(unique.clone());
+        groups.push((unique, vec![(draft, symbol)]));
+    }
+
+    for (path, entries) in groups {
+        let content = render_draft_module(stack, &entries);
+        let links = entries
+            .iter()
+            .map(|(draft, symbol)| GeneratedLink {
                 fn_id: draft.id.clone(),
-                file: path,
-                symbol,
-            }),
+                file: path.clone(),
+                symbol: symbol.clone(),
+            })
+            .collect();
+        out.push(RenderedFile {
+            path,
+            content,
+            links,
         });
     }
     Ok(out)
@@ -887,7 +977,7 @@ pub fn plan_generation(input: &GenerateInput<'_>) -> Result<GeneratePlan> {
             diff,
             generated,
         });
-        if let Some(link) = &file.link {
+        for link in &file.links {
             links.push(link.clone());
         }
     }
@@ -1388,6 +1478,80 @@ mod tests {
     }
 
     #[test]
+    fn draft_module_paths_consolidate_exports_without_clobbering() {
+        let dir = TempDir::new("module-paths");
+        let blueprint = blueprint("TypeScript", None);
+        let schemas = [schema()];
+        let mut validate = draft();
+        validate.id = "dfn_validate".to_owned();
+        validate.name = "validateGuestInput".to_owned();
+        validate.module = Some("src/validation/hotelValidation.ts".to_owned());
+        validate.steps[0].code = "return true;".to_owned();
+        let mut calculate = draft();
+        calculate.id = "dfn_total".to_owned();
+        calculate.name = "calculateStayTotal".to_owned();
+        calculate.module = Some("src/validation/hotelValidation.ts".to_owned());
+        calculate.steps[0].code = "return 100;".to_owned();
+        let mut create = draft();
+        create.id = "dfn_create".to_owned();
+        create.name = "createReservation".to_owned();
+        create.module = Some("src/services/bookingService.ts".to_owned());
+        create.steps[0].code = "return null;".to_owned();
+        let drafts = [validate, calculate, create];
+        let input = make_input(dir.path(), &blueprint, &schemas, &drafts, false);
+
+        let plan = plan_generation(&input).expect("plan");
+        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&"src/validation/hotelValidation.ts"));
+        assert!(paths.contains(&"src/services/bookingService.ts"));
+        assert!(!paths.iter().any(|path| path.contains("src-validation")));
+        assert_eq!(plan.files.len(), 3, "schema + two module files");
+        assert_eq!(plan.links.len(), 3);
+        assert!(plan
+            .links
+            .iter()
+            .all(|link| !link.file.contains("validate-guest-input")));
+
+        apply_generation(&input, &plan).expect("apply");
+        let validation =
+            std::fs::read_to_string(dir.path().join("src/validation/hotelValidation.ts"))
+                .expect("validation module");
+        assert!(validation.starts_with("// fnscope:generated"));
+        assert!(validation.contains("export function validateGuestInput"));
+        assert!(validation.contains("export function calculateStayTotal"));
+        assert!(validation.contains("fnscope:fn=dfn_validate"));
+        assert!(validation.contains("fnscope:fn=dfn_total"));
+        let service = std::fs::read_to_string(dir.path().join("src/services/bookingService.ts"))
+            .expect("service module");
+        assert!(service.contains("export function createReservation"));
+        let second = plan_generation(&input).expect("second plan");
+        assert_eq!(second.unchanged, 3, "consolidated modules are idempotent");
+    }
+
+    #[test]
+    fn shared_simple_module_fans_into_one_file() {
+        let dir = TempDir::new("shared-module");
+        let blueprint = blueprint("TypeScript", None);
+        let schemas: [SchemaRecord; 0] = [];
+        let mut first = draft();
+        first.module = Some("Accounts".to_owned());
+        let mut second = draft();
+        second.id = "dfn_update_user".to_owned();
+        second.name = "updateUser".to_owned();
+        second.module = Some("Accounts".to_owned());
+        let drafts = [first, second];
+        let input = make_input(dir.path(), &blueprint, &schemas, &drafts, false);
+        let plan = plan_generation(&input).expect("plan");
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, "src/accounts.ts");
+        assert_eq!(plan.links.len(), 2);
+        apply_generation(&input, &plan).expect("apply");
+        let body = std::fs::read_to_string(dir.path().join("src/accounts.ts")).expect("module");
+        assert!(body.contains("export function createUser"));
+        assert!(body.contains("export function updateUser"));
+    }
+
+    #[test]
     fn relation_comments_survive_schema_rendering() {
         let dir = TempDir::new("relations");
         let mut schema = schema();
@@ -1395,6 +1559,7 @@ mod tests {
             id: "rel_owner".to_owned(),
             kind: "hasMany".to_owned(),
             target_schema_id: "sch_order".to_owned(),
+            source_field: None,
             label: Some("orders".to_owned()),
         });
         let blueprint = blueprint("Rust", None);

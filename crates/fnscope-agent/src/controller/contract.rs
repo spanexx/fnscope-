@@ -1,6 +1,7 @@
 //! Controller contracts: transcript, model adapter, sink, config and outcome.
 
 use crate::events::{AgentEvent, TaskItem};
+use crate::tool::ToolContent;
 use crate::tools::{ToolCall, ToolSpec};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,12 +47,14 @@ impl fmt::Debug for CancelToken {
 }
 
 /// One message passed to the model adapter.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptMessage {
     /// `user`, `assistant` or `tool`.
     pub role: String,
     /// Rendered content.
     pub content: String,
+    /// Image/file/text attachments produced by a tool observation.
+    pub attachments: Vec<ToolContent>,
 }
 
 impl TranscriptMessage {
@@ -60,6 +63,7 @@ impl TranscriptMessage {
         Self {
             role: "user".to_owned(),
             content: content.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -68,6 +72,7 @@ impl TranscriptMessage {
         Self {
             role: "assistant".to_owned(),
             content: content.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -76,6 +81,16 @@ impl TranscriptMessage {
         Self {
             role: "tool".to_owned(),
             content: content.into(),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Tool observation with multimodal attachments for the next model step.
+    pub fn tool_with_content(content: impl Into<String>, attachments: Vec<ToolContent>) -> Self {
+        Self {
+            role: "tool".to_owned(),
+            content: content.into(),
+            attachments,
         }
     }
 
@@ -84,6 +99,7 @@ impl TranscriptMessage {
         Self {
             role: "system".to_owned(),
             content: content.into(),
+            attachments: Vec::new(),
         }
     }
 }

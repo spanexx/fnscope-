@@ -864,6 +864,10 @@ pub struct SchemaRelation {
     pub kind: String,
     #[serde(rename = "targetSchemaId")]
     pub target_schema_id: String,
+    /// Local foreign-key field binding; accepts legacy `field` and serializes `sourceField`.
+    #[serde(rename = "sourceField", alias = "field", default,
+            skip_serializing_if = "Option::is_none")]
+    pub source_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -1001,16 +1005,15 @@ pub struct DraftFnStep {
     pub detail: String,
 }
 
-#[serde(rename_all = "camelCase")]
+/// Custom serde: accepts targetKind/targetId, targetSchemaId or targetDraftId;
+/// missing targetKind defaults to "schema". Serialization emits targetKind/targetId
+/// plus the matching legacy alias (targetSchemaId or targetDraftId).
 pub struct FnSchemaEdge {
-    #[serde(default)]
     pub id: String, // edgeId; serialized as "id"
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fn_id: String,
-    #[serde(rename = "targetSchemaId")]
-    pub target_schema_id: String,
-    pub kind: String, // reads | mutates | creates | deletes | freeform
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: String, // "schema" | "draft"; default "schema"
+    pub target_id: String,   // schema id or draft id
+    pub kind: String, // reads | mutates | creates | deletes | calls | freeform
     pub label: Option<String>,
 }
 
@@ -1169,9 +1172,9 @@ Rules (v1, `BlueprintSnapshot` in, findings out):
 | `draft_without_steps` | warning | draft with zero steps | none |
 | `mutation_without_error_branch` | warning | draft with a mutates/creates/deletes edge or write step and no errors | add `UnexpectedError` |
 | `multi_mutation_transaction` | warning | two or more write steps and no transaction wording | none |
-| `draft_not_wired` | info | draft with zero edges | none |
-| `unknown_edge_target` | error | edge target is not a schema in the snapshot | none |
-| `duplicate_edge` | warning | same draft+target+kind+label twice | none |
+| `draft_not_wired` | info | draft with zero edges (peer-draft calls count) | none |
+| `unknown_edge_target` | error | edge target does not resolve to a schema (or draft when `targetKind:"draft"`) in the snapshot | none |
+| `duplicate_edge` | warning | same draft+target kind+target+kind+label twice | none |
 
 HTTP route (additive): `POST /api/scopes/{id}/blueprint/check` returns
 `{"findings":[...], "checked":{schemas,drafts,edges,rules}}`. It is read-only and never
@@ -2200,3 +2203,138 @@ pub trait UiBridgeTransport: Send + Sync {
 - The repeat guard injects a synthetic `Observation { ok: false }` from the third identical call
   (and on alternating calls). It never seals; only the configured `max_steps` can terminate a turn
   that keeps repeating (`step_limit`).
+
+## 41. Unified blueprint architecture (2026-12-14, Wave 3)
+
+Wave 3 extends §18, §19, §21, §24 and §40. No public type was renamed; changes are additive and
+backward-compatible with older payloads.
+
+### Snapshot v2 and typed server validation
+
+`ScreenSnapshot` in the assistant request is now a closed, typed contract in
+`crates/fnscope-server/src/assistant.rs` (`#[serde(deny_unknown_fields)]` on every block):
+
+```rust
+pub struct ScreenSnapshot {
+    pub view: ScreenView,              // story | map | split | raw | node
+    pub theme: ScreenTheme,            // paper | graphite
+    pub inspector_open: bool,
+    pub has_blueprint: bool,
+    pub scope: ScreenSnapshotScope,    // level + optional kind/id/name/file/path/pins
+    pub selection: ScreenSnapshotSelection,
+    pub draft_selected_ids: Vec<String>,
+    pub schema_selected_ids: Vec<String>,
+    pub panels: ScreenSnapshotPanels,  // assistant/terminal/inspector/diff/breadcrumbs
+    pub terminal: ScreenSnapshotTerminal, // open, tab (cards|pty), sessionId
+    pub invoke_mode: ScreenInvokeMode, // simulate | live
+    pub highlight: Option<ScreenSnapshotHighlight>,
+    pub error: Option<String>,
+}
+
+pub struct ScreenSnapshotSelection {
+    pub node_ids: Vec<String>,
+    pub edge_ids: Vec<String>,
+    pub draft_selected_ids: Vec<String>,
+    pub schema_selected_ids: Vec<String>,
+}
+
+pub struct ScreenSnapshotPanel { pub open: bool, pub mode: ScreenPanelMode } // docked|floating|window
+```
+
+The browser `buildScreenSnapshot` emits the same shape: `selection.edgeIds`,
+`draftSelectedIds`/`schemaSelectedIds` both top-level and inside `selection`, `theme`,
+`terminal { open, tab, sessionId }` and `panels.* { open, mode }`. A body whose snapshot has an
+unknown field, missing required block, wrong enum or wrong array shape is rejected at transport
+deserialization (`422`) before any assistant handler runs. Roundtrip and invalid-shape tests live in
+`assistant.rs::tests::screen_snapshot_round_trips_and_rejects_invalid_shapes`; the HTTP rejection is
+covered by `assistant_rejects_a_malformed_screen_snapshot`.
+
+### Blueprint read parity and typed invoke
+
+The server catalog and assistant allowlist now include read-after-write tools that are core
+(callable without discovery):
+
+- `blueprint.listDrafts {}` -> `{ drafts: DraftFnRecord[] }`.
+- `blueprint.getDraft { fnId? | draftId? }` -> `{ fnId, draft }`; unknown id fails.
+- `blueprint.getSchema { schemaId }` -> `{ schemaId, schema }`; unknown id fails.
+
+Schema relations persist a local field binding in `schema_relations.source_field` (store schema
+**14**). Canonical JSON is `sourceField`; input also accepts the legacy alias `field`.
+
+`workspace.invokeFn` uses a typed schema in `fnscope-agent::tool.rs` (`invoke_fn_spec()`):
+`fnId` is required; `args` and `receiverArgs` are JSON objects; `className`, `live` are optional;
+`calls` is an array of `{ method, args? }` objects. Malformed nested arguments are rejected during
+validation with a repair observation instead of reaching the handler.
+
+### D-34: draft-to-draft edges
+
+`FnSchemaEdge` now carries canonical `target_kind` (`"schema"` | `"draft"`, default `"schema"`)
+and `target_id`. Serialization emits `targetKind` + `targetId` plus the matching legacy alias
+(`targetSchemaId` for schema targets, `targetDraftId` for draft targets). Deserialization accepts
+any of:
+
+- legacy `{ "targetSchemaId": "<schema>" }` (kind defaults to `schema`),
+- `{ "targetDraftId": "<draft>" }` (kind defaults to `draft` when no schema alias is given),
+- canonical `{ "targetKind": "schema" | "draft", "targetId": "<id>" }`.
+
+Store schema 14 adds `fn_schema_edges.target_kind` and `target_id`, backfills existing rows from
+`target_schema_id` as schema targets, and keeps the legacy column mirrored for older schemas.
+Both the store and HTTP draft routes validate targets against existing schemas **and** drafts, and
+reject an unknown peer with a 400. `blueprint.wireEdge`/`blueprint.upsertEdge` accept
+`targetSchemaId`, `targetDraftId`, or `targetKind`+`targetId`; the catalog requires one of the three
+forms via `anyOf`. `blueprint.check` resolves `calls` to peer drafts, so a wired peer draft no
+longer raises `unknown_edge_target` or `draft_not_wired`; `duplicate_edge` keys include the target
+kind and id.
+
+The Node canvas, Story and 1-Hop views resolve explicit draft targets first, draw draft→draft wires
+from the source right port to the target left port, accept drops onto `[data-draft-id]` cards, and
+show/edit peer-draft edges in the edge dialog, hover card and draft inspector. Legacy payloads with
+only `targetSchemaId` keep resolving a matching draft id before schemas.
+
+### Vision and terminal bridge observations
+
+`POST /api/scopes/{id}/assistant/ui-ack/{command_id}` accepts:
+
+```json
+{
+  "ok": true,
+  "snapshot": { "...": "ScreenSnapshot" },
+  "image": { "mime": "image/jpeg", "data": "<base64>" },
+  "data": { "...": "terminal or frontend result" },
+  "error": "optional failure text"
+}
+```
+
+`image` is optional and validated (`image/jpeg`, `image/png` or `image/webp`, non-empty base64
+within the assistant image budget). The legacy snapshot-only acknowledgement is still accepted.
+`UiAck`, `UiImage` and `UiCommandResult` in `ui_bridge.rs` carry the typed payload to `UiTool`:
+
+- `ui.captureViewport` returns `{ ok: true, snapshot, image: { mime: "image/jpeg", data } }` and the
+  browser also retains a `data:image/jpeg;base64,...` URL for the ordinary vision attachment path.
+- `UiTool` maps `image` to `ToolResult.content = [ToolContent::Image { mime, data }]`; it is not
+  duplicated as base64 inside observation `data` or the transcript text.
+- `ToolObservation.content` flows into `TranscriptMessage.attachments`; `FenceModel` converts the
+  newest tool image attachments to provider data URLs and passes them to the backend's
+  `*_with_images` methods on the next model step only (already-delivered observations are not
+  re-sent). `OpenAiAssistant::build_messages_with_images` attaches images to the final `user`
+  message content array; `role: "tool"` messages stay plain strings.
+- `terminal.open`, `terminal.send` and `terminal.read` return the real `TerminalVerbResult`
+  (`status`, `sessionId`, optional `exitCode`/`digest`, and `tail` from the session output) in the
+  ack `data`; `UiTool` merges it into observation data and transcript text. Without an explicit
+  `sessionId`, `terminal.send`/`terminal.read` fall back to the active `getUiState().terminalSessionId`.
+
+### Module-aware code generation
+
+`workspace.generateCode` honors a path-like `draft.module` as the project-relative module file:
+
+- `src/validation/hotelValidation.ts` writes `src/validation/hotelValidation.ts` (an extension is
+  appended when omitted). Path safety still goes through `safe_join`.
+- Multiple drafts sharing one module path (or one simple module name) are rendered into **one**
+  module file with every export in order; `GeneratedLink.file` points every draft/fn id at that
+  shared file and no export is clobbered or renamed with a draft suffix.
+- A single draft with a simple module name keeps the legacy per-draft path (`src/<module>/<fn>.ts`,
+  `app/<module>/<fn>.py`, `src/generated/<module>/<fn>.rs`, `internal/<module>/<fn>.go`, or
+  `<module>/<fn>.<ext>`).
+
+Covered by `draft_module_paths_consolidate_exports_without_clobbering` and
+`shared_simple_module_fans_into_one_file` in `fnscope-core/src/codegen.rs`.

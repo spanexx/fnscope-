@@ -4,9 +4,18 @@ import type { ViewportTarget } from './gate';
 export interface ViewportCapture {
   /** JPEG data URL, max 1024 px wide, quality 0.62. */
   data: string;
+  /** JPEG MIME + base64 bytes for a `UiCommand` image acknowledgement. */
+  image: { mime: 'image/jpeg'; data: string };
   target: 'canvas' | 'drawer';
   width: number;
   height: number;
+}
+
+/** Splits one `data:image/...;base64,...` URL into MIME + base64 bytes. */
+export function imageFromDataUrl(dataUrl: string): { mime: string; data: string } | null {
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(dataUrl.trim());
+  if (!match) return null;
+  return { mime: match[1].toLowerCase(), data: match[2] };
 }
 
 /** Chooses the open drawer when asked, otherwise the canvas anchor. */
@@ -35,8 +44,11 @@ export async function captureViewport(target: ViewportTarget = 'auto'): Promise<
     backgroundColor: background && background !== 'rgba(0, 0, 0, 0)' ? background : '#1b1917',
     cacheBust: true,
   });
+  const image = imageFromDataUrl(data);
+  if (!image) throw new Error('The viewport capture did not produce a valid JPEG.');
   return {
     data,
+    image: { mime: 'image/jpeg', data: image.data },
     target: resolved,
     width: Math.round(rect.width * pixelRatio),
     height: Math.round(rect.height * pixelRatio),

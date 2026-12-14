@@ -152,11 +152,19 @@ export const ACTION_CATALOG: Record<ActionVerb, Record<string, ActionSpec>> = {
     wireEdge: {
       args: {
         fnId: { type: 'string' },
-        targetSchemaId: { type: 'string' },
+        targetKind: { type: 'string', values: ['schema', 'draft'], optional: true },
+        targetId: { type: 'string', optional: true },
+        targetSchemaId: { type: 'string', optional: true },
+        targetDraftId: { type: 'string', optional: true },
         kind: { type: 'string' },
         label: { type: 'string', optional: true },
       },
-      summary: (args) => `Wired ${text(args, 'kind')} to ${text(args, 'targetSchemaId')}`,
+      summary: (args) =>
+        `Wired ${text(args, 'kind')} to ${text(
+          args,
+          'targetId',
+          text(args, 'targetDraftId', text(args, 'targetSchemaId'))
+        )}`,
     },
   },
   workspace: {

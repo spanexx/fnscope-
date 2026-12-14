@@ -898,3 +898,23 @@ Verification: full `cargo test --workspace` (699 passed); UI 169 tests (includin
 `UI_CHECK_OK (157 source files)`; UI asset rebuild; Drift D-37 resolved.
 Next: full gates (`CULTURE_OK`, `SURFACES_OK` after UI reinstall) and PR
 `feat/unified-tool-bridge-wave2`.
+
+### 108 — 2026-12-14 (Wave 3: unified blueprint architecture)
+
+Action: Completed Steps 8–12 of the unified blueprint plan. Snapshot v2 (`theme`, panel
+open/mode, `terminal {open,tab,sessionId}`, explicit draft/schema selection and edge ids) is
+shared by the UI builder and closed typed serde structs in `assistant.rs`; malformed snapshots
+fail transport validation before the handler. Added `blueprint.listDrafts`, `blueprint.getDraft`
+and `blueprint.getSchema` as core tools and catalog entries; schema relations persist
+`sourceField`/`field`; `workspace.invokeFn` gained a typed schema for `args`, `receiverArgs` and
+`calls`. Resolved D-34 with `FnSchemaEdge.target_kind`/`target_id` (store schema 14, legacy
+`targetSchemaId`/`targetDraftId` aliases accepted and emitted), peer draft validation in store
+and HTTP routes, peer-aware `blueprint.check`, and Node/Story/1-Hop draft→draft wire rendering.
+`ui.captureViewport` acks now map `{mime,data}` images to `ToolContent::Image` observations and
+`FenceModel` delivers them to the next model step as user multimodal content (never tool role);
+terminal verbs return real tail/digest data in observations. Codegen honors path-like
+`draft.module` paths and consolidates drafts sharing one module into one file with all exports.
+Verification: `cargo test --workspace` (717 passed), UI 172 tests, `UI_CHECK_OK`, `CULTURE_OK`,
+UI assets rebuilt; drift D-34 resolved.
+Next: rebuild/install WSL CLI, Windows CLI and Tauri desktop, then `check-surfaces.sh`
+(`SURFACES_OK`), PR `feature/unified-blueprint-wave3`.

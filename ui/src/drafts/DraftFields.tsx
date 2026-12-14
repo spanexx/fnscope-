@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Link2, Plus, Trash2 } from 'lucide-react';
 import IconButton from '../components/IconButton';
 import { TypeField } from '../components/SelectField';
 import { ADD, CARD, INPUT, LABEL, SMALL_INPUT } from '../components/formStyles';
-import type { DraftFnInput, DraftFnStep, FnSchemaEdge, SchemaRecord } from '../lib/types';
+import type { DraftFnInput, DraftFnRecord, DraftFnStep, FnSchemaEdge, SchemaRecord } from '../lib/types';
 
 const FIELD_TYPES = [
   'string',
@@ -201,6 +201,7 @@ export function DraftSteps({ steps, onChange, onMove, onRemove, onAdd }: DraftSt
 interface DraftEdgesProps {
   edges: FnSchemaEdge[];
   schemas: SchemaRecord[];
+  drafts?: DraftFnRecord[];
   onRemove: (index: number) => void;
 }
 
@@ -208,37 +209,52 @@ interface DraftEdgesProps {
  * Read-only edge list. Edges are authored on the canvas (D-22: one payload),
  * so the drawer only shows what is already wired and can unlink a row.
  */
-export function DraftEdges({ edges, schemas, onRemove }: DraftEdgesProps) {
+export function DraftEdges({ edges, schemas, drafts = [], onRemove }: DraftEdgesProps) {
   return (
     <div>
       <span className={LABEL}>Edges ({edges.length})</span>
       <div className="space-y-1.5">
         {edges.length ? (
-          edges.map((edge, index) => (
-            <div
-              key={`${edge.id || 'new'}:${index}`}
-              className="flex items-center gap-2 rounded-md border border-line bg-surface px-3 py-2 font-mono text-[11px]"
-            >
-              <span className="shrink-0 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[9.5px] uppercase tracking-[0.08em] text-accent">
-                {edge.kind}
-              </span>
-              <span className="min-w-0 flex-1 truncate text-ink">
-                {schemas.find((schema) => schema.id === edge.targetSchemaId)?.name ||
-                  edge.targetSchemaId}
-              </span>
-              {edge.label ? (
-                <span className="max-w-[40%] truncate text-faint">{edge.label}</span>
-              ) : null}
-              <IconButton
-                label="Remove edge"
-                size="sm"
-                className={TRASH_TONE}
-                onClick={() => onRemove(index)}
+          edges.map((edge, index) => {
+            const targetId = String(
+              edge.targetId ||
+                (edge.targetKind === 'draft' ? edge.targetDraftId : edge.targetSchemaId) ||
+                edge.targetSchemaId ||
+                edge.targetDraftId ||
+                ''
+            ).trim();
+            const targetKind =
+              edge.targetKind === 'draft' ||
+              (!edge.targetKind && Boolean(edge.targetDraftId) && !edge.targetSchemaId)
+                ? 'draft'
+                : 'schema';
+            const targetName =
+              targetKind === 'draft'
+                ? drafts.find((draft) => draft.id === targetId)?.name || targetId
+                : schemas.find((schema) => schema.id === targetId)?.name || targetId;
+            return (
+              <div
+                key={`${edge.id || 'new'}:${index}`}
+                className="flex items-center gap-2 rounded-md border border-line bg-surface px-3 py-2 font-mono text-[11px]"
               >
-                <Trash2 className="h-3 w-3" aria-hidden="true" />
-              </IconButton>
-            </div>
-          ))
+                <span className="shrink-0 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[9.5px] uppercase tracking-[0.08em] text-accent">
+                  {edge.kind}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-ink">{targetName}</span>
+                {edge.label ? (
+                  <span className="max-w-[40%] truncate text-faint">{edge.label}</span>
+                ) : null}
+                <IconButton
+                  label="Remove edge"
+                  size="sm"
+                  className={TRASH_TONE}
+                  onClick={() => onRemove(index)}
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                </IconButton>
+              </div>
+            );
+          })
         ) : (
           <div className="flex items-center gap-2 rounded-md border border-line bg-bg px-3 py-2.5 text-faint">
             <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

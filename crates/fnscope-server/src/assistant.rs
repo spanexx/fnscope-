@@ -12,7 +12,6 @@ use std::{
 
 use fnscope_model::{FnGraph, FnRecord, Parameter, Step};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Source is always included, but a very large function is trimmed from the middle.
 pub const MAX_SOURCE_CHARS: usize = 12_000;
@@ -92,7 +91,249 @@ pub struct AssistantRequest {
     pub reply_snippet: Option<String>,
     /// Compact snapshot of the active screen; prompt-only, never archived.
     #[serde(default)]
-    pub screen_snapshot: Option<serde_json::Value>,
+    pub screen_snapshot: Option<ScreenSnapshot>,
+}
+
+/// Canvas view ids accepted in a browser screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenView {
+    /// Story view.
+    Story,
+    /// Map view.
+    Map,
+    /// Split view.
+    Split,
+    /// Raw view.
+    Raw,
+    /// Node view.
+    Node,
+}
+
+impl ScreenView {
+    /// Lowercase wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Story => "story",
+            Self::Map => "map",
+            Self::Split => "split",
+            Self::Raw => "raw",
+            Self::Node => "node",
+        }
+    }
+}
+
+/// Palette names accepted in a screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenTheme {
+    /// Light paper palette.
+    Paper,
+    /// Dark graphite palette.
+    Graphite,
+}
+
+/// Panel dock modes accepted in a screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenPanelMode {
+    /// Docked in its normal shell slot.
+    Docked,
+    /// Floating over the canvas.
+    Floating,
+    /// Detached into its own window.
+    Window,
+}
+
+/// Active terminal tab accepted in a screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenTerminalTab {
+    /// Structured command cards.
+    Cards,
+    /// Interactive PTY session.
+    Pty,
+}
+
+/// Invoke mode accepted in a screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenInvokeMode {
+    /// Simulated invocation.
+    Simulate,
+    /// Live runtime invocation.
+    Live,
+}
+
+/// Scope boundary level accepted in a screen snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenScopeLevel {
+    /// One function/class/file/module/project boundary level.
+    Function,
+    /// Class boundary.
+    Class,
+    /// File boundary.
+    File,
+    /// Module boundary.
+    Module,
+    /// Whole project boundary.
+    Project,
+}
+
+impl ScreenScopeLevel {
+    /// Lowercase wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Class => "class",
+            Self::File => "file",
+            Self::Module => "module",
+            Self::Project => "project",
+        }
+    }
+}
+
+/// One panel entry in a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotPanel {
+    /// Whether the panel is currently visible.
+    pub open: bool,
+    /// Docked, floating or detached window mode.
+    pub mode: ScreenPanelMode,
+}
+
+/// Panels block of a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotPanels {
+    /// Assistant panel state.
+    pub assistant: ScreenSnapshotPanel,
+    /// Terminal panel state.
+    pub terminal: ScreenSnapshotPanel,
+    /// Inspector drawer state.
+    pub inspector: ScreenSnapshotPanel,
+    /// Diff panel state.
+    pub diff: ScreenSnapshotPanel,
+    /// Breadcrumbs state.
+    pub breadcrumbs: ScreenSnapshotPanel,
+}
+
+/// Selection block of a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotSelection {
+    /// Visible/selected canvas node ids.
+    pub node_ids: Vec<String>,
+    /// Highlighted canvas edge ids.
+    pub edge_ids: Vec<String>,
+    /// Selected draft ids.
+    #[serde(default)]
+    pub draft_selected_ids: Vec<String>,
+    /// Selected schema ids.
+    #[serde(default)]
+    pub schema_selected_ids: Vec<String>,
+}
+
+/// Scope boundary block of a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotScope {
+    /// Active boundary level.
+    pub level: ScreenScopeLevel,
+    /// Optional target kind.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Optional target id.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Optional display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional relative file path.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Optional relative path.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Internal node count.
+    #[serde(default)]
+    pub internal_nodes: Option<usize>,
+    /// Inbound pin count.
+    #[serde(default)]
+    pub inbound_pins: Option<usize>,
+    /// Outbound pin count.
+    #[serde(default)]
+    pub outbound_pins: Option<usize>,
+}
+
+/// Terminal block of a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotTerminal {
+    /// Whether the terminal panel is open.
+    pub open: bool,
+    /// Active terminal tab.
+    pub tab: ScreenTerminalTab,
+    /// Active PTY session id, when any.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Highlight block of a screen snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshotHighlight {
+    /// Highlighted node ids.
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+    /// Highlighted edge ids.
+    #[serde(default)]
+    pub edge_ids: Vec<String>,
+    /// Optional file path.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// Optional line number.
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// Optional reason text.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Typed `ScreenSnapshot` attached to an assistant request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenSnapshot {
+    /// Canonical canvas view.
+    pub view: ScreenView,
+    /// Active theme.
+    pub theme: ScreenTheme,
+    /// True while a schema/draft inspector is open.
+    pub inspector_open: bool,
+    /// True when the scope has any schema or draft blocks.
+    pub has_blueprint: bool,
+    /// Active scope boundary.
+    pub scope: ScreenSnapshotScope,
+    /// Canvas selection summary.
+    pub selection: ScreenSnapshotSelection,
+    /// Explicit selected draft ids mirrored for operators.
+    pub draft_selected_ids: Vec<String>,
+    /// Explicit selected schema ids mirrored for operators.
+    pub schema_selected_ids: Vec<String>,
+    /// Panel open/mode summary.
+    pub panels: ScreenSnapshotPanels,
+    /// Terminal open/tab/session state.
+    pub terminal: ScreenSnapshotTerminal,
+    /// Active invoke mode.
+    pub invoke_mode: ScreenInvokeMode,
+    /// Optional server-routed highlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<ScreenSnapshotHighlight>,
+    /// Optional visible error banner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One validated instruction the model asked the workspace to perform.
@@ -136,6 +377,9 @@ const ACTION_ALLOWLIST: &[(&str, &[&str])] = &[
             "wireEdge",
             "upsertEdge",
             "listSchemas",
+            "listDrafts",
+            "getDraft",
+            "getSchema",
         ],
     ),
     ("tools", &["discover"]),
@@ -588,22 +832,29 @@ pub fn build_scope_context(
     (prompt, summary)
 }
 
-/// Resolves the boundary named by a screen snapshot.
+/// Resolves the boundary named by a typed screen snapshot.
 ///
-/// The snapshot comes from the browser and is untrusted, but it only shapes
+/// The snapshot comes from the browser and is untrusted, so it only shapes
 /// prompt wording here: resolution still runs against the server's scanned
 /// graph and a miss is simply ignored.
-pub fn snapshot_boundary(graph: &FnGraph, snapshot: &Value) -> Option<fnscope_core::ScopeBoundary> {
-    let scope = snapshot.get("scope")?.as_object()?;
-    let level = scope.get("level")?.as_str()?;
-    let level = fnscope_core::ScopeLevel::parse(level)?;
+pub fn snapshot_boundary(
+    graph: &FnGraph,
+    snapshot: &ScreenSnapshot,
+) -> Option<fnscope_core::ScopeBoundary> {
+    let level = fnscope_core::ScopeLevel::parse(snapshot.scope.level.as_str())?;
     if level == fnscope_core::ScopeLevel::Project {
         return None;
     }
-    let target = ["id", "name", "file", "path"]
-        .iter()
-        .find_map(|key| scope.get(*key).and_then(Value::as_str))
-        .filter(|target| !target.trim().is_empty())?;
+    let target = [
+        snapshot.scope.id.as_deref(),
+        snapshot.scope.name.as_deref(),
+        snapshot.scope.file.as_deref(),
+        snapshot.scope.path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|target| !target.is_empty())?;
     fnscope_core::resolve_boundary(graph, level, target).ok()
 }
 
@@ -1026,6 +1277,21 @@ pub(crate) fn build_messages(
     prompt: &str,
     image: Option<&str>,
 ) -> Vec<serde_json::Value> {
+    let images: Vec<&str> = image.into_iter().collect();
+    build_messages_with_images(system, history, prompt, &images)
+}
+
+/// Builds one multimodal message list with every image on the final user turn.
+///
+/// Tool-captured images are deliberately attached to the user message rather
+/// than a `role: "tool"` content array, because several OpenAI-compatible
+/// providers reject image blocks inside tool-role messages.
+pub(crate) fn build_messages_with_images(
+    system: &str,
+    history: &[AssistantMessage],
+    prompt: &str,
+    images: &[&str],
+) -> Vec<serde_json::Value> {
     let mut messages = Vec::new();
     messages.push(serde_json::json!({ "role": "system", "content": system }));
     for message in history {
@@ -1038,15 +1304,22 @@ pub(crate) fn build_messages(
             "content": message.content,
         }));
     }
-    messages.push(match image {
-        Some(url) => serde_json::json!({
-            "role": "user",
-            "content": [
-                { "type": "text", "text": prompt },
-                { "type": "image_url", "image_url": { "url": url } },
-            ],
-        }),
-        None => serde_json::json!({ "role": "user", "content": prompt }),
+    let images: Vec<&str> = images
+        .iter()
+        .copied()
+        .filter(|url| !url.trim().is_empty())
+        .collect();
+    messages.push(if images.is_empty() {
+        serde_json::json!({ "role": "user", "content": prompt })
+    } else {
+        let mut content = vec![serde_json::json!({ "type": "text", "text": prompt })];
+        for url in images {
+            content.push(serde_json::json!({
+                "type": "image_url",
+                "image_url": { "url": url },
+            }));
+        }
+        serde_json::json!({ "role": "user", "content": content })
     });
     messages
 }
@@ -1110,6 +1383,23 @@ pub trait AssistantBackend: Send + Sync {
             })
     }
 
+    /// Answers with optional tool-captured images as extra data URLs.
+    ///
+    /// The default forwards the newest image through the legacy `image` slot so
+    /// existing fakes and providers still receive it on the next model step.
+    fn answer_with_tools_with_images(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+    ) -> Result<BackendReply, String> {
+        let fallback = images.last().map(String::as_str).or(image);
+        self.answer_with_tools(system, history, prompt, fallback, tools)
+    }
+
     /// Streams provider reasoning/content fragments before returning the reply.
     ///
     /// The default backend cannot stream; it still forwards one delta so the UI
@@ -1134,6 +1424,21 @@ pub trait AssistantBackend: Send + Sync {
             on_delta(text);
         }
         Ok(reply)
+    }
+
+    /// Streaming variant of [`Self::answer_with_tools_with_images`].
+    fn answer_with_tools_streaming_with_images(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        let fallback = images.last().map(String::as_str).or(image);
+        self.answer_with_tools_streaming(system, history, prompt, fallback, tools, on_delta)
     }
 }
 
@@ -1294,7 +1599,21 @@ impl AssistantBackend for OpenAiAssistant {
         image: Option<&str>,
         tools: &[serde_json::Value],
     ) -> Result<BackendReply, String> {
-        let messages = build_messages(system, history, prompt, image);
+        self.answer_with_tools_with_images(system, history, prompt, image, tools, &[])
+    }
+
+    fn answer_with_tools_with_images(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+    ) -> Result<BackendReply, String> {
+        let mut all_images: Vec<&str> = image.into_iter().collect();
+        all_images.extend(images.iter().map(String::as_str));
+        let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = serde_json::json!({
             "model": self.model,
@@ -1338,12 +1657,34 @@ impl AssistantBackend for OpenAiAssistant {
         tools: &[serde_json::Value],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<BackendReply, String> {
-        match self.stream_with_tools(system, history, prompt, image, tools, on_delta) {
+        self.answer_with_tools_streaming_with_images(
+            system,
+            history,
+            prompt,
+            image,
+            tools,
+            &[],
+            on_delta,
+        )
+    }
+
+    fn answer_with_tools_streaming_with_images(
+        &self,
+        system: &str,
+        history: &[AssistantMessage],
+        prompt: &str,
+        image: Option<&str>,
+        tools: &[serde_json::Value],
+        images: &[String],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        match self.stream_with_tools(system, history, prompt, image, tools, images, on_delta) {
             Ok(reply) => Ok(reply),
             // A gateway that rejects `stream` still answers normally; the
             // fallback forwards its whole reasoning as one delta.
             Err(_) => {
-                let reply = self.answer_with_tools(system, history, prompt, image, tools)?;
+                let reply = self
+                    .answer_with_tools_with_images(system, history, prompt, image, tools, images)?;
                 let text = match &reply {
                     BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
                     BackendReply::ToolCalls {
@@ -1368,9 +1709,12 @@ impl OpenAiAssistant {
         prompt: &str,
         image: Option<&str>,
         tools: &[serde_json::Value],
+        images: &[String],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<BackendReply, String> {
-        let messages = build_messages(system, history, prompt, image);
+        let mut all_images: Vec<&str> = image.into_iter().collect();
+        all_images.extend(images.iter().map(String::as_str));
+        let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = serde_json::json!({
             "model": self.model,
@@ -2084,29 +2428,137 @@ mod tests {
     }
 
     #[test]
+    fn multimodal_messages_attach_images_to_user_not_tool_role() {
+        let history = vec![AssistantMessage {
+            role: "user".to_owned(),
+            content: "earlier".to_owned(),
+        }];
+        let messages = build_messages_with_images(
+            "system",
+            &history,
+            "question",
+            &[
+                "data:image/jpeg;base64,/9j/AAAA",
+                "data:image/png;base64,iVBORw0KGgo=",
+            ],
+        );
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[2]["role"], "user");
+        let parts = messages[2]["content"].as_array().expect("content parts");
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/jpeg;base64,/9j/AAAA"
+        );
+        assert_eq!(parts[2]["type"], "image_url");
+        assert_eq!(
+            parts[2]["image_url"]["url"],
+            "data:image/png;base64,iVBORw0KGgo="
+        );
+        assert!(messages
+            .iter()
+            .all(|message| message["role"] != "tool" || message["content"].is_string()));
+    }
+
+    #[test]
     fn a_screen_snapshot_resolves_to_a_boundary_and_project_is_ignored() {
+        fn snapshot(scope: serde_json::Value) -> ScreenSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "view": "node",
+                "theme": "graphite",
+                "inspectorOpen": false,
+                "hasBlueprint": true,
+                "scope": scope,
+                "selection": {
+                    "nodeIds": ["Order"],
+                    "edgeIds": ["rel_owner"],
+                    "draftSelectedIds": ["dfn_checkout"],
+                    "schemaSelectedIds": ["sch_order"]
+                },
+                "draftSelectedIds": ["dfn_checkout"],
+                "schemaSelectedIds": ["sch_order"],
+                "panels": {
+                    "assistant": { "open": true, "mode": "floating" },
+                    "terminal": { "open": false, "mode": "docked" },
+                    "inspector": { "open": false, "mode": "docked" },
+                    "diff": { "open": false, "mode": "docked" },
+                    "breadcrumbs": { "open": true, "mode": "docked" }
+                },
+                "terminal": { "open": false, "tab": "pty", "sessionId": null },
+                "invokeMode": "simulate"
+            }))
+            .expect("valid snapshot")
+        }
         let graph = graph();
-        let snapshot = serde_json::json!({
-            "scope": {
-                "level": "file",
-                "id": "src/target.ts",
-                "name": "target.ts",
-                "file": "src/target.ts"
-            }
-        });
-        let boundary = snapshot_boundary(&graph, &snapshot).expect("file boundary");
+        let file = snapshot(serde_json::json!({
+            "level": "file",
+            "id": "src/target.ts",
+            "name": "target.ts",
+            "file": "src/target.ts"
+        }));
+        let boundary = snapshot_boundary(&graph, &file).expect("file boundary");
         assert_eq!(boundary.level, fnscope_core::ScopeLevel::File);
         assert_eq!(boundary.name, "target.ts");
         assert_eq!(boundary.inbound.len(), 1);
+        assert!(
+            snapshot_boundary(&graph, &snapshot(serde_json::json!({ "level": "project" })))
+                .is_none()
+        );
         assert!(snapshot_boundary(
             &graph,
-            &serde_json::json!({ "scope": { "level": "project" } })
+            &snapshot(serde_json::json!({ "level": "file", "id": "nope.ts" }))
         )
         .is_none());
-        assert!(snapshot_boundary(
-            &graph,
-            &serde_json::json!({ "scope": { "level": "file", "id": "nope.ts" } })
-        )
-        .is_none());
+    }
+
+    #[test]
+    fn screen_snapshot_round_trips_and_rejects_invalid_shapes() {
+        let raw = serde_json::json!({
+            "view": "node",
+            "theme": "paper",
+            "inspectorOpen": false,
+            "hasBlueprint": true,
+            "scope": { "level": "project" },
+            "selection": {
+                "nodeIds": ["Order"],
+                "edgeIds": ["rel_owner"],
+                "draftSelectedIds": ["dfn_checkout"],
+                "schemaSelectedIds": ["sch_order"]
+            },
+            "draftSelectedIds": ["dfn_checkout"],
+            "schemaSelectedIds": ["sch_order"],
+            "panels": {
+                "assistant": { "open": false, "mode": "docked" },
+                "terminal": { "open": true, "mode": "window" },
+                "inspector": { "open": true, "mode": "floating" },
+                "diff": { "open": false, "mode": "docked" },
+                "breadcrumbs": { "open": false, "mode": "docked" }
+            },
+            "terminal": { "open": true, "tab": "cards", "sessionId": "term-1" },
+            "invokeMode": "live"
+        });
+        let parsed: ScreenSnapshot = serde_json::from_value(raw.clone()).expect("round trip input");
+        let encoded = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(encoded["selection"]["edgeIds"][0], "rel_owner");
+        assert_eq!(encoded["draftSelectedIds"][0], "dfn_checkout");
+        assert_eq!(encoded["schemaSelectedIds"][0], "sch_order");
+        assert_eq!(encoded["theme"], "paper");
+        assert_eq!(encoded["terminal"]["tab"], "cards");
+        assert_eq!(encoded["terminal"]["sessionId"], "term-1");
+        assert_eq!(encoded["panels"]["terminal"]["mode"], "window");
+        let again: ScreenSnapshot = serde_json::from_value(encoded).expect("deserialize");
+        assert_eq!(again, parsed);
+
+        let mut bad = raw.clone();
+        bad["theme"] = serde_json::json!("neon");
+        assert!(serde_json::from_value::<ScreenSnapshot>(bad).is_err());
+        let mut missing = raw.clone();
+        missing.as_object_mut().expect("object").remove("selection");
+        assert!(serde_json::from_value::<ScreenSnapshot>(missing).is_err());
+        let mut wrong = raw;
+        wrong["selection"]["edgeIds"] = serde_json::json!("not-an-array");
+        assert!(serde_json::from_value::<ScreenSnapshot>(wrong).is_err());
     }
 }

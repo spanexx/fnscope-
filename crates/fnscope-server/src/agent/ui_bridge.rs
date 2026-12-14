@@ -9,6 +9,7 @@ use crate::agent::stream;
 use async_trait::async_trait;
 use fnscope_agent::AgentEvent;
 use fnscope_store::Store;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -39,10 +40,48 @@ impl UiCommand {
     }
 }
 
+/// One captured image returned in a UI acknowledgement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiImage {
+    /// MIME type such as `image/jpeg`.
+    pub mime: String,
+    /// Base64-encoded image bytes, without a data-URL prefix.
+    pub data: String,
+}
+
+/// One UI acknowledgement delivered to the waiting tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiAck {
+    /// True when the browser applied the command.
+    pub ok: bool,
+    /// Refreshed screen snapshot.
+    pub snapshot: Value,
+    /// Optional captured image payload.
+    pub image: Option<UiImage>,
+    /// Optional structured payload such as terminal output.
+    pub data: Option<Value>,
+    /// Optional failure message.
+    pub error: Option<String>,
+}
+
+impl UiAck {
+    /// Build a successful text/snapshot acknowledgement.
+    pub fn ok(snapshot: Value) -> Self {
+        Self {
+            ok: true,
+            snapshot,
+            image: None,
+            data: None,
+            error: None,
+        }
+    }
+}
+
 /// Typed result of one UI command.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiCommandResult {
-    /// True only after the acknowledgement arrived.
+    /// True only after a successful acknowledgement arrived.
     pub ok: bool,
     /// Command id used on the wire.
     pub command_id: String,
@@ -52,9 +91,13 @@ pub struct UiCommandResult {
     pub params: Value,
     /// Screen snapshot returned by the browser.
     pub snapshot: Value,
+    /// Optional image content returned by the browser.
+    pub image: Option<UiImage>,
+    /// Optional structured payload returned by the browser.
+    pub data: Option<Value>,
     /// True when the bounded wait expired.
     pub timed_out: bool,
-    /// Transport or timeout message.
+    /// Transport, handler or timeout message.
     pub error: Option<String>,
 }
 
@@ -77,19 +120,24 @@ pub trait UiBridgeTransport: Send + Sync {
     ) -> Result<UiCommandResult, BridgeError>;
 }
 
-fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<Value>>> {
-    static PENDING: OnceLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> = OnceLock::new();
+fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<UiAck>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, mpsc::Sender<UiAck>>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Resolves one command; false when it is unknown or expired.
+/// Resolves one command with a plain snapshot; false when unknown or expired.
 pub fn reply(command_id: &str, snapshot: Value) -> bool {
+    reply_ack(command_id, UiAck::ok(snapshot))
+}
+
+/// Resolves one command with its full typed acknowledgement.
+pub fn reply_ack(command_id: &str, ack: UiAck) -> bool {
     let sender = pending()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(command_id);
     match sender {
-        Some(sender) => sender.send(snapshot).is_ok(),
+        Some(sender) => sender.send(ack).is_ok(),
         None => false,
     }
 }
@@ -121,6 +169,8 @@ impl SseUiBridge {
                 "action": result.action,
                 "params": result.params,
                 "snapshot": result.snapshot,
+                "image": result.image,
+                "data": result.data,
             }),
             Ok(result) => json!({
                 "ok": false,
@@ -196,14 +246,16 @@ impl UiBridgeTransport for SseUiBridge {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&command_id);
         Ok(match outcome {
-            Ok(snapshot) => UiCommandResult {
-                ok: true,
+            Ok(ack) => UiCommandResult {
+                ok: ack.ok,
                 command_id,
                 action: command.action,
                 params: command.params,
-                snapshot,
+                snapshot: ack.snapshot,
+                image: ack.image,
+                data: ack.data,
                 timed_out: false,
-                error: None,
+                error: ack.error,
             },
             Err(_) => UiCommandResult {
                 ok: false,
@@ -211,6 +263,8 @@ impl UiBridgeTransport for SseUiBridge {
                 action: command.action,
                 params: command.params,
                 snapshot: Value::Null,
+                image: None,
+                data: None,
                 timed_out: true,
                 error: Some("the browser did not acknowledge the UI command in time".to_owned()),
             },

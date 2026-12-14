@@ -3,22 +3,27 @@
  * The agent sees exactly what the user sees: view, focus, selection, panels,
  * invoke mode and any visible error banner.
  */
-import type { ScreenSnapshot, ViewId } from '../lib/types';
+import type { ScreenSnapshot, ScreenSnapshotPanel, ThemeName, ViewId } from '../lib/types';
 import type { ScopeBoundaryView } from '../lib/scopeBoundary';
 
 /** What the workspace currently has open; raw state, not React nodes. */
 export interface ScreenSnapshotInput {
   view: ViewId;
+  theme?: ThemeName;
   terminalOpen: boolean;
+  terminalTab?: 'cards' | 'pty';
+  terminalSessionId?: string | null;
   fn: { id: string; name: string; filePath: string } | null;
   schemaIds: string[];
   draftIds: string[];
+  edgeIds?: string[];
   assistantOpen: boolean;
   drawerOpen: boolean;
   inspectorOpen: boolean;
   /** True when this scope stores any schema or draft block. */
   hasBlueprint: boolean;
   invokeMode: 'simulate' | 'live';
+  panelModes?: Partial<Record<'assistant' | 'terminal' | 'inspector' | 'diff' | 'breadcrumbs', ScreenSnapshotPanel['mode']>>;
   boundary?: ScopeBoundaryView | null;
   highlight?: {
     nodeIds: string[];
@@ -30,16 +35,30 @@ export interface ScreenSnapshotInput {
   error?: string | null;
 }
 
+function unique(values: readonly string[]): string[] {
+  return [...new Set(values.filter((value) => typeof value === 'string' && value.length > 0))];
+}
+
+function panel(open: boolean, mode: ScreenSnapshotPanel['mode'] = 'docked'): ScreenSnapshotPanel {
+  return { open, mode };
+}
+
 /** Builds one compact snapshot; arrays are de-duplicated and stable. */
 export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot {
-  const nodeIds = [
-    ...new Set([
-      ...(input.fn ? [input.fn.id] : []),
-      ...input.schemaIds,
-      ...input.draftIds,
-    ]),
-  ];
+  const schemaSelectedIds = unique(input.schemaIds);
+  const draftSelectedIds = unique(input.draftIds);
+  const nodeIds = unique([
+    ...(input.fn ? [input.fn.id] : []),
+    ...schemaSelectedIds,
+    ...draftSelectedIds,
+  ]);
+  const edgeIds = unique(input.edgeIds ?? []);
   const view = input.view;
+  const modes = input.panelModes ?? {};
+  const terminalSessionId =
+    typeof input.terminalSessionId === 'string' && input.terminalSessionId.trim()
+      ? input.terminalSessionId.trim()
+      : null;
   const focus = input.boundary
     ? {
         level: input.boundary.level,
@@ -64,16 +83,24 @@ export function buildScreenSnapshot(input: ScreenSnapshotInput): ScreenSnapshot 
     // Blueprint is an inspector state, not a canvas view; the canonical ViewId
     // keeps `view` directly comparable with app.navigate/ui.switchView.
     view,
+    theme: input.theme ?? 'paper',
     inspectorOpen: input.inspectorOpen,
     hasBlueprint: input.hasBlueprint,
     scope: focus,
-    selection: { nodeIds, edgeIds: [] },
+    selection: { nodeIds, edgeIds, draftSelectedIds, schemaSelectedIds },
+    draftSelectedIds,
+    schemaSelectedIds,
     panels: {
-      assistant: input.assistantOpen,
-      terminal: input.terminalOpen,
-      inspector: input.inspectorOpen,
-      diff: input.view === 'split',
-      breadcrumbs: Boolean(input.boundary),
+      assistant: panel(input.assistantOpen, modes.assistant),
+      terminal: panel(input.terminalOpen, modes.terminal),
+      inspector: panel(input.inspectorOpen, modes.inspector),
+      diff: panel(input.view === 'split', modes.diff),
+      breadcrumbs: panel(Boolean(input.boundary), modes.breadcrumbs),
+    },
+    terminal: {
+      open: input.terminalOpen,
+      tab: input.terminalTab ?? 'pty',
+      sessionId: terminalSessionId,
     },
     invokeMode: input.invokeMode,
     ...(input.highlight &&
@@ -101,8 +128,8 @@ export function screenSnapshotLine(snapshot: ScreenSnapshot): string {
       ? `${snapshot.scope.name} (${snapshot.scope.file})`
       : [snapshot.scope.level, snapshot.scope.name].filter(Boolean).join(':');
   const panels = Object.entries(snapshot.panels)
-    .filter(([, open]) => open)
-    .map(([name]) => name)
+    .filter(([, entry]) => entry.open)
+    .map(([name, entry]) => `${name}:${entry.mode}`)
     .join(', ');
   const boundary =
     snapshot.scope.level === 'project'
@@ -112,5 +139,5 @@ export function screenSnapshotLine(snapshot: ScreenSnapshot): string {
         }; inbound=${snapshot.scope.inboundPins ?? 0}; outbound=${
           snapshot.scope.outboundPins ?? 0
         }`;
-  return `view=${snapshot.view}; inspector=${snapshot.inspectorOpen ? 'open' : 'closed'}; blueprint=${snapshot.hasBlueprint ? 'yes' : 'no'}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; panels=${panels || 'none'}; invoke=${snapshot.invokeMode}${boundary}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
+  return `view=${snapshot.view}; theme=${snapshot.theme}; inspector=${snapshot.inspectorOpen ? 'open' : 'closed'}; blueprint=${snapshot.hasBlueprint ? 'yes' : 'no'}; focus=${focus}; selected=${snapshot.selection.nodeIds.join(',') || 'none'}; edges=${snapshot.selection.edgeIds.join(',') || 'none'}; drafts=${snapshot.selection.draftSelectedIds.join(',') || 'none'}; schemas=${snapshot.selection.schemaSelectedIds.join(',') || 'none'}; panels=${panels || 'none'}; terminal=${snapshot.terminal.open ? snapshot.terminal.tab : 'closed'}${snapshot.terminal.sessionId ? `:${snapshot.terminal.sessionId}` : ''}; invoke=${snapshot.invokeMode}${boundary}${snapshot.error ? `; error=${snapshot.error}` : ''}`;
 }

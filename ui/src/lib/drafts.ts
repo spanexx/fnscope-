@@ -2,6 +2,7 @@ import type {
   DraftFnInput,
   DraftFnRecord,
   DraftFnStep,
+  EdgeTargetKind,
   FnSchemaEdge,
 } from './types';
 
@@ -87,14 +88,31 @@ export function normalizeDraftRecord(value: unknown): DraftFnRecord | null {
   const edges: FnSchemaEdge[] = [];
   for (const entry of Array.isArray(value.edges) ? value.edges : []) {
     if (!isRecord(entry)) continue;
+    const rawKind =
+      entry.targetKind === 'schema' || entry.targetKind === 'draft' ? entry.targetKind : null;
+    const targetDraftId = asString(entry.targetDraftId).trim();
     const targetSchemaId = asString(entry.targetSchemaId).trim();
+    const targetId = asString(entry.targetId).trim();
+    const targetKind: EdgeTargetKind =
+      rawKind === 'draft' || (!rawKind && !targetId && targetDraftId && !targetSchemaId)
+        ? 'draft'
+        : 'schema';
+    const canonicalTarget =
+      targetId ||
+      (targetKind === 'draft' ? targetDraftId : targetSchemaId) ||
+      targetSchemaId ||
+      targetDraftId;
     const kind = asString(entry.kind).trim();
-    if (!targetSchemaId || !kind) continue;
+    if (!canonicalTarget || !kind) continue;
     const label = asString(entry.label).trim();
     edges.push({
       id: asString(entry.id).trim(),
       fnId: asString(entry.fnId).trim(),
-      targetSchemaId,
+      ...(rawKind ? { targetKind: rawKind } : {}),
+      ...(targetId ? { targetId } : {}),
+      ...(targetKind === 'schema'
+        ? { targetSchemaId: canonicalTarget }
+        : { targetDraftId: canonicalTarget }),
       kind,
       ...(label ? { label } : {}),
     });
@@ -145,18 +163,43 @@ export function newDraftStep(): DraftFnStep {
   return { id: newId('stp'), title: '' };
 }
 
+/** Canonical target discriminator for one edge (legacy payloads default to schema). */
+export function edgeTargetKind(edge: FnSchemaEdge): EdgeTargetKind {
+  if (edge.targetKind === 'draft' || edge.targetKind === 'schema') return edge.targetKind;
+  if (edge.targetDraftId && !edge.targetSchemaId) return 'draft';
+  return 'schema';
+}
+
+/** Canonical target id for one edge, accepting every legacy alias. */
+export function edgeTargetId(edge: FnSchemaEdge): string {
+  const kind = edgeTargetKind(edge);
+  return String(
+    edge.targetId ||
+      (kind === 'draft' ? edge.targetDraftId : edge.targetSchemaId) ||
+      edge.targetSchemaId ||
+      edge.targetDraftId ||
+      ''
+  ).trim();
+}
+
 /** One candidate wire; the id stays stable while the edge dialog is open. */
 export function newDraftEdge(
   fnId: string,
   targetSchemaId: string,
   kind: string,
-  label?: string
+  label?: string,
+  targetKind: EdgeTargetKind = 'schema'
 ): FnSchemaEdge {
   const trimmedLabel = (label || '').trim();
+  const target = targetSchemaId.trim();
   return {
     id: newId('fse'),
     fnId: fnId.trim(),
-    targetSchemaId: targetSchemaId.trim(),
+    targetKind,
+    targetId: target,
+    ...(targetKind === 'draft'
+      ? { targetDraftId: target }
+      : { targetSchemaId: target }),
     kind: kind.trim(),
     ...(trimmedLabel ? { label: trimmedLabel } : {}),
   };
@@ -207,9 +250,15 @@ export function buildDraftPayload(draft: DraftFnRecord): Record<string, unknown>
     .filter((entry) => entry.length > 0);
 
   payload.edges = draft.edges.map((edge) => {
+    const targetKind = edgeTargetKind(edge);
+    const targetId = edgeTargetId(edge);
     const built: Record<string, unknown> = {
       fnId: draft.id.trim(),
-      targetSchemaId: edge.targetSchemaId.trim(),
+      targetKind,
+      targetId,
+      ...(targetKind === 'draft'
+        ? { targetDraftId: targetId }
+        : { targetSchemaId: targetId }),
       kind: edge.kind.trim(),
     };
     if (edge.id.trim()) built.id = edge.id.trim();
@@ -258,10 +307,16 @@ export function checkDraftEdge(
   targetSchemaId: string,
   kind: string,
   label: string,
-  editingEdgeId?: string
+  editingEdgeId?: string,
+  targetKind: EdgeTargetKind = 'schema'
 ): DraftEdgeCheck {
   const target = targetSchemaId.trim();
-  if (!target) return { verdict: 'invalid', reason: 'Choose a target schema' };
+  if (!target) {
+    return {
+      verdict: 'invalid',
+      reason: targetKind === 'draft' ? 'Choose a target draft' : 'Choose a target schema',
+    };
+  }
   const trimmedKind = kind.trim();
   if (!trimmedKind) return { verdict: 'invalid', reason: 'Choose an edge kind' };
 
@@ -270,14 +325,15 @@ export function checkDraftEdge(
     const duplicate = draft.edges.some(
       (edge) =>
         edge.id !== editingEdgeId &&
-        edge.targetSchemaId.trim() === target &&
+        edgeTargetKind(edge) === targetKind &&
+        edgeTargetId(edge) === target &&
         edge.kind.trim() === trimmedKind &&
         sameEdgeLabel(edge.label, label)
     );
     if (duplicate) {
       return {
         verdict: 'warning',
-        reason: `Duplicate ${trimmedKind} edge to this schema`,
+        reason: `Duplicate ${trimmedKind} edge to this ${targetKind}`,
       };
     }
   }

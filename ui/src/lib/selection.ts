@@ -1,4 +1,5 @@
 import type { DraftFnRecord, FnRecord, SchemaRecord } from './types';
+import { edgeTargetId, edgeTargetKind } from './drafts';
 
 /**
  * One primary inspection target shared by every canvas view. A function, a
@@ -111,7 +112,10 @@ export function schemaNeighbourhood(
 
   const touching: DraftNeighbour[] = [];
   for (const draft of drafts) {
-    const edges = (draft.edges || []).filter((edge) => edge.targetSchemaId === schema.id);
+    const edges = (draft.edges || []).filter(
+      (edge) =>
+        edgeTargetKind(edge) === 'schema' && edgeTargetId(edge) === schema.id
+    );
     if (!edges.length) continue;
     const kinds: string[] = [];
     for (const edge of edges) {
@@ -132,7 +136,8 @@ export function draftSchemaTargets(
   const seen = new Set<string>();
   const targets: SchemaRecord[] = [];
   for (const edge of draft.edges || []) {
-    const id = edge.targetSchemaId;
+    if (edgeTargetKind(edge) !== 'schema') continue;
+    const id = edgeTargetId(edge);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const schema = schemas.find((candidate) => candidate.id === id);
