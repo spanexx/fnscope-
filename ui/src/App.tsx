@@ -448,6 +448,10 @@ function WorkspaceApp() {
       }
       if (!PANEL_WINDOW) return;
       const state = message.state;
+      if (state.scopeId && state.scopeId !== scopeIdRef.current) {
+        setScopeId(state.scopeId);
+        rememberScopeId(state.scopeId);
+      }
       if (state.view) setView(state.view as ViewId);
       if (state.theme === 'paper' || state.theme === 'graphite') {
         setUiState({ theme: state.theme });
