@@ -2360,6 +2360,8 @@ function WorkspaceApp() {
             onRemoveRelation={removeRelation}
             drafts={drafts}
             draftSeverities={draftSeverities}
+            blueprintFindings={blueprintFindings}
+            onViewChange={setView}
             draftPositions={scope ? ui.draftPositions[scope.id] ?? {} : {}}
             draftSizes={scope ? ui.draftSizes[scope.id] ?? {} : {}}
             draftSelectedIds={draftSelectedIds}

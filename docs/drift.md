@@ -223,6 +223,10 @@ D-33 is the orphaned-run incident: Stop and project delete only affected the bro
 
 **D-33 -> Resolved 2026-12-13.** Verified by: the two agent cancellation tests (`a_cancelled_turn_seals_before_any_model_call`, `a_cancel_during_the_model_reply_stops_before_the_tool_runs`), the `AgentRuns` unit tests, the cancel-route and delete tests in `crates/fnscope-server/src/lib.rs`, and the UI cancel-route tests.
 
+    D-34 | 2026-12-14 | The 2026-12-14 workspace prompt asks draft edges to resolve `calls` to other drafts as well as `reads`/`writes` to schemas | `FnSchemaEdge.targetSchemaId` is validated against schema ids only in `crates/fnscope-store/src/lib.rs:3081`, so a saved draft→draft call cannot exist yet | Open | blueprint-workspace-ui
+
+D-34 is a model gap, not a UI invention. Story and 1-Hop resolve an edge target against drafts before schemas, so the views are ready the moment the server accepts a draft target; nothing writes a draft-targeted edge from the UI. The server lane needs an explicit edge-target kind (or a second table) before generated call graphs can be authored here.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

@@ -7,6 +7,7 @@ import type { CallerRef, FnRecord, Step } from '../lib/types';
 import { callerTarget, moduleLabel, signature } from './helpers';
 import InspectSwitcher from './InspectSwitcher';
 import { SchemaMapPane, ScopeMapPicker } from './MapSelection';
+import DraftMapPane from './drafts/DraftMap';
 import RunStatus from './RunStatus';
 import { SchemasTouched } from './SchemaLinkList';
 import type { CanvasViewProps } from './props';
@@ -20,6 +21,9 @@ export default function MapView(props: CanvasViewProps) {
   );
   if (resolved.kind === 'schema' && resolved.schema) {
     return <SchemaMapPane {...props} schema={resolved.schema} />;
+  }
+  if (resolved.kind === 'draft' && resolved.draft) {
+    return <DraftMapPane {...props} draft={resolved.draft} />;
   }
   if (resolved.kind === 'scope') return <ScopeMapPicker {...props} />;
   if (!fn) return null;

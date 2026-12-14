@@ -2,6 +2,7 @@ import React from 'react';
 import { Boxes, FileCode, GitBranch, Layers, ListTree, Sparkles } from 'lucide-react';
 import Badge from '../components/Badge';
 import { entryPointCandidates } from '../lib/graph';
+import { isEntryDraft } from '../lib/draftStory';
 import { schemaNeighbourhood } from '../lib/selection';
 import type { DraftNeighbour } from '../lib/selection';
 import type { FnRecord, SchemaRecord } from '../lib/types';
@@ -331,6 +332,77 @@ export function ScopeStory(props: CanvasViewProps) {
           </div>
         </section>
       </div>
+
+      <section className="mt-3 overflow-hidden rounded-xl border border-line bg-panel">
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+          <Boxes className="h-3.5 w-3.5 text-info" aria-hidden="true" />
+          <span className="text-[13px] text-ink">Blueprint overview</span>
+          <span className="ml-auto font-mono text-[11px] text-faint">
+            {drafts.length} drafts &middot; {schemas.length} schemas
+          </span>
+        </div>
+        <div className="grid gap-3 p-3 md:grid-cols-2">
+          <div>
+            <div className="mb-1.5 text-[10.5px] uppercase tracking-[0.12em] text-faint">
+              Entry drafts <span className="font-mono">{drafts.filter((draft) => isEntryDraft(draft, drafts)).length}</span>
+            </div>
+            <div className="space-y-1">
+              {drafts.length ? (
+                [...drafts]
+                  .sort((left, right) => Number(isEntryDraft(right, drafts)) - Number(isEntryDraft(left, drafts)))
+                  .map((draft) => (
+                    <button
+                      key={draft.id}
+                      type="button"
+                      onClick={() => props.onSelectDraft(draft.id, false)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-[12.5px] text-ink">{draft.name}</span>
+                        <span className="block truncate font-mono text-[10.5px] text-faint">
+                          {draft.module || 'no module'} &middot; {draft.steps.length} steps
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 gap-1">
+                        {isEntryDraft(draft, drafts) ? <Badge tone="accent">entry</Badge> : null}
+                        <Badge tone="info">{draft.kind || 'draft'}</Badge>
+                      </span>
+                    </button>
+                  ))
+              ) : (
+                <p className="px-1 text-[12px] text-faint">No draft blocks in this scope.</p>
+              )}
+            </div>
+          </div>
+          <div>
+            <div className="mb-1.5 text-[10.5px] uppercase tracking-[0.12em] text-faint">
+              Schema blocks <span className="font-mono">{schemas.length}</span>
+            </div>
+            <div className="space-y-1">
+              {schemas.length ? (
+                schemas.map((schema) => (
+                  <button
+                    key={schema.id}
+                    type="button"
+                    onClick={() => props.onSelectSchema(schema.id, false)}
+                    className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate font-mono text-[12.5px] text-ink">{schema.name}</span>
+                      <span className="block truncate font-mono text-[10.5px] text-faint">
+                        {schema.fields.length} fields &middot; {schema.relations.length} relations
+                      </span>
+                    </span>
+                    <Badge tone="info">{schema.name.slice(0, 1).toUpperCase()}</Badge>
+                  </button>
+                ))
+              ) : (
+                <p className="px-1 text-[12px] text-faint">No schema blocks in this scope.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section className="mt-3 overflow-hidden rounded-xl border border-line bg-panel">
         <div className="flex items-center gap-2 border-b border-line px-3 py-2">

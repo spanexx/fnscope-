@@ -3,6 +3,18 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — Blueprint workspace UI
+
+### Added
+
+- Story view renders a complete authored draft: contract table, return type, declared errors,
+  numbered execution steps, clickable connected blocks and inline blueprint findings, with
+  `Open in Split`, `Open in Node` and `Generate Code` quick actions.
+- 1-Hop view renders the same draft as a neighbourhood: incoming draft callers and inputs on the
+  left, the draft card in the centre, and outgoing draft/schema links on the right.
+- An empty Story selection lists every draft (entry drafts first) and schema in a clickable
+  Blueprint Overview instead of a blank canvas.
+
 ## Unreleased — Assistant session export
 
 ### Added
