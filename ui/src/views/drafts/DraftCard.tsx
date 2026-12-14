@@ -12,6 +12,8 @@ interface DraftCardProps {
   severity?: BlueprintSeverity;
   /** True when the last apply linked this draft to a generated file. */
   generated?: boolean;
+  /** Outside the current 1-hop focus set. */
+  dimmed?: boolean;
   onHoverEnter: (draftId: string, element: HTMLElement) => void;
   onHoverLeave: () => void;
   onOpen: (draftId: string) => void;
@@ -41,6 +43,7 @@ export default function DraftCard({
   resizing,
   severity,
   generated = false,
+  dimmed = false,
   onHoverEnter,
   onHoverLeave,
   onOpen,
@@ -83,7 +86,9 @@ export default function DraftCard({
         resizing
           ? 'z-20 cursor-nwse-resize select-none border-accent shadow-[0_0_0_1px_rgb(var(--accent))]'
           : 'cursor-grab transition-colors'
-      } ${selected ? 'border-accent' : 'border-accent/40 hover:border-accent/70'}`}
+      } ${selected ? 'border-accent' : 'border-accent/40 hover:border-accent/70'} ${
+        dimmed ? 'opacity-25' : ''
+      }`}
       style={{ left: position.x, top: position.y, width: position.width, height: position.height }}
       onMouseEnter={(event) => onHoverEnter(draft.id, event.currentTarget)}
       onMouseLeave={onHoverLeave}

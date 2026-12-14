@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BookOpen, FileCode2, Maximize2, Minus, Plus } from 'lucide-react';
+import { BookOpen, FileCode2, LayoutGrid, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import {
@@ -21,6 +21,12 @@ import {
 import { layoutSchemaBlocks } from '../lib/schema';
 import { layoutDraftBlocks } from '../lib/drafts';
 import {
+  downstreamIds,
+  edgeLabelRevealed,
+  isolationIds,
+  layoutBlueprintSwimlanes,
+} from '../lib/blueprintLayout';
+import {
   kindLabel,
   linksForFn,
   linksForSchema,
@@ -39,6 +45,19 @@ const COL_GAP = 68;
 const ROW_GAP = 16;
 const PAD = 24;
 const ZOOM_STEP = 1.22;
+
+interface TransientDrag {
+  ids: string[];
+  dx: number;
+  dy: number;
+}
+
+interface MarqueeBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
 
 interface NodeCardProps {
   fn: FnRecord;
@@ -202,14 +221,32 @@ export default function NodeView({
   onAddDraftEdge,
   onUpdateDraftEdge,
   onRemoveDraftEdge,
+  onMarqueeSelect,
+  onClearSelection,
 }: CanvasViewProps) {
   const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
   const [hover, setHover] = useState<{ fn: FnRecord; rect: Rect } | null>(null);
+  const [focusIds, setFocusIds] = useState<string[]>([]);
+  const [transient, setTransient] = useState<TransientDrag | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; x: number; y: number } | null>(null);
+  const transientRef = useRef<TransientDrag | null>(null);
+  const transientFrame = useRef<number | null>(null);
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    moved: boolean;
+  } | null>(null);
+  const spaceRef = useRef(false);
   const userAdjusted = useRef(false);
   const lastFitKey = useRef('');
   const closeTimer = useRef<number | null>(null);
@@ -226,13 +263,34 @@ export default function NodeView({
   // dominate the fit and shrink the functions into unreadable slivers.
   const visibleSchemas = boundaryActive ? [] : schemas;
   const visibleDrafts = boundaryActive ? [] : drafts;
+  const swimlanes = useMemo(
+    () => layoutBlueprintSwimlanes(visibleDrafts, visibleSchemas),
+    [visibleDrafts, visibleSchemas]
+  );
+  const savedSchemasComplete = visibleSchemas.every((schema) => Boolean(schemaPositions[schema.id]));
+  const savedDraftsComplete = visibleDrafts.every((draft) => Boolean(draftPositions[draft.id]));
+  // Any missing coordinate means the scope was never arranged by hand; use the
+  // deterministic swimlanes for every block so saved and computed cards never mix.
+  const usesSwimlanes =
+    (visibleDrafts.length > 0 || visibleSchemas.length > 0) &&
+    (!savedSchemasComplete || !savedDraftsComplete);
   const schemaLayout = useMemo(
-    () => layoutSchemaBlocks(visibleSchemas, schemaPositions, schemaSizes),
-    [visibleSchemas, schemaPositions, schemaSizes]
+    () =>
+      layoutSchemaBlocks(
+        visibleSchemas,
+        usesSwimlanes ? swimlanes.schemaPositions : schemaPositions,
+        schemaSizes
+      ),
+    [visibleSchemas, usesSwimlanes, swimlanes.schemaPositions, schemaPositions, schemaSizes]
   );
   const draftLayout = useMemo(
-    () => layoutDraftBlocks(visibleDrafts, draftPositions, draftSizes),
-    [visibleDrafts, draftPositions, draftSizes]
+    () =>
+      layoutDraftBlocks(
+        visibleDrafts,
+        usesSwimlanes ? swimlanes.draftPositions : draftPositions,
+        draftSizes
+      ),
+    [visibleDrafts, usesSwimlanes, swimlanes.draftPositions, draftPositions, draftSizes]
   );
   const hasSchemas = visibleSchemas.length > 0;
   const hasDrafts = visibleDrafts.length > 0;
@@ -249,8 +307,13 @@ export default function NodeView({
       })),
     [schemaLinks, schemaNames]
   );
-  const draftOrigin = { x: hasSchemas ? schemaLayout.width + 64 : 0, y: 0 };
-  const schemaRegionHeight = hasSchemas ? schemaLayout.height + 22 : 0;
+  // Draft and schema coordinates share one absolute scene space. Saved positions
+  // from the earlier offset-origin layout remain valid cards; Auto-Arrange fixes
+  // their spacing in one action.
+  const draftOrigin = { x: 0, y: 0 };
+  const blueprintHeight = usesSwimlanes
+    ? swimlanes.height
+    : Math.max(schemaLayout.height, hasDrafts ? draftLayout.height : 0);
   const view = useMemo(
     () =>
       boundaryActive && boundary
@@ -273,7 +336,7 @@ export default function NodeView({
     layer.nodes.forEach((node, index) => {
       positions.set(node.id, {
         x: PAD + column * (CARD_W + COL_GAP),
-        y: schemaRegionHeight + PAD + offset + index * (CARD_H + ROW_GAP),
+        y: blueprintHeight + PAD + offset + index * (CARD_H + ROW_GAP),
       });
     });
   }
@@ -283,11 +346,12 @@ export default function NodeView({
     view.nodes.length > 0 ? PAD * 2 + maxRows * CARD_H + (maxRows - 1) * ROW_GAP : 0;
   const width = Math.max(
     schemaLayout.width,
+    usesSwimlanes ? swimlanes.width : 0,
     functionWidth,
     hasDrafts ? draftOrigin.x + draftLayout.width : 0
   );
   const height = Math.max(
-    schemaRegionHeight + functionHeight,
+    blueprintHeight + functionHeight,
     hasDrafts ? draftOrigin.y + draftLayout.height : 0
   );
 
@@ -312,6 +376,21 @@ export default function NodeView({
   const activeEdgeKey = fn && activeStep ? `${fn.id}:${activeStep.id}` : null;
   const highlightedNodes = new Set(highlight?.nodeIds ?? []);
   const highlightedEdges = new Set(highlight?.edgeIds ?? []);
+  const activeFocusIds = focusIds.length
+    ? focusIds
+    : [...schemaSelectedIds, ...draftSelectedIds];
+  const isolation = useMemo(
+    () => isolationIds(activeFocusIds, drafts, schemas),
+    [activeFocusIds, drafts, schemas]
+  );
+  const dimmedIds = useMemo(() => {
+    if (!activeFocusIds.length) return new Set<string>();
+    const all = new Set<string>([
+      ...drafts.map((draft) => draft.id),
+      ...schemas.map((schema) => schema.id),
+    ]);
+    return new Set([...all].filter((id) => !isolation.has(id)));
+  }, [activeFocusIds, drafts, schemas, isolation]);
 
   const fit = useCallback(() => {
     userAdjusted.current = false;
@@ -321,6 +400,99 @@ export default function NodeView({
   const markAdjusted = useCallback(() => {
     userAdjusted.current = true;
   }, []);
+
+  const focusBlock = useCallback((id: string | null) => {
+    setFocusIds(id ? [id] : []);
+  }, []);
+
+  const focusEdge = useCallback((from: string | null, to: string | null) => {
+    setFocusIds(from && to ? [from, to] : []);
+  }, []);
+
+  /** Persist every computed card so a manual drag cannot snap back to auto-layout. */
+  const persistLayout = useCallback(
+    (
+      moved: Map<string, { x: number; y: number }> = new Map()
+    ) => {
+      const schemaNext: Record<string, { x: number; y: number }> = {};
+      for (const schema of visibleSchemas) {
+        const base = schemaLayout.positions.get(schema.id);
+        if (!base) continue;
+        const shift = moved.get(schema.id);
+        schemaNext[schema.id] = shift
+          ? { x: Math.round(shift.x), y: Math.round(shift.y) }
+          : { x: Math.round(base.x), y: Math.round(base.y) };
+      }
+      const draftNext: Record<string, { x: number; y: number }> = {};
+      for (const draft of visibleDrafts) {
+        const base = draftLayout.positions.get(draft.id);
+        if (!base) continue;
+        const shift = moved.get(draft.id);
+        draftNext[draft.id] = shift
+          ? { x: Math.round(shift.x), y: Math.round(shift.y) }
+          : { x: Math.round(base.x), y: Math.round(base.y) };
+      }
+      if (Object.keys(schemaNext).length) onMoveSchemas(schemaNext);
+      if (Object.keys(draftNext).length) onMoveDrafts(draftNext);
+      setTransient(null);
+      transientRef.current = null;
+    },
+    [visibleSchemas, visibleDrafts, schemaLayout.positions, draftLayout.positions, onMoveSchemas, onMoveDrafts]
+  );
+
+  const arrange = useCallback(() => {
+    const schemaNext: Record<string, { x: number; y: number }> = {};
+    for (const [id, position] of Object.entries(swimlanes.schemaPositions)) {
+      schemaNext[id] = { x: position.x, y: position.y };
+    }
+    const draftNext: Record<string, { x: number; y: number }> = {};
+    for (const [id, position] of Object.entries(swimlanes.draftPositions)) {
+      draftNext[id] = { x: position.x, y: position.y };
+    }
+    if (Object.keys(schemaNext).length) onMoveSchemas(schemaNext);
+    if (Object.keys(draftNext).length) onMoveDrafts(draftNext);
+    setFocusIds([]);
+    setTransient(null);
+    transientRef.current = null;
+    userAdjusted.current = false;
+    window.requestAnimationFrame(() => fit());
+  }, [swimlanes, onMoveSchemas, onMoveDrafts, fit]);
+
+  /** Coalesce every pointer move to one paint; both layers read the same offsets. */
+  const updateTransient = useCallback((ids: string[], dx: number, dy: number) => {
+    transientRef.current = { ids, dx, dy };
+    if (transientFrame.current !== null) return;
+    transientFrame.current = window.requestAnimationFrame(() => {
+      transientFrame.current = null;
+      setTransient(transientRef.current);
+    });
+  }, []);
+
+  const commitTransient = useCallback(
+    (ids: string[], dx: number, dy: number) => {
+      if (transientFrame.current !== null) {
+        window.cancelAnimationFrame(transientFrame.current);
+        transientFrame.current = null;
+      }
+      const moved = new Map<string, { x: number; y: number }>();
+      for (const id of ids) {
+        const schema = schemaLayout.positions.get(id);
+        if (schema) {
+          moved.set(id, { x: schema.x + dx, y: schema.y + dy });
+          continue;
+        }
+        const draft = draftLayout.positions.get(id);
+        if (draft) moved.set(id, { x: draft.x + dx, y: draft.y + dy });
+      }
+      persistLayout(moved);
+    },
+    [schemaLayout.positions, draftLayout.positions, persistLayout]
+  );
+
+  const expandSubtree = useCallback(
+    (id: string) => [...downstreamIds([id], drafts, schemas)],
+    [drafts, schemas]
+  );
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -401,43 +573,155 @@ export default function NodeView({
     );
   };
 
+  const scenePoint = (clientX: number, clientY: number) => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - transform.x) / transform.zoom,
+      y: (clientY - rect.top - transform.y) / transform.zoom,
+    };
+  };
+
+  // Space is the pan modifier, so it must work before the first pointer down.
+  useEffect(() => {
+    const typing = (target: EventTarget | null) => {
+      const element = target as HTMLElement | null;
+      if (!element) return false;
+      const tag = element.tagName.toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable;
+    };
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || typing(event.target)) return;
+      event.preventDefault();
+      spaceRef.current = true;
+      setSpaceHeld(true);
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      spaceRef.current = false;
+      setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, []);
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (
       target.closest('[data-node-card]') ||
       target.closest('[data-schema-card]') ||
       target.closest('[data-draft-card]') ||
       target.closest('[data-node-popover]') ||
-      target.closest('[data-zoom-controls]')
+      target.closest('[data-zoom-controls]') ||
+      target.closest('[data-canvas-toolbar]')
     ) {
       return;
     }
-    dragRef.current = {
+    // A wire's hit area is a real SVG path; it owns its click, not a marquee.
+    if (target.tagName.toLowerCase() === 'path' || target.tagName.toLowerCase() === 'text') {
+      return;
+    }
+    const pan = event.button === 1 || (event.button === 0 && spaceRef.current);
+    if (pan) {
+      dragRef.current = {
+        startX: event.clientX,
+        startY: event.clientY,
+        x: transform.x,
+        y: transform.y,
+      };
+      userAdjusted.current = true;
+      setDragging(true);
+      setHover(null);
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+    if (event.button !== 0) return;
+    const point = scenePoint(event.clientX, event.clientY);
+    marqueeRef.current = {
       startX: event.clientX,
       startY: event.clientY,
-      x: transform.x,
-      y: transform.y,
+      x1: point.x,
+      y1: point.y,
+      x2: point.x,
+      y2: point.y,
+      moved: false,
     };
-    userAdjusted.current = true;
-    setDragging(true);
+    setMarquee({ x1: point.x, y1: point.y, x2: point.x, y2: point.y });
     setHover(null);
+    setFocusIds([]);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
-    setTransform((current) => ({
-      ...current,
-      x: drag.x + event.clientX - drag.startX,
-      y: drag.y + event.clientY - drag.startY,
-    }));
+    if (drag) {
+      setTransform((current) => ({
+        ...current,
+        x: drag.x + event.clientX - drag.startX,
+        y: drag.y + event.clientY - drag.startY,
+      }));
+      return;
+    }
+    const box = marqueeRef.current;
+    if (!box) return;
+    const point = scenePoint(event.clientX, event.clientY);
+    box.x2 = point.x;
+    box.y2 = point.y;
+    box.moved =
+      box.moved ||
+      Math.hypot(event.clientX - box.startX, event.clientY - box.startY) > 3;
+    setMarquee({ x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 });
   };
 
   const stopDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    dragRef.current = null;
-    setDragging(false);
+    if (dragRef.current) {
+      dragRef.current = null;
+      setDragging(false);
+    }
+    const box = marqueeRef.current;
+    if (box) {
+      marqueeRef.current = null;
+      setMarquee(null);
+      if (box.moved) {
+        const left = Math.min(box.x1, box.x2);
+        const right = Math.max(box.x1, box.x2);
+        const top = Math.min(box.y1, box.y2);
+        const bottom = Math.max(box.y1, box.y2);
+        const touches = (
+          position: { x: number; y: number; width: number; height: number },
+          offsetX = 0
+        ) =>
+          position.x + offsetX < right &&
+          position.x + offsetX + position.width > left &&
+          position.y < bottom &&
+          position.y + position.height > top;
+        const schemaIds = visibleSchemas
+          .filter((schema) => {
+            const position = schemaLayout.positions.get(schema.id);
+            return position ? touches(position) : false;
+          })
+          .map((schema) => schema.id);
+        const draftIds = visibleDrafts
+          .filter((draft) => {
+            const position = draftLayout.positions.get(draft.id);
+            return position ? touches(position, draftOrigin.x) : false;
+          })
+          .map((draft) => draft.id);
+        if (onMarqueeSelect) {
+          onMarqueeSelect(schemaIds, draftIds);
+        } else if (schemaIds.length) {
+          onSelectSchema(schemaIds[0], false);
+        } else if (draftIds.length) {
+          onSelectDraft(draftIds[0], false);
+        }
+      } else {
+        onClearSelection?.();
+      }
+    }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -566,6 +850,18 @@ export default function NodeView({
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Draft
               </Button>
+              {hasSchemas || hasDrafts ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={arrange}
+                  title="Recompute the left-to-right swimlanes and persist them"
+                  data-auto-arrange
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                  Auto-Arrange
+                </Button>
+              ) : null}
               {onGenerateCode ? (
                 <Button
                   size="sm"
@@ -634,7 +930,7 @@ export default function NodeView({
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
         className={`relative mt-3 min-h-0 flex-1 overflow-hidden border border-line bg-bg ${
-          dragging ? 'cursor-grabbing' : 'cursor-grab'
+          dragging ? 'cursor-grabbing' : spaceHeld ? 'cursor-grab' : 'cursor-crosshair'
         }`}
         style={{
           touchAction: 'none',
@@ -659,6 +955,14 @@ export default function NodeView({
                 layout={schemaLayout}
                 selectedIds={schemaSelectedIds}
                 zoom={transform.zoom}
+                focusIds={activeFocusIds}
+                dimmedIds={dimmedIds}
+                transient={transient}
+                expandSubtree={expandSubtree}
+                onGroupDrag={updateTransient}
+                onGroupDragEnd={commitTransient}
+                onHoverBlock={focusBlock}
+                onHoverEdge={focusEdge}
                 onFocusSchema={onFocusSchema}
                 onSelectSchema={onSelectSchema}
                 onOpenSchema={onOpenSchema}
@@ -707,6 +1011,14 @@ export default function NodeView({
               schemas={schemas}
               schemaLayout={schemaLayout}
               origin={draftOrigin}
+              focusIds={activeFocusIds}
+              dimmedIds={dimmedIds}
+              transient={transient}
+              expandSubtree={expandSubtree}
+              onGroupDrag={updateTransient}
+              onGroupDragEnd={commitTransient}
+              onHoverBlock={focusBlock}
+              onHoverEdge={focusEdge}
               onFocusDraft={onFocusDraft}
               onSelectDraft={onSelectDraft}
               onOpenDraft={onOpenDraft}
@@ -820,6 +1132,19 @@ export default function NodeView({
             );
           })}
             </>
+          ) : null}
+
+          {marquee ? (
+            <div
+              data-marquee
+              className="pointer-events-none absolute border border-accent bg-accent/10"
+              style={{
+                left: Math.min(marquee.x1, marquee.x2),
+                top: Math.min(marquee.y1, marquee.y2),
+                width: Math.abs(marquee.x2 - marquee.x1),
+                height: Math.abs(marquee.y2 - marquee.y1),
+              }}
+            />
           ) : null}
         </div>
 

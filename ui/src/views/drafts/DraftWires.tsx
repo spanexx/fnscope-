@@ -1,5 +1,10 @@
 import React from 'react';
 import { draftEdgeLabel, type DraftBlockPosition } from '../../lib/drafts';
+import {
+  blueprintEdgeClass,
+  blueprintEdgeTone,
+  edgeLabelRevealed,
+} from '../../lib/blueprintLayout';
 import type { SchemaLayout } from '../../lib/schema';
 import type { DraftFnRecord, FnSchemaEdge } from '../../lib/types';
 
@@ -12,6 +17,10 @@ interface DraftWiresProps {
   height: number;
   markerId: string;
   drag: { draftId: string; x: number; y: number } | null;
+  focusIds?: string[];
+  selectedIds?: string[];
+  dimmedIds?: Set<string>;
+  onHoverEdge?: (from: string | null, to: string | null) => void;
   onOpenEdge: (draft: DraftFnRecord, edge: FnSchemaEdge, x: number, y: number) => void;
 }
 
@@ -25,6 +34,10 @@ export default function DraftWires({
   height,
   markerId,
   drag,
+  focusIds = [],
+  selectedIds = [],
+  dimmedIds = new Set<string>(),
+  onHoverEdge,
   onOpenEdge,
 }: DraftWiresProps) {
   const pathFor = (from: { x: number; y: number }, to: { x: number; y: number }) => {
@@ -72,12 +85,16 @@ export default function DraftWires({
           const path = pathFor(start, to);
           const midX = (start.x + to.x) / 2;
           const midY = (start.y + to.y) / 2 - 6;
+          const revealed = edgeLabelRevealed(focusIds, selectedIds, draft.id, edge.targetSchemaId);
+          const toneClass = blueprintEdgeClass(blueprintEdgeTone(edge.kind));
+          const dimmed =
+            dimmedIds.has(draft.id) && dimmedIds.has(edge.targetSchemaId);
           return (
             <g
               key={`draft-edge:${draft.id}:${edge.id}`}
               data-draft-edge
               data-draft-edge-id={edge.id}
-              className="text-accent"
+              className={`${toneClass} ${dimmed ? 'opacity-25' : ''}`}
             >
               <path
                 d={path}
@@ -85,6 +102,8 @@ export default function DraftWires({
                 stroke="transparent"
                 strokeWidth={14}
                 style={{ pointerEvents: 'stroke', cursor: 'pointer', strokeDasharray: '5 4' }}
+                onMouseEnter={() => onHoverEdge?.(draft.id, edge.targetSchemaId)}
+                onMouseLeave={() => onHoverEdge?.(null, null)}
                 onClick={(event) => onOpenEdge(draft, edge, event.clientX, event.clientY)}
               />
               <path
@@ -96,24 +115,26 @@ export default function DraftWires({
                 markerEnd={`url(#${markerId})`}
                 style={{ pointerEvents: 'none' }}
               />
-              <text
-                x={midX}
-                y={midY}
-                textAnchor="middle"
-                fill="currentColor"
-                fontSize="9.5"
-                fontFamily="var(--font-mono)"
-                style={{
-                  paintOrder: 'stroke',
-                  stroke: 'rgb(var(--panel))',
-                  strokeWidth: 4,
-                  pointerEvents: 'auto',
-                  cursor: 'pointer',
-                }}
-                onClick={(event) => onOpenEdge(draft, edge, event.clientX, event.clientY)}
-              >
-                {draftEdgeLabel(edge)}
-              </text>
+              {revealed ? (
+                <text
+                  x={midX}
+                  y={midY}
+                  textAnchor="middle"
+                  fill="currentColor"
+                  fontSize="9.5"
+                  fontFamily="var(--font-mono)"
+                  style={{
+                    paintOrder: 'stroke',
+                    stroke: 'rgb(var(--panel))',
+                    strokeWidth: 4,
+                    pointerEvents: 'auto',
+                    cursor: 'pointer',
+                  }}
+                  onClick={(event) => onOpenEdge(draft, edge, event.clientX, event.clientY)}
+                >
+                  {draftEdgeLabel(edge)}
+                </text>
+              ) : null}
             </g>
           );
         })
