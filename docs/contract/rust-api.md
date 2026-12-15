@@ -1565,7 +1565,7 @@ pub struct AssistantSession {
     pub scope_id: String,        // canonical root, unique
     pub culture_notes: String,   // deterministic index JSON
     pub compaction_mode: String, // "deterministic" | "llm"
-    pub token_ceiling: i64,      // 16000 | 50000 | 100000
+    pub token_ceiling: i64,      // 16000 | 50000 | 200000
     pub focus_seq: i64,          // Clear Working Focus boundary
     pub created_at: String,
     pub updated_at: String,
@@ -1603,7 +1603,7 @@ Store helpers (additive): `get_or_create_assistant_session(scope_id)`,
 `GET /api/assistant/session?scopeId=<canonical-root>` — 200:
 ```json
 {
-  "session": {"id":"as_…","scopeId":"…","createdAt":"…","updatedAt":"…","compactionMode":"deterministic","tokenCeiling":50000,"focusSeq":0,"cultureNotes":""},
+  "session": {"id":"as_…","scopeId":"…","createdAt":"…","updatedAt":"…","compactionMode":"deterministic","tokenCeiling":200000,"focusSeq":0,"cultureNotes":""},
   "messages": [{"id":"am_…","seq":1,"ref":"m1","role":"user","content":"…","status":"complete","createdAt":"…"}]
 }
 ```
@@ -1613,7 +1613,7 @@ Store helpers (additive): `get_or_create_assistant_session(scope_id)`,
 `culture_notes`, returns the same shape.
 
 `POST /api/assistant/session/settings?scopeId=…` body:
-`{"tokenCeiling":50000,"compactionMode":"deterministic"}` — updates the active session and returns
+`{"tokenCeiling":200000,"compactionMode":"deterministic"}` — updates the active session and returns
 the same shape. Invalid ceiling/mode → 400.
 
 `POST /api/assistant` / `/api/scopes/{id}/assistant` responses add:
@@ -1659,7 +1659,7 @@ request.
 
 ### 28.4 AI settings
 
-`ai.json` gains `tokenCeiling` (default 50000) and `compactionMode` (default `deterministic`).
+`ai.json` gains `tokenCeiling` (default 200000) and `compactionMode` (default `deterministic`).
 `GET/POST /api/ai/settings` and `AiSettingsView` expose both; saving updates the active session.
 Older files load with the defaults.
 
@@ -1711,6 +1711,12 @@ Canonical `kind` values: `ScopeOpened`, `StepStarted`, `ThoughtStarted`, `Though
 `PermissionReplied`, `ActionStarted`, `Observation`, `WorkspaceInvalidated`, `Diagnostics`,
 `ActionFailed`, `FocusChanged`, `UiCommand`, `ScopeSealed`, `FinalReply`.
 
+Upgrade 1 additive event fields: `ThoughtCompleted.fullText` carries the complete unedited reasoning
+for the step (while `summary` remains the short label) and `ActionProposed.args` carries the full
+tool arguments for lossless session export. Oversized tool/runner/terminal output is written verbatim
+under `<temp_dir>/fnscope-spill/<scope_id>/`; observations carry `spillPath`, `totalLines`,
+`headPreview`, `tailPreview` and a `hint` instead of discarding content.
+
 When a scope has no event rows, the route projects the archived `assistant_messages.actions_json`
 into the same event view and sets `"projected": true`; the UI keeps its action-chip fallback for
 older servers. The scope id stays `s<assistantSeq>` and the event seq is per scope.
@@ -1723,8 +1729,13 @@ step in `agent_events`. The provider request uses `max_tokens: 4096`.
 
 P1 server tools are read-only and root-contained:
 
-- `workspace.read_file { path }` -> line-numbered text, 96 KB/600-line caps.
+- `workspace.read_file { path, offset?, limit? }` -> line-numbered text (default 400 lines, max
+  1000); unpaged reads keep the 96 KB guard, while `offset`/`limit` page large files and files under
+  `<temp_dir>/fnscope-spill/`.
 - `workspace.list_dir { path }` -> sorted entries, directories suffixed `/`.
+- `workspace.search_file { path, pattern, caseSensitive?, maxMatches? }` -> matching line numbers
+  with surrounding context lines in project or spill files.
+- `workspace.delete_temp_file { path }` -> removes one file strictly inside `fnscope-spill/`.
 
 The controller loops model -> tool -> observation -> model. Calls to tools the server does not own
 were originally deferred to `actions_json`; §37 supersedes that path for the agent loop. All

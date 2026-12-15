@@ -70,6 +70,8 @@ impl Policy {
             Rule::new("*", "*", Effect::Deny),
             Rule::new("workspace.read_file", "*", Effect::Allow),
             Rule::new("workspace.list_dir", "*", Effect::Allow),
+            Rule::new("workspace.search_file", "*", Effect::Allow),
+            Rule::new("workspace.delete_temp_file", "*", Effect::Allow),
             Rule::new("workspace.searchFunctions", "*", Effect::Allow),
             Rule::new("workspace.getFunction", "*", Effect::Allow),
             Rule::new("workspace.traceSymbol", "*", Effect::Allow),
@@ -194,6 +196,11 @@ mod tests {
     fn plan_mode_allows_reads_and_denies_mutations() {
         let policy = Policy::plan();
         assert_eq!(policy.evaluate("workspace.read_file", "*"), Effect::Allow);
+        assert_eq!(policy.evaluate("workspace.search_file", "*"), Effect::Allow);
+        assert_eq!(
+            policy.evaluate("workspace.delete_temp_file", "*"),
+            Effect::Allow
+        );
         assert_eq!(
             policy.evaluate("workspace.searchFunctions", "*"),
             Effect::Allow

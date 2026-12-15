@@ -58,6 +58,8 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                 spec.name.as_str(),
                 "workspace.read_file"
                     | "workspace.list_dir"
+                    | "workspace.search_file"
+                    | "workspace.delete_temp_file"
                     | "workspace.checkBlueprint"
                     | "workspace.scanProject"
                     | "workspace.invokeFn"
@@ -347,12 +349,37 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "workspace.read_file",
-            "Read a UTF-8 text file inside the project, with line numbers.",
-            object(json!({ "path": { "type": "string" } }), &["path"]),
+            "Read a UTF-8 text file inside the project or the fnscope-spill temp folder, with line numbers. Use offset and limit to page through large or spilled files.",
+            object(
+                json!({
+                    "path": { "type": "string" },
+                    "offset": { "type": "number" },
+                    "limit": { "type": "number" }
+                }),
+                &["path"],
+            ),
         ),
         def(
             "workspace.list_dir",
             "List entries in one project directory. A trailing slash marks a directory.",
+            object(json!({ "path": { "type": "string" } }), &["path"]),
+        ),
+        def(
+            "workspace.search_file",
+            "Search one project or fnscope-spill file for a literal pattern and return matching line numbers with surrounding context lines.",
+            object(
+                json!({
+                    "path": { "type": "string" },
+                    "pattern": { "type": "string" },
+                    "caseSensitive": { "type": "boolean" },
+                    "maxMatches": { "type": "number" }
+                }),
+                &["path", "pattern"],
+            ),
+        ),
+        def(
+            "workspace.delete_temp_file",
+            "Delete one temporary spill file inside the fnscope-spill directory after inspecting it.",
             object(json!({ "path": { "type": "string" } }), &["path"]),
         ),
         def(

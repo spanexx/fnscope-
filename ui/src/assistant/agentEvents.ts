@@ -8,9 +8,6 @@ import type { AgentEventView, AgentFocus, AgentFocusKind } from '../lib/types';
 /** Visual state of one timeline row. */
 export type ScopeEventStepState = 'working' | 'done' | 'failed' | 'approval' | 'info';
 
-/** Longest live thought kept in memory; completed summaries replace it anyway. */
-const MAX_THOUGHT_CHARS = 12_000;
-
 /** One task in the agent's task manager. */
 export interface ScopeTask {
   id: string;
@@ -63,6 +60,8 @@ export interface ScopeEventStep {
   resources?: string[];
   /** Tool name behind this row, when known. */
   tool?: string;
+  /** Short 800-char header shown for a completed thought row. */
+  summary?: string;
 }
 
 function text(value: unknown): string {
@@ -166,12 +165,14 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
     case 'ThoughtCompleted': {
       const step = Number(payload.step ?? 0);
       const summary = text(payload.summary).trim();
+      const fullText = text(payload.fullText);
       return {
         id: `thought-${step}`,
         kind: event.kind,
         label: 'Thought',
         state: 'done',
-        ...(summary ? { detail: summary } : {}),
+        ...(summary ? { summary } : {}),
+        ...(fullText || summary ? { detail: fullText || summary } : {}),
         durationMs: Number(payload.durationMs ?? 0),
       };
     }
@@ -349,23 +350,30 @@ export function scopeEventSteps(
         continue;
       }
       if (event.kind === 'ThoughtCompleted') {
+        const completed = record(event.payload);
+        const fullText = text(completed.fullText);
+        const summary = text(completed.summary).trim();
+        // Never replace accumulated streaming text with the short summary; keep
+        // fullText (or the streamed fragments) as the expandable body.
+        const detail = fullText || previous.detail || summary;
         steps[index] = {
           ...previous,
+          kind: 'ThoughtCompleted',
           state: 'done',
-          ...(step.detail ? { detail: step.detail } : {}),
+          ...(summary || previous.summary ? { summary: summary || previous.summary } : {}),
+          ...(detail ? { detail } : {}),
           durationMs: step.durationMs,
         };
         continue;
       }
       if (event.kind === 'ThoughtDelta') {
-        // Streaming fragments append to the same thought row; the completed
-        // summary replaces them so a long trace never grows without bound.
+        // Streaming fragments append verbatim to the same thought row.
         const merged = `${previous.detail ?? ''}${step.detail ?? ''}`;
         steps[index] = {
           ...previous,
           kind: 'ThoughtStarted',
           state: 'working',
-          ...(merged ? { detail: merged.slice(-MAX_THOUGHT_CHARS) } : {}),
+          ...(merged ? { detail: merged } : {}),
         };
         continue;
       }

@@ -3,10 +3,10 @@
 //! Raw PTY bytes are streamed to xterm.js unchanged. The model only ever sees
 //! this stripped, line-oriented view, so escape sequences cannot waste tokens.
 
-/// Most bytes retained per session for digests and tails.
-const MAX_BYTES: usize = 64 * 1024;
+/// Most bytes retained per session for digests, tails and spill capture.
+const MAX_BYTES: usize = 1024 * 1024;
 /// Most lines returned by `lines`.
-const MAX_LINES: usize = 400;
+const MAX_LINES: usize = 5_000;
 /// Digest hard cap, in characters.
 pub const MAX_DIGEST_CHARS: usize = 1_200;
 
@@ -128,7 +128,7 @@ impl AnsiBuffer {
         strip_ansi(&self.raw)
     }
 
-    /// Cleaned lines, capped to the newest 400.
+    /// Cleaned lines, capped to the newest 5,000.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = clean_lines(&self.text());
         if lines.len() > MAX_LINES {
@@ -137,7 +137,12 @@ impl AnsiBuffer {
         lines
     }
 
-    /// Newest `count` lines, hard-capped at 1,200 characters.
+    /// Full cleaned retained output for `terminal.run`, without the digest character cap.
+    pub fn output(&self) -> String {
+        self.lines().join("\n")
+    }
+
+    /// Newest `count` lines, hard-capped at 1,200 characters for prompt digests.
     pub fn tail(&self, count: usize) -> String {
         let lines = self.lines();
         let start = lines.len().saturating_sub(count);
@@ -252,5 +257,20 @@ mod tests {
         let mut buffer = AnsiBuffer::default();
         buffer.push(&vec![b'a'; MAX_BYTES + 100]);
         assert!(buffer.raw.len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn full_output_exceeds_the_compact_digest_cap_while_digest_stays_compact() {
+        let mut buffer = AnsiBuffer::default();
+        for index in 0..300 {
+            buffer.push(format!("line {index:03} {}\n", "z".repeat(80)).as_bytes());
+        }
+        let output = buffer.output();
+        assert!(output.chars().count() > MAX_DIGEST_CHARS * 10);
+        assert!(output.contains("line 299"));
+        assert!(output.contains("line 000"));
+        assert!(buffer.tail(400).chars().count() <= MAX_DIGEST_CHARS);
+        let digest = buffer.digest("noisy", 0, 12);
+        assert!(digest.chars().count() <= MAX_DIGEST_CHARS);
     }
 }

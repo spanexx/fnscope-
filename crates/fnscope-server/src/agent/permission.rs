@@ -181,7 +181,9 @@ fn resource(call: &ToolCall) -> String {
         "workspace.write_file"
         | "workspace.patch_file"
         | "workspace.read_file"
-        | "workspace.list_dir" => call
+        | "workspace.list_dir"
+        | "workspace.search_file"
+        | "workspace.delete_temp_file" => call
             .args
             .get("path")
             .and_then(serde_json::Value::as_str)
@@ -295,6 +297,14 @@ mod tests {
             ("workspace.read_file", json!({ "path": "src/a.py" })),
             ("workspace.list_dir", json!({ "path": "src" })),
             (
+                "workspace.search_file",
+                json!({ "path": "src/a.py", "pattern": "needle" }),
+            ),
+            (
+                "workspace.delete_temp_file",
+                json!({ "path": "/tmp/fnscope-spill/s2/call.json" }),
+            ),
+            (
                 "workspace.patch_file",
                 json!({ "path": "src/a.py", "find": "a", "replace": "b" }),
             ),
@@ -372,6 +382,20 @@ mod tests {
             gate.check(&call(
                 "workspace.searchFunctions",
                 json!({ "query": "greet" })
+            )),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call(
+                "workspace.search_file",
+                json!({ "path": "/tmp/fnscope-spill/s2/call.json", "pattern": "hello" })
+            )),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call(
+                "workspace.delete_temp_file",
+                json!({ "path": "/tmp/fnscope-spill/s2/call.json" })
             )),
             Effect::Allow
         );

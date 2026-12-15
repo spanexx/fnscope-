@@ -109,9 +109,11 @@ pub fn run<M: AgentModel, S: EventSink>(
         sink.emit(AgentEvent::ThoughtStarted { step });
         let thought_started = Instant::now();
         let prompt_transcript = with_tasks(&transcript, &tasks);
+        let mut streamed_thought = String::new();
         let (reply, model_error) = {
             let mut on_delta = |text: &str| {
                 if !text.is_empty() {
+                    streamed_thought.push_str(text);
                     sink.emit(AgentEvent::ThoughtDelta {
                         step,
                         text: text.to_owned(),
@@ -147,6 +149,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
                     summary: error.clone(),
+                    full_text: Some(error.clone()),
                 });
                 sink.emit(AgentEvent::ActionFailed {
                     call_id: format!("model-step-{step}"),
@@ -179,10 +182,13 @@ pub fn run<M: AgentModel, S: EventSink>(
         let (text, calls) = match reply {
             ModelReply::Final(text) => {
                 let summary = thought_summary(reasoning.as_deref(), &text);
+                let full_text =
+                    complete_thought(reasoning.as_deref(), &streamed_thought, &text, &summary);
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
                     summary,
+                    full_text: Some(full_text),
                 });
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
@@ -200,10 +206,12 @@ pub fn run<M: AgentModel, S: EventSink>(
             ModelReply::ToolCalls { text, calls } => (text, calls),
         };
         let summary = thought_summary(reasoning.as_deref(), &text);
+        let full_text = complete_thought(reasoning.as_deref(), &streamed_thought, &text, &summary);
         sink.emit(AgentEvent::ThoughtCompleted {
             step,
             duration_ms: thought_started.elapsed().as_millis() as u64,
             summary,
+            full_text: Some(full_text),
         });
         if !text.trim().is_empty() {
             // The model said something before continuing with tools; surface it
@@ -257,6 +265,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 call_id: call.id.clone(),
                 tool: call.name.clone(),
                 args_preview: args_preview(&call.args, config.args_preview_chars),
+                args: Some(call.args.clone()),
                 risk: "unknown".to_owned(),
                 reason: None,
             });
@@ -371,7 +380,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                     sink,
                     args_preview_chars: config.args_preview_chars,
                 };
-                let mut dispatcher = ToolDispatcher::new(registry, gate, &mut observer);
+                let mut dispatcher =
+                    ToolDispatcher::new(registry, gate, &mut observer).with_scope(scope_id);
                 dispatcher.dispatch(&call)
             };
             if observation.ok {
@@ -537,6 +547,19 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript,
         },
     )
+}
+
+/// Picks the complete reasoning for one step without collapsing whitespace.
+///
+/// Provider reasoning wins when present; otherwise the streamed fragments are
+/// kept verbatim so a non-streaming or prose-only reply still persists its full text.
+fn complete_thought(reasoning: Option<&str>, streamed: &str, text: &str, fallback: &str) -> String {
+    reasoning
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| (!streamed.trim().is_empty()).then(|| streamed.to_owned()))
+        .or_else(|| (!text.trim().is_empty()).then(|| text.to_owned()))
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn finish<S: EventSink>(sink: &mut S, outcome: ControllerOutcome) -> ControllerOutcome {

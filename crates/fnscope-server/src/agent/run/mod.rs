@@ -21,7 +21,9 @@ use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, GetDraftTool, GetSchemaTool,
     ListDraftsTool, ListSchemasTool, UpsertDraftTool, UpsertSchemaTool,
 };
-use crate::agent::tools::filesystem::{ListDirTool, PatchFileTool, ReadFileTool, WriteFileTool};
+use crate::agent::tools::filesystem::{
+    DeleteTempFileTool, ListDirTool, PatchFileTool, ReadFileTool, SearchFileTool, WriteFileTool,
+};
 use crate::agent::tools::focus::{ClearFocusTool, SetFocusTool};
 use crate::agent::tools::graph::{GetFunctionTool, SearchFunctionsTool};
 use crate::agent::tools::terminal::TerminalRunTool;
@@ -208,7 +210,7 @@ fn execute_scope_with_ui(
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let registry = build_registry(root, terminal, store, mode, harness, ui, &cancel);
+    let registry = build_registry(scope_id, root, terminal, store, mode, harness, ui, &cancel);
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let mut model = FenceModel::new(backend, system, history, context, image);
@@ -242,6 +244,7 @@ fn execute_scope_with_ui(
 
 /// Builds the tool registry for one scope; only the parent gets `task`.
 fn build_registry(
+    scope_id: &str,
     root: &Path,
     terminal: &Arc<crate::terminal::SessionRegistry>,
     store: &Arc<Store>,
@@ -259,6 +262,10 @@ fn build_registry(
     registry.register(Box::new(
         ReadFileTool::new(root.to_path_buf()).with_store(Arc::clone(store)),
     ));
+    registry.register(Box::new(
+        SearchFileTool::new(root.to_path_buf()).with_store(Arc::clone(store)),
+    ));
+    registry.register(Box::new(DeleteTempFileTool::new()));
     registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
     registry.register(Box::new(WriteFileTool::new(
         root.to_path_buf(),
@@ -279,10 +286,9 @@ fn build_registry(
         cancel.clone(),
     )));
     registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
-    registry.register(Box::new(TerminalRunTool::new(
-        root.to_path_buf(),
-        Arc::clone(terminal),
-    )));
+    registry.register(Box::new(
+        TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal)).with_scope(scope_id),
+    ));
     registry.register(Box::new(UpsertSchemaTool::new(
         root.to_path_buf(),
         Arc::clone(store),

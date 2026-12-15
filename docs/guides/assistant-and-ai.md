@@ -33,8 +33,8 @@ Settings are stored in `ai.json` beside the local SQLite database:
 | Linux | `$XDG_DATA_HOME/fnscope/ai.json` or `~/.local/share/fnscope/ai.json` |
 
 `FNSCOPE_AI_CONFIG` points at another file. The file is owner-only on Unix. The saved config
-holds `baseUrl`, `model`, `apiKey`, `enrichScans`, `tokenCeiling` (`16000`, `50000` or `100000`;
-default `50000`) and `compactionMode` (`deterministic` default, or `llm`).
+holds `baseUrl`, `model`, `apiKey`, `enrichScans`, `tokenCeiling` (`16000`, `50000` or `200000`;
+default `200000`) and `compactionMode` (`deterministic` default, or `llm`).
 
 ### Environment fallback
 

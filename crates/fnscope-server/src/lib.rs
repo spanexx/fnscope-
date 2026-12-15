@@ -1768,9 +1768,17 @@ async fn remove_scope(
         state.runs.cancel_root(&root_key);
         wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
     }
+    let spill_scope_ids = store
+        .agent_scope_ids_for_root(Path::new(&root))
+        .unwrap_or_default();
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
-        Ok(Ok(true)) => Json(json!({ "ok": true, "removed": id })).into_response(),
+        Ok(Ok(true)) => {
+            for scope_id in spill_scope_ids {
+                let _ = fnscope_agent::spill::remove_scope_dir(&scope_id);
+            }
+            Json(json!({ "ok": true, "removed": id })).into_response()
+        }
         Ok(Ok(false)) => error_response(
             StatusCode::NOT_FOUND,
             "project is not in the store".to_owned(),
@@ -3189,7 +3197,7 @@ async fn session_response(state: &AppState, scope: &ScopeConfig, reset: bool) ->
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AssistantSessionSettingsRequest {
-    /// 16000, 50000 or 100000.
+    /// 16000, 50000 or 200000.
     #[serde(default)]
     token_ceiling: i64,
     /// deterministic or llm.
@@ -3237,7 +3245,7 @@ async fn session_settings_response(
     if !ai_settings::TOKEN_CEILINGS.contains(&request.token_ceiling) {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "token ceiling must be 16000, 50000 or 100000".to_owned(),
+            "token ceiling must be 16000, 50000 or 200000".to_owned(),
         );
     }
     let compaction_mode = request.compaction_mode.trim().to_owned();
@@ -4401,6 +4409,17 @@ mod tests {
             error.contains("wrote more than 1024 bytes"),
             "unexpected cap error: {error}"
         );
+        assert!(error.contains("Partial output saved to"), "{error}");
+        if let Some(path) = error
+            .split("Partial output saved to ")
+            .nth(1)
+            .and_then(|rest| rest.split(" (use workspace").next())
+        {
+            let _ = std::fs::remove_file(path);
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
     }
 
     /// Records every prompt so a test can prove what context reached the model.
@@ -7661,7 +7680,7 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(before["session"]["tokenCeiling"], 50_000);
+        assert_eq!(before["session"]["tokenCeiling"], 200_000);
         assert_eq!(before["session"]["compactionMode"], "deterministic");
 
         let saved = call(
@@ -7672,7 +7691,7 @@ mod tests {
                 json!({
                     "baseUrl": "http://127.0.0.1:9/v1",
                     "model": "mock",
-                    "tokenCeiling": 100000,
+                    "tokenCeiling": 200000,
                     "compactionMode": "llm",
                 }),
             ),
@@ -7680,7 +7699,7 @@ mod tests {
         .await;
         assert_eq!(saved.status(), StatusCode::OK);
         let view = body_json(saved).await;
-        assert_eq!(view["tokenCeiling"], 100_000);
+        assert_eq!(view["tokenCeiling"], 200_000);
         assert_eq!(view["compactionMode"], "llm");
 
         let after = body_json(
@@ -7694,7 +7713,7 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(after["session"]["tokenCeiling"], 50_000);
+        assert_eq!(after["session"]["tokenCeiling"], 200_000);
         assert_eq!(after["session"]["compactionMode"], "deterministic");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -7714,7 +7733,7 @@ mod tests {
                 json!({
                     "baseUrl": "http://127.0.0.1:9/v1",
                     "model": "mock",
-                    "tokenCeiling": 100000,
+                    "tokenCeiling": 200000,
                     "compactionMode": "llm",
                 }),
             ),
@@ -7733,7 +7752,7 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(session["session"]["tokenCeiling"], 100_000);
+        assert_eq!(session["session"]["tokenCeiling"], 200_000);
         assert_eq!(session["session"]["compactionMode"], "llm");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -7761,13 +7780,13 @@ mod tests {
             ai_request(
                 "POST",
                 "/api/scopes/default/assistant/session/settings",
-                json!({ "tokenCeiling": 100000, "compactionMode": "llm" }),
+                json!({ "tokenCeiling": 200000, "compactionMode": "llm" }),
             ),
         )
         .await;
         assert_eq!(updated.status(), StatusCode::OK);
         let body = body_json(updated).await;
-        assert_eq!(body["session"]["tokenCeiling"], 100_000);
+        assert_eq!(body["session"]["tokenCeiling"], 200_000);
         assert_eq!(body["session"]["compactionMode"], "llm");
         assert!(body["messages"].is_array());
 
@@ -7782,11 +7801,11 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(current["session"]["tokenCeiling"], 100_000);
+        assert_eq!(current["session"]["tokenCeiling"], 200_000);
 
         let other_store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("open store");
         let other = other_store
-            .get_or_create_assistant_session_with_defaults("/projects/other", 50_000, "llm")
+            .get_or_create_assistant_session_with_defaults("/projects/other", 200_000, "llm")
             .expect("other session");
         assert_eq!(other.token_ceiling, 16_000);
         assert_eq!(other.compaction_mode, "deterministic");

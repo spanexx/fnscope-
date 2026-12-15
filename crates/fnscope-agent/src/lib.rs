@@ -8,6 +8,7 @@ pub mod delegation;
 pub mod diagnostics;
 pub mod events;
 pub mod permission;
+pub mod spill;
 pub mod tool;
 pub mod tools;
 

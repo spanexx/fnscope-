@@ -3,16 +3,26 @@
 //! `read_file` and `list_dir` are read-only and safe in every mode. Paths are
 //! canonicalized and must stay under the scope's scan root.
 
-use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
 use fnscope_store::Store;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Most bytes read from one file.
+/// Most bytes read from one unpaged file.
 const MAX_READ_BYTES: u64 = 96 * 1024;
-/// Most lines kept in a read result.
-const MAX_READ_LINES: usize = 600;
+/// Lines returned when `limit` is omitted.
+const DEFAULT_READ_LINES: usize = 400;
+/// Largest `limit` a caller may request.
+const MAX_READ_LINES: usize = 1_000;
+/// Context lines before and after each `workspace.search_file` match.
+const SEARCH_CONTEXT_LINES: usize = 2;
+/// Matches returned when `maxMatches` is omitted.
+const DEFAULT_MAX_MATCHES: usize = 50;
+/// Upper bound for one search call.
+const MAX_SEARCH_MATCHES: usize = 500;
 
 /// Reads one UTF-8 file with line numbers.
 pub struct ReadFileTool {
@@ -40,8 +50,12 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "workspace.read_file",
-            "Read a UTF-8 text file inside the project, with line numbers.",
-            &[("path", "string", true)],
+            "Read a UTF-8 text file inside the project or the fnscope-spill temp folder, with line numbers. Use offset and limit to page through large or spilled files.",
+            &[
+                ("path", "string", true),
+                ("offset", "number", false),
+                ("limit", "number", false),
+            ],
         )
     }
 
@@ -53,67 +67,316 @@ impl Tool for ReadFileTool {
         if path.is_empty() {
             return ToolResult::failed("path is required");
         }
-        if let Some(target) = contained(&self.root, path).filter(|target| target.is_file()) {
-            return read_target(&target, path, None);
-        }
-        // The active scope is only one root. The agent may need to read the
-        // external caller a breadcrumb pointed at, so try every registered
-        // project root before refusing.
-        let Some(store) = self.store.as_ref() else {
-            return ToolResult::failed(format!("not a file: {path}"));
+        let offset = call
+            .args
+            .get("offset")
+            .and_then(Value::as_u64)
+            .map(|value| (value.max(1)) as usize)
+            .unwrap_or(1);
+        let paged = call.args.get("offset").is_some() || call.args.get("limit").is_some();
+        let limit = call
+            .args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|value| value.max(1) as usize)
+            .unwrap_or(DEFAULT_READ_LINES)
+            .min(MAX_READ_LINES);
+        let (target, root) = match resolve_file_target(&self.root, self.store.as_ref(), path) {
+            Ok(found) => found,
+            Err(message) => return ToolResult::failed(message),
         };
+        let metadata = match std::fs::metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(error) => return ToolResult::failed(format!("could not stat {path}: {error}")),
+        };
+        if metadata.len() > MAX_READ_BYTES && !paged {
+            return ToolResult::failed(format!(
+                "{path} is larger than {} KB; pass offset and limit to page through it",
+                MAX_READ_BYTES / 1024
+            ));
+        }
+        read_target(&target, path, root.as_deref(), offset, limit)
+    }
+}
+
+/// Resolves a file in the active root, another registered project, or the spill root.
+fn resolve_file_target(
+    root: &Path,
+    store: Option<&Arc<Store>>,
+    path: &str,
+) -> Result<(PathBuf, Option<String>), String> {
+    if let Some(target) = contained(root, path).filter(|target| target.is_file()) {
+        return Ok((target, None));
+    }
+    // The active scope is only one root. The agent may need to read the
+    // external caller a breadcrumb pointed at, so try every registered project root.
+    if let Some(store) = store {
         let roots = store.list_projects().unwrap_or_default();
         for project in &roots {
             if let Some(candidate) =
                 contained(Path::new(&project.root), path).filter(|target| target.is_file())
             {
-                return read_target(&candidate, path, Some(&project.root));
+                return Ok((candidate, Some(project.root.clone())));
             }
         }
-        ToolResult::failed(format!(
-            "path is outside every registered workspace root or not a file: {path}"
-        ))
     }
+    if let Some(target) = contained(&spill::spill_root(), path).filter(|target| target.is_file()) {
+        return Ok((target, None));
+    }
+    Err(format!(
+        "path is outside every registered workspace root and the spill directory, or not a file: {path}"
+    ))
 }
 
 /// Reads a resolved file and renders its line-numbered body.
-fn read_target(target: &Path, path: &str, root: Option<&str>) -> ToolResult {
+fn read_target(
+    target: &Path,
+    path: &str,
+    root: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> ToolResult {
     if !target.is_file() {
         return ToolResult::failed(format!("not a file: {path}"));
     }
-    let metadata = match std::fs::metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) => return ToolResult::failed(format!("could not stat {path}: {error}")),
-    };
-    if metadata.len() > MAX_READ_BYTES {
-        return ToolResult::failed(format!(
-            "{path} is larger than {} KB",
-            MAX_READ_BYTES / 1024
-        ));
-    }
-    let text = match std::fs::read_to_string(target) {
-        Ok(text) => text,
+    let file = match File::open(target) {
+        Ok(file) => file,
         Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
     };
+    let reader = BufReader::new(file);
     let mut rendered = String::new();
     let mut lines = 0usize;
-    for (index, line) in text.lines().enumerate() {
-        if lines >= MAX_READ_LINES {
-            rendered.push_str("… more lines omitted\n");
+    let mut line_number = 0usize;
+    let mut truncated = false;
+    for line in reader.lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
+        };
+        line_number += 1;
+        if line_number < offset {
+            continue;
+        }
+        if lines >= limit {
+            truncated = true;
             break;
         }
-        rendered.push_str(&format!("{:>4}  {}\n", index + 1, line));
+        rendered.push_str(&format!("{:>4}  {}\n", line_number, line));
         lines += 1;
+    }
+    if truncated {
+        rendered.push_str("… more lines omitted\n");
     }
     ToolResult::done(
         format!("read {path} ({lines} lines)"),
         json!({
             "path": path,
             "lines": lines,
+            "offset": offset,
+            "limit": limit,
+            "truncated": truncated,
             "text": rendered,
             "root": root,
         }),
     )
+}
+
+/// Searches one project or spill file for a literal pattern with context lines.
+pub struct SearchFileTool {
+    root: PathBuf,
+    store: Option<Arc<Store>>,
+}
+
+impl SearchFileTool {
+    /// Builds the tool for one scanned root.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            store: None,
+        }
+    }
+
+    /// Allows searching files under any registered project root.
+    pub fn with_store(mut self, store: Arc<Store>) -> Self {
+        self.store = Some(store);
+        self
+    }
+}
+
+impl Tool for SearchFileTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.search_file",
+            "Search one project or fnscope-spill file for a literal pattern and return matching line numbers with surrounding context lines.",
+            &[
+                ("path", "string", true),
+                ("pattern", "string", true),
+                ("caseSensitive", "boolean", false),
+                ("maxMatches", "number", false),
+            ],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let path = call
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if path.is_empty() {
+            return ToolResult::failed("path is required");
+        }
+        let pattern = call
+            .args
+            .get("pattern")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if pattern.is_empty() {
+            return ToolResult::failed("pattern is required");
+        }
+        let case_sensitive = call
+            .args
+            .get("caseSensitive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_matches = call
+            .args
+            .get("maxMatches")
+            .and_then(Value::as_u64)
+            .map(|value| value.max(1) as usize)
+            .unwrap_or(DEFAULT_MAX_MATCHES)
+            .min(MAX_SEARCH_MATCHES);
+        let (target, root) = match resolve_file_target(&self.root, self.store.as_ref(), path) {
+            Ok(found) => found,
+            Err(message) => return ToolResult::failed(message),
+        };
+        if !target.is_file() {
+            return ToolResult::failed(format!("not a file: {path}"));
+        }
+        let file = match File::open(&target) {
+            Ok(file) => file,
+            Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
+        };
+        let mut lines = Vec::new();
+        for line in BufReader::new(file).lines() {
+            match line {
+                Ok(line) => lines.push(line),
+                Err(error) => return ToolResult::failed(format!("could not read {path}: {error}")),
+            }
+        }
+        let needle = if case_sensitive {
+            pattern.to_owned()
+        } else {
+            pattern.to_lowercase()
+        };
+        let mut matches = Vec::new();
+        let mut total = 0usize;
+        for (index, line) in lines.iter().enumerate() {
+            let haystack = if case_sensitive {
+                line.clone()
+            } else {
+                line.to_lowercase()
+            };
+            if !haystack.contains(&needle) {
+                continue;
+            }
+            total += 1;
+            if matches.len() >= max_matches {
+                continue;
+            }
+            let start = index.saturating_sub(SEARCH_CONTEXT_LINES);
+            let end = (index + SEARCH_CONTEXT_LINES + 1).min(lines.len());
+            let mut before = Vec::new();
+            for prior in start..index {
+                before.push(json!({ "line": prior + 1, "text": lines[prior] }));
+            }
+            let mut after = Vec::new();
+            for next in (index + 1)..end {
+                after.push(json!({ "line": next + 1, "text": lines[next] }));
+            }
+            matches.push(json!({
+                "line": index + 1,
+                "text": line,
+                "before": before,
+                "after": after,
+            }));
+        }
+        ToolResult::done(
+            format!("{total} match(es) in {path}"),
+            json!({
+                "path": path,
+                "pattern": pattern,
+                "caseSensitive": case_sensitive,
+                "matches": matches,
+                "matchCount": matches.len(),
+                "totalMatches": total,
+                "truncated": total > matches.len(),
+                "root": root,
+            }),
+        )
+    }
+}
+
+/// Deletes one spill file strictly inside `<temp_dir>/fnscope-spill/`.
+pub struct DeleteTempFileTool;
+
+impl DeleteTempFileTool {
+    /// Builds the cleanup tool; it never touches project files.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for DeleteTempFileTool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tool for DeleteTempFileTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.delete_temp_file",
+            "Delete one temporary spill file inside the fnscope-spill directory after inspecting it.",
+            &[("path", "string", true)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        let path = call
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if path.is_empty() {
+            return ToolResult::failed("path is required");
+        }
+        let spill_root = spill::spill_root();
+        let Some(target) = contained(&spill_root, path) else {
+            return ToolResult::failed(format!(
+                "path is not inside the fnscope-spill temp directory: {path}"
+            ));
+        };
+        if !target.is_file() {
+            return ToolResult::failed(format!("not a spill file: {path}"));
+        }
+        if let Err(error) = std::fs::remove_file(&target) {
+            return ToolResult::failed(format!("could not delete spill file {path}: {error}"));
+        }
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        ToolResult::done(
+            format!("deleted temp file {path}"),
+            json!({
+                "path": path,
+                "deleted": true,
+                "spillRoot": spill_root.to_string_lossy(),
+            }),
+        )
+    }
 }
 
 /// Lists one directory inside the project.
@@ -583,5 +846,162 @@ mod tests {
         assert!(result.data["root"].as_str().is_some());
         let _ = fs::remove_dir_all(active);
         let _ = fs::remove_dir_all(other);
+    }
+
+    fn unique_spill_scope(tag: &str) -> String {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("fs-test-{tag}-{}-{stamp}", std::process::id())
+    }
+
+    #[test]
+    fn read_file_pages_large_files_only_with_offset_and_limit() {
+        let root = temp_root();
+        let body: String = (1..=1500)
+            .map(|index| format!("line-{index:04} {}\n", "a".repeat(80)))
+            .collect();
+        fs::write(root.join("src/large.txt"), &body).expect("large file");
+        let tool = ReadFileTool::new(&root);
+        let refused = tool.execute(&ToolCall {
+            id: "call-big".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": "src/large.txt" }),
+        });
+        assert!(!refused.ok);
+        assert!(
+            refused.summary.contains("offset and limit"),
+            "{}",
+            refused.summary
+        );
+        let paged = tool.execute(&ToolCall {
+            id: "call-page".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": "src/large.txt", "offset": 10, "limit": 5 }),
+        });
+        assert!(paged.ok, "{}", paged.summary);
+        let text = paged.data["text"].as_str().unwrap_or_default();
+        assert!(text.contains("10  line-0010"));
+        assert!(text.contains("14  line-0014"));
+        assert!(!text.contains("line-0015"));
+        assert_eq!(paged.data["lines"], 5);
+        assert_eq!(paged.data["offset"], 10);
+        assert_eq!(paged.data["truncated"], true);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_file_can_page_and_search_a_spill_file_but_not_escape_it() {
+        let root = temp_root();
+        let scope = unique_spill_scope("read");
+        let content: String = (1..=200)
+            .map(|index| format!("spill line {index} NEEDLE {index}\n"))
+            .collect();
+        let spill_path = spill::write_file(&scope, "call.json", &content).expect("spill");
+        let spill_text = spill_path.to_string_lossy().into_owned();
+        let reader = ReadFileTool::new(&root);
+        let read = reader.execute(&ToolCall {
+            id: "call-read-spill".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": spill_text, "offset": 50, "limit": 3 }),
+        });
+        assert!(read.ok, "{}", read.summary);
+        assert!(read.data["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("spill line 50"));
+
+        let searcher = SearchFileTool::new(&root);
+        let found = searcher.execute(&ToolCall {
+            id: "call-search".to_owned(),
+            name: "workspace.search_file".to_owned(),
+            args: json!({ "path": spill_text, "pattern": "needle 51", "maxMatches": 2 }),
+        });
+        assert!(found.ok, "{}", found.summary);
+        let matches = found.data["matches"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["line"], 51);
+        assert_eq!(matches[0]["before"].as_array().map(Vec::len), Some(2));
+        assert_eq!(matches[0]["after"].as_array().map(Vec::len), Some(2));
+        assert_eq!(found.data["totalMatches"], 1);
+        assert_eq!(found.data["truncated"], false);
+
+        let outside =
+            std::env::temp_dir().join(format!("fnscope-outside-{}.txt", std::process::id()));
+        fs::write(&outside, "secret").expect("outside file");
+        let escaped = reader.execute(&ToolCall {
+            id: "call-escape".to_owned(),
+            name: "workspace.read_file".to_owned(),
+            args: json!({ "path": outside.to_string_lossy() }),
+        });
+        assert!(!escaped.ok);
+        let _ = fs::remove_file(outside);
+        let _ = spill::remove_scope_dir(&scope);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_file_reports_case_sensitivity_and_truncates_matches() {
+        let root = temp_root();
+        fs::write(root.join("src/notes.txt"), "Alpha\nalpha one\nbeta ALPHA\n").expect("notes");
+        let tool = SearchFileTool::new(&root);
+        let insensitive = tool.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "workspace.search_file".to_owned(),
+            args: json!({ "path": "src/notes.txt", "pattern": "alpha" }),
+        });
+        assert!(insensitive.ok, "{}", insensitive.summary);
+        assert_eq!(insensitive.data["totalMatches"], 3);
+        let sensitive = tool.execute(&ToolCall {
+            id: "call-2".to_owned(),
+            name: "workspace.search_file".to_owned(),
+            args: json!({ "path": "src/notes.txt", "pattern": "alpha", "caseSensitive": true }),
+        });
+        assert!(sensitive.ok);
+        assert_eq!(sensitive.data["totalMatches"], 1);
+        assert_eq!(sensitive.data["matches"][0]["line"], 2);
+        let limited = tool.execute(&ToolCall {
+            id: "call-3".to_owned(),
+            name: "workspace.search_file".to_owned(),
+            args: json!({ "path": "src/notes.txt", "pattern": "a", "maxMatches": 1 }),
+        });
+        assert_eq!(limited.data["matches"].as_array().map(Vec::len), Some(1));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn delete_temp_file_only_removes_spill_files() {
+        let root = temp_root();
+        fs::write(root.join("src/keep.ts"), "export {};\n").expect("keep file");
+        let scope = unique_spill_scope("delete");
+        let spill_path = spill::write_file(&scope, "call.json", "{}").expect("spill");
+        let spill_text = spill_path.to_string_lossy().into_owned();
+        let tool = DeleteTempFileTool::new();
+        let project_attempt = tool.execute(&ToolCall {
+            id: "call-project".to_owned(),
+            name: "workspace.delete_temp_file".to_owned(),
+            args: json!({ "path": root.join("src/keep.ts").to_string_lossy() }),
+        });
+        assert!(!project_attempt.ok);
+        assert!(root.join("src/keep.ts").is_file());
+        let traversal = tool.execute(&ToolCall {
+            id: "call-traversal".to_owned(),
+            name: "workspace.delete_temp_file".to_owned(),
+            args: json!({ "path": format!("{spill_text}/../../keep.txt") }),
+        });
+        assert!(!traversal.ok);
+        let deleted = tool.execute(&ToolCall {
+            id: "call-spill".to_owned(),
+            name: "workspace.delete_temp_file".to_owned(),
+            args: json!({ "path": spill_text }),
+        });
+        assert!(deleted.ok, "{}", deleted.summary);
+        assert!(!spill_path.exists());
+        let _ = spill::remove_scope_dir(&scope);
+        let _ = fs::remove_dir_all(root);
     }
 }

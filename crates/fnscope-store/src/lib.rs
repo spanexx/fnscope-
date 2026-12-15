@@ -65,7 +65,7 @@ pub struct AssistantSession {
     pub culture_notes: String,
     /// `deterministic` or `llm`.
     pub compaction_mode: String,
-    /// Prompt budget: 16000, 50000 or 100000 tokens.
+    /// Prompt budget: 16000, 50000 or 200000 tokens.
     pub token_ceiling: i64,
     /// Newest message seq at the last Clear Working Focus.
     pub focus_seq: i64,
@@ -508,7 +508,7 @@ impl Store {
                 scope_id TEXT NOT NULL UNIQUE,
                 culture_notes TEXT NOT NULL DEFAULT '',
                 compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
-                token_ceiling INTEGER NOT NULL DEFAULT 50000,
+                token_ceiling INTEGER NOT NULL DEFAULT 200000,
                 focus_seq INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -2098,7 +2098,7 @@ impl Store {
 
     /// Returns the scope's one assistant session, creating it with contract defaults.
     pub fn get_or_create_assistant_session(&self, scope_id: &str) -> Result<AssistantSession> {
-        self.get_or_create_assistant_session_with_defaults(scope_id, 50_000, "deterministic")
+        self.get_or_create_assistant_session_with_defaults(scope_id, 200_000, "deterministic")
     }
 
     /// Creates a session with the supplied defaults, but never rewrites an existing row.
@@ -2108,8 +2108,8 @@ impl Store {
         token_ceiling: i64,
         compaction_mode: &str,
     ) -> Result<AssistantSession> {
-        if !matches!(token_ceiling, 16_000 | 50_000 | 100_000) {
-            bail!("token ceiling must be 16000, 50000 or 100000");
+        if !matches!(token_ceiling, 16_000 | 50_000 | 200_000) {
+            bail!("token ceiling must be 16000, 50000 or 200000");
         }
         if !matches!(compaction_mode, "deterministic" | "llm") {
             bail!("compaction mode must be deterministic or llm");
@@ -2419,8 +2419,8 @@ impl Store {
         token_ceiling: i64,
         compaction_mode: &str,
     ) -> Result<()> {
-        if !matches!(token_ceiling, 16_000 | 50_000 | 100_000) {
-            bail!("token ceiling must be 16000, 50000 or 100000");
+        if !matches!(token_ceiling, 16_000 | 50_000 | 200_000) {
+            bail!("token ceiling must be 16000, 50000 or 200000");
         }
         if !matches!(compaction_mode, "deterministic" | "llm") {
             bail!("compaction mode must be deterministic or llm");
@@ -2786,6 +2786,29 @@ impl Store {
             )
             .optional()?;
         Ok(payload)
+    }
+
+    /// Returns every execution scope id archived under one project root.
+    ///
+    /// The server uses this before forgetting a project to remove that project's
+    /// spill folders without touching another project that reused `s1`, `s2`, ...
+    pub fn agent_scope_ids_for_root(&self, root: &Path) -> Result<Vec<String>> {
+        let Ok(key) = canonical_root(root) else {
+            return Ok(Vec::new());
+        };
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT s.id FROM agent_scopes s
+             JOIN assistant_sessions a ON a.id = s.session_id
+             WHERE a.scope_id = ?1
+             ORDER BY s.assistant_seq ASC, s.id ASC",
+        )?;
+        let rows = statement.query_map([&key], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
     }
 
     /// Removes one project and every child row, including tables without a foreign key.
@@ -5217,7 +5240,7 @@ mod tests {
         let session = store
             .get_or_create_assistant_session(&root)
             .expect("assistant session on a migrated store");
-        assert_eq!(session.token_ceiling, 50_000);
+        assert_eq!(session.token_ceiling, 200_000);
         assert_eq!(session.compaction_mode, "deterministic");
         assert!(store
             .list_assistant_messages(&session.id, 10)
@@ -6201,12 +6224,12 @@ mod tests {
             .expect("session");
 
         store
-            .set_assistant_settings(&session.id, 100_000, "llm")
+            .set_assistant_settings(&session.id, 200_000, "llm")
             .expect("valid settings");
         let updated = store
             .get_or_create_assistant_session("/projects/settings")
             .expect("reload");
-        assert_eq!(updated.token_ceiling, 100_000);
+        assert_eq!(updated.token_ceiling, 200_000);
         assert_eq!(updated.compaction_mode, "llm");
 
         assert!(store
@@ -6218,7 +6241,7 @@ mod tests {
         let unchanged = store
             .get_or_create_assistant_session("/projects/settings")
             .expect("reload after reject");
-        assert_eq!(unchanged.token_ceiling, 100_000);
+        assert_eq!(unchanged.token_ceiling, 200_000);
         assert_eq!(unchanged.compaction_mode, "llm");
         assert!(store
             .set_assistant_settings("as_missing", 50_000, "deterministic")
@@ -6230,9 +6253,9 @@ mod tests {
         let dir = TestDir::new("assistant-defaults");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
         let created = store
-            .get_or_create_assistant_session_with_defaults("/projects/defaults", 100_000, "llm")
+            .get_or_create_assistant_session_with_defaults("/projects/defaults", 200_000, "llm")
             .expect("create with defaults");
-        assert_eq!(created.token_ceiling, 100_000);
+        assert_eq!(created.token_ceiling, 200_000);
         assert_eq!(created.compaction_mode, "llm");
 
         let existing = store
@@ -6243,14 +6266,14 @@ mod tests {
             )
             .expect("existing row");
         assert_eq!(existing.id, created.id);
-        assert_eq!(existing.token_ceiling, 100_000);
+        assert_eq!(existing.token_ceiling, 200_000);
         assert_eq!(existing.compaction_mode, "llm");
         assert_eq!(
             store
                 .get_or_create_assistant_session("/projects/defaults")
                 .expect("legacy helper")
                 .token_ceiling,
-            100_000
+            200_000
         );
         assert!(store
             .get_or_create_assistant_session_with_defaults("/projects/bad", 12_345, "llm")
@@ -6312,6 +6335,54 @@ mod tests {
         assert!(store
             .list_assistant_messages(&recreated.id, 10)
             .expect("list")
+            .is_empty());
+    }
+
+    #[test]
+    fn agent_scope_ids_for_root_are_scoped_to_one_project_archive() {
+        let dir = TestDir::new("assistant-scope-ids");
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        fs::create_dir_all(&first_root).expect("first root");
+        fs::create_dir_all(&second_root).expect("second root");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first_session = store
+            .get_or_create_assistant_session(&canonical_root(&first_root).expect("canonical"))
+            .expect("first session");
+        store
+            .open_agent_scope("s1", &first_session.id, 1, None, "build", "Execution Scope")
+            .expect("first scope");
+        store
+            .open_agent_scope("s2.1", &first_session.id, 1, Some("s1"), "plan", "child")
+            .expect("first child");
+        let second_session = store
+            .get_or_create_assistant_session(&canonical_root(&second_root).expect("canonical"))
+            .expect("second session");
+        store
+            .open_agent_scope(
+                "s9",
+                &second_session.id,
+                9,
+                None,
+                "build",
+                "Execution Scope",
+            )
+            .expect("second scope");
+        assert_eq!(
+            store
+                .agent_scope_ids_for_root(&first_root)
+                .expect("first ids"),
+            vec!["s1".to_owned(), "s2.1".to_owned()]
+        );
+        assert_eq!(
+            store
+                .agent_scope_ids_for_root(&second_root)
+                .expect("second ids"),
+            vec!["s9".to_owned()]
+        );
+        assert!(store
+            .agent_scope_ids_for_root(&dir.path().join("missing"))
+            .expect("missing ids")
             .is_empty());
     }
 
