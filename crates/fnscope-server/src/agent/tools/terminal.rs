@@ -240,9 +240,11 @@ mod tests {
         let result = tool(&root).execute(&ToolCall {
             id: "c".to_owned(),
             name: "terminal.run".to_owned(),
-            args: json!({ "command": command, "timeoutMs": 5000 }),
+            // Cold ConPTY + PowerShell start can exceed a 5 s budget; the product
+            // default is 60 s and the failure should still be observed as exit 3.
+            args: json!({ "command": command, "timeoutMs": 30000 }),
         });
-        assert!(!result.ok);
+        assert!(!result.ok, "{}", result.summary);
         assert_eq!(result.data["exitCode"], 3);
         assert!(result.data["output"]
             .as_str()
