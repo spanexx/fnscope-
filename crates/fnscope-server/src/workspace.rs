@@ -934,6 +934,8 @@ impl WorkspaceServer {
     /// Binds the listener and starts serving on the current Tokio runtime.
     pub async fn start(config: WorkspaceConfig) -> anyhow::Result<Self> {
         validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
+        // Remove spill folders left behind by older turns before serving new ones.
+        let _ = fnscope_agent::spill::cleanup_stale(fnscope_agent::spill::STALE_AFTER);
         if let Some(path) = config.db_path.as_ref() {
             Store::open(path)?;
         }

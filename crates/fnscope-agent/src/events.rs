@@ -41,12 +41,15 @@ pub enum AgentEvent {
     ThoughtStarted { step: usize },
     /// One live reasoning fragment; several arrive before `ThoughtCompleted`.
     ThoughtDelta { step: usize, text: String },
-    /// The model finished thinking; the summary is its reasoning or stated plan.
+    /// The model finished thinking; the summary is its short label and `fullText`
+    /// preserves the complete, unedited reasoning for that step.
     ThoughtCompleted {
         step: usize,
         #[serde(rename = "durationMs")]
         duration_ms: u64,
         summary: String,
+        #[serde(rename = "fullText", skip_serializing_if = "Option::is_none")]
+        full_text: Option<String>,
     },
     /// The agent task manager changed.
     TasksUpdated { tasks: Vec<TaskItem> },
@@ -61,6 +64,9 @@ pub enum AgentEvent {
         tool: String,
         #[serde(rename = "argsPreview")]
         args_preview: String,
+        /// Full tool arguments for lossless transcripts and session export.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        args: Option<Value>,
         risk: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,

@@ -935,3 +935,26 @@ resolved D-38/D-39; updated docs, drift, IMPL, changelog and ledger.
 Verification: full workspace tests (including new MockBridge/Tauri/runtime composition tests),
 `cargo fmt --all -- --check`, UI tests + `UI_CHECK_OK`, `CULTURE_OK`, `SURFACES_OK`.
 Next: PR `feature/unified-tool-wave4` and release/sign-off.
+
+### 110 — 2026-12-15 (Upgrade 1: full-visibility logging, 200k context and spill files)
+
+Action: Raised the default prompt budget to 200,000 tokens in `ai_settings`, `assistant_memory`,
+the SQLite default and the UI (`TOKEN_CEILINGS = [16000, 50000, 200000]`). Raised
+`MAX_TRANSCRIPT_CHARS` to 240,000, replaced head-clipping with tail-preserving
+`clip_keep_tail` (marker `[... earlier transcript omitted ...]`) and capped workspace context at
+40,000 head-kept chars with an omission marker. Added `fnscope_agent::spill` under
+`<temp_dir>/fnscope-spill/<scope_id>/` with 24h startup cleanup and project-delete cleanup backed
+by `Store::agent_scope_ids_for_root`. Tool observations now inline at 24,000 chars, spill complete
+`data`/`Text` payloads, and return `truncated`, `fullChars`, `totalLines`, `spillPath`,
+`headPreview`, `tailPreview`, and `hint`; `runner::exec` spills partial capped stdout/stderr and
+includes `spillPath` in the kill error; `AnsiBuffer` retains 1 MB / 5,000 lines while `digest()`
+stays 1,200 chars and `terminal.run` returns 16,000 chars inline or `term-<id>.txt` with previews.
+Extended `workspace.read_file` with `offset`/`limit` and spill-folder reads, added
+`workspace.search_file` and `workspace.delete_temp_file`, catalog + plan/build permission rules.
+`StoreSink` retries transient SQLite lock errors without latching off later events.
+`ThoughtCompleted` carries `fullText` (streamed or non-streaming reasoning) and `ActionProposed`
+carries full `args`; the UI removed the 12k thought cap, shows summaries as headers with
+expandable full reasoning, refetches on SSE `gap`/reconnect and in the ask `finally` (plus a busy
+poll), and exports full thinking, arguments, spill paths, persisted events and child events in JSON
+and Markdown. Verification: `cargo fmt --all -- --check`, `cargo test --workspace`, `npm --prefix ui test`
+(165 passed), UI build + `UI_CHECK_OK (154 source files)`.

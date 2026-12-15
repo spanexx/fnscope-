@@ -4,11 +4,13 @@
 //! be able to grow the server's memory. When a pipe exceeds its cap the whole
 //! process tree is killed before the error is returned.
 
+use fnscope_agent::spill;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -49,10 +51,20 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
     let deadline = Instant::now() + limits.timeout;
     let status = loop {
         // A reader that hit its cap stops draining; kill the tree so a blocked writer
-        // cannot keep the request open.
+        // cannot keep the request open, then spill whatever both pipes produced.
         if exceeded.load(Ordering::Relaxed) {
             terminate_process_tree(&mut child);
-            return Err(output_cap_error(limits.max_output_bytes));
+            let partial_stdout = stdout_rx
+                .recv_timeout(Duration::from_millis(500))
+                .unwrap_or_default();
+            let partial_stderr = stderr_rx
+                .recv_timeout(Duration::from_millis(500))
+                .unwrap_or_default();
+            let spill_path = write_partial_spill(&partial_stdout, &partial_stderr);
+            return Err(output_cap_error(
+                limits.max_output_bytes,
+                spill_path.as_deref(),
+            ));
         }
 
         match child.try_wait() {
@@ -84,7 +96,11 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
     let _ = stderr_reader.join();
 
     if exceeded.load(Ordering::Relaxed) {
-        return Err(output_cap_error(limits.max_output_bytes));
+        let spill_path = write_partial_spill(&stdout, &stderr);
+        return Err(output_cap_error(
+            limits.max_output_bytes,
+            spill_path.as_deref(),
+        ));
     }
 
     Ok(Output {
@@ -95,8 +111,51 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
 }
 
 /// One human-readable reason shared by both cap paths.
-fn output_cap_error(limit: usize) -> String {
-    format!("wrote more than {limit} bytes to stdout or stderr; its process tree was killed")
+fn output_cap_error(limit: usize, spill_path: Option<&Path>) -> String {
+    match spill_path {
+        Some(path) => format!(
+            "wrote more than {limit} bytes to stdout or stderr; its process tree was killed. \
+             Partial output saved to {} (use workspace.read_file with offset/limit or \
+             workspace.search_file to inspect it)",
+            path.display()
+        ),
+        None => format!(
+            "wrote more than {limit} bytes to stdout or stderr; its process tree was killed"
+        ),
+    }
+}
+
+/// Writes the bytes already captured from both pipes before the process tree was killed.
+fn write_partial_spill(stdout: &[u8], stderr: &[u8]) -> Option<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if stdout.is_empty() && stderr.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    if !stdout.is_empty() {
+        text.push_str("=== stdout ===\n");
+        text.push_str(&String::from_utf8_lossy(stdout));
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    if !stderr.is_empty() {
+        text.push_str("=== stderr ===\n");
+        text.push_str(&String::from_utf8_lossy(stderr));
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!(
+        "runner-{}-{nanos}-{}.txt",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    spill::write_file("runner", &name, &text).ok()
 }
 
 /// Receives one captured pipe before the shared deadline, killing the tree if it stalls.
@@ -338,6 +397,51 @@ mod windows_job {
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_cap_spills_partial_stdout_before_killing_the_tree() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args([
+                "/C",
+                "for /L %i in (1,1,500) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                "i=0; while [ $i -lt 500 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n'; i=$((i+1)); done",
+            ]);
+            command
+        };
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let limits = RunLimits {
+            timeout: Duration::from_secs(10),
+            max_output_bytes: 256,
+            max_memory_bytes: 64 * 1024 * 1024,
+        };
+        let error = execute_bounded(command, &limits).expect_err("cap should kill the process");
+        assert!(error.contains("Partial output saved to"), "{error}");
+        let path = error
+            .split("Partial output saved to ")
+            .nth(1)
+            .and_then(|rest| rest.split(" (use workspace").next())
+            .expect("spill path in error");
+        let spilled = std::fs::read_to_string(path).expect("spill file");
+        assert!(spilled.contains("=== stdout ==="), "{spilled}");
+        assert!(spilled.contains("xxxx"));
+        assert!(spilled.len() >= 200);
+        let _ = std::fs::remove_file(path);
+        if let Some(parent) = Path::new(path).parent() {
+            let _ = std::fs::remove_dir(parent);
         }
     }
 }

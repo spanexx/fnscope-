@@ -6,6 +6,7 @@
 //! UI bridge.
 
 use crate::permission::{Effect, PermissionGate, PermissionReply};
+use crate::spill;
 use crate::tools::{validate_arguments, Tool, ToolCall, ToolResult, ToolSpec};
 use schemars::schema_for;
 use serde::Deserialize;
@@ -90,25 +91,47 @@ pub struct ToolObservation {
     pub simulated: bool,
 }
 
-/// Observations are normalized to a bounded payload before they reach the model.
-pub const MAX_OBSERVATION_CHARS: usize = 50_000;
+/// Observations are normalized to a bounded inline payload before they reach the model.
+/// Anything larger is spilled to `<temp_dir>/fnscope-spill/<scope_id>/` in full.
+pub const MAX_OBSERVATION_CHARS: usize = spill::INLINE_OBSERVATION_CHARS;
 
-fn bounded_data(data: Value) -> (Value, bool, usize) {
+/// Builds the structured preview metadata returned in place of an oversized payload.
+fn spill_metadata(full_text: &str, spill_path: Option<&str>) -> Value {
+    let mut value = json!({
+        "truncated": true,
+        "fullChars": full_text.chars().count(),
+        "totalLines": spill::total_lines(full_text),
+        "headPreview": spill::head_preview(full_text, spill::HEAD_PREVIEW_CHARS),
+        "tailPreview": spill::tail_preview(full_text, spill::TAIL_PREVIEW_CHARS),
+        "hint": spill::SPILL_HINT,
+    });
+    if let Some(path) = spill_path {
+        value["spillPath"] = json!(path);
+    }
+    value
+}
+
+/// Writes one complete payload to the scope's spill folder, returning its path.
+fn spill_text(scope_id: &str, call_id: &str, suffix: &str, content: &str) -> Option<String> {
+    let file_name = format!("{}{}", spill::sanitize_component(call_id), suffix);
+    spill::write_file(scope_id, &file_name, content)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn bounded_data(
+    data: Value,
+    call_id: &str,
+    spill_scope: &str,
+) -> (Value, bool, usize, Option<String>) {
     let text = data.to_string();
     let full = text.chars().count();
     if full <= MAX_OBSERVATION_CHARS {
-        return (data, false, full);
+        return (data, false, full, None);
     }
-    let preview: String = text.chars().take(MAX_OBSERVATION_CHARS).collect();
-    (
-        json!({
-            "truncated": true,
-            "fullChars": full,
-            "preview": preview,
-        }),
-        true,
-        full,
-    )
+    let spill_path = spill_text(spill_scope, call_id, ".json", &text);
+    let metadata = spill_metadata(&text, spill_path.as_deref());
+    (metadata, true, full, spill_path)
 }
 
 impl ToolObservation {
@@ -119,16 +142,55 @@ impl ToolObservation {
         duration: Duration,
         source: ToolOrigin,
     ) -> Self {
-        let (data, truncated, full_chars) = bounded_data(result.data);
-        let error_kind = data
+        Self::from_result_in_scope(call, result, duration, source, "unscoped")
+    }
+
+    /// Convert a result while spilling oversized payloads into one scope's folder.
+    pub fn from_result_in_scope(
+        call: &ToolCall,
+        result: ToolResult,
+        duration: Duration,
+        source: ToolOrigin,
+        spill_scope: &str,
+    ) -> Self {
+        let error_kind = result
+            .data
             .get("errorKind")
             .and_then(Value::as_str)
             .unwrap_or("execution")
             .to_owned();
+        let (data, truncated, full_chars, spill_path) =
+            bounded_data(result.data, &call.id, spill_scope);
+        let mut text_spill_path: Option<String> = None;
+        let mut content = Vec::with_capacity(result.content.len());
+        for (index, part) in result.content.into_iter().enumerate() {
+            match part {
+                ToolContent::Text(value) if value.chars().count() > MAX_OBSERVATION_CHARS => {
+                    let suffix = format!("-content-{}.txt", index + 1);
+                    let path = spill_text(spill_scope, &call.id, &suffix, &value);
+                    if text_spill_path.is_none() {
+                        text_spill_path = path.clone();
+                    }
+                    let meta = spill_metadata(&value, path.as_deref());
+                    content.push(ToolContent::Text(meta.to_string()));
+                }
+                other => content.push(other),
+            }
+        }
         let mut metadata = json!({ "simulated": result.simulated });
         if truncated {
             metadata["truncated"] = json!(true);
             metadata["fullChars"] = json!(full_chars);
+            if let Some(path) = &spill_path {
+                metadata["spillPath"] = json!(path);
+            }
+            metadata["totalLines"] = data.get("totalLines").cloned().unwrap_or(Value::Null);
+            metadata["headPreview"] = data.get("headPreview").cloned().unwrap_or(Value::Null);
+            metadata["tailPreview"] = data.get("tailPreview").cloned().unwrap_or(Value::Null);
+            metadata["hint"] = json!(spill::SPILL_HINT);
+        } else if let Some(path) = &text_spill_path {
+            metadata["truncated"] = json!(true);
+            metadata["spillPath"] = json!(path);
         }
         Self {
             call_id: call.id.clone(),
@@ -136,7 +198,7 @@ impl ToolObservation {
             ok: result.ok,
             summary: result.summary.clone(),
             data,
-            content: result.content,
+            content,
             metadata,
             source,
             duration_ms: duration.as_millis() as u64,
@@ -444,6 +506,7 @@ pub struct ToolDispatcher<'a> {
     registry: &'a ToolRegistry,
     gate: &'a mut dyn PermissionGate,
     observer: &'a mut dyn DispatchObserver,
+    spill_scope: String,
 }
 
 impl<'a> ToolDispatcher<'a> {
@@ -457,7 +520,14 @@ impl<'a> ToolDispatcher<'a> {
             registry,
             gate,
             observer,
+            spill_scope: "unscoped".to_owned(),
         }
+    }
+
+    /// Route oversized observation payloads into one execution scope's spill folder.
+    pub fn with_scope(mut self, scope_id: impl Into<String>) -> Self {
+        self.spill_scope = scope_id.into();
+        self
     }
 
     /// Validate, authorize, execute and normalize exactly one call.
@@ -525,7 +595,13 @@ impl<'a> ToolDispatcher<'a> {
             .registry
             .origin(&call.name)
             .unwrap_or(ToolOrigin::Backend);
-        ToolObservation::from_result(call, result, started.elapsed(), source)
+        ToolObservation::from_result_in_scope(
+            call,
+            result,
+            started.elapsed(),
+            source,
+            &self.spill_scope,
+        )
     }
 }
 
@@ -938,21 +1014,89 @@ mod tests {
 
     #[test]
     fn observations_are_bounded_before_the_model_sees_them() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let scope = format!("tool-test-{}-{stamp}", std::process::id());
         let call = ToolCall {
             id: "call-big".to_owned(),
             name: "workspace.read_file".to_owned(),
             args: json!({}),
         };
-        let big = "x".repeat(MAX_OBSERVATION_CHARS + 100);
-        let observation = ToolObservation::from_result(
+        let big = format!("{}END", "x".repeat(MAX_OBSERVATION_CHARS + 100));
+        let observation = ToolObservation::from_result_in_scope(
             &call,
             ToolResult::done("read", json!({ "text": big })),
             Duration::from_millis(1),
             ToolOrigin::Backend,
+            &scope,
         );
         assert!(observation.metadata["truncated"].as_bool().unwrap_or(false));
         assert_eq!(observation.data["truncated"], true);
-        assert!(observation.data["fullChars"].as_u64().unwrap_or(0) > 50_000);
+        assert!(observation.data["fullChars"].as_u64().unwrap_or(0) > MAX_OBSERVATION_CHARS as u64);
+        assert_eq!(observation.data["totalLines"], 1);
+        let spill_path = observation.data["spillPath"].as_str().expect("spill path");
+        let spilled = std::fs::read_to_string(spill_path).expect("spill file");
+        assert!(spilled.contains("END"));
+        assert!(spilled.chars().count() > MAX_OBSERVATION_CHARS);
+        assert_eq!(
+            observation.data["headPreview"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .count(),
+            spill::HEAD_PREVIEW_CHARS
+        );
+        assert!(observation.data["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("workspace.read_file"));
+        assert_eq!(
+            observation.metadata["spillPath"]
+                .as_str()
+                .unwrap_or_default(),
+            spill_path
+        );
+        let _ = spill::remove_scope_dir(&scope);
+    }
+
+    #[test]
+    fn oversized_text_content_is_spilled_complete_with_metadata() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let scope = format!("tool-text-{}-{stamp}", std::process::id());
+        let call = ToolCall {
+            id: "call-text".to_owned(),
+            name: "echo".to_owned(),
+            args: json!({}),
+        };
+        let text = format!("HEAD\n{}\nTAIL", "y".repeat(MAX_OBSERVATION_CHARS + 50));
+        let result =
+            ToolResult::done("echo", json!({})).with_content(vec![ToolContent::Text(text.clone())]);
+        let observation = ToolObservation::from_result_in_scope(
+            &call,
+            result,
+            Duration::from_millis(1),
+            ToolOrigin::Backend,
+            &scope,
+        );
+        let spill_path = observation.metadata["spillPath"]
+            .as_str()
+            .expect("text spill path");
+        assert_eq!(std::fs::read_to_string(spill_path).expect("spill"), text);
+        match &observation.content[0] {
+            ToolContent::Text(meta) => {
+                let value: Value = serde_json::from_str(meta).expect("metadata json");
+                assert_eq!(value["truncated"], true);
+                assert_eq!(value["spillPath"].as_str(), Some(spill_path));
+                assert_eq!(value["totalLines"], 3);
+            }
+            other => panic!("expected metadata text content, got {other:?}"),
+        }
+        let _ = spill::remove_scope_dir(&scope);
     }
 
     #[test]

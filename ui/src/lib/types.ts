@@ -500,7 +500,7 @@ export interface ToolManifestEntry {
 }
 
 /** Prompt budget the server enforces for one scope's session. */
-export type AssistantTokenCeiling = 16000 | 50000 | 100000;
+export type AssistantTokenCeiling = 16000 | 50000 | 200000;
 
 /** How the server squeezes culture notes once they outgrow their budget. */
 export type AssistantCompactionMode = 'deterministic' | 'llm';
@@ -637,7 +637,7 @@ export interface AiSettings {
   apiKeyHint: string | null;
   enrichScans: boolean;
   source: AiSource;
-  /** Prompt budget persisted in ai.json; defaults to 50000 on older files. */
+  /** Prompt budget persisted in ai.json; defaults to 200000 on newer files. */
   tokenCeiling: AssistantTokenCeiling;
   /** Culture-note compaction mode persisted in ai.json. */
   compactionMode: AssistantCompactionMode;

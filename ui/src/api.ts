@@ -1074,7 +1074,7 @@ function normalizeAssistantSessionView(raw: unknown): AssistantSessionView | nul
     createdAt: asString(raw.createdAt),
     updatedAt: asString(raw.updatedAt),
     compactionMode: asString(raw.compactionMode, 'deterministic'),
-    tokenCeiling: asNumber(raw.tokenCeiling, 50000),
+    tokenCeiling: asNumber(raw.tokenCeiling, 200000),
     focusSeq: asNumber(raw.focusSeq, 0),
     cultureNotes: asString(raw.cultureNotes),
   };

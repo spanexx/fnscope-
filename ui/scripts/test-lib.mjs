@@ -228,6 +228,7 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
 );
 const {
   buildSessionExport,
+  collectThinking,
   collectToolCalls,
   exportSessionFilename,
   renderSessionMarkdown,
@@ -1159,14 +1160,16 @@ test('message references append to the shared composer without losing the draft'
 });
 
 test('session settings normalize the ceiling and compaction mode payload', () => {
-  assert.deepEqual(TOKEN_CEILINGS, [16000, 50000, 100000]);
+  assert.deepEqual(TOKEN_CEILINGS, [16000, 50000, 200000]);
   assert.deepEqual(COMPACTION_MODES, ['deterministic', 'llm']);
-  assert.equal(DEFAULT_TOKEN_CEILING, 50000);
+  assert.equal(DEFAULT_TOKEN_CEILING, 200000);
   assert.equal(DEFAULT_COMPACTION_MODE, 'deterministic');
 
-  assert.equal(normalizeTokenCeiling(100000), 100000);
-  assert.equal(normalizeTokenCeiling(12000), 50000);
-  assert.equal(normalizeTokenCeiling('16000'), 50000);
+  assert.equal(normalizeTokenCeiling(200000), 200000);
+  assert.equal(normalizeTokenCeiling(50000), 50000);
+  assert.equal(normalizeTokenCeiling(100000), 200000);
+  assert.equal(normalizeTokenCeiling(12000), 200000);
+  assert.equal(normalizeTokenCeiling('16000'), 200000);
   assert.equal(normalizeCompactionMode('llm'), 'llm');
   assert.equal(normalizeCompactionMode('magic'), 'deterministic');
 
@@ -1176,7 +1179,7 @@ test('session settings normalize the ceiling and compaction mode payload', () =>
   );
   assert.deepEqual(
     sessionSettingsPayload('bad', 'bad'),
-    { tokenCeiling: 50000, compactionMode: 'deterministic' }
+    { tokenCeiling: 200000, compactionMode: 'deterministic' }
   );
 });
 
@@ -1219,6 +1222,48 @@ test('thought deltas stream into one row and freeze when completed', () => {
   assert.equal(frozen[0].state, 'done');
   assert.equal(frozen[0].durationMs, 1500);
   assert.equal(frozen[0].detail, 'We need to build.');
+});
+
+test('completed thoughts keep full reasoning beyond 12k and expose the short summary header', () => {
+  const full = 'deep reasoning '.repeat(2_000);
+  const events = [
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    { seq: 2, kind: 'ThoughtDelta', payload: { step: 1, text: full.slice(0, 15_000) }, createdAt: '' },
+    { seq: 3, kind: 'ThoughtDelta', payload: { step: 1, text: full.slice(15_000) }, createdAt: '' },
+    {
+      seq: 4,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 900, summary: 'Short header', fullText: full },
+      createdAt: '',
+    },
+  ];
+  const streaming = scopeEventSteps(events.slice(0, 3));
+  assert.equal(streaming[0].detail, full);
+  assert.ok(streaming[0].detail.length > 12_000);
+  const frozen = scopeEventSteps(events);
+  assert.equal(frozen[0].summary, 'Short header');
+  assert.equal(frozen[0].detail, full);
+  assert.ok(frozen[0].detail.length > 12_000);
+
+  const deltasOnly = scopeEventSteps([
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 2 }, createdAt: '' },
+    { seq: 2, kind: 'ThoughtDelta', payload: { step: 2, text: 'streamed body' }, createdAt: '' },
+    {
+      seq: 3,
+      kind: 'ThoughtCompleted',
+      payload: { step: 2, durationMs: 10, summary: 'tiny summary' },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(deltasOnly[0].summary, 'tiny summary');
+  assert.equal(deltasOnly[0].detail, 'streamed body');
+});
+
+test('context ceilings default to 200K while keeping 16K and 50K valid', () => {
+  assert.deepEqual(TOKEN_CEILINGS, [16000, 50000, 200000]);
+  assert.equal(DEFAULT_TOKEN_CEILING, 200000);
+  assert.equal(normalizeTokenCeiling(50000), 50000);
+  assert.equal(normalizeTokenCeiling(100000), 200000);
 });
 
 test('focus events resolve the last target and clearing removes it', () => {
@@ -1501,6 +1546,7 @@ test('session export keeps message ids and resolves tool calls', () => {
           payload: {
             tool: 'workspace.traceSymbol',
             argsPreview: '{"symbol":"validate_arguments"}',
+            args: { symbol: 'validate_arguments' },
             risk: 'read',
             reason: 'find callers',
           },
@@ -1515,7 +1561,31 @@ test('session export keeps message ids and resolves tool calls', () => {
             summary: 'traced validate_arguments: 9 external',
             simulated: false,
             durationMs: 4,
-            output: '{"external":9}',
+            output:
+              '{"truncated":true,"totalLines":420,"spillPath":"/tmp/fnscope-spill/s2/call-1.json"}',
+          },
+          createdAt: '',
+        },
+        {
+          seq: 5,
+          kind: 'ThoughtStarted',
+          payload: { step: 1 },
+          createdAt: '',
+        },
+        {
+          seq: 6,
+          kind: 'ThoughtDelta',
+          payload: { step: 1, text: 'Full hidden reasoning line.' },
+          createdAt: '',
+        },
+        {
+          seq: 7,
+          kind: 'ThoughtCompleted',
+          payload: {
+            step: 1,
+            durationMs: 12,
+            summary: 'Short reasoning label',
+            fullText: 'Full hidden reasoning line. Second unedited line.',
           },
           createdAt: '',
         },
@@ -1581,6 +1651,35 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.equal(exported.toolCalls[0].observation.durationMs, 4);
   assert.equal(exported.toolCalls[1].scopeId, 's2.1');
   assert.equal(exported.toolCalls[1].tool, 'workspace.read_file');
+  assert.deepEqual(exported.toolCalls[0].args, { symbol: 'validate_arguments' });
+  assert.equal(
+    exported.toolCalls[0].observation.spillPath,
+    '/tmp/fnscope-spill/s2/call-1.json'
+  );
+  assert.equal(exported.toolCalls[0].observation.totalLines, 420);
+  assert.equal(exported.messages[1].thinking.length, 1);
+  assert.equal(exported.messages[1].thinking[0].step, 1);
+  assert.equal(exported.messages[1].thinking[0].summary, 'Short reasoning label');
+  assert.equal(
+    exported.messages[1].thinking[0].text,
+    'Full hidden reasoning line. Second unedited line.'
+  );
+
+  const midStream = collectThinking([
+    {
+      seq: 1,
+      kind: 'ThoughtDelta',
+      payload: { step: 3, text: 'still ' },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'ThoughtDelta',
+      payload: { step: 3, text: 'streaming' },
+      createdAt: '',
+    },
+  ]);
+  assert.deepEqual(midStream, [{ step: 3, text: 'still streaming' }]);
 
   const collected = collectToolCalls('s2', turns[1].events);
   assert.equal(collected.length, 1);
@@ -1594,6 +1693,11 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.match(markdown, /workspace\.read_file/);
   assert.match(markdown, /Session: session-1/);
   assert.match(markdown, /Focus: validate_arguments \(src\/lib\.rs\)/);
+  assert.match(markdown, /### Thinking/);
+  assert.match(markdown, /Short reasoning label/);
+  assert.match(markdown, /Full hidden reasoning line\. Second unedited line\./);
+  assert.match(markdown, /spillPath: `\/tmp\/fnscope-spill\/s2\/call-1\.json`/);
+  assert.match(markdown, /"symbol": "validate_arguments"/);
 
   const filename = exportSessionFilename(exported, 'json');
   assert.match(filename, /^fnscope-stage1-agent-2026-12-13_10-20-30\.json$/);

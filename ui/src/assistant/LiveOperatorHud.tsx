@@ -380,7 +380,12 @@ export default function LiveOperatorHud({
               <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full bg-faint" aria-hidden="true" />
               <span className="min-w-0 break-words text-muted">
                 <span className="font-medium text-ink">{step.label}</span>
-                {step.detail ? <span className="text-faint"> {'\u00b7'} {step.detail.split('\n')[0]}</span> : null}
+                {step.summary || step.detail ? (
+                  <span className="text-faint">
+                    {' '}
+                    {'\u00b7'} {step.summary || step.detail.split('\n')[0]}
+                  </span>
+                ) : null}
               </span>
             </li>
           ))}

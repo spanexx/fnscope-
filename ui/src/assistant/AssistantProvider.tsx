@@ -80,10 +80,10 @@ export interface Turn {
 }
 
 /** Fetches the events of every child scope referenced by a parent event list. */
-async function fetchChildScopes(
+export async function fetchChildScopes(
   scope: ScopeDescriptor,
   events: AgentEventView[],
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<Record<string, AgentEventView[]>> {
   const ids = [
     ...new Set(
@@ -106,6 +106,17 @@ async function fetchChildScopes(
     })
   );
   return out;
+}
+
+/** Merges live and persisted event rows by seq without dropping either stream. */
+function mergeEventLists(
+  current: readonly AgentEventView[],
+  persisted: readonly AgentEventView[]
+): AgentEventView[] {
+  const bySeq = new Map<number, AgentEventView>();
+  for (const event of current) bySeq.set(event.seq, event);
+  for (const event of persisted) bySeq.set(event.seq, event);
+  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
 /**
@@ -286,6 +297,52 @@ export function AssistantProvider({
   // The compatibility lane starts on `default` and resolves to the scanned scope
   // id for the same project. Only a different project root is a new conversation.
   const projectKey = scope ? scope.rootDir || scope.id : '';
+  const turnsRef = useRef<Turn[]>([]);
+  const projectKeyRef = useRef(projectKey);
+  projectKeyRef.current = projectKey;
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+
+  /** Re-reads one scope's durable events, merging them over any live SSE buffer. */
+  const refreshScopeEvents = useCallback(
+    async (scopeId: string, signal?: AbortSignal) => {
+      if (!scope || scope.compatibility) return;
+      try {
+        const persisted = await fetchScopeEvents(scope, scopeId, signal);
+        const childScopes = await fetchChildScopes(scope, persisted.events, signal);
+        const merged = mergeEventLists(liveEvents.current.get(scopeId) ?? [], persisted.events);
+        liveEvents.current.set(scopeId, merged);
+        setTurns((previous) =>
+          previous.map((turn) =>
+            typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
+              ? {
+                  ...turn,
+                  events: merged,
+                  ...(Object.keys(childScopes).length ? { childScopes } : {}),
+                }
+              : turn
+          )
+        );
+      } catch {
+        // An older server or a transient failure keeps the live buffer visible.
+      }
+    },
+    [scope]
+  );
+
+  /** Refetches every primary scope the drawer knows about. */
+  const refreshKnownScopes = useCallback(async () => {
+    if (!scope || scope.compatibility) return;
+    const ids = new Set<string>();
+    for (const id of liveEvents.current.keys()) {
+      if (/^s\d+$/.test(id)) ids.add(id);
+    }
+    for (const turn of turnsRef.current) {
+      if (turn.role === 'assistant' && typeof turn.seq === 'number') ids.add(`s${turn.seq}`);
+    }
+    await Promise.all([...ids].map((id) => refreshScopeEvents(id)));
+  }, [scope, refreshScopeEvents]);
 
   // Access level is per project session; full is the documented default.
   useEffect(() => {
@@ -491,9 +548,35 @@ export function AssistantProvider({
         // A malformed frame is ignored; the persisted route remains authoritative.
       }
     };
+    const onGap = () => {
+      // The broadcast channel lagged and dropped frames; durable rows fill the gap.
+      void refreshKnownScopes();
+    };
+    let hasOpened = false;
+    const onOpen = () => {
+      if (hasOpened) void refreshKnownScopes();
+      hasOpened = true;
+    };
     source.addEventListener('agent', onEvent as EventListener);
-    return () => source.close();
-  }, [scope?.id, scope?.compatibility]);
+    source.addEventListener('gap', onGap as EventListener);
+    source.addEventListener('open', onOpen as EventListener);
+    return () => {
+      source.removeEventListener('agent', onEvent as EventListener);
+      source.removeEventListener('gap', onGap as EventListener);
+      source.removeEventListener('open', onOpen as EventListener);
+      source.close();
+    };
+  }, [scope?.id, scope?.compatibility, refreshKnownScopes]);
+
+  // While a turn is in flight keep syncing durable rows, so an SSE lag or a
+  // stalled HTTP response still surfaces every persisted thought and tool call.
+  useEffect(() => {
+    if (!busy || !scope || scope.compatibility) return undefined;
+    const timer = window.setInterval(() => {
+      void refreshKnownScopes();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [busy, scope, refreshKnownScopes]);
 
   // Capability is probed even while both assistant surfaces are closed: the HUD
   // must know whether it can show a setup message or a composer before it opens.
@@ -663,6 +746,8 @@ export function AssistantProvider({
       setReplyToState(null);
       setBusy(true);
       setError(null);
+      const knownScopesBefore = new Set(liveEvents.current.keys());
+      let assistantSeq: number | undefined;
       try {
         const terminalDigest = await activeTerminalDigest();
         if (controller.signal.aborted) return;
@@ -689,7 +774,7 @@ export function AssistantProvider({
         if (controller.signal.aborted) return;
         if (response.sessionId) setSessionId(response.sessionId);
         const userSeq = typeof response.userSeq === 'number' ? response.userSeq : undefined;
-        const assistantSeq =
+        assistantSeq =
           typeof response.assistantSeq === 'number' ? response.assistantSeq : undefined;
         const assistantStatus = response.assistantStatus;
         if (response.ok && response.answer) {
@@ -722,28 +807,6 @@ export function AssistantProvider({
             // Server-owned tools changed files; App reloads the graph and keyed views.
             window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
           }
-          if (assistantSeq) {
-            void fetchScopeEvents(scope, `s${assistantSeq}`, controller.signal)
-              .then(async (events) => {
-                if (controller.signal.aborted) return;
-                const childScopes = await fetchChildScopes(scope, events.events, controller.signal);
-                if (controller.signal.aborted) return;
-                setTurns((previous) =>
-                  previous.map((turn) =>
-                    turn.id === assistantTurnId
-                      ? {
-                          ...turn,
-                          events: events.events,
-                          ...(Object.keys(childScopes).length ? { childScopes } : {}),
-                        }
-                      : turn
-                  )
-                );
-              })
-              .catch(() => {
-                // An older server has no scope-event route; chips remain the fallback.
-              });
-          }
           if (autoSpeak && voicePlugin) {
             void voicePlugin
               .speak(spokenSummary(response.answer as string))
@@ -767,6 +830,19 @@ export function AssistantProvider({
         if (controller.signal.aborted) return;
         setError(caught instanceof Error ? caught.message : String(caught));
       } finally {
+        // Even a stalled, failed or aborted ask must surface every persisted event.
+        const targetScopeId =
+          assistantSeq !== undefined
+            ? `s${assistantSeq}`
+            : [...liveEvents.current.keys()]
+                .filter((id) => /^s\d+$/.test(id) && !knownScopesBefore.has(id))
+                .pop();
+        if (targetScopeId && projectKeyRef.current === projectKey) {
+          void refreshScopeEvents(
+            targetScopeId,
+            controller.signal.aborted ? undefined : controller.signal
+          );
+        }
         if (!controller.signal.aborted) {
           if (requestRef.current === controller) requestRef.current = null;
           if (askScopeRef.current === scope) askScopeRef.current = null;
@@ -793,6 +869,8 @@ export function AssistantProvider({
       agentFocus,
       replyTo,
       screenSnapshot,
+      projectKey,
+      refreshScopeEvents,
     ]
   );
 

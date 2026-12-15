@@ -13,11 +13,11 @@ import type {
 import { hydrateActionChips, type ActionChip } from './actions';
 import type { Turn } from './AssistantProvider';
 
-/** Ceilings the server accepts; a stale value falls back to 50K. */
-export const TOKEN_CEILINGS: AssistantTokenCeiling[] = [16000, 50000, 100000];
+/** Ceilings the server accepts; a stale value falls back to 200K. */
+export const TOKEN_CEILINGS: AssistantTokenCeiling[] = [16000, 50000, 200000];
 /** Compaction modes the server accepts; a stale value falls back to deterministic. */
 export const COMPACTION_MODES: AssistantCompactionMode[] = ['deterministic', 'llm'];
-export const DEFAULT_TOKEN_CEILING: AssistantTokenCeiling = 50000;
+export const DEFAULT_TOKEN_CEILING: AssistantTokenCeiling = 200000;
 export const DEFAULT_COMPACTION_MODE: AssistantCompactionMode = 'deterministic';
 
 /** Session budget controls shared by the dialog and the scoped settings route. */

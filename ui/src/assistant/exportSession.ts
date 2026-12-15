@@ -21,6 +21,8 @@ export interface ExportedToolCall {
   callId: string;
   tool: string;
   argsPreview: string;
+  /** Full model-supplied arguments when the persisted event carried them. */
+  args?: unknown;
   risk: string;
   reason?: string;
   permission?: {
@@ -36,8 +38,18 @@ export interface ExportedToolCall {
     durationMs?: number;
     output?: string;
     childScopeId?: string;
+    /** Temp file containing the complete unedited tool output when spilled. */
+    spillPath?: string;
+    totalLines?: number;
   };
   failure?: string;
+}
+
+/** Complete model reasoning for one step, kept unedited for export. */
+export interface ExportedThinking {
+  step: number;
+  summary?: string;
+  text: string;
 }
 
 /** One archived message plus its durable events. */
@@ -52,6 +64,7 @@ export interface ExportedMessage {
   mentions?: unknown[];
   replyTo?: { seq: number; snippet?: string };
   actions?: unknown[];
+  thinking: ExportedThinking[];
   toolCalls: ExportedToolCall[];
   events: AgentEventView[];
   childScopes: Record<string, AgentEventView[]>;
@@ -97,6 +110,52 @@ function callKey(scopeId: string, callId: string): string {
   return `${scopeId}\u0000${callId}`;
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Collects the complete reasoning for every step. Completed fullText wins;
+ * still-streaming turns fall back to the accumulated ThoughtDelta fragments so
+ * an export taken mid-stream is never missing the thinking it already has.
+ */
+export function collectThinking(events: readonly AgentEventView[]): ExportedThinking[] {
+  const byStep = new Map<
+    number,
+    { summary?: string; fullText?: string; deltas: string[] }
+  >();
+  for (const event of events) {
+    const payload = eventPayload(event);
+    const step = Number(payload.step ?? 0);
+    if (event.kind === 'ThoughtDelta') {
+      const entry = byStep.get(step) ?? { deltas: [] };
+      const chunk = text(payload.text);
+      if (chunk) entry.deltas.push(chunk);
+      byStep.set(step, entry);
+    } else if (event.kind === 'ThoughtCompleted') {
+      const entry = byStep.get(step) ?? { deltas: [] };
+      const summary = text(payload.summary).trim();
+      if (summary) entry.summary = summary;
+      const fullText = text(payload.fullText);
+      if (fullText) entry.fullText = fullText;
+      byStep.set(step, entry);
+    }
+  }
+  return [...byStep.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([step, entry]) => {
+      const body = entry.fullText || entry.deltas.join('') || entry.summary || '';
+      return {
+        step,
+        ...(entry.summary ? { summary: entry.summary } : {}),
+        text: body,
+      };
+    })
+    .filter((entry) => entry.text || entry.summary);
+}
+
 /**
  * Collects ActionProposed rows and folds the matching permission, observation
  * and failure events into one record per call.
@@ -120,6 +179,7 @@ export function collectToolCalls(
           callId,
           tool: text(payload.tool) || 'unknown',
           argsPreview: text(payload.argsPreview),
+          ...(payload.args !== undefined ? { args: payload.args } : {}),
           risk: text(payload.risk) || 'unknown',
           ...(text(payload.reason) ? { reason: text(payload.reason) } : {}),
         });
@@ -142,6 +202,22 @@ export function collectToolCalls(
         ...(text(payload.feedback) ? { feedback: text(payload.feedback) } : {}),
       };
     } else if (event.kind === 'Observation') {
+      const output = text(payload.output);
+      let spillPath: string | undefined;
+      let totalLines: number | undefined;
+      if (output) {
+        try {
+          const parsed = asRecord(JSON.parse(output));
+          if (parsed && typeof parsed.spillPath === 'string' && parsed.spillPath) {
+            spillPath = parsed.spillPath;
+          }
+          if (parsed && typeof parsed.totalLines === 'number') {
+            totalLines = parsed.totalLines;
+          }
+        } catch {
+          // Output is free text rather than a JSON object; keep it verbatim.
+        }
+      }
       call.observation = {
         ok: payload.ok !== false,
         summary: text(payload.summary),
@@ -149,10 +225,12 @@ export function collectToolCalls(
         ...(typeof payload.durationMs === 'number'
           ? { durationMs: payload.durationMs }
           : {}),
-        ...(text(payload.output) ? { output: text(payload.output) } : {}),
+        ...(output ? { output } : {}),
         ...(text(payload.childScopeId)
           ? { childScopeId: text(payload.childScopeId) }
           : {}),
+        ...(spillPath ? { spillPath } : {}),
+        ...(typeof totalLines === 'number' ? { totalLines } : {}),
       };
     } else if (event.kind === 'ActionFailed') {
       call.failure = text(payload.error) || 'action failed';
@@ -189,6 +267,7 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
       ...(turn.mentions ? { mentions: turn.mentions } : {}),
       ...(turn.replyTo ? { replyTo: turn.replyTo } : {}),
       ...(turn.actions ? { actions: turn.actions } : {}),
+      thinking: collectThinking(events),
       toolCalls: calls,
       events,
       childScopes,
@@ -228,6 +307,21 @@ export function exportSessionFilename(
 
 function markdownContent(value: string): string {
   return value.trim() || '_empty_';
+}
+
+function appendEventsMarkdown(lines: string[], heading: string, events: readonly AgentEventView[]): void {
+  if (!events.length) return;
+  lines.push('', heading, '');
+  for (const event of events) {
+    lines.push(
+      `- #${event.seq} ${event.kind}${event.callId ? ` (${event.callId})` : ''}`
+    );
+    lines.push('  ```json');
+    for (const line of JSON.stringify(event.payload, null, 2).split('\n')) {
+      lines.push(`  ${line}`);
+    }
+    lines.push('  ```');
+  }
 }
 
 function toolCallLine(call: ExportedToolCall): string {
@@ -274,13 +368,35 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     if (message.replyTo) {
       lines.push('', `Replying to #m${message.replyTo.seq}${message.replyTo.snippet ? ` · ${message.replyTo.snippet}` : ''}`);
     }
+    if (message.thinking.length) {
+      lines.push('', '### Thinking', '');
+      for (const thought of message.thinking) {
+        lines.push(
+          `#### Step ${thought.step}${thought.summary ? ` · ${thought.summary}` : ''}`,
+          '',
+          '```text',
+          thought.text,
+          '```'
+        );
+      }
+    }
     if (message.toolCalls.length) {
       lines.push('', '### Tool calls', '');
       for (const call of message.toolCalls) {
         lines.push(toolCallLine(call));
         if (call.argsPreview) lines.push(`  - args: \`${call.argsPreview}\``);
+        if (call.args !== undefined) {
+          lines.push('  - args JSON:', '    ```json');
+          for (const line of JSON.stringify(call.args, null, 2).split('\n')) {
+            lines.push(`    ${line}`);
+          }
+          lines.push('    ```');
+        }
         if (call.reason) lines.push(`  - reason: ${call.reason}`);
         if (call.permission?.reply) lines.push(`  - permission: ${call.permission.reply}`);
+        if (call.observation?.spillPath) {
+          lines.push(`  - spillPath: \`${call.observation.spillPath}\``);
+        }
         if (call.observation?.output) {
           lines.push('  - output:');
           lines.push('    ```');
@@ -291,6 +407,14 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     }
     if (message.actions?.length) {
       lines.push('', `Actions: ${message.actions.length} (see JSON export for envelopes)`);
+    }
+    appendEventsMarkdown(lines, '### Persisted events', message.events);
+    for (const [childId, childEvents] of Object.entries(message.childScopes)) {
+      appendEventsMarkdown(
+        lines,
+        `### Child scope ${childId} events`,
+        Array.isArray(childEvents) ? childEvents : []
+      );
     }
   }
   lines.push('');

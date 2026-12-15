@@ -438,6 +438,14 @@ impl Session {
             .tail(lines)
     }
 
+    /// Full cleaned retained output for `terminal.run` before it is spilled or bounded.
+    pub fn output(&self) -> String {
+        self.buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .output()
+    }
+
     /// Digest with the command/exit/duration header.
     pub fn digest(&self, command: &str, code: i32, duration_ms: u64) -> String {
         self.buffer

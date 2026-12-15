@@ -49,7 +49,7 @@ interface AiSettingsDialogProps {
 const CEILING_LABEL: Record<AssistantTokenCeiling, string> = {
   16000: '16K',
   50000: '50K',
-  100000: '100K',
+  200000: '200K',
 };
 
 /** Who compacts culture notes once they outgrow their budget. */

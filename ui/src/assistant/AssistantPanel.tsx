@@ -33,7 +33,8 @@ import {
 import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
-import { useAssistant, type Turn } from './AssistantProvider';
+import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
+import { fetchScopeEvents } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
 import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
@@ -332,7 +333,7 @@ export default function AssistantPanel({
   };
 
   /** Downloads the current session with archive ids and resolved tool calls. */
-  const exportSession = (format: 'md' | 'json') => {
+  const exportSession = async (format: 'md' | 'json') => {
     if (!scope || turns.length === 0) return;
     const focus = fn
       ? { id: fn.id, name: fn.name, filePath: fn.filePath }
@@ -343,10 +344,31 @@ export default function AssistantPanel({
             filePath: agentFocus.file ?? '',
           }
         : null;
+    // Refresh persisted rows first so a mid-stream or stalled turn exports
+    // everything SQLite already has, not just what SSE happened to deliver.
+    let exportTurns = turns;
+    if (!scope.compatibility) {
+      exportTurns = await Promise.all(
+        turns.map(async (turn) => {
+          if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+          try {
+            const events = await fetchScopeEvents(scope, `s${turn.seq}`);
+            const childScopes = await fetchChildScopes(scope, events.events);
+            return {
+              ...turn,
+              events: events.events,
+              ...(Object.keys(childScopes).length ? { childScopes } : {}),
+            };
+          } catch {
+            return turn;
+          }
+        })
+      );
+    }
     const payload = buildSessionExport({
       sessionId,
       scope,
-      turns,
+      turns: exportTurns,
       mode,
       access,
       focus,
@@ -633,13 +655,22 @@ export default function AssistantPanel({
                           ) : (
                             <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
                           )}
-                          <span>Thought</span>
-                          <span className="font-mono text-[11.5px] font-normal tabular-nums text-faint">
+                          <span className="shrink-0">Thought</span>
+                          {step.summary ? (
+                            <span
+                              data-thought-summary
+                              title={step.summary}
+                              className="min-w-0 truncate font-normal text-muted"
+                            >
+                              {step.summary}
+                            </span>
+                          ) : null}
+                          <span className="ml-auto shrink-0 font-mono text-[11.5px] font-normal tabular-nums text-faint">
                             {elapsedLabel(step)}
                           </span>
                         </summary>
                         {step.detail ? (
-                          <div className="mt-0.5 max-h-56 overflow-y-auto overscroll-contain">
+                          <div className="mt-0.5 max-h-80 overflow-y-auto overscroll-contain">
                             <p
                               data-thought-text={step.state === 'working' ? 'streaming' : 'frozen'}
                               className="min-w-0 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-muted"

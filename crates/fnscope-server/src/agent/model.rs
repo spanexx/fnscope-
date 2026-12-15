@@ -7,8 +7,14 @@ use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
 use std::sync::Arc;
 
-/// Longest rendered transcript before the model prompt is clipped.
-const MAX_TRANSCRIPT_CHARS: usize = 60_000;
+/// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
+const MAX_TRANSCRIPT_CHARS: usize = 240_000;
+/// Longest workspace context block kept in the model prompt.
+const MAX_CONTEXT_CHARS: usize = 40_000;
+/// Explicit marker prepended when the oldest transcript characters are omitted.
+const TRANSCRIPT_OMIT_MARKER: &str = "[... earlier transcript omitted ...]\n";
+/// Explicit marker appended when the tail of the workspace context is omitted.
+const CONTEXT_OMIT_MARKER: &str = "\n[... remainder of workspace context omitted ...]";
 
 /// Builds the next model reply through the existing assistant backend.
 pub struct FenceModel {
@@ -187,10 +193,10 @@ impl FenceModel {
              native tool-calling interface; never emit a fenced action block. The final answer \
              must be only the answer; do not repeat the plan, numbered steps or internal notes in \
              it. State results only from tool observations.\n\n{}",
-            self.context.trim(),
+            clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
             directory,
             active,
-            clip(&conversation, MAX_TRANSCRIPT_CHARS)
+            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
         )
     }
 
@@ -246,14 +252,39 @@ fn image_data_url(mime: &str, data: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{data}"))
 }
 
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+/// Keeps the newest tail of the transcript on a character boundary so the
+/// latest user prompt and tool observations are never dropped.
+fn clip_keep_tail(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
         return text.to_owned();
     }
-    text.chars()
-        .take(limit.saturating_sub(1))
-        .collect::<String>()
-        + "…"
+    let marker_len = TRANSCRIPT_OMIT_MARKER.chars().count();
+    if limit <= marker_len {
+        return TRANSCRIPT_OMIT_MARKER.chars().take(limit).collect();
+    }
+    let keep = limit - marker_len;
+    let skip = count - keep;
+    let mut out = String::with_capacity(text.len().min(limit.saturating_mul(4)));
+    out.push_str(TRANSCRIPT_OMIT_MARKER);
+    out.extend(text.chars().skip(skip));
+    out
+}
+
+/// Keeps the beginning of a huge workspace context and marks the omitted tail.
+fn clip_keep_head(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_owned();
+    }
+    let marker_len = CONTEXT_OMIT_MARKER.chars().count();
+    if limit <= marker_len {
+        return text.chars().take(limit).collect();
+    }
+    let keep = limit - marker_len;
+    let mut out: String = text.chars().take(keep).collect();
+    out.push_str(CONTEXT_OMIT_MARKER);
+    out
 }
 
 #[cfg(test)]
@@ -320,5 +351,32 @@ mod tests {
         let calls = capture.images.lock().expect("images").clone();
         assert_eq!(calls.len(), 2);
         assert!(calls[1].is_empty(), "same tool image is not re-sent");
+    }
+
+    #[test]
+    fn transcript_clipping_keeps_the_newest_tail_and_marks_the_cut() {
+        let transcript: String = (0..2000).map(|index| format!("line {index}\n")).collect();
+        let clipped = clip_keep_tail(&transcript, 400);
+        assert!(clipped.starts_with(TRANSCRIPT_OMIT_MARKER));
+        assert!(clipped.chars().count() <= 400);
+        assert!(clipped.contains("line 1999"));
+        assert!(!clipped.contains("line 0\n"));
+        let small = clip_keep_tail("newest", 400);
+        assert_eq!(small, "newest");
+        let multibyte = "é".repeat(1000);
+        let cut = clip_keep_tail(&multibyte, 101);
+        assert!(cut.chars().count() <= 101);
+        assert!(cut.ends_with('é'));
+    }
+
+    #[test]
+    fn huge_workspace_context_keeps_its_head_with_a_clear_omission_marker() {
+        let context = format!("HEAD-{}", "z".repeat(50_000));
+        let clipped = clip_keep_head(&context, MAX_CONTEXT_CHARS);
+        assert!(clipped.starts_with("HEAD-"));
+        assert!(clipped.ends_with(CONTEXT_OMIT_MARKER));
+        assert_eq!(clipped.chars().count(), MAX_CONTEXT_CHARS);
+        let small = clip_keep_head("short context", MAX_CONTEXT_CHARS);
+        assert_eq!(small, "short context");
     }
 }

@@ -823,7 +823,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let terminal = Arc::new(crate::terminal::SessionRegistry::new());
     let ui = Arc::new(UiBridge::new(Arc::clone(&store), "s1"));
     let cancel = fnscope_agent::CancelToken::new();
-    let registry = build_registry(&root, &terminal, &store, "build", None, ui, &cancel);
+    let registry = build_registry("s2", &root, &terminal, &store, "build", None, ui, &cancel);
 
     let expected = [
         "app.focus",
@@ -859,6 +859,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.applyFix",
         "workspace.checkBlueprint",
         "workspace.clearFocus",
+        "workspace.delete_temp_file",
         "workspace.generateCode",
         "workspace.getFunction",
         "workspace.invokeFn",
@@ -867,6 +868,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.read_file",
         "workspace.scanProject",
         "workspace.searchFunctions",
+        "workspace.search_file",
         "workspace.setFocus",
         "workspace.traceSymbol",
         "workspace.write_file",
@@ -901,6 +903,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(registry.is_executable("blueprint.getDraft"));
     assert!(registry.is_executable("blueprint.getSchema"));
     assert!(registry.is_executable("terminal.run"));
+    assert!(registry.is_executable("workspace.search_file"));
+    assert!(registry.is_executable("workspace.delete_temp_file"));
     assert!(registry.is_executable("todo_write"));
     assert!(registry.is_executable("tools.discover"));
     assert!(registry.is_executable("ui.selectBlock"));

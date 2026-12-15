@@ -558,6 +558,11 @@ fn ask_reads_a_file_and_returns_the_observation_to_the_model() {
         event,
         AgentEvent::InterimMessage { content, .. } if content == "Let me read it."
     )));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ActionProposed { args: Some(args), .. }
+            if args["path"] == "src/greet.ts"
+    )));
 }
 
 #[test]
@@ -616,6 +621,124 @@ fn thought_deltas_arrive_before_the_completion_row() {
         .iter()
         .rposition(|event| matches!(event, AgentEvent::ThoughtDelta { .. }));
     assert!(last_delta < completed);
+    let full_text = sink.events.iter().find_map(|event| match event {
+        AgentEvent::ThoughtCompleted { full_text, .. } => full_text.clone(),
+        _ => None,
+    });
+    assert_eq!(full_text.as_deref(), Some("We need to answer."));
+}
+
+#[test]
+fn oversized_observations_spill_under_the_controller_scope_and_expose_the_path() {
+    struct Huge;
+    impl Tool for Huge {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("huge", "Huge output", &[])
+        }
+        fn execute(&self, _call: &ToolCall) -> ToolResult {
+            ToolResult::done("produced lots", json!({ "text": "x".repeat(30_000) }))
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(Huge));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let scope_id = format!("spill-controller-{stamp}");
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Running huge.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-huge".to_owned(),
+                name: "huge".to_owned(),
+                args: json!({}),
+            }],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    run(
+        &scope_id,
+        1,
+        "build",
+        "Run huge",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    let output = sink
+        .events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Observation { output, .. } => output.clone(),
+            _ => None,
+        })
+        .expect("observation output");
+    assert!(output.contains("\"truncated\":true"), "{output}");
+    let spill_path = crate::spill::scope_dir(&scope_id).join("call-huge.json");
+    assert!(spill_path.is_file(), "spill file missing at {spill_path:?}");
+    assert!(output.contains("spillPath"));
+    assert_eq!(
+        std::fs::read_to_string(&spill_path)
+            .expect("spill")
+            .chars()
+            .count(),
+        output
+            .split("\"fullChars\":")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|value| value.parse::<usize>().ok())
+            .expect("fullChars")
+    );
+    let _ = crate::spill::remove_scope_dir(&scope_id);
+}
+
+#[test]
+fn non_streaming_reasoning_is_preserved_verbatim_in_thought_completed() {
+    struct Reasoning;
+    impl AgentModel for Reasoning {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            Ok(ModelReply::Final("Done.".to_owned()))
+        }
+
+        fn last_reasoning(&self) -> Option<String> {
+            Some("First line of reasoning\nSecond line kept verbatim".to_owned())
+        }
+    }
+    let mut sink = Recorder::default();
+    run(
+        "s2",
+        2,
+        "build",
+        "Answer",
+        &mut Reasoning,
+        &registry(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    let completed = sink.events.iter().find_map(|event| match event {
+        AgentEvent::ThoughtCompleted {
+            summary, full_text, ..
+        } => Some((summary.clone(), full_text.clone())),
+        _ => None,
+    });
+    let (summary, full_text) = completed.expect("thought completed");
+    assert_eq!(summary, "First line of reasoning Second line kept verbatim");
+    assert_eq!(
+        full_text.as_deref(),
+        Some("First line of reasoning\nSecond line kept verbatim")
+    );
 }
 
 #[test]

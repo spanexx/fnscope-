@@ -1,0 +1,235 @@
+//! Managed temporary spill files for oversized tool and runner output.
+//!
+//! Every spilled file lives under `<temp_dir>/fnscope-spill/<scope_id>/`, never
+//! inside the user's repository. The model receives a bounded preview plus the
+//! exact path so it can page through the complete content with workspace tools.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Directory created beneath the system temp directory for every spill file.
+pub const SPILL_DIR_NAME: &str = "fnscope-spill";
+/// Inline character threshold above which an observation is spilled to disk.
+pub const INLINE_OBSERVATION_CHARS: usize = 24_000;
+/// Characters kept from the start of a spilled payload.
+pub const HEAD_PREVIEW_CHARS: usize = 12_000;
+/// Characters kept from the end of a spilled payload.
+pub const TAIL_PREVIEW_CHARS: usize = 4_000;
+/// Stale spill folders older than this are removed when the server starts.
+pub const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// Model-facing instruction embedded in every spill observation.
+pub const SPILL_HINT: &str = "Full output saved to spillPath. Use workspace.read_file with offset/limit or workspace.search_file to inspect specific sections, and workspace.delete_temp_file when finished.";
+
+/// Root directory holding every scope's spill folder.
+pub fn spill_root() -> PathBuf {
+    std::env::temp_dir().join(SPILL_DIR_NAME)
+}
+
+/// Effective spill directory for one scope id. Unsafe path characters are
+/// replaced so a scope id can never escape the spill root.
+pub fn scope_dir(scope_id: &str) -> PathBuf {
+    spill_root().join(sanitize_component(scope_id))
+}
+
+/// Sanitizes one path component while preserving readable ids such as `s2.1`.
+pub fn sanitize_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for (index, character) in value.chars().enumerate() {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+            out.push(character);
+        } else if character == '.' && index > 0 {
+            out.push(character);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+/// Writes one complete UTF-8 spill file and returns its exact path.
+pub fn write_file(scope_id: &str, file_name: &str, content: &str) -> std::io::Result<PathBuf> {
+    let directory = scope_dir(scope_id);
+    fs::create_dir_all(&directory)?;
+    let safe_name = sanitize_component(file_name);
+    let path = directory.join(safe_name);
+    fs::write(&path, content)?;
+    Ok(path)
+}
+
+/// Removes one scope's spill folder; missing folders are not an error.
+pub fn remove_scope_dir(scope_id: &str) -> std::io::Result<()> {
+    match fs::remove_dir_all(scope_dir(scope_id)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes spill files older than `max_age` from the default spill root.
+pub fn cleanup_stale(max_age: Duration) -> usize {
+    cleanup_stale_at(&spill_root(), SystemTime::now(), max_age)
+}
+
+/// Removes spill files older than `max_age` using an explicit clock for tests.
+pub fn cleanup_stale_at(root: &Path, now: SystemTime, max_age: Duration) -> usize {
+    let mut removed = 0usize;
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            let mut children = Vec::new();
+            if let Ok(iter) = fs::read_dir(&path) {
+                for child in iter.flatten() {
+                    children.push(child);
+                }
+            }
+            for child in children {
+                let child_path = child.path();
+                let Ok(child_meta) = child.metadata() else {
+                    continue;
+                };
+                let modified = child_meta.modified().unwrap_or(now);
+                let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+                if age >= max_age {
+                    let result = if child_meta.is_dir() {
+                        fs::remove_dir_all(&child_path)
+                    } else {
+                        fs::remove_file(&child_path)
+                    };
+                    if result.is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+            let empty = fs::read_dir(&path)
+                .map(|mut iter| iter.next().is_none())
+                .unwrap_or(false);
+            if empty {
+                let modified = metadata.modified().unwrap_or(now);
+                let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+                if age >= max_age {
+                    let _ = fs::remove_dir(&path);
+                }
+            }
+        } else {
+            let modified = metadata.modified().unwrap_or(now);
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if age >= max_age && fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// First `limit` characters, never splitting a UTF-8 scalar.
+pub fn head_preview(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// Last `limit` characters, never splitting a UTF-8 scalar.
+pub fn tail_preview(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_owned();
+    }
+    text.chars().skip(count - limit).collect()
+}
+
+/// Number of logical lines in the full spilled text.
+pub fn total_lines(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    }
+}
+
+/// True when `path` exists and canonicalizes inside the spill root.
+pub fn is_inside_spill_root(path: &Path) -> bool {
+    let root = spill_root();
+    let Ok(canonical_root) = root.canonicalize() else {
+        return false;
+    };
+    let Ok(canonical_path) = path.canonicalize() else {
+        return false;
+    };
+    canonical_path.starts_with(&canonical_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn unique_scope(tag: &str) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("spill-test-{tag}-{}-{nanos}", std::process::id())
+    }
+
+    #[test]
+    fn spill_writes_complete_content_under_the_scope_folder() {
+        let scope = unique_scope("complete");
+        let content = format!("first\n{}\nlast", "x".repeat(30_000));
+        let path = write_file(&scope, "call-1.json", &content).expect("spill write");
+        assert!(path.starts_with(spill_root()));
+        assert_eq!(fs::read_to_string(&path).expect("read spill"), content);
+        assert!(is_inside_spill_root(&path));
+        assert_eq!(total_lines(&content), 3);
+        let _ = remove_scope_dir(&scope);
+    }
+
+    #[test]
+    fn previews_are_character_safe_and_bounded() {
+        let text = format!("{}TAIL", "é".repeat(50));
+        let head = head_preview(&text, 10);
+        let tail = tail_preview(&text, 4);
+        assert_eq!(head.chars().count(), 10);
+        assert_eq!(tail, "TAIL");
+        assert_eq!(total_lines(""), 0);
+    }
+
+    #[test]
+    fn cleanup_removes_stale_files_and_keeps_fresh_ones() {
+        let root = std::env::temp_dir().join(format!(
+            "fnscope-spill-cleanup-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let scope = root.join("s9");
+        fs::create_dir_all(&scope).expect("scope");
+        let stale = scope.join("old.txt");
+        let fresh = scope.join("new.txt");
+        fs::write(&stale, "old").expect("stale");
+        fs::write(&fresh, "new").expect("fresh");
+        let now = SystemTime::now();
+        let removed = cleanup_stale_at(&root, now, Duration::ZERO);
+        assert!(removed >= 1);
+        assert!(!root.join("s9").join("old.txt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scope_components_cannot_escape_the_spill_root() {
+        let escaped = sanitize_component("../../etc");
+        assert!(!escaped.contains('/') && !escaped.contains('\\'));
+        assert!(!escaped.starts_with('.'));
+        assert_eq!(sanitize_component(".."), "_.");
+        assert_eq!(sanitize_component("s2.1"), "s2.1");
+    }
+}

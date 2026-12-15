@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::assistant::{self, AssistantBackend, AssistantMessage};
 
 /// Default budget when a session has not chosen one.
-pub const DEFAULT_TOKEN_CEILING: usize = 50_000;
+pub const DEFAULT_TOKEN_CEILING: usize = 200_000;
 /// The fixed system prompt and action/recall contract.
 pub const STATIC_TOKEN_CAP: usize = 2_000;
 /// Tokens reserved for the session culture index.
@@ -1027,7 +1027,7 @@ mod tests {
         let hints: Vec<String> = (1..=8)
             .map(|index| format!("[Memory Hint \u{b7} m{index} (user): {}", "h".repeat(400)))
             .collect();
-        for ceiling in [16_000, 50_000, 100_000] {
+        for ceiling in [16_000, 50_000, 200_000] {
             let layers = build_layers(
                 &session,
                 &messages,

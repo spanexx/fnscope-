@@ -19,11 +19,11 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Default fast model used when the user has not chosen one.
 pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
 /// Default prompt budget in tokens.
-pub const DEFAULT_TOKEN_CEILING: i64 = 50_000;
+pub const DEFAULT_TOKEN_CEILING: i64 = 200_000;
 /// Default culture compaction strategy.
 pub const DEFAULT_COMPACTION_MODE: &str = "deterministic";
 /// Prompt budgets the session builder understands.
-pub const TOKEN_CEILINGS: [i64; 3] = [16_000, 50_000, 100_000];
+pub const TOKEN_CEILINGS: [i64; 3] = [16_000, 50_000, 200_000];
 /// Culture compaction modes the session builder understands.
 pub const COMPACTION_MODES: [&str; 2] = ["deterministic", "llm"];
 
@@ -346,7 +346,7 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
     }
     if let Some(token_ceiling) = update.token_ceiling {
         if !TOKEN_CEILINGS.contains(&token_ceiling) {
-            return Err("token ceiling must be 16000, 50000 or 100000".to_owned());
+            return Err("token ceiling must be 16000, 50000 or 200000".to_owned());
         }
     }
     if let Some(compaction_mode) = update.compaction_mode.as_deref() {
@@ -562,7 +562,7 @@ mod tests {
     fn omitted_ceiling_and_mode_preserve_the_saved_values() {
         let path = temp_path();
         let mut first = update("https://api.example.com/v1", "m", None);
-        first.token_ceiling = Some(100_000);
+        first.token_ceiling = Some(200_000);
         first.compaction_mode = Some("llm".to_owned());
         save(&path, first).expect("seed settings");
 
@@ -571,7 +571,7 @@ mod tests {
         omitted.compaction_mode = None;
         let saved = save(&path, omitted).expect("save without budget fields");
         assert_eq!(saved.model, "m2");
-        assert_eq!(saved.token_ceiling, 100_000);
+        assert_eq!(saved.token_ceiling, 200_000);
         assert_eq!(saved.compaction_mode, "llm");
         let _ = fs::remove_file(&path);
     }
@@ -585,13 +585,13 @@ mod tests {
         )
         .expect("old ai.json");
         let saved = load_saved(&path).expect("load").expect("saved");
-        assert_eq!(saved.token_ceiling, 50_000);
+        assert_eq!(saved.token_ceiling, 200_000);
         assert_eq!(saved.compaction_mode, "deterministic");
         let settings = effective(&path).expect("effective");
-        assert_eq!(settings.token_ceiling, 50_000);
+        assert_eq!(settings.token_ceiling, 200_000);
         assert_eq!(settings.compaction_mode, "deterministic");
         let view = settings.view(None);
-        assert_eq!(view.token_ceiling, 50_000);
+        assert_eq!(view.token_ceiling, 200_000);
         assert_eq!(view.compaction_mode, "deterministic");
         let _ = fs::remove_file(&path);
     }
@@ -605,7 +605,7 @@ mod tests {
         )
         .expect("hand-edited ai.json");
         let settings = effective(&path).expect("effective");
-        assert_eq!(settings.token_ceiling, 50_000);
+        assert_eq!(settings.token_ceiling, 200_000);
         assert_eq!(settings.compaction_mode, "deterministic");
         let _ = fs::remove_file(&path);
     }
