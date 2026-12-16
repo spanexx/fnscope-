@@ -9,7 +9,7 @@ use crate::agent::ui_bridge::{BridgeError, UiBridgeTransport, UiCommand, UiComma
 use async_trait::async_trait;
 use fnscope_agent::{
     AllowAll, CancelToken, NoopObserver, ToolCall, ToolContent, ToolDispatcher, ToolObservation,
-    ToolOrigin, ToolRegistry, ToolSpec,
+    ToolRegistry, ToolSpec,
 };
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// UI transport used when a tool call arrives outside a live browser turn.
-struct UnavailableUiBridge;
+/// UI transport used in tests or when no live UI bridge was composed.
+pub(crate) struct UnavailableUiBridge;
 
 #[async_trait]
 impl UiBridgeTransport for UnavailableUiBridge {
@@ -36,29 +36,32 @@ impl UiBridgeTransport for UnavailableUiBridge {
 /// Everything one native MCP call needs for a single project scope.
 #[derive(Clone)]
 pub struct McpContext {
-    /// Project scope id used for tool paths and spill folders.
+    /// Project scope id used for paths and scope validation.
     pub scope_id: String,
+    /// Scope id used for tool spill folders / child scopes (the live execution scope when active).
+    pub tool_scope_id: String,
     /// Canonical project root; all filesystem tools stay inside it.
     pub root: PathBuf,
     /// Shared terminal session registry.
     pub terminal: Arc<crate::terminal::SessionRegistry>,
     /// Shared store.
     pub store: Arc<Store>,
+    /// Live UI transport (Tauri IPC or SSE) used by screen/UI tools.
+    pub ui: Arc<dyn UiBridgeTransport>,
 }
 
 impl McpContext {
     /// Builds the exact registry the built-in agent would use for this scope.
     fn registry(&self) -> ToolRegistry {
-        let ui: Arc<dyn UiBridgeTransport> = Arc::new(UnavailableUiBridge);
         let cancel = CancelToken::new();
         run::build_registry(
-            &self.scope_id,
+            &self.tool_scope_id,
             &self.root,
             &self.terminal,
             &self.store,
             "build",
             None,
-            ui,
+            Arc::clone(&self.ui),
             &cancel,
         )
     }
@@ -73,14 +76,13 @@ fn tool_entry(spec: &ToolSpec) -> Value {
     })
 }
 
-/// Lists every backend-executable native tool for this scope.
+/// Lists every executable fnscope tool (backend and screen/UI) for this scope.
 pub fn list_tools(ctx: &McpContext) -> Value {
     let registry = ctx.registry();
     let tools: Vec<Value> = registry
         .specs()
         .iter()
         .filter(|spec| registry.is_executable(&spec.name))
-        .filter(|spec| registry.origin(&spec.name) == Some(ToolOrigin::Backend))
         .map(tool_entry)
         .collect();
     json!({ "tools": tools })
@@ -128,7 +130,7 @@ pub fn call_tool(ctx: &McpContext, name: &str, arguments: Value) -> Value {
     let mut gate = AllowAll;
     let mut observer = NoopObserver;
     let mut dispatcher =
-        ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.scope_id);
+        ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.tool_scope_id);
     let observation = dispatcher.dispatch(&call);
     observation_json(&observation)
 }
@@ -320,9 +322,11 @@ mod tests {
         let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
         let ctx = McpContext {
             scope_id: "default".to_owned(),
+            tool_scope_id: "default".to_owned(),
             root: root.clone(),
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store,
+            ui: Arc::new(UnavailableUiBridge),
         };
         let listed = list_tools(&ctx);
         let names: Vec<&str> = listed["tools"]
@@ -333,7 +337,7 @@ mod tests {
             .collect();
         assert!(names.contains(&"workspace.list_dir"));
         assert!(names.contains(&"workspace.write_file"));
-        assert!(!names.contains(&"ui.switchView"));
+        assert!(names.contains(&"ui.switchView"));
         let result = call_tool(&ctx, "workspace.list_dir", json!({ "path": "." }));
         assert_eq!(result["ok"], true);
         assert!(result["data"]["entries"]
@@ -398,9 +402,11 @@ mod tests {
         let tracer = crate::agent::trace::Tracer::new(Arc::clone(&store), "s1", None);
         let ctx = McpContext {
             scope_id: "default".to_owned(),
+            tool_scope_id: "default".to_owned(),
             root: root.clone(),
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store: Arc::clone(&store),
+            ui: Arc::new(UnavailableUiBridge),
         };
         let init = handle_traced_json_rpc(
             &ctx,
@@ -455,6 +461,63 @@ mod tests {
             .message
             .contains("tools/call workspace.list_dir ok=true"));
         assert!(traces[2].message.contains("ok=false"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[derive(Default)]
+    struct RecordingUiBridge {
+        actions: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl UiBridgeTransport for RecordingUiBridge {
+        async fn execute(
+            &self,
+            command: UiCommand,
+            _timeout: Duration,
+        ) -> Result<UiCommandResult, BridgeError> {
+            self.actions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(format!("{command:?}"));
+            Ok(UiCommandResult {
+                ok: true,
+                command_id: command.command_id.clone(),
+                action: command.action,
+                params: command.params,
+                snapshot: json!({ "activeView": "map", "ok": true }),
+                image: None,
+                data: Some(json!({ "changed": true })),
+                timed_out: false,
+                error: None,
+            })
+        }
+    }
+
+    #[test]
+    fn ui_switch_view_dispatches_through_the_live_bridge() {
+        let root = temp_dir("ui-tool");
+        fs::write(root.join("hello.txt"), "hello").expect("fixture");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let bridge = Arc::new(RecordingUiBridge::default());
+        let ctx = McpContext {
+            scope_id: "project-test".to_owned(),
+            tool_scope_id: "s7".to_owned(),
+            root: root.clone(),
+            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
+            store,
+            ui: Arc::clone(&bridge) as Arc<dyn UiBridgeTransport>,
+        };
+        let result = call_tool(&ctx, "ui.switchView", json!({ "view": "map" }));
+        assert_eq!(result["ok"], true);
+        let actions = bridge
+            .actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].contains("ui.switchView"));
+        assert!(actions[0].contains("map"));
         let _ = fs::remove_dir_all(root);
     }
 }

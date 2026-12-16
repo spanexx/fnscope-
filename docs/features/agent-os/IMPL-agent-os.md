@@ -33,18 +33,18 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
 - [x] Update `opencode.rs` session methods to engine id `opencode`; existing tests pass.
 
 ## Phase 2 — OpenCode driver: settings, SSE, permissions, UI tools
-- [ ] Provider config generation from saved AI settings: custom provider `fnscope`, env key
+- [x] Provider config generation from saved AI settings: custom provider `fnscope`, env key
       substitution, model; tests inspect generated JSON and no key in config; verify with local
       `/config` response where practical.
-- [ ] SSE event client: blocking reader thread/channel, event parsing, cancel/timeout; unit
+- [x] SSE event client: blocking reader thread/channel, event parsing, cancel/timeout; unit
       tests for parser and `TurnState::observe_event` (thought deltas, tool transitions, todos,
       step-finish, duplicate suppression).
-- [ ] Turn loop: SSE-first with throttled poll reconciliation/fallback; cancel seals cancelled;
+- [x] Turn loop: SSE-first with throttled poll reconciliation/fallback; cancel seals cancelled;
       trace `sse.*` stages.
-- [ ] Permission bridge: emit `PermissionAsked`/`PermissionReplied`, consult fnscope policy
+- [x] Permission bridge: emit `PermissionAsked`/`PermissionReplied`, consult fnscope policy
       (full/limited/plan) + `permission::wait`, POST OpenCode reply, persist always rules;
       config `permission` asks for mutating/risky tools; unit tests for mapping and reply.
-- [ ] MCP/UI tools: `McpContext` gets active turn scope id + live UI bridge; `list_tools`
+- [x] MCP/UI tools: `McpContext` gets active turn scope id + live UI bridge; `list_tools`
       includes frontend tools; registry built with real bridge; test lists `ui.*` and
       dispatches a UI tool through a MockBridge while an OpenCode turn is active.
 

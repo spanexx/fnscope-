@@ -3,11 +3,11 @@
 //! Access level and mode decide the policy; "Always" rules are persisted per
 //! session so a command family does not ask again. A timeout rejects.
 
-use fnscope_agent::{Effect, PermissionGate, PermissionReply, Policy, ToolCall};
+use fnscope_agent::{CancelToken, Effect, PermissionGate, PermissionReply, Policy, ToolCall};
 use fnscope_store::Store;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a scope waits for a human reply.
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
@@ -32,6 +32,44 @@ pub fn reply(scope_id: &str, call_id: &str, reply: PermissionReply) -> bool {
         Some(sender) => sender.send(reply).is_ok(),
         None => false,
     }
+}
+
+/// Blocks until a UI reply arrives, the cancel flag fires or the deadline passes.
+///
+/// Shared by server-side engines that receive approval requests over their own
+/// protocol (OpenCode SSE, external adapters) and route them through the same
+/// `POST .../permissions/{call_id}` reply route the built-in loop uses.
+pub fn wait_until(
+    scope_id: &str,
+    call_id: &str,
+    deadline: Instant,
+    cancel: &CancelToken,
+) -> PermissionReply {
+    let (sender, receiver) = mpsc::channel();
+    pending()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key(scope_id, call_id), sender);
+    let reply = loop {
+        if cancel.is_cancelled() {
+            break PermissionReply::Reject(Some("cancelled".to_owned()));
+        }
+        if Instant::now() >= deadline {
+            break PermissionReply::Reject(Some("permission request timed out".to_owned()));
+        }
+        match receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(reply) => break reply,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break PermissionReply::Reject(Some("permission channel closed".to_owned()));
+            }
+        }
+    };
+    pending()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&key(scope_id, call_id));
+    reply
 }
 
 /// Gate used by one server turn.

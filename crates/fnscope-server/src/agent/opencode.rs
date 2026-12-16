@@ -5,20 +5,26 @@
 //! It reuses the existing `AgentEvent` store/broadcast stream so the browser drawer
 //! and exports keep working unchanged.
 
+use crate::agent::permission::{self, ServerPermission};
 use crate::agent::run::AgentTurnResult;
 use crate::agent::stream;
 use crate::agent::trace::Tracer;
 use fnscope_agent::events::args_preview;
-use fnscope_agent::{AgentEvent, CancelToken, TaskItem};
+use fnscope_agent::{
+    AgentEvent, CancelToken, Effect, PermissionGate, PermissionReply, TaskItem, ToolCall,
+};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Environment switch that selects the OpenCode runtime instead of the Rust loop.
@@ -31,8 +37,10 @@ pub const OPENCODE_MODEL_ENV: &str = "FNSCOPE_OPENCODE_MODEL";
 pub const OPENCODE_AGENT_ENV: &str = "FNSCOPE_OPENCODE_AGENT";
 /// Upper bound for one OpenCode turn.
 const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// Poll interval while watching one OpenCode session.
+/// Poll interval while watching one OpenCode session when the SSE stream is unavailable.
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
+/// How often the sidecar is reconciled by polling while SSE is delivering live events.
+const RECONCILE_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Normalizes a saved runtime preference to `auto`, `opencode` or `builtin`.
 pub fn normalize_preference(value: &str) -> String {
@@ -150,12 +158,25 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Saved fnscope AI provider settings projected into OpenCode's config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpencodeProvider {
+    /// OpenAI-compatible base URL from fnscope settings.
+    pub base_url: String,
+    /// Model name from fnscope settings.
+    pub model: String,
+    /// API key from fnscope settings (passed via child env, never written to config).
+    pub api_key: Option<String>,
+}
+
 /// One running OpenCode headless server bound to a project scope.
 struct Sidecar {
     base_url: String,
     child: Mutex<Child>,
     log_path: PathBuf,
     config_path: PathBuf,
+    /// Generated config snapshot; a settings change respawns the sidecar.
+    config_json: String,
 }
 
 impl Sidecar {
@@ -318,19 +339,21 @@ impl OpencodeManager {
         project_scope_id: &str,
         root: &Path,
         mcp_base_url: &str,
+        provider: Option<&OpencodeProvider>,
     ) -> anyhow::Result<Arc<Sidecar>> {
         if !self.settings.available {
             anyhow::bail!(
                 "OpenCode binary was not found; install OpenCode or set {OPENCODE_BIN_ENV}"
             );
         }
+        let config_json = opencode_config_json(project_scope_id, mcp_base_url, provider);
         let mut sidecars = self
             .sidecars
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tracer = self.active_tracer(project_scope_id);
         if let Some(sidecar) = sidecars.get(project_scope_id) {
-            if sidecar.is_alive() {
+            if sidecar.is_alive() && sidecar.config_json == config_json {
                 if let Some(tracer) = tracer.as_deref() {
                     tracer.record(
                         "sidecar.reuse",
@@ -341,9 +364,14 @@ impl OpencodeManager {
                 return Ok(Arc::clone(sidecar));
             }
             if let Some(tracer) = tracer.as_deref() {
+                let reason = if sidecar.is_alive() {
+                    "provider/runtime settings changed; respawning"
+                } else {
+                    "tracked sidecar exited; respawning"
+                };
                 tracer.record(
-                    "sidecar.dead",
-                    "tracked sidecar exited; respawning",
+                    "sidecar.replace",
+                    reason,
                     Some(json!({
                         "baseUrl": sidecar.base_url,
                         "logTail": clip_text(&sidecar.log_tail(), 1200),
@@ -352,13 +380,16 @@ impl OpencodeManager {
             }
             sidecars.remove(project_scope_id);
         }
-        let sidecar = Arc::new(spawn_sidecar(
+        let spawned = spawn_sidecar(
             &self.settings,
             project_scope_id,
             root,
             mcp_base_url,
+            provider,
+            &config_json,
             tracer.as_deref(),
-        )?);
+        )?;
+        let sidecar = Arc::new(spawned);
         sidecars.insert(project_scope_id.to_owned(), Arc::clone(&sidecar));
         Ok(sidecar)
     }
@@ -380,10 +411,14 @@ pub struct OpencodeTurnInput {
     pub root: PathBuf,
     /// `plan` or `build`.
     pub mode: String,
+    /// Access level: `full` or `limited`.
+    pub access: String,
     /// User question, stored separately from hidden context.
     pub question: String,
     /// Rendered project context plus hidden focus/reply tail.
     pub context: String,
+    /// Saved fnscope AI provider settings projected into OpenCode.
+    pub provider: Option<OpencodeProvider>,
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
 }
@@ -434,20 +469,45 @@ fn free_port() -> anyhow::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-/// Writes the per-scope OpenCode config with the fnscope remote MCP endpoint attached.
-fn write_opencode_config(
-    config_path: &Path,
+/// OpenCode permission rules: read-only tools stay allowed, mutating/risky tools ask.
+///
+/// The driver answers each ask through fnscope's own `ServerPermission` policy
+/// (`full`/`limited`/`plan`), so OpenCode never gets blanket `allow` for mutations.
+fn opencode_permission_config() -> Value {
+    json!({
+        "*": "allow",
+        "bash": "ask",
+        "edit": "ask",
+        "webfetch": "ask",
+        "task": "ask",
+        "fnscope_workspace_write_file": "ask",
+        "fnscope_workspace_patch_file": "ask",
+        "fnscope_workspace_generateCode": "ask",
+        "fnscope_workspace_scanProject": "ask",
+        "fnscope_terminal_run": "ask",
+        "fnscope_blueprint_upsertSchema": "ask",
+        "fnscope_blueprint_upsertDraft": "ask",
+        "fnscope_blueprint_upsertEdge": "ask",
+        "fnscope_blueprint_wireEdge": "ask",
+        "fnscope_blueprint_deleteSchema": "ask",
+        "fnscope_blueprint_deleteDraft": "ask"
+    })
+}
+
+/// Builds the generated per-scope OpenCode config JSON.
+fn opencode_config_value(
     project_scope_id: &str,
     mcp_base_url: &str,
-) -> anyhow::Result<()> {
+    provider: Option<&OpencodeProvider>,
+) -> Value {
     let mcp_url = format!(
         "{}/api/scopes/{}/agent/mcp",
         mcp_base_url.trim_end_matches('/'),
         project_scope_id
     );
-    let config = json!({
+    let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
-        "permission": "allow",
+        "permission": opencode_permission_config(),
         "mcp": {
             "fnscope": {
                 "type": "remote",
@@ -456,8 +516,44 @@ fn write_opencode_config(
             }
         }
     });
-    fs::write(config_path, serde_json::to_vec_pretty(&config)?)?;
-    Ok(())
+    if let Some(provider) = provider.filter(|provider| {
+        !provider.base_url.trim().is_empty() && !provider.model.trim().is_empty()
+    }) {
+        let mut options = json!({ "baseURL": provider.base_url.trim() });
+        if provider
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty())
+        {
+            // The key is substituted from child env at load time; it never lands in the temp file.
+            options["apiKey"] = json!("{env:FNSCOPE_OPENCODE_API_KEY}");
+        }
+        let model = provider.model.trim();
+        config["provider"] = json!({
+            "fnscope": {
+                "name": "fnscope AI settings",
+                "npm": "@ai-sdk/openai-compatible",
+                "options": options,
+                "models": { model: { "name": model } }
+            }
+        });
+        config["model"] = json!(format!("fnscope/{model}"));
+    }
+    config
+}
+
+/// Serializes the generated per-scope OpenCode config with the fnscope MCP endpoint attached.
+fn opencode_config_json(
+    project_scope_id: &str,
+    mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+) -> String {
+    serde_json::to_string_pretty(&opencode_config_value(
+        project_scope_id,
+        mcp_base_url,
+        provider,
+    ))
+    .unwrap_or_else(|_| "{}".to_owned())
 }
 
 /// Builds the command line for one sidecar process, handling `.cmd` shims on Windows.
@@ -491,6 +587,8 @@ fn spawn_sidecar(
     project_scope_id: &str,
     root: &Path,
     mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+    config_json: &str,
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<Sidecar> {
     let port = free_port()?;
@@ -500,15 +598,26 @@ fn spawn_sidecar(
     fs::create_dir_all(&directory)?;
     let config_path = directory.join("opencode.json");
     let log_path = directory.join("opencode.log");
-    write_opencode_config(&config_path, project_scope_id, mcp_base_url)?;
+    fs::write(&config_path, config_json)?;
     let base_url = format!("http://127.0.0.1:{port}");
     let log = File::create(&log_path)?;
     let spawn_started = Instant::now();
-    let child = sidecar_command(settings, port)
+    let mut command = sidecar_command(settings, port);
+    command
         .current_dir(root)
         .env("OPENCODE_CONFIG", &config_path)
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-        .env_remove("OPENCODE_CONFIG_CONTENT")
+        .env_remove("OPENCODE_CONFIG_CONTENT");
+    if let Some(key) = provider
+        .and_then(|provider| provider.api_key.as_deref())
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        command.env("FNSCOPE_OPENCODE_API_KEY", key);
+    } else {
+        command.env_remove("FNSCOPE_OPENCODE_API_KEY");
+    }
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log))
@@ -626,6 +735,7 @@ fn spawn_sidecar(
         child: Mutex::new(child),
         log_path,
         config_path,
+        config_json: config_json.to_owned(),
     })
 }
 
@@ -1167,12 +1277,16 @@ struct StepTrack {
     thought_started_at: Option<Instant>,
     interim_emitted: bool,
     text_parts: HashMap<String, String>,
+    /// OpenCode part id -> part type (`reasoning`, `text`, `tool`, ...).
+    part_types: HashMap<String, String>,
     finish_reason: Option<String>,
 }
 
 /// Pure-ish translator from OpenCode message snapshots to fnscope agent events.
 struct TurnState {
     baseline: HashSet<String>,
+    /// Message ids the SSE stream identified as assistant messages.
+    assistant_messages: HashSet<String>,
     ordered_messages: Vec<String>,
     steps: HashMap<String, StepTrack>,
     next_step: usize,
@@ -1184,6 +1298,7 @@ impl TurnState {
     fn new(baseline: HashSet<String>) -> Self {
         Self {
             baseline,
+            assistant_messages: HashSet::new(),
             ordered_messages: Vec::new(),
             steps: HashMap::new(),
             next_step: 1,
@@ -1281,6 +1396,270 @@ impl TurnState {
         });
     }
 
+    /// Emits `StepStarted` once for a newly observed assistant message.
+    fn ensure_step(&mut self, message_id: &str, emitter: &mut Emitter) -> usize {
+        if let Some(step) = self.steps.get(message_id) {
+            return step.step;
+        }
+        let step_number = self.next_step;
+        self.next_step += 1;
+        self.ordered_messages.push(message_id.to_owned());
+        self.steps.insert(
+            message_id.to_owned(),
+            StepTrack {
+                step: step_number,
+                started_at: Some(Instant::now()),
+                ..StepTrack::default()
+            },
+        );
+        emitter.emit(AgentEvent::StepStarted {
+            step: step_number,
+            max_steps: 24,
+        });
+        step_number
+    }
+
+    fn observe_reasoning_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
+        let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+        let end = part.pointer("/time/end").and_then(Value::as_u64);
+        let start = part.pointer("/time/start").and_then(Value::as_u64);
+        let mut start_thought = false;
+        if let Some(step) = self.steps.get_mut(message_id) {
+            // Deltas accumulated the real streamed text; a full snapshot only wins when
+            // it is at least as complete, so a late empty/partial snapshot cannot erase it.
+            if !text.trim().is_empty()
+                && text.chars().count() >= step.reasoning_text.chars().count()
+            {
+                step.reasoning_text = text.to_owned();
+            }
+            if !step.reasoning_text.trim().is_empty() && !step.thought_started {
+                step.thought_started = true;
+                step.thought_started_at = Some(Instant::now());
+                start_thought = true;
+            }
+        }
+        if start_thought {
+            if let Some(step) = self.steps.get(message_id) {
+                emitter.emit(AgentEvent::ThoughtStarted { step: step.step });
+            }
+        }
+        if end.is_some() {
+            let duration = match (start, end) {
+                (Some(start), Some(end)) => Some(end.saturating_sub(start)),
+                _ => None,
+            };
+            self.complete_thought(emitter, message_id, duration);
+        }
+    }
+
+    /// Applies one streamed `message.part.delta` (reasoning/thought or visible text).
+    fn observe_delta(
+        &mut self,
+        message_id: &str,
+        part_id: &str,
+        field: &str,
+        delta: &str,
+        emitter: &mut Emitter,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        let mut start_thought = false;
+        let mut emit_delta: Option<(usize, String)> = None;
+        if let Some(step) = self.steps.get_mut(message_id) {
+            let part_type = step
+                .part_types
+                .get(part_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            match (part_type, field) {
+                ("reasoning", "text") => {
+                    if !step.thought_done {
+                        if !step.thought_started {
+                            step.thought_started = true;
+                            step.thought_started_at = Some(Instant::now());
+                            start_thought = true;
+                        }
+                        step.reasoning_text.push_str(delta);
+                        emit_delta = Some((step.step, delta.to_owned()));
+                    }
+                }
+                ("text", "text") => {
+                    step.text_parts
+                        .entry(part_id.to_owned())
+                        .or_default()
+                        .push_str(delta);
+                }
+                _ => {}
+            }
+        }
+        if start_thought {
+            if let Some(step) = self.steps.get(message_id) {
+                emitter.emit(AgentEvent::ThoughtStarted { step: step.step });
+            }
+        }
+        if let Some((step, text)) = emit_delta {
+            emitter.emit(AgentEvent::ThoughtDelta { step, text });
+        }
+    }
+
+    fn observe_tool_part(&mut self, part: &Value, emitter: &mut Emitter) {
+        let tool = part
+            .get("tool")
+            .and_then(Value::as_str)
+            .unwrap_or("tool")
+            .to_owned();
+        let call_id = part
+            .get("callID")
+            .or_else(|| part.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("opencode-tool")
+            .to_owned();
+        let state = part.get("state").cloned().unwrap_or_else(|| json!({}));
+        let status = state
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+            .to_owned();
+        let input = state.get("input").cloned().unwrap_or_else(|| json!({}));
+        let input_is_empty = input.as_object().is_some_and(|object| object.is_empty());
+        let track = self.tools.entry(call_id.clone()).or_default();
+        track.last_status = Some(status.clone());
+        if !track.proposed && (status != "pending" || !input_is_empty) {
+            track.proposed = true;
+            track.started = true;
+            let preview = args_preview(&input, 600);
+            emitter.emit(AgentEvent::ActionProposed {
+                call_id: call_id.clone(),
+                tool: canonical_tool_name(&tool),
+                args_preview: preview,
+                args: Some(input.clone()),
+                risk: "unknown".to_owned(),
+                reason: None,
+            });
+            emitter.emit(AgentEvent::ActionStarted {
+                call_id: call_id.clone(),
+                label: tool_action_label(&tool, &input),
+            });
+        }
+        if !track.observed && status == "completed" {
+            track.observed = true;
+            let parsed = parsed_tool_output(&state);
+            let duration = match (
+                state.pointer("/time/start").and_then(Value::as_u64),
+                state.pointer("/time/end").and_then(Value::as_u64),
+            ) {
+                (Some(start), Some(end)) => Some(end.saturating_sub(start)),
+                _ => None,
+            };
+            let summary = tool_summary(&tool, &state, parsed.as_ref());
+            let output = observation_output(parsed.as_ref(), &state);
+            emitter.emit(AgentEvent::Observation {
+                call_id: call_id.clone(),
+                ok: true,
+                summary,
+                simulated: false,
+                duration_ms: duration,
+                child_scope_id: None,
+                output,
+            });
+            if canonical_tool_name(&tool) == "todo_write" {
+                if let Some(tasks) = tasks_from_tool_output(parsed.as_ref()) {
+                    if tasks != self.tasks {
+                        self.tasks = tasks.clone();
+                        emitter.emit(AgentEvent::TasksUpdated { tasks });
+                    }
+                }
+            }
+            if tool_is_mutating(&tool, &input) {
+                let data = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("data"))
+                    .unwrap_or(&Value::Null);
+                let paths = invalidated_paths(&input, data);
+                emitter.emit(AgentEvent::WorkspaceInvalidated { paths });
+            }
+        }
+        if !track.observed && status == "error" {
+            track.observed = true;
+            emitter.emit(AgentEvent::ActionFailed {
+                call_id: call_id.clone(),
+                error: tool_error_text(&tool, &state),
+                retryable: true,
+            });
+        }
+    }
+
+    fn observe_step_finish(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
+        let reason = part
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("stop")
+            .to_owned();
+        self.complete_thought(emitter, message_id, None);
+        let step_number = self
+            .steps
+            .get(message_id)
+            .map(|step| step.step)
+            .unwrap_or(1);
+        let text = self
+            .steps
+            .get(message_id)
+            .map(|step| {
+                step.text_parts
+                    .values()
+                    .filter(|text| !text.trim().is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default();
+        let mut emit_interim = false;
+        if let Some(step) = self.steps.get_mut(message_id) {
+            if !step.finished {
+                step.finished = true;
+                step.finish_reason = Some(reason.clone());
+                if !text.trim().is_empty() && reason != "stop" && !step.interim_emitted {
+                    step.interim_emitted = true;
+                    emit_interim = true;
+                }
+            }
+        }
+        if emit_interim {
+            emitter.emit(AgentEvent::InterimMessage {
+                step: step_number,
+                content: text.trim().to_owned(),
+            });
+        }
+    }
+
+    /// Applies one OpenCode part snapshot (from polling or SSE part events).
+    fn observe_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
+        let part_type = part.get("type").and_then(Value::as_str).unwrap_or("");
+        let part_id = part.get("id").and_then(Value::as_str).unwrap_or("");
+        if !part_id.is_empty() && !part_type.is_empty() {
+            if let Some(step) = self.steps.get_mut(message_id) {
+                step.part_types
+                    .insert(part_id.to_owned(), part_type.to_owned());
+            }
+        }
+        match part_type {
+            "reasoning" => self.observe_reasoning_part(message_id, part, emitter),
+            "text" => {
+                let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+                if let Some(step) = self.steps.get_mut(message_id) {
+                    let existing = step.text_parts.get(part_id).cloned().unwrap_or_default();
+                    if text.chars().count() >= existing.chars().count() {
+                        step.text_parts.insert(part_id.to_owned(), text.to_owned());
+                    }
+                }
+            }
+            "tool" => self.observe_tool_part(part, emitter),
+            "step-finish" => self.observe_step_finish(message_id, part, emitter),
+            _ => {}
+        }
+    }
+
     /// Processes one message snapshot and emits only newly observed transitions.
     fn observe_messages(&mut self, messages: &[Value], emitter: &mut Emitter) {
         for message in messages {
@@ -1296,205 +1675,87 @@ impl TurnState {
             if self.baseline.contains(message_id) {
                 continue;
             }
-            let is_new = !self.steps.contains_key(message_id);
-            if is_new {
-                let step_number = self.next_step;
-                self.next_step += 1;
-                self.ordered_messages.push(message_id.to_owned());
-                self.steps.insert(
-                    message_id.to_owned(),
-                    StepTrack {
-                        step: step_number,
-                        started_at: Some(Instant::now()),
-                        ..StepTrack::default()
-                    },
-                );
-                emitter.emit(AgentEvent::StepStarted {
-                    step: step_number,
-                    max_steps: 24,
-                });
-            }
+            self.assistant_messages.insert(message_id.to_owned());
+            self.ensure_step(message_id, emitter);
             let parts = message
                 .get("parts")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
             for part in &parts {
-                let part_type = part.get("type").and_then(Value::as_str).unwrap_or("");
-                match part_type {
-                    "reasoning" => {
-                        let text = part.get("text").and_then(Value::as_str).unwrap_or("");
-                        let end = part.pointer("/time/end").and_then(Value::as_u64);
-                        let start = part.pointer("/time/start").and_then(Value::as_u64);
-                        let mut start_thought = false;
-                        if let Some(step) = self.steps.get_mut(message_id) {
-                            if !text.trim().is_empty() {
-                                step.reasoning_text = text.to_owned();
-                                if !step.thought_started {
-                                    step.thought_started = true;
-                                    step.thought_started_at = Some(Instant::now());
-                                    start_thought = true;
-                                }
-                            }
-                        }
-                        if start_thought {
-                            let step_number = self
-                                .steps
-                                .get(message_id)
-                                .map(|step| step.step)
-                                .unwrap_or(1);
-                            emitter.emit(AgentEvent::ThoughtStarted { step: step_number });
-                        }
-                        if end.is_some() {
-                            let duration = match (start, end) {
-                                (Some(start), Some(end)) => Some(end.saturating_sub(start)),
-                                _ => None,
-                            };
-                            self.complete_thought(emitter, message_id, duration);
-                        }
-                    }
-                    "text" => {
-                        let part_id = part.get("id").and_then(Value::as_str).unwrap_or("");
-                        let text = part.get("text").and_then(Value::as_str).unwrap_or("");
-                        if let Some(step) = self.steps.get_mut(message_id) {
-                            step.text_parts.insert(part_id.to_owned(), text.to_owned());
-                        }
-                    }
-                    "tool" => {
-                        let tool = part
-                            .get("tool")
-                            .and_then(Value::as_str)
-                            .unwrap_or("tool")
-                            .to_owned();
-                        let call_id = part
-                            .get("callID")
-                            .or_else(|| part.get("id"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("opencode-tool")
-                            .to_owned();
-                        let state = part.get("state").cloned().unwrap_or_else(|| json!({}));
-                        let status = state
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("pending")
-                            .to_owned();
-                        let input = state.get("input").cloned().unwrap_or_else(|| json!({}));
-                        let input_is_empty =
-                            input.as_object().is_some_and(|object| object.is_empty());
-                        let track = self.tools.entry(call_id.clone()).or_default();
-                        track.last_status = Some(status.clone());
-                        if !track.proposed && (status != "pending" || !input_is_empty) {
-                            track.proposed = true;
-                            track.started = true;
-                            let preview = args_preview(&input, 600);
-                            emitter.emit(AgentEvent::ActionProposed {
-                                call_id: call_id.clone(),
-                                tool: canonical_tool_name(&tool),
-                                args_preview: preview,
-                                args: Some(input.clone()),
-                                risk: "unknown".to_owned(),
-                                reason: None,
-                            });
-                            emitter.emit(AgentEvent::ActionStarted {
-                                call_id: call_id.clone(),
-                                label: tool_action_label(&tool, &input),
-                            });
-                        }
-                        if !track.observed && status == "completed" {
-                            track.observed = true;
-                            let parsed = parsed_tool_output(&state);
-                            let duration = match (
-                                state.pointer("/time/start").and_then(Value::as_u64),
-                                state.pointer("/time/end").and_then(Value::as_u64),
-                            ) {
-                                (Some(start), Some(end)) => Some(end.saturating_sub(start)),
-                                _ => None,
-                            };
-                            let summary = tool_summary(&tool, &state, parsed.as_ref());
-                            let output = observation_output(parsed.as_ref(), &state);
-                            emitter.emit(AgentEvent::Observation {
-                                call_id: call_id.clone(),
-                                ok: true,
-                                summary,
-                                simulated: false,
-                                duration_ms: duration,
-                                child_scope_id: None,
-                                output,
-                            });
-                            if canonical_tool_name(&tool) == "todo_write" {
-                                if let Some(tasks) = tasks_from_tool_output(parsed.as_ref()) {
-                                    if tasks != self.tasks {
-                                        self.tasks = tasks.clone();
-                                        emitter.emit(AgentEvent::TasksUpdated { tasks });
-                                    }
-                                }
-                            }
-                            if tool_is_mutating(&tool, &input) {
-                                let data = parsed
-                                    .as_ref()
-                                    .and_then(|value| value.get("data"))
-                                    .unwrap_or(&Value::Null);
-                                let paths = invalidated_paths(&input, data);
-                                emitter.emit(AgentEvent::WorkspaceInvalidated { paths });
-                            }
-                        }
-                        if !track.observed && status == "error" {
-                            track.observed = true;
-                            emitter.emit(AgentEvent::ActionFailed {
-                                call_id: call_id.clone(),
-                                error: tool_error_text(&tool, &state),
-                                retryable: true,
-                            });
-                        }
-                    }
-                    "step-finish" => {
-                        let reason = part
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("stop")
-                            .to_owned();
-                        self.complete_thought(emitter, message_id, None);
-                        let step_number = self
-                            .steps
-                            .get(message_id)
-                            .map(|step| step.step)
-                            .unwrap_or(1);
-                        let text = self
-                            .steps
-                            .get(message_id)
-                            .map(|step| {
-                                step.text_parts
-                                    .values()
-                                    .filter(|text| !text.trim().is_empty())
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n")
-                            })
-                            .unwrap_or_default();
-                        let mut emit_interim = false;
-                        if let Some(step) = self.steps.get_mut(message_id) {
-                            if !step.finished {
-                                step.finished = true;
-                                step.finish_reason = Some(reason.clone());
-                                if !text.trim().is_empty()
-                                    && reason != "stop"
-                                    && !step.interim_emitted
-                                {
-                                    step.interim_emitted = true;
-                                    emit_interim = true;
-                                }
-                            }
-                        }
-                        if emit_interim {
-                            emitter.emit(AgentEvent::InterimMessage {
-                                step: step_number,
-                                content: text.trim().to_owned(),
-                            });
-                        }
-                    }
-                    _ => {}
+                self.observe_part(message_id, part, emitter);
+            }
+        }
+    }
+
+    /// Processes one OpenCode SSE event (`{id,type,properties}`) for this session.
+    fn observe_event(&mut self, session_id: &str, event: &Value, emitter: &mut Emitter) {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let props = event.get("properties").cloned().unwrap_or(Value::Null);
+        let event_session = props
+            .get("sessionID")
+            .and_then(Value::as_str)
+            .or_else(|| props.pointer("/info/sessionID").and_then(Value::as_str))
+            .or_else(|| props.pointer("/part/sessionID").and_then(Value::as_str));
+        if event_session.is_some_and(|value| value != session_id) {
+            return;
+        }
+        match event_type {
+            "message.updated" => {
+                let Some(info) = props.get("info") else {
+                    return;
+                };
+                let Some(message_id) = info.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                if self.baseline.contains(message_id) {
+                    return;
+                }
+                if info.get("role").and_then(Value::as_str) == Some("assistant") {
+                    self.assistant_messages.insert(message_id.to_owned());
+                    self.ensure_step(message_id, emitter);
                 }
             }
+            "message.part.updated" => {
+                let Some(part) = props.get("part") else {
+                    return;
+                };
+                let Some(message_id) = part.get("messageID").and_then(Value::as_str) else {
+                    return;
+                };
+                if self.baseline.contains(message_id)
+                    || !self.assistant_messages.contains(message_id)
+                {
+                    return;
+                }
+                self.ensure_step(message_id, emitter);
+                let part = part.clone();
+                self.observe_part(message_id, &part, emitter);
+            }
+            "message.part.delta" => {
+                let Some(message_id) = props.get("messageID").and_then(Value::as_str) else {
+                    return;
+                };
+                if self.baseline.contains(message_id)
+                    || !self.assistant_messages.contains(message_id)
+                {
+                    return;
+                }
+                let part_id = props.get("partID").and_then(Value::as_str).unwrap_or("");
+                let field = props.get("field").and_then(Value::as_str).unwrap_or("");
+                let delta = props.get("delta").and_then(Value::as_str).unwrap_or("");
+                self.observe_delta(message_id, part_id, field, delta, emitter);
+            }
+            "todo.updated" => {
+                if let Some(todos) = props
+                    .get("todos")
+                    .and_then(Value::as_array)
+                    .or_else(|| props.get("items").and_then(Value::as_array))
+                {
+                    self.observe_todos(todos, emitter);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1705,7 +1966,366 @@ fn snapshot_fingerprint(messages: &[Value], busy: bool, tasks: usize) -> String 
     )
 }
 
-/// Runs the sidecar request/poll loop, returning `(seal reason, reply text)`.
+/// Blocking SSE stream reader handle; stops within one read timeout on request.
+struct SseStream {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl SseStream {
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SseStream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Opens `GET /event` on the sidecar and streams parsed `data:` payloads over a channel.
+///
+/// Raw TCP with a short read timeout is used so the reader thread can stop within
+/// 200ms when a turn ends, instead of leaking one blocked HTTP thread per turn.
+fn spawn_sse_reader(
+    base_url: &str,
+    tracer: Option<Arc<Tracer>>,
+) -> anyhow::Result<(SseStream, mpsc::Receiver<Value>)> {
+    let addr = base_url
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    let mut stream = TcpStream::connect(addr)
+        .map_err(|error| anyhow::anyhow!("could not connect to {addr}/event: {error}"))?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let request = format!(
+        "GET /event HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let (sender, receiver) = mpsc::channel::<Value>();
+    let handle = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if thread_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    buffer.extend_from_slice(&chunk[..read]);
+                    while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
+                        let line = String::from_utf8_lossy(&buffer[..position])
+                            .trim()
+                            .to_owned();
+                        buffer.drain(..=position);
+                        let Some(data) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let data = data.trim();
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if let Ok(value) = serde_json::from_str::<Value>(data) {
+                            if sender.send(value).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+        if let Some(tracer) = tracer.as_deref() {
+            tracer.record("sse.closed", "OpenCode event stream closed", None);
+        }
+    });
+    Ok((
+        SseStream {
+            stop,
+            handle: Some(handle),
+        },
+        receiver,
+    ))
+}
+
+/// Maps one OpenCode permission/action name to fnscope's policy action + resource args.
+fn permission_policy_call(permission: &str, patterns: &[String]) -> (String, Value) {
+    let first = patterns.first().map(String::as_str).unwrap_or("*");
+    let canonical = canonical_tool_name(permission);
+    match canonical.as_str() {
+        "terminal.run" | "terminal.send" => {
+            (canonical.clone(), json!({ "command": patterns.join(" ") }))
+        }
+        "workspace.write_file" | "workspace.patch_file" => (canonical, json!({ "path": first })),
+        "workspace.generateCode" => {
+            // OpenCode asks for every generateCode; treat as a real (non-dry) generation
+            // so limited access still prompts while full access allows.
+            (canonical, json!({ "dryRun": false }))
+        }
+        "workspace.read_file" | "workspace.list_dir" | "workspace.search_file" => {
+            (canonical, json!({ "path": first }))
+        }
+        _ => match permission {
+            "bash" | "shell" => (
+                "terminal.run".to_owned(),
+                json!({ "command": patterns.join(" ") }),
+            ),
+            "edit" | "write" | "patch" => {
+                ("workspace.write_file".to_owned(), json!({ "path": first }))
+            }
+            "webfetch" => ("webfetch".to_owned(), json!({ "url": first })),
+            _ => (canonical, json!({})),
+        },
+    }
+}
+
+fn trace_record(
+    tracer: Option<&Tracer>,
+    stage: &str,
+    message: impl Into<String>,
+    data: Option<Value>,
+) {
+    if let Some(tracer) = tracer {
+        tracer.record(stage, message, data);
+    }
+}
+
+/// Sends one permission decision back to OpenCode.
+fn reply_opencode_permission(
+    client: &OpenCodeClient,
+    request_id: &str,
+    reply: &PermissionReply,
+) -> anyhow::Result<()> {
+    let body = match reply {
+        PermissionReply::Once => json!({ "reply": "once" }),
+        PermissionReply::Always => json!({ "reply": "always" }),
+        PermissionReply::Reject(feedback) => {
+            let mut body = json!({ "reply": "reject" });
+            if let Some(feedback) = feedback.as_deref().filter(|text| !text.trim().is_empty()) {
+                body["message"] = json!(feedback.trim());
+            }
+            body
+        }
+    };
+    let (status, response) = client.post_json(&format!("/permission/{request_id}/reply"), &body)?;
+    if status >= 400 {
+        anyhow::bail!("OpenCode permission reply failed (HTTP {status}): {response}");
+    }
+    Ok(())
+}
+
+/// Routes one OpenCode permission request through fnscope's policy and UI reply route.
+#[allow(clippy::too_many_arguments)]
+fn handle_permission_event(
+    event: &Value,
+    client: &OpenCodeClient,
+    input: &OpencodeTurnInput,
+    execution_scope: &str,
+    deadline: Instant,
+    handled: &mut HashSet<String>,
+    emitter: &mut Emitter,
+    tracer: Option<&Tracer>,
+) {
+    let props = event.get("properties").cloned().unwrap_or(Value::Null);
+    let request_id = props
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| props.get("requestID").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_owned();
+    if request_id.is_empty() || !handled.insert(request_id.clone()) {
+        return;
+    }
+    let permission = props
+        .get("permission")
+        .and_then(Value::as_str)
+        .or_else(|| props.get("action").and_then(Value::as_str))
+        .unwrap_or("tool")
+        .to_owned();
+    let patterns: Vec<String> = props
+        .get("patterns")
+        .and_then(Value::as_array)
+        .or_else(|| props.get("resources").and_then(Value::as_array))
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let (policy_name, args) = permission_policy_call(&permission, &patterns);
+    let call = ToolCall {
+        id: request_id.clone(),
+        name: policy_name.clone(),
+        args: args.clone(),
+    };
+    let mut gate = ServerPermission::for_session(
+        execution_scope,
+        &input.mode,
+        &input.access,
+        Arc::clone(&input.store),
+        &input.session_id,
+    );
+    let effect = gate.check(&call);
+    trace_record(
+        tracer,
+        "permission.check",
+        format!(
+            "request={request_id} permission={permission} policy={policy_name} effect={effect:?} mode={} access={}",
+            input.mode, input.access
+        ),
+        Some(json!({
+            "requestId": request_id,
+            "permission": permission,
+            "policyTool": policy_name,
+            "patterns": patterns,
+            "effect": format!("{effect:?}"),
+            "mode": input.mode,
+            "access": input.access,
+        })),
+    );
+    match effect {
+        Effect::Allow => {
+            if let Err(error) =
+                reply_opencode_permission(client, &request_id, &PermissionReply::Once)
+            {
+                trace_record(tracer, "permission.reply_failed", error.to_string(), None);
+            }
+        }
+        Effect::Deny => {
+            let reason = if input.mode == "plan" {
+                "fnscope plan mode blocks mutating actions"
+            } else {
+                "fnscope policy denies this action"
+            };
+            if let Err(error) = reply_opencode_permission(
+                client,
+                &request_id,
+                &PermissionReply::Reject(Some(reason.to_owned())),
+            ) {
+                trace_record(tracer, "permission.reply_failed", error.to_string(), None);
+            }
+        }
+        Effect::Ask => {
+            let resources = if patterns.is_empty() {
+                vec![permission.clone()]
+            } else {
+                patterns.clone()
+            };
+            let preview = if patterns.is_empty() {
+                format!("OpenCode requests `{permission}`")
+            } else {
+                format!("OpenCode requests `{permission}`: {}", patterns.join(", "))
+            };
+            emitter.emit(AgentEvent::PermissionAsked {
+                call_id: request_id.clone(),
+                action: permission.clone(),
+                resources,
+                preview,
+            });
+            let reply =
+                permission::wait_until(execution_scope, &request_id, deadline, &input.cancel);
+            let (label, feedback) = match &reply {
+                PermissionReply::Once => ("once", None),
+                PermissionReply::Always => ("always", None),
+                PermissionReply::Reject(feedback) => ("reject", feedback.clone()),
+            };
+            if matches!(reply, PermissionReply::Always) {
+                gate.remember(&call);
+            }
+            emitter.emit(AgentEvent::PermissionReplied {
+                call_id: request_id.clone(),
+                reply: label.to_owned(),
+                feedback: feedback.clone(),
+            });
+            trace_record(
+                tracer,
+                "permission.reply",
+                format!("request={request_id} reply={label}"),
+                None,
+            );
+            if let Err(error) = reply_opencode_permission(client, &request_id, &reply) {
+                trace_record(tracer, "permission.reply_failed", error.to_string(), None);
+            }
+        }
+    }
+}
+
+/// Applies one SSE event: status/idle flags, permission bridge, or canonical translation.
+#[allow(clippy::too_many_arguments)]
+fn handle_sse_event(
+    event: &Value,
+    session_id: &str,
+    client: &OpenCodeClient,
+    input: &OpencodeTurnInput,
+    execution_scope: &str,
+    deadline: Instant,
+    state: &mut TurnState,
+    emitter: &mut Emitter,
+    handled_permissions: &mut HashSet<String>,
+    saw_busy: &mut bool,
+    idle_seen: &mut bool,
+    tracer: Option<&Tracer>,
+) {
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    match event_type {
+        "session.status" => {
+            let status = event
+                .pointer("/properties/status/type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if status == "busy" {
+                *saw_busy = true;
+                trace_record(tracer, "sse.status", "busy", None);
+            } else if status == "idle" {
+                *idle_seen = true;
+                trace_record(tracer, "sse.status", "idle", None);
+            }
+        }
+        "session.idle" => {
+            *idle_seen = true;
+            trace_record(tracer, "sse.idle", "session.idle", None);
+        }
+        "session.error" => {
+            trace_record(
+                tracer,
+                "sse.error",
+                clip_text(&event.to_string(), 500),
+                None,
+            );
+        }
+        "permission.asked" | "permission.updated" | "permission.v2.asked" => {
+            handle_permission_event(
+                event,
+                client,
+                input,
+                execution_scope,
+                deadline,
+                handled_permissions,
+                emitter,
+                tracer,
+            );
+        }
+        _ => state.observe_event(session_id, event, emitter),
+    }
+}
+
+/// Runs the sidecar turn: SSE events stream live, with polling as reconciliation/fallback.
 fn run_sidecar_turn(
     manager: &OpencodeManager,
     input: &OpencodeTurnInput,
@@ -1718,8 +2338,13 @@ fn run_sidecar_turn(
         }
     };
     let started = Instant::now();
-    let sidecar =
-        manager.ensure_sidecar(&input.project_scope_id, &input.root, &input.mcp_base_url)?;
+    let execution_scope = emitter.scope_id.clone();
+    let sidecar = manager.ensure_sidecar(
+        &input.project_scope_id,
+        &input.root,
+        &input.mcp_base_url,
+        input.provider.as_ref(),
+    )?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
     let session_id = ensure_session(
         &client,
@@ -1736,11 +2361,18 @@ fn run_sidecar_turn(
         Some(json!({ "opencodeSessionId": session_id, "existingMessages": baseline.len() })),
     );
     let prompt = compose_prompt(&input.context, &input.question, &input.mode);
+    let prompt_model = manager.settings.model.clone().or_else(|| {
+        input
+            .provider
+            .as_ref()
+            .filter(|provider| !provider.model.trim().is_empty())
+            .map(|provider| ("fnscope".to_owned(), provider.model.trim().to_owned()))
+    });
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
         "agent": manager.settings.agent,
     });
-    if let Some((provider, model)) = &manager.settings.model {
+    if let Some((provider, model)) = &prompt_model {
         body["model"] = json!({ "providerID": provider, "modelID": model });
     }
     trace(
@@ -1749,9 +2381,7 @@ fn run_sidecar_turn(
             "chars={} agent={} model={}",
             prompt.chars().count(),
             manager.settings.agent,
-            manager
-                .settings
-                .model
+            prompt_model
                 .as_ref()
                 .map(|(provider, model)| format!("{provider}/{model}"))
                 .unwrap_or_else(|| "default".to_owned())
@@ -1760,12 +2390,41 @@ fn run_sidecar_turn(
             "opencodeSessionId": session_id,
             "promptChars": prompt.chars().count(),
             "agent": manager.settings.agent,
-            "model": manager.settings.model,
+            "model": prompt_model,
+            "providerBaseUrl": input.provider.as_ref().map(|provider| provider.base_url.clone()),
+            "providerKeySet": input.provider.as_ref().and_then(|provider| provider.api_key.as_ref()).is_some(),
         })),
     );
+
+    // Start the event stream before prompting so very fast providers cannot emit their
+    // first reasoning deltas before the listener exists.
+    let mut sse_stop: Option<SseStream> = None;
+    let mut sse_receiver: Option<mpsc::Receiver<Value>> = None;
+    match spawn_sse_reader(&sidecar.base_url, tracer.clone()) {
+        Ok((stop, receiver)) => {
+            sse_stop = Some(stop);
+            sse_receiver = Some(receiver);
+            trace(
+                "sse.connected",
+                "subscribed to /event stream".to_owned(),
+                None,
+            );
+        }
+        Err(error) => {
+            trace(
+                "sse.fallback",
+                format!("event stream unavailable; polling: {error}"),
+                None,
+            );
+        }
+    }
+
     let (status, response) =
         client.post_json(&format!("/session/{session_id}/prompt_async"), &body)?;
     if status >= 400 {
+        if let Some(stop) = sse_stop.as_mut() {
+            stop.stop();
+        }
         let body_text = response.get("text").cloned().unwrap_or(response);
         trace(
             "prompt.failed",
@@ -1783,29 +2442,38 @@ fn run_sidecar_turn(
     let mut state = TurnState::new(baseline);
     let deadline = Instant::now() + TURN_TIMEOUT;
     let mut saw_busy = false;
+    let mut idle_seen = false;
     let mut first_assistant_seen: Option<Instant> = None;
     let mut poll_count = 0u32;
     let mut last_fingerprint = String::new();
+    let mut handled_permissions: HashSet<String> = HashSet::new();
+    let mut sse_alive = sse_receiver.is_some();
+    let mut next_reconcile = Instant::now();
     let end_reason;
-    std::thread::sleep(Duration::from_millis(120));
     loop {
         if input.cancel.is_cancelled() {
             trace(
                 "turn.cancel",
-                format!("cancelled during poll {poll_count}"),
+                format!("cancelled during turn loop {poll_count}"),
                 None,
             );
             let _ = client.abort(&session_id);
+            if let Some(stop) = sse_stop.as_mut() {
+                stop.stop();
+            }
             end_reason = "cancelled";
             break;
         }
         if Instant::now() >= deadline {
             trace(
                 "turn.timeout",
-                format!("timed out during poll {poll_count}"),
+                format!("timed out during turn loop {poll_count}"),
                 None,
             );
             let _ = client.abort(&session_id);
+            if let Some(stop) = sse_stop.as_mut() {
+                stop.stop();
+            }
             trace(
                 "turn.polls",
                 format!(
@@ -1819,81 +2487,177 @@ fn run_sidecar_turn(
                 "OpenCode turn timed out before the session became idle.".to_owned(),
             ));
         }
-        let messages = match client.messages(&session_id) {
-            Ok(messages) => messages,
-            Err(error) => {
-                let tail = sidecar.log_tail();
-                trace(
-                    "messages.failed",
-                    clip_text(&error.to_string(), 400),
-                    Some(
-                        json!({ "error": error.to_string(), "sidecarLogTail": clip_text(&tail, 2000) }),
-                    ),
-                );
-                return Err(anyhow::anyhow!(
-                    "OpenCode messages failed: {error}; sidecar log: {}",
-                    tail
-                ));
+
+        // Drain SSE events immediately; every part delta becomes a canonical event now.
+        if let Some(receiver) = sse_receiver.as_ref() {
+            let wait = if sse_alive {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_millis(10)
+            };
+            match receiver.recv_timeout(wait) {
+                Ok(event) => {
+                    let mut batch = vec![event];
+                    while let Ok(next) = receiver.try_recv() {
+                        batch.push(next);
+                        if batch.len() >= 64 {
+                            break;
+                        }
+                    }
+                    for event in batch {
+                        handle_sse_event(
+                            &event,
+                            &session_id,
+                            &client,
+                            input,
+                            &execution_scope,
+                            deadline,
+                            &mut state,
+                            emitter,
+                            &mut handled_permissions,
+                            &mut saw_busy,
+                            &mut idle_seen,
+                            tracer.as_deref(),
+                        );
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if sse_alive {
+                        sse_alive = false;
+                        trace(
+                            "sse.disconnected",
+                            "event stream ended; falling back to polling".to_owned(),
+                            None,
+                        );
+                    }
+                }
             }
-        };
-        state.observe_messages(&messages, emitter);
-        if state.has_new_assistant() && first_assistant_seen.is_none() {
-            first_assistant_seen = Some(Instant::now());
+        } else {
+            std::thread::sleep(Duration::from_millis(40));
         }
-        poll_count += 1;
-        let mut todo_count = state.tasks.len();
-        if poll_count % 4 == 0 {
+
+        // The idle event is authoritative for completion, but reconcile messages first
+        // so the final assistant text and todos are complete before sealing.
+        if idle_seen {
+            if let Ok(messages) = client.messages(&session_id) {
+                state.observe_messages(&messages, emitter);
+            }
             if let Ok(todos) = client.todos(&session_id) {
-                todo_count = todos.len();
                 state.observe_todos(&todos, emitter);
             }
-        }
-        let busy = client.session_busy(&session_id).unwrap_or(saw_busy);
-        let fingerprint = snapshot_fingerprint(&messages, busy, todo_count);
-        if fingerprint != last_fingerprint {
-            last_fingerprint = fingerprint.clone();
             trace(
-                "poll.change",
-                clip_text(
-                    &format!(
-                        "poll {poll_count} {}ms {fingerprint}",
-                        started.elapsed().as_millis()
-                    ),
-                    400,
-                ),
-                Some(json!({
-                    "poll": poll_count,
-                    "elapsedMs": started.elapsed().as_millis(),
-                    "fingerprint": fingerprint,
-                })),
+                "turn.idle_event",
+                format!("session.idle after {}ms", started.elapsed().as_millis()),
+                None,
             );
-        }
-        if busy {
-            saw_busy = true;
-        } else if saw_busy {
             end_reason = "session_idle";
             break;
-        } else if state.looks_complete() {
-            end_reason = "looks_complete";
-            break;
-        } else if state.has_new_assistant()
-            && state.no_running_tools()
-            && first_assistant_seen.is_some_and(|seen| seen.elapsed() >= Duration::from_millis(800))
-        {
-            end_reason = "idle_with_reply";
-            break;
         }
-        std::thread::sleep(POLL_INTERVAL);
+
+        // Polling is throttled reconciliation while SSE works, and the primary loop on fallback.
+        if Instant::now() >= next_reconcile {
+            next_reconcile = Instant::now()
+                + if sse_alive {
+                    RECONCILE_INTERVAL
+                } else {
+                    POLL_INTERVAL
+                };
+            let messages = match client.messages(&session_id) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    if sse_alive {
+                        trace(
+                            "messages.reconcile_failed",
+                            clip_text(&error.to_string(), 400),
+                            None,
+                        );
+                        Vec::new()
+                    } else {
+                        let tail = sidecar.log_tail();
+                        trace(
+                            "messages.failed",
+                            clip_text(&error.to_string(), 400),
+                            Some(json!({
+                                "error": error.to_string(),
+                                "sidecarLogTail": clip_text(&tail, 2000),
+                            })),
+                        );
+                        return Err(anyhow::anyhow!(
+                            "OpenCode messages failed: {error}; sidecar log: {}",
+                            tail
+                        ));
+                    }
+                }
+            };
+            state.observe_messages(&messages, emitter);
+            if state.has_new_assistant() && first_assistant_seen.is_none() {
+                first_assistant_seen = Some(Instant::now());
+            }
+            poll_count += 1;
+            let mut todo_count = state.tasks.len();
+            if !sse_alive || poll_count % 2 == 0 {
+                if let Ok(todos) = client.todos(&session_id) {
+                    todo_count = todos.len();
+                    state.observe_todos(&todos, emitter);
+                }
+            }
+            let busy = client
+                .session_busy(&session_id)
+                .unwrap_or(saw_busy || sse_alive);
+            let fingerprint = snapshot_fingerprint(&messages, busy, todo_count);
+            if fingerprint != last_fingerprint {
+                last_fingerprint = fingerprint.clone();
+                trace(
+                    "poll.change",
+                    clip_text(
+                        &format!(
+                            "poll {poll_count} {}ms {fingerprint}",
+                            started.elapsed().as_millis()
+                        ),
+                        400,
+                    ),
+                    Some(json!({
+                        "poll": poll_count,
+                        "elapsedMs": started.elapsed().as_millis(),
+                        "fingerprint": fingerprint,
+                    })),
+                );
+            }
+            if busy {
+                saw_busy = true;
+            } else if !sse_alive
+                && (saw_busy
+                    || state.looks_complete()
+                    || (state.has_new_assistant()
+                        && state.no_running_tools()
+                        && first_assistant_seen
+                            .is_some_and(|seen| seen.elapsed() >= Duration::from_millis(800))))
+            {
+                end_reason = if saw_busy {
+                    "session_idle"
+                } else if state.looks_complete() {
+                    "looks_complete"
+                } else {
+                    "idle_with_reply"
+                };
+                break;
+            }
+        }
+    }
+    if let Some(stop) = sse_stop.as_mut() {
+        stop.stop();
     }
     trace(
         "turn.polls",
         format!(
-            "polls={poll_count} sawBusy={saw_busy} end={end_reason} elapsedMs={}",
+            "polls={poll_count} sawBusy={saw_busy} sse={sse_alive} end={end_reason} elapsedMs={}",
             started.elapsed().as_millis()
         ),
         Some(json!({
             "polls": poll_count,
             "sawBusy": saw_busy,
+            "sse": sse_alive,
             "endReason": end_reason,
             "elapsedMs": started.elapsed().as_millis(),
         })),
@@ -2254,6 +3018,243 @@ mod tests {
         assert_eq!(
             store.opencode_session_id(&session.id).expect("read"),
             Some("ses_two".to_owned())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn provider_config_uses_fnscope_settings_and_env_key() {
+        let provider = OpencodeProvider {
+            base_url: "https://api.example/v1".to_owned(),
+            model: "gpt-x".to_owned(),
+            api_key: Some("sk-secret".to_owned()),
+        };
+        let config = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&provider));
+        assert_eq!(
+            config["provider"]["fnscope"]["options"]["baseURL"],
+            "https://api.example/v1"
+        );
+        assert_eq!(
+            config["provider"]["fnscope"]["options"]["apiKey"],
+            "{env:FNSCOPE_OPENCODE_API_KEY}"
+        );
+        assert_eq!(
+            config["provider"]["fnscope"]["models"]["gpt-x"]["name"],
+            "gpt-x"
+        );
+        assert_eq!(config["model"], "fnscope/gpt-x");
+        assert_eq!(config["permission"]["bash"], "ask");
+        assert_eq!(config["permission"]["edit"], "ask");
+        assert_eq!(config["permission"]["*"], "allow");
+        assert_eq!(
+            config["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
+        );
+        let serialized =
+            opencode_config_json("project-1", "http://127.0.0.1:1234", Some(&provider));
+        assert!(!serialized.contains("sk-secret"));
+        assert!(serialized.contains("{env:FNSCOPE_OPENCODE_API_KEY}"));
+
+        let keyless = OpencodeProvider {
+            base_url: "http://localhost:11434/v1".to_owned(),
+            model: "local".to_owned(),
+            api_key: None,
+        };
+        let plain = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&keyless));
+        assert!(plain["provider"]["fnscope"]["options"]
+            .get("apiKey")
+            .is_none());
+        let none = opencode_config_value("project-1", "http://127.0.0.1:1234", None);
+        assert!(none.get("provider").is_none());
+    }
+
+    #[test]
+    fn permission_policy_call_maps_opencode_names_to_canonical_tools() {
+        let (name, args) = permission_policy_call("bash", &["rm -rf build".to_owned()]);
+        assert_eq!(name, "terminal.run");
+        assert_eq!(args["command"], "rm -rf build");
+        let (name, args) =
+            permission_policy_call("fnscope_workspace_write_file", &["src/app.ts".to_owned()]);
+        assert_eq!(name, "workspace.write_file");
+        assert_eq!(args["path"], "src/app.ts");
+        let (name, _) =
+            permission_policy_call("fnscope_blueprint_upsertSchema", &["Room".to_owned()]);
+        assert_eq!(name, "blueprint.upsertSchema");
+        let (name, args) = permission_policy_call("fnscope_workspace_generateCode", &[]);
+        assert_eq!(name, "workspace.generateCode");
+        assert_eq!(args["dryRun"], false);
+    }
+
+    #[test]
+    fn sse_events_stream_thoughts_and_tools_once() {
+        let (root, store) = temp_store("sse-stream");
+        let store = Arc::new(store);
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut state = TurnState::new(HashSet::new());
+        let event = |kind: &str, properties: Value| json!({ "id": "evt_test", "type": kind, "properties": properties });
+
+        state.observe_event(
+            "ses_test",
+            &event(
+                "message.updated",
+                json!({ "sessionID": "ses_test", "info": { "id": "msg_a", "role": "assistant", "sessionID": "ses_test" } }),
+            ),
+            &mut emitter,
+        );
+        state.observe_event(
+            "ses_test",
+            &event(
+                "message.part.updated",
+                json!({
+                    "sessionID": "ses_test",
+                    "part": { "id": "prt_r", "messageID": "msg_a", "type": "reasoning", "text": "", "time": { "start": 1000 } }
+                }),
+            ),
+            &mut emitter,
+        );
+        for delta in ["Think", "ing"] {
+            state.observe_event(
+                "ses_test",
+                &event(
+                    "message.part.delta",
+                    json!({ "sessionID": "ses_test", "messageID": "msg_a", "partID": "prt_r", "field": "text", "delta": delta }),
+                ),
+                &mut emitter,
+            );
+        }
+        let kinds = |store: &Store| -> Vec<String> {
+            store
+                .list_agent_events("s1", 0)
+                .expect("events")
+                .into_iter()
+                .map(|event| event.kind)
+                .collect()
+        };
+        let after_deltas = kinds(&store);
+        assert_eq!(
+            after_deltas
+                .iter()
+                .filter(|kind| *kind == "StepStarted")
+                .count(),
+            1
+        );
+        assert_eq!(
+            after_deltas
+                .iter()
+                .filter(|kind| *kind == "ThoughtStarted")
+                .count(),
+            1
+        );
+        let delta_texts: Vec<String> = store
+            .list_agent_events("s1", 0)
+            .expect("events")
+            .into_iter()
+            .filter(|event| event.kind == "ThoughtDelta")
+            .map(|event| {
+                serde_json::from_str::<Value>(&event.payload_json).expect("payload")["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(delta_texts, vec!["Think".to_owned(), "ing".to_owned()]);
+
+        state.observe_event(
+            "ses_test",
+            &event(
+                "message.part.updated",
+                json!({
+                    "sessionID": "ses_test",
+                    "part": { "id": "prt_r", "messageID": "msg_a", "type": "reasoning", "text": "Thinking", "time": { "start": 1000, "end": 1500 } }
+                }),
+            ),
+            &mut emitter,
+        );
+        state.observe_event(
+            "ses_test",
+            &event(
+                "message.part.updated",
+                json!({
+                    "sessionID": "ses_test",
+                    "part": {
+                        "id": "prt_t", "messageID": "msg_a", "type": "tool", "tool": "fnscope_workspace_read_file", "callID": "call-1",
+                        "state": { "status": "running", "input": { "path": "src/app.ts" } }
+                    }
+                }),
+            ),
+            &mut emitter,
+        );
+        state.observe_event(
+            "ses_test",
+            &event(
+                "message.part.updated",
+                json!({
+                    "sessionID": "ses_test",
+                    "part": {
+                        "id": "prt_t", "messageID": "msg_a", "type": "tool", "tool": "fnscope_workspace_read_file", "callID": "call-1",
+                        "state": {
+                            "status": "completed", "input": { "path": "src/app.ts" },
+                            "output": "{\"summary\":\"Read src/app.ts\",\"data\":{\"path\":\"src/app.ts\"}}",
+                            "time": { "start": 1000, "end": 1040 }
+                        }
+                    }
+                }),
+            ),
+            &mut emitter,
+        );
+        // A polling snapshot of the same message must not duplicate any row.
+        state.observe_messages(
+            &[assistant_message(
+                "msg_a",
+                vec![
+                    json!({ "id": "prt_r", "type": "reasoning", "text": "Thinking", "time": { "start": 1000, "end": 1500 } }),
+                    json!({
+                        "id": "prt_t", "type": "tool", "tool": "fnscope_workspace_read_file", "callID": "call-1",
+                        "state": {
+                            "status": "completed", "input": { "path": "src/app.ts" },
+                            "output": "{\"summary\":\"Read src/app.ts\",\"data\":{\"path\":\"src/app.ts\"}}",
+                            "time": { "start": 1000, "end": 1040 }
+                        }
+                    }),
+                ],
+            )],
+            &mut emitter,
+        );
+        let events = kinds(&store);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|kind| *kind == "ThoughtCompleted")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|kind| *kind == "ActionProposed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|kind| *kind == "ActionStarted")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events.iter().filter(|kind| *kind == "Observation").count(),
+            1
+        );
+        assert_eq!(
+            events.iter().filter(|kind| *kind == "StepStarted").count(),
+            1
         );
         let _ = fs::remove_dir_all(root);
     }

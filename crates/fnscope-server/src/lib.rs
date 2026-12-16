@@ -1869,11 +1869,27 @@ fn mcp_context(
             "the system store is unavailable".to_owned(),
         ));
     };
+    let tracer = state
+        .engines
+        .active_tracer(&scope.id)
+        .or_else(|| state.opencode.active_tracer(&scope.id));
+    let tool_scope_id = tracer
+        .as_ref()
+        .map(|tracer| tracer.scope_id().to_owned())
+        .unwrap_or_else(|| scope.id.clone());
+    let ui: Arc<dyn agent::ui_bridge::UiBridgeTransport> = state.ui_bridge().unwrap_or_else(|| {
+        Arc::new(agent::ui_bridge::SseUiBridge::new(
+            Arc::clone(&store),
+            tool_scope_id.clone(),
+        ))
+    });
     Ok(agent::mcp_bridge::McpContext {
         scope_id: scope.id.clone(),
+        tool_scope_id,
         root: scope.scan_root.clone(),
         terminal: Arc::clone(&state.terminal),
         store,
+        ui,
     })
 }
 
@@ -2467,7 +2483,15 @@ async fn answer_in_scope(
         request.focus.as_deref(),
         request.active_context.as_deref(),
     );
-    let (backend, model, vision, session_token_ceiling, session_compaction_mode) = {
+    let (
+        backend,
+        model,
+        vision,
+        session_token_ceiling,
+        session_compaction_mode,
+        provider_base_url,
+        provider_api_key,
+    ) = {
         let ai = state
             .ai
             .read()
@@ -2478,6 +2502,8 @@ async fn answer_in_scope(
             crate::ai_settings::is_vision_model(&ai.settings.model),
             ai.settings.token_ceiling,
             ai.settings.compaction_mode.clone(),
+            ai.settings.base_url.clone(),
+            ai.settings.request_key(),
         )
     };
     let active_engine = state.engines.active_id();
@@ -2768,8 +2794,14 @@ async fn answer_in_scope(
                     mcp_base_url: format!("http://127.0.0.1:{}", state.bind.port()),
                     root,
                     mode: mode.to_owned(),
+                    access: access.to_owned(),
                     question: question.clone(),
                     context: sidecar_context,
+                    provider: Some(agent::opencode::OpencodeProvider {
+                        base_url: provider_base_url,
+                        model: model.clone(),
+                        api_key: provider_api_key,
+                    }),
                     cancel: cancel.clone(),
                 };
                 let manager = Arc::clone(&state.opencode);
