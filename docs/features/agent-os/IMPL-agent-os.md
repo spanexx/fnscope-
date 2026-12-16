@@ -67,7 +67,7 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
       `npm --prefix ui test` (166 passed), `npm --prefix ui run check` (`UI_CHECK_OK`),
       `bash scripts/check-culture.sh` (`CULTURE_OK`).
 - [x] Commit each layer green, push, open PR, register native `gh stack` chain; never merge.
-- [ ] Rebuild/install surfaces where feasible and run `bash scripts/check-surfaces.sh`; verify
+- [x] Rebuild/install surfaces where feasible and run `bash scripts/check-surfaces.sh`; verify
       desktop window + live smoke.
 
 ## Verification commands

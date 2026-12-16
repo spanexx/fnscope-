@@ -1061,3 +1061,24 @@ Stack: PR #54 `feat/opencode-sidecar` → PR #55 `feature/agent-os-kernel` → P
 desktop smoke still pending; external NDJSON adapters declare permissions capability but do not
 route approvals through fnscope yet; OpenCode `always` rules persist per session via shared gate.
 Next: rebuild/reinstall surfaces, run `check-surfaces.sh`, live smoke, and stop at human review.
+
+**Layer 3 final delivery evidence — 2026-12-16.** Desktop workflow run `49925037737` green
+(all platform packages). Installed all four surfaces from the workflow (`cargo install` WSL CLI,
+Windows CLI installer, NSIS desktop installer silent, relaunch). `bash scripts/check-surfaces.sh`
+→ `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop at UI stamp
+`ba5d8a9608566ef9`. Live desktop smoke on installed app (pid 12380, port 64118): health reported
+`agentRuntime=opencode`, `opencodeAvailable=true`; a turn wrote `hello.txt` (`hello from desktop
+opencode trace smoke`); events included live `ThoughtDelta` x13, `ThoughtStarted`,
+`ThoughtCompleted`, `ActionProposed/Started`, `Observation`, `WorkspaceInvalidated` with paths,
+`FinalReply`, `ScopeSealed`; zero fake `Thinking` rows, zero prefixed tool names, zero raw MCP
+summaries; trace had 53 entries including `sse.connected`, `sse.status` x6, `sse.idle`,
+`mcp.call`, `permission.check`, `turn.idle_event`; `GET /api/agent/engines` returned
+`active=opencode` with builtin/opencode available and all core capabilities true; `GET
+/api/scopes/{id}/assistant/engine` returned external session `ses_d7ee7b956ffet9wWPLYBxP3yx9`.
+Cleanup verification: a second scope with a completed OpenCode turn deleted with HTTP 200, its
+`fnscope-opencode/<scope>` temp dir gone, no matching sidecar process left; old orphan sidecar
+from the previous build (pids 17988/10492 port 54174) was killed during cleanup. Npm registry
+download URLs for `opencode-windows-x64`/`opencode-linux-x64` 1.19.5 answered HTTP 200. Open
+risks: one transient 500 observed on the first smoke delete while the scope was still removed
+(second controlled turn+delete returned 200 cleanly); external NDJSON permissions remain
+declared-only; stack is open at PRs #54/#55/#57/#58 and stops at the human merge gate.
