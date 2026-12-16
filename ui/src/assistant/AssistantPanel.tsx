@@ -34,12 +34,13 @@ import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
-import { fetchScopeEvents, fetchScopeTrace } from '../api';
+import { fetchAssistantEngine, fetchScopeEvents, fetchScopeTrace } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
 import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
-import { insertMessageRef } from './session';
+import { engineDisplayName, insertMessageRef, shortenSessionId } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
+import type { AgentTraceEntry, AssistantEngineInfo } from '../lib/types';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
 import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';
@@ -165,11 +166,75 @@ export default function AssistantPanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [exportOpen, setExportOpen] = useState(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const [engineInfo, setEngineInfo] = useState<AssistantEngineInfo | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [traceEntries, setTraceEntries] = useState<AgentTraceEntry[]>([]);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceError, setTraceError] = useState<string | null>(null);
+  const [copiedSession, setCopiedSession] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const scopeId = scope?.id ?? null;
+  useEffect(() => {
+    if (!scope || scope.compatibility) {
+      setEngineInfo(null);
+      return undefined;
+    }
+    let cancelled = false;
+    fetchAssistantEngine(scope)
+      .then((info) => {
+        if (!cancelled) setEngineInfo(info);
+      })
+      .catch(() => {
+        // Older servers have no engine route; the header still shows the runtime id.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeId, sessionId, turns.length, busy]);
+
+  const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
+  const engineName =
+    engineInfo?.engine?.name ??
+    engineDisplayName(engineInfo?.engineId ?? agentRuntime ?? undefined);
+
+  const copySessionId = async () => {
+    if (!externalSessionId) return;
+    try {
+      await navigator.clipboard.writeText(externalSessionId);
+      setCopiedSession(true);
+      window.setTimeout(() => setCopiedSession(false), 1500);
+    } catch {
+      // Clipboard failures leave the full id visible for manual copy.
+    }
+  };
+
+  const openSessionLog = async () => {
+    setLogOpen(true);
+    setTraceLoading(true);
+    setTraceError(null);
+    try {
+      const seqs = turns
+        .filter((turn) => turn.role === 'assistant' && typeof turn.seq === 'number')
+        .map((turn) => turn.seq as number);
+      const latest = seqs.length ? Math.max(...seqs) : null;
+      if (latest !== null && scope) {
+        setTraceEntries(await fetchScopeTrace(scope, `s${latest}`));
+      } else {
+        setTraceEntries([]);
+      }
+    } catch (caught) {
+      setTraceError(caught instanceof Error ? caught.message : String(caught));
+      setTraceEntries([]);
+    } finally {
+      setTraceLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!exportOpen) return undefined;
@@ -380,7 +445,11 @@ export default function AssistantPanel({
       access,
       focus,
       traces,
-      runtime: { agent: agentRuntime },
+      runtime: {
+        agent: agentRuntime,
+        engineName,
+        engineSessionId: externalSessionId,
+      },
     });
     const text =
       format === 'json'
@@ -1079,15 +1148,22 @@ export default function AssistantPanel({
           </span>
           {agentRuntime ? (
             <span
-              title={
-                agentRuntime === 'opencode'
-                  ? 'Assistant turns run through the local OpenCode sidecar'
-                  : 'Assistant turns run through the built-in controller'
-              }
+              title={`Assistant turns run through the ${engineName} engine`}
               className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted"
             >
-              {agentRuntime === 'opencode' ? 'OpenCode' : 'Built-in'}
+              {engineName}
             </span>
+          ) : null}
+          {externalSessionId ? (
+            <button
+              type="button"
+              onClick={() => void openSessionLog()}
+              title={`Open session log · ${externalSessionId}`}
+              aria-label={`Open session log for ${externalSessionId}`}
+              className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] text-muted transition-colors hover:border-accent/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              {shortenSessionId(externalSessionId)}
+            </button>
           ) : null}
           <div className="flex shrink-0 items-center gap-0.5">
             <IconButton
@@ -1699,6 +1775,104 @@ export default function AssistantPanel({
             </div>
           </div>
         </form>
+      {logOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Assistant session log"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setLogOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') setLogOpen(false);
+          }}
+        >
+          <div className="flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-2xl">
+            <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
+              <span className="text-[12px] font-medium text-ink">Session log</span>
+              <span className="rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted">
+                {engineName}
+              </span>
+              <div className="flex-1" />
+              <IconButton
+                label="Close session log"
+                size="sm"
+                onClick={() => setLogOpen(false)}
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </IconButton>
+            </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-3">
+              <div className="space-y-1.5">
+                <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
+                  Engine session
+                </p>
+                {externalSessionId ? (
+                  <div className="flex items-start gap-2">
+                    <code
+                      title={externalSessionId}
+                      className="min-w-0 flex-1 break-all rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] text-ink"
+                    >
+                      {externalSessionId}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void copySessionId()}
+                      aria-label="Copy engine session id"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-bg px-2 py-1.5 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      {copiedSession ? (
+                        <Check className="h-3 w-3 text-ok" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {copiedSession ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-faint">
+                    No external engine session is bound to this conversation yet.
+                  </p>
+                )}
+                {engineInfo?.session?.directory ? (
+                  <p className="break-all font-mono text-[10px] text-faint">
+                    Directory: {engineInfo.session.directory}
+                  </p>
+                ) : null}
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
+                  Latest turn trace
+                </p>
+                {traceLoading ? (
+                  <div className="flex items-center gap-2 py-2 text-[11px] text-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                    Reading trace…
+                  </div>
+                ) : traceError ? (
+                  <p className="text-[11px] text-warn">{traceError}</p>
+                ) : traceEntries.length === 0 ? (
+                  <p className="text-[11px] text-faint">No trace entries for this turn yet.</p>
+                ) : (
+                  <ol className="space-y-1">
+                    {traceEntries.map((entry) => (
+                      <li
+                        key={`${entry.scopeId}-${entry.seq}`}
+                        className="rounded-md border border-line/70 bg-bg px-2 py-1.5 font-mono text-[10px] leading-4 text-muted"
+                      >
+                        <span className="text-faint">#{entry.seq}</span>{' '}
+                        <span className="text-accent">{entry.stage}</span>{' '}
+                        <span className="break-words text-ink">{entry.message}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

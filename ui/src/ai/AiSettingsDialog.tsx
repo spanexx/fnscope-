@@ -13,7 +13,10 @@ import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import {
+  engineDescriptor,
+  fetchAgentEngines,
   fetchAiSettings,
+  installOpencodeEngine,
   resetAiSettings,
   saveAiSettings,
   saveAssistantSessionSettings,
@@ -23,11 +26,13 @@ import {
   COMPACTION_MODES,
   DEFAULT_COMPACTION_MODE,
   DEFAULT_TOKEN_CEILING,
+  engineDisplayName,
   sessionSettingsFromAi,
   sessionSettingsPayload,
   TOKEN_CEILINGS,
 } from '../assistant/session';
 import type {
+  AgentEnginesResponse,
   AgentRuntimePreference,
   AiSettings,
   AssistantCompactionMode,
@@ -106,9 +111,11 @@ export default function AiSettingsDialog({
     DEFAULT_COMPACTION_MODE
   );
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimePreference>('auto');
+  const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -144,10 +151,61 @@ export default function AiSettingsDialog({
     return () => controller.abort();
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const controller = new AbortController();
+    fetchAgentEngines(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setEngines(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEngines(null);
+      });
+    return () => controller.abort();
+  }, [open]);
+
   if (!open) return null;
 
-  const busy = loading || saving || testing;
+  const busy = loading || saving || testing || installing;
   const pill = aiStatusPill(settings);
+  const runtimeOptions: Array<{ id: string; label: string }> =
+    engines && engines.engines.length
+      ? [
+          { id: 'auto', label: 'Auto' },
+          ...engines.engines.map((engine) => ({
+            id: engine.id,
+            label: engine.name,
+          })),
+        ]
+      : RUNTIME_OPTIONS.map((runtime) => ({
+          id: runtime,
+          label: RUNTIME_LABEL[runtime] ?? runtime,
+        }));
+  const opencodeEngine = engineDescriptor(engines?.engines, 'opencode');
+  const activeEngine = engines?.engines.find((engine) => engine.active);
+  const opencodeMissing = opencodeEngine !== undefined && !opencodeEngine.available;
+
+  async function handleInstallOpencode() {
+    setInstalling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const list = await installOpencodeEngine();
+      setEngines(list);
+      onSaved();
+      const installed = engineDescriptor(list.engines, 'opencode');
+      setNotice(
+        installed?.available
+          ? 'OpenCode installed. Auto and OpenCode runtime choices are now available.'
+          : 'Install finished, but OpenCode is still unavailable.'
+      );
+    } catch (caught) {
+      console.error('[fnscope] installing OpenCode failed:', caught);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setInstalling(false);
+    }
+  }
 
   async function runTest() {
     setTesting(true);
@@ -199,6 +257,13 @@ export default function AiSettingsDialog({
       }
       if (saved.agentRuntime === 'opencode') {
         setNotice('Saved. OpenCode is now the assistant runtime.');
+        setSaving(false);
+      } else if (
+        saved.agentRuntime &&
+        saved.agentRuntime !== 'builtin' &&
+        saved.agentRuntime !== 'auto'
+      ) {
+        setNotice(`Saved. ${engineDisplayName(saved.agentRuntime)} is now the assistant engine.`);
         setSaving(false);
       } else if (saved.configured) {
         await runTest();
@@ -301,37 +366,60 @@ export default function AiSettingsDialog({
                     </p>
                   </div>
                   <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-bg p-0.5">
-                    {RUNTIME_OPTIONS.map((runtime) => (
+                    {runtimeOptions.map((runtime) => (
                       <button
-                        key={runtime}
+                        key={runtime.id}
                         type="button"
-                        aria-pressed={agentRuntime === runtime}
+                        aria-pressed={agentRuntime === runtime.id}
                         disabled={busy}
-                        onClick={() => setAgentRuntime(runtime)}
+                        onClick={() => setAgentRuntime(runtime.id)}
                         title={
-                          runtime === 'auto'
+                          runtime.id === 'auto'
                             ? 'Use OpenCode when an OpenCode binary is available, otherwise built-in'
-                            : runtime === 'opencode'
+                            : runtime.id === 'opencode'
                               ? 'Run assistant turns through the local OpenCode sidecar'
-                              : 'Run assistant turns through the built-in Rust controller'
+                              : runtime.id === 'builtin'
+                                ? 'Run assistant turns through the built-in Rust controller'
+                                : `Run assistant turns through the ${runtime.label} engine adapter`
                         }
                         className={`rounded-md px-2 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
-                          agentRuntime === runtime
+                          agentRuntime === runtime.id
                             ? 'bg-accent font-medium text-accent-ink'
                             : 'text-muted hover:text-ink'
                         }`}
                       >
-                        {RUNTIME_LABEL[runtime]}
+                        {runtime.label}
                       </button>
                     ))}
                   </div>
                 </div>
                 <p className="font-mono text-[10px] leading-4 text-faint">
-                  {settings?.agentRuntime === 'opencode'
-                    ? `Active: OpenCode${settings.opencodeBinary ? ` · ${settings.opencodeBinary}` : ''}`
-                    : `Active: Built-in${settings?.opencodeAvailable === false ? ' · OpenCode not found' : ''}`}
+                  Active:{' '}
+                  {activeEngine?.name ?? engineDisplayName(settings?.agentRuntime)}
+                  {activeEngine?.binary ? ` · ${activeEngine.binary}` : ''}
+                  {!activeEngine && settings?.opencodeBinary
+                    ? ` · ${settings.opencodeBinary}`
+                    : ''}
+                  {settings?.opencodeAvailable === false && activeEngine?.id !== 'opencode'
+                    ? ' · OpenCode not found'
+                    : ''}
                   {settings?.opencodeReason ? ` · ${settings.opencodeReason}` : ''}
                 </p>
+                {opencodeMissing ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleInstallOpencode()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2 py-1 text-[10.5px] font-medium text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {installing ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <PlugZap className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {installing ? 'Installing OpenCode…' : 'Install OpenCode'}
+                  </button>
+                ) : null}
               </div>
 
               <div className="space-y-3">

@@ -936,6 +936,9 @@ impl WorkspaceServer {
         validate_workspace_config(&config).map_err(anyhow::Error::msg)?;
         // Remove spill folders left behind by older turns before serving new ones.
         let _ = fnscope_agent::spill::cleanup_stale(fnscope_agent::spill::STALE_AFTER);
+        let stale = std::time::Duration::from_secs(24 * 60 * 60);
+        let _ = crate::agent::opencode::prune_stale(stale);
+        let _ = crate::agent::engine::prune_stale_engines(stale);
         if let Some(path) = config.db_path.as_ref() {
             Store::open(path)?;
         }
@@ -1015,6 +1018,8 @@ impl WorkspaceServer {
             let _ = sender.send(());
         }
         let _ = self.task.await;
+        // Stop every agent engine process and remove its temp state before exiting.
+        self.state.engines.shutdown_all();
         // `self` drops here; the guard removes server.json only if it still names this pid.
     }
 }

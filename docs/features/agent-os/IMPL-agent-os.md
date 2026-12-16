@@ -49,24 +49,24 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
       dispatches a UI tool through a MockBridge while an OpenCode turn is active.
 
 ## Phase 3 — Lifecycle, provisioning, visible logs
-- [ ] Discovery order adds sibling binary + per-user engines dir; pinned version constant;
+- [x] Discovery order adds sibling binary + per-user engines dir; pinned version constant;
       install endpoint + downloader/unpack (or verified download) with tests using local file
       fixtures; descriptor reports installed path.
-- [ ] Cleanup: process-tree kill, temp dir removal, active turn cleanup, `cleanup_project`,
+- [x] Cleanup: process-tree kill, temp dir removal, active turn cleanup, `cleanup_project`,
       `shutdown_all`, `prune_stale` at startup; wire scope delete + server shutdown; tests for
       cleanup and stale prune; live verify no `opencode serve` left.
-- [ ] `GET /api/scopes/{id}/assistant/engine`: engine descriptor + mapped external session.
-- [ ] UI: engine selector from registry, one-click install button/progress, engine pill +
+- [x] `GET /api/scopes/{id}/assistant/engine`: engine descriptor + mapped external session.
+- [x] UI: engine selector from registry, one-click install button/progress, engine pill +
       shortened copyable session id + session log/trace drawer, export runtime/session; tests
       (pure formatting, api types, export builder, AI selector behavior where unit-testable).
-- [ ] Docs update (`PRD-TRD`/`IMPL` delivery notes), drift entries if locked prior docs changed,
+- [x] Docs update (`PRD-TRD`/`IMPL` delivery notes), drift entries if locked prior docs changed,
       goal ledger appended, `simulate.sh` post-impl, drift review report (subagent), reconcile.
 
 ## Phase 4 — Gates + stack
-- [ ] `cargo fmt --all -- --check`, `cargo test --workspace`, `bash ui/build.sh`,
-      `node --test ui/test/*.mjs` (repo's npm test), `npm --prefix ui run check`,
-      `bash scripts/check-culture.sh`.
-- [ ] Commit each layer green, push, open PR, register native `gh stack` chain; never merge.
+- [x] `cargo fmt --all -- --check`, `cargo test --workspace`, `bash ui/build.sh`,
+      `npm --prefix ui test` (166 passed), `npm --prefix ui run check` (`UI_CHECK_OK`),
+      `bash scripts/check-culture.sh` (`CULTURE_OK`).
+- [x] Commit each layer green, push, open PR, register native `gh stack` chain; never merge.
 - [ ] Rebuild/install surfaces where feasible and run `bash scripts/check-surfaces.sh`; verify
       desktop window + live smoke.
 

@@ -1,7 +1,10 @@
 import { graphSummary } from './lib/graph';
 import type {
+  AgentEngineDescriptor,
+  AgentEnginesResponse,
   AgentTraceEntry,
   AiSettings,
+  AssistantEngineInfo,
   AiSettingsUpdate,
   AiTestResult,
   AssistantAction,
@@ -1019,6 +1022,55 @@ export async function fetchScopeTrace(
     throw new SyntaxError('scope trace response is malformed');
   }
   return raw.entries as AgentTraceEntry[];
+}
+
+/** Lists installed agent engines and the active operating-system selection. */
+export async function fetchAgentEngines(
+  signal?: AbortSignal
+): Promise<AgentEnginesResponse> {
+  const raw = await requestJson('/api/agent/engines', { signal });
+  if (!isRecord(raw) || typeof raw.active !== 'string' || !Array.isArray(raw.engines)) {
+    throw new SyntaxError('agent engines response is malformed');
+  }
+  return raw as unknown as AgentEnginesResponse;
+}
+
+/** One-click installs the pinned OpenCode engine; returns the refreshed registry. */
+export async function installOpencodeEngine(
+  signal?: AbortSignal
+): Promise<AgentEnginesResponse> {
+  const raw = await requestJson('/api/agent/engines/opencode/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ engine: 'opencode' }),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.active !== 'string' || !Array.isArray(raw.engines)) {
+    throw new SyntaxError('engine install response is malformed');
+  }
+  return raw as unknown as AgentEnginesResponse;
+}
+
+/** Reads the active engine and the mapped external session id for this conversation. */
+export async function fetchAssistantEngine(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<AssistantEngineInfo> {
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/engine`;
+  const raw = await requestJson(url, { signal });
+  if (!isRecord(raw) || typeof raw.engineId !== 'string' || !Array.isArray(raw.sessions)) {
+    throw new SyntaxError('assistant engine response is malformed');
+  }
+  return raw as unknown as AssistantEngineInfo;
+}
+
+/** Finds one engine descriptor by id. */
+export function engineDescriptor(
+  engines: readonly AgentEngineDescriptor[] | null | undefined,
+  id: string | null | undefined
+): AgentEngineDescriptor | undefined {
+  if (!engines || !id) return undefined;
+  return engines.find((engine) => engine.id === id);
 }
 
 /** Resolves one suspended permission request inside a scope. */

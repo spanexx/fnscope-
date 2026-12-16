@@ -88,8 +88,12 @@ export interface SessionExport {
   exportedAt: string;
   mode: 'plan' | 'build';
   access: 'full' | 'limited';
-  /** Effective assistant runtime when the export was taken. */
-  runtime?: { agent: AgentRuntime | null };
+  /** Effective assistant runtime/engine when the export was taken. */
+  runtime?: {
+    agent: AgentRuntime | null;
+    engineName?: string;
+    engineSessionId?: string | null;
+  };
   messages: ExportedMessage[];
   toolCalls: ExportedToolCall[];
 }
@@ -105,7 +109,11 @@ export interface SessionExportInput {
   /** Persisted trace entries keyed by execution scope id (`s2`, ...). */
   traces?: Record<string, AgentTraceEntry[]>;
   /** Effective assistant runtime at export time. */
-  runtime?: { agent: AgentRuntime | null };
+  runtime?: {
+    agent: AgentRuntime | null;
+    engineName?: string;
+    engineSessionId?: string | null;
+  };
   now?: Date;
 }
 
@@ -423,7 +431,11 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     );
   }
   if (exportValue.runtime) {
-    lines.push(`- Runtime: ${exportValue.runtime.agent ?? 'unknown'}`);
+    const engine = exportValue.runtime.engineName ?? exportValue.runtime.agent ?? 'unknown';
+    lines.push(`- Runtime: ${engine}`);
+    if (exportValue.runtime.engineSessionId) {
+      lines.push(`- Engine session: ${exportValue.runtime.engineSessionId}`);
+    }
   }
   lines.push('', `Messages: ${exportValue.messages.length}`, `Tool calls: ${exportValue.toolCalls.length}`);
   for (const message of exportValue.messages) {

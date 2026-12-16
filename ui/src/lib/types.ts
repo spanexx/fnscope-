@@ -630,11 +630,59 @@ export interface TerminalOutput {
   text: string;
 }
 
-/** Effective assistant runtime chosen by the server. */
-export type AgentRuntime = 'opencode' | 'builtin';
+/** Effective assistant runtime/engine id chosen by the server. */
+export type AgentRuntime = string;
 
-/** Saved assistant runtime preference; auto prefers OpenCode when installed. */
-export type AgentRuntimePreference = 'auto' | 'opencode' | 'builtin';
+/** Saved assistant runtime preference: auto, builtin, opencode or an external engine id. */
+export type AgentRuntimePreference = string;
+
+/** Declared capabilities of one agent engine. */
+export interface AgentEngineCapabilities {
+  streaming: boolean;
+  thoughts: boolean;
+  permissions: boolean;
+  uiTools: boolean;
+  images: boolean;
+  resume: boolean;
+}
+
+/** One engine entry returned by GET /api/agent/engines. */
+export interface AgentEngineDescriptor {
+  id: string;
+  name: string;
+  source: string;
+  version: string;
+  active: boolean;
+  available: boolean;
+  binary?: string;
+  reason?: string;
+  capabilities: AgentEngineCapabilities;
+}
+
+/** Engine registry response. */
+export interface AgentEnginesResponse {
+  active: string;
+  preference: string;
+  envForced: boolean;
+  engines: AgentEngineDescriptor[];
+}
+
+/** One engine-session binding for a conversation. */
+export interface EngineSessionBinding {
+  engineId: string;
+  externalSessionId: string;
+  directory: string;
+  updatedAt: string;
+}
+
+/** Response of GET /api/scopes/{id}/assistant/engine. */
+export interface AssistantEngineInfo {
+  assistantSessionId: string | null;
+  engineId: string;
+  engine?: AgentEngineDescriptor | null;
+  session: EngineSessionBinding | null;
+  sessions: EngineSessionBinding[];
+}
 
 /** Health payload; assistant setup is separate from server liveness. */
 export interface HealthStatus {

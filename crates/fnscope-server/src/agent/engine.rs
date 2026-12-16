@@ -490,6 +490,76 @@ impl EngineRegistry {
             .get(project_scope_id)
             .cloned()
     }
+
+    /// Kills/removes any engine state bound to one project scope (scope delete).
+    pub fn cleanup_project(&self, project_scope_id: &str) {
+        self.opencode.cleanup_project(project_scope_id);
+        self.clear_active_tracer(project_scope_id);
+        let root = env::temp_dir().join("fnscope-engines");
+        let safe_project = sanitize_engine_component(project_scope_id);
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_dir_all(entry.path().join(&safe_project));
+            }
+        }
+    }
+
+    /// Stops every engine process and removes per-engine temp state (server shutdown).
+    pub fn shutdown_all(&self) {
+        self.opencode.shutdown_all();
+        self.active_traces
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        let _ = fs::remove_dir_all(env::temp_dir().join("fnscope-engines"));
+    }
+}
+
+/// Sanitizes one temp path component for external engine traces/logs.
+fn sanitize_engine_component(value: &str) -> String {
+    let out: String = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "_".to_owned()
+    } else {
+        out
+    }
+}
+
+/// Removes stale external-engine temp directories older than `max_age`.
+pub fn prune_stale_engines(max_age: Duration) -> usize {
+    let root = env::temp_dir().join("fnscope-engines");
+    let Ok(entries) = fs::read_dir(&root) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for engine_dir in entries.flatten() {
+        let Ok(projects) = fs::read_dir(engine_dir.path()) else {
+            continue;
+        };
+        for project in projects.flatten() {
+            let path = project.path();
+            let modified = project
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(now);
+            if now.duration_since(modified).unwrap_or_default() >= max_age
+                && fs::remove_dir_all(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 /// Inputs for one external engine turn.

@@ -146,8 +146,9 @@ impl AppState {
             .unwrap_or_else(|| PathBuf::from("engines"));
         let engines = Arc::new(agent::engine::EngineRegistry::new(
             Arc::clone(&opencode),
-            engines_dir,
+            engines_dir.clone(),
         ));
+        opencode.set_engine_dir(&engines_dir);
         engines.apply_preference(&ai.settings.agent_runtime);
         Self {
             registry: workspace::ScopeRegistry::new(config),
@@ -220,6 +221,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
         .route("/api/agent/engines", get(agent_engines))
+        .route(
+            "/api/agent/engines/opencode/install",
+            post(agent_engine_install),
+        )
         .route("/api/workspace/refresh", post(refresh_workspace))
         .route("/api/workspace/open", post(open_workspace))
         .route("/api/workspace/create", post(create_workspace))
@@ -276,6 +281,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/assistant/scopes/{scope_id}/trace",
             get(scoped_agent_scope_trace),
+        )
+        .route(
+            "/api/scopes/{id}/assistant/engine",
+            get(scoped_assistant_engine),
         )
         .route(
             "/api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}",
@@ -559,6 +568,131 @@ async fn agent_engines(
 ) -> Json<agent::engine::EngineListResponse> {
     state.engines.refresh_manifests();
     Json(state.engines.list())
+}
+
+/// Optional body for the one-click engine installer.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AgentEngineInstallRequest {
+    /// Engine id to install; currently only `opencode`.
+    #[serde(default)]
+    engine: Option<String>,
+}
+
+/// POST /api/agent/engines/opencode/install - provision the pinned OpenCode binary.
+async fn agent_engine_install(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AgentEngineInstallRequest>,
+) -> Response {
+    if let Some(engine) = request
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if engine != "opencode" {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                format!("unknown installable engine: {engine}"),
+            );
+        }
+    }
+    let engines_dir = state.engines.engines_dir().to_path_buf();
+    let installed =
+        tokio::task::spawn_blocking(move || agent::opencode::install_opencode(&engines_dir)).await;
+    match installed {
+        Ok(Ok(path)) => {
+            state.opencode.register_binary(path);
+            state.engines.refresh_manifests();
+            Json(state.engines.list()).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::BAD_GATEWAY,
+            format!("could not install OpenCode: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("OpenCode install task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/scopes/{id}/assistant/engine - active engine + mapped external session ids.
+async fn scoped_assistant_engine(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let list = state.engines.list();
+    let active = list.active;
+    let descriptor = list
+        .engines
+        .iter()
+        .find(|engine| engine.id == active)
+        .cloned();
+    let key = session_scope_key(&scope);
+    let active_for_task = active.clone();
+    let snapshot = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let Some(session) = store.get_assistant_session(&key)? else {
+            return Ok(json!({
+                "assistantSessionId": null,
+                "engineId": active_for_task,
+                "engine": descriptor,
+                "session": null,
+                "sessions": [],
+            }));
+        };
+        let bindings = store.list_engine_sessions(&session.id)?;
+        let sessions: Vec<Value> = bindings
+            .iter()
+            .map(|binding| {
+                json!({
+                    "engineId": binding.engine_id,
+                    "externalSessionId": binding.external_session_id,
+                    "directory": binding.directory,
+                    "updatedAt": binding.updated_at,
+                })
+            })
+            .collect();
+        let active_binding = bindings
+            .iter()
+            .find(|binding| binding.engine_id == active_for_task)
+            .map(|binding| {
+                json!({
+                    "engineId": binding.engine_id,
+                    "externalSessionId": binding.external_session_id,
+                    "directory": binding.directory,
+                    "updatedAt": binding.updated_at,
+                })
+            });
+        Ok(json!({
+            "assistantSessionId": session.id,
+            "engineId": active_for_task,
+            "engine": descriptor,
+            "session": active_binding,
+            "sessions": sessions,
+        }))
+    })
+    .await;
+    match snapshot {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not load engine session: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("engine session task failed: {error}"),
+        ),
+    }
 }
 
 /// Lists every configured scope with its availability and relative root.
@@ -1822,6 +1956,8 @@ async fn remove_scope(
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
         Ok(Ok(true)) => {
+            state.opencode.cleanup_project(&id);
+            state.engines.cleanup_project(&id);
             for scope_id in spill_scope_ids {
                 let _ = fnscope_agent::spill::remove_scope_dir(&scope_id);
             }
