@@ -109,6 +109,7 @@ export default function AssistantPanel({
     fn,
     neighbours,
     configured,
+    agentRuntime,
     sessionId,
     turns,
     question,
@@ -1068,6 +1069,18 @@ export default function AssistantPanel({
           >
             {scopeText}
           </span>
+          {agentRuntime ? (
+            <span
+              title={
+                agentRuntime === 'opencode'
+                  ? 'Assistant turns run through the local OpenCode sidecar'
+                  : 'Assistant turns run through the built-in controller'
+              }
+              className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted"
+            >
+              {agentRuntime === 'opencode' ? 'OpenCode' : 'Built-in'}
+            </span>
+          ) : null}
           <div className="flex shrink-0 items-center gap-0.5">
             <IconButton
               label="Clear Working Focus"

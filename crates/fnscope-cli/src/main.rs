@@ -1559,7 +1559,12 @@ fn print_schema_deleted(body: &serde_json::Value, json: bool) -> Result<()> {
 ///
 /// When no server is healthy it starts a stored-mode workspace (empty allowed) and
 /// shuts it down after the stdio loop ends; stdout carries only protocol frames.
-pub async fn run_mcp(db: Option<PathBuf>, port: u16, host: String) -> Result<()> {
+pub async fn run_mcp(
+    db: Option<PathBuf>,
+    scope: Option<String>,
+    port: u16,
+    host: String,
+) -> Result<()> {
     let bind: SocketAddr = format!("{host}:{port}").parse()?;
     let active = active_server::resolve(db.as_deref());
     let store = Store::open(db.unwrap_or_else(fnscope_store::default_path))?;
@@ -1567,7 +1572,7 @@ pub async fn run_mcp(db: Option<PathBuf>, port: u16, host: String) -> Result<()>
     if let Some(server) = active {
         // Join the running server: never bind a second listener.
         eprintln!("fnscope mcp: joined active server on port {}", server.port);
-        let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(server)));
+        let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(server), scope));
         handle.await?;
         return Ok(());
     }
@@ -1586,7 +1591,7 @@ pub async fn run_mcp(db: Option<PathBuf>, port: u16, host: String) -> Result<()>
         pid: std::process::id(),
         db: Some(store.path().to_path_buf()),
     };
-    let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(started)));
+    let handle = tokio::task::spawn_blocking(move || mcp::serve(store, Some(started), scope));
     handle.await?;
     server.shutdown().await;
     Ok(())
@@ -1772,7 +1777,12 @@ async fn main() -> Result<()> {
             db,
             json,
         } => run_generate(&path, dry_run, overwrite, db, json),
-        Commands::Mcp { db, port, host } => run_mcp(db, port, host).await,
+        Commands::Mcp {
+            db,
+            scope,
+            port,
+            host,
+        } => run_mcp(db, scope, port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
     }

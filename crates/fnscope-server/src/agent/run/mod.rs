@@ -243,7 +243,7 @@ fn execute_scope_with_ui(
 }
 
 /// Builds the tool registry for one scope; only the parent gets `task`.
-fn build_registry(
+pub(crate) fn build_registry(
     scope_id: &str,
     root: &Path,
     terminal: &Arc<crate::terminal::SessionRegistry>,

@@ -253,6 +253,10 @@ pub enum Commands {
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
 
+        /// Project scope id to expose native fnscope tools for.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+
         /// Port for the workspace UI server.
         #[arg(long, default_value_t = 4310)]
         port: u16,
@@ -886,6 +890,8 @@ mod tests {
             "mcp",
             "--db",
             "mcp.db",
+            "--scope",
+            "project-demo",
             "--port",
             "0",
             "--host",
@@ -893,8 +899,14 @@ mod tests {
         ])
         .expect("mcp arguments should parse");
         match cli.command.expect("mcp is a subcommand") {
-            Commands::Mcp { db, port, host } => {
+            Commands::Mcp {
+                db,
+                scope,
+                port,
+                host,
+            } => {
                 assert_eq!(db, Some(PathBuf::from("mcp.db")));
+                assert_eq!(scope.as_deref(), Some("project-demo"));
                 assert_eq!(port, 0);
                 assert_eq!(host, "localhost");
             }
@@ -903,8 +915,14 @@ mod tests {
 
         let defaults = Cli::try_parse_from(["fnscope", "mcp"]).expect("mcp defaults");
         match defaults.command.expect("mcp is a subcommand") {
-            Commands::Mcp { db, port, host } => {
+            Commands::Mcp {
+                db,
+                scope,
+                port,
+                host,
+            } => {
                 assert!(db.is_none());
+                assert!(scope.is_none());
                 assert_eq!(port, 4310);
                 assert_eq!(host, "127.0.0.1");
             }

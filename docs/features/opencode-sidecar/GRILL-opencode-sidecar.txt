@@ -1,0 +1,48 @@
+# GRILL — OpenCode sidecar integration
+
+Status: Locked
+Date: 2026-12-16
+Owner: orchestrator + opencode-sidecar
+
+## User request (verbatim)
+
+> So, your recommendation is for us to run OpenCode as a sidecar and give it MCP tools of FEN Scope. But is MCP tool the best way? OpenCode is already a... Do we not give it natively? I know giving it natively we mean copying the whole OpenCode codebase. But is the MCP tool really a good idea to give it, or do we use the whole agentic OpenCode system and just give it the tool natively? Well, first we do it your way. We do the MCP tool and see how it works. Yeah, why not? Try it. Try the sidecar thing and give it as MCP tool our tools via MCP and connect one OpenCode session per FEN Scope conversation. Let's see how it works. Start to do that now.
+
+> are you telling me its not connected to my fnscope assistance ? i have to run it on the fucking cli?
+
+## Locked answers
+
+Q: How is OpenCode integrated?
+A: As an external headless sidecar (`opencode serve`) launched lazily by the fnscope server; the existing Rust controller remains the fallback when OpenCode is unavailable or Built-in is selected.
+WHY: The user asked to use OpenCode as a sidecar, connected to the real fnscope assistant rather than a separate CLI workflow.
+SOURCE: user request.
+
+Q: How does OpenCode receive fnscope tools?
+A: Over MCP. The fnscope server exposes a scope-bound stateless MCP Streamable HTTP endpoint at `/api/scopes/{id}/agent/mcp`, and the generated OpenCode config registers it as a `type: "remote"` MCP server named `fnscope`.
+WHY: This works identically in the browser server, WSL CLI, Windows CLI and in-process Tauri desktop app without requiring an external `fnscope mcp` child binary.
+SOURCE: user request; MCP remote transport supported by OpenCode.
+
+Q: How many OpenCode sessions per conversation?
+A: One. The mapping from the durable fnscope assistant session id to the OpenCode session id is stored in the `opencode_sessions` table and reused across turns and restarts.
+WHY: The user asked for one OpenCode session per fnscope conversation so multi-turn context is retained.
+SOURCE: user request.
+
+Q: What is the default runtime?
+A: Auto: OpenCode when an OpenCode binary is discovered, otherwise the built-in controller. The saved AI-settings preference can be `auto`, `opencode` or `builtin`; `FNSCOPE_AGENT_RUNTIME` forces a choice when set.
+WHY: The user expects the fnscope assistant to actually use OpenCode without a CLI-only environment switch.
+SOURCE: user follow-up.
+
+Q: How does the UI know and control the runtime?
+A: `/api/health` reports the effective runtime and availability; `/api/ai/settings` reports preference, effective runtime, availability and reason. The AI Settings dialog offers Auto / OpenCode / Built-in selection, and the assistant panel header shows an OpenCode/Built-in pill.
+WHY: The user should see which assistant harness is active and be able to switch it from the app.
+SOURCE: user follow-up; existing AI settings and assistant header patterns.
+
+Q: How is OpenCode activity shown in fnscope?
+A: OpenCode message snapshots are polled and translated into the existing `AgentEvent` scope rows and persisted/broadcast through the existing store and SSE stream.
+WHY: The drawer, HUD, session export and scope routes already understand those events; mirroring them keeps one transcript surface.
+SOURCE: existing agent event contract.
+
+Q: What is out of scope for this integration?
+A: Per-tool fnscope permission prompts in the sidecar path, image attachments, and production packaging of the OpenCode binary itself.
+WHY: The user wants the assistant connected and usable in the app first; these need separate design.
+SOURCE: user request; scope discipline.

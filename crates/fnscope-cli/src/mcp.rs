@@ -30,7 +30,18 @@ const INVALID_PARAMS: i64 = -32602;
 /// Notifications (no `id`) produce `None`. `store` is the local store and `remote`
 /// names an already-running server to forward tool calls to; when `remote` is set,
 /// every tool goes over that server's HTTP routes instead of the local store.
+#[cfg(test)]
 pub fn handle_line(store: &Store, remote: Option<&ActiveServer>, line: &str) -> Option<String> {
+    handle_line_with_scope(store, remote, None, line)
+}
+
+/// Handles one JSON-RPC line while optionally exposing native tools for one scope.
+pub fn handle_line_with_scope(
+    store: &Store,
+    remote: Option<&ActiveServer>,
+    scope: Option<&str>,
+    line: &str,
+) -> Option<String> {
     let value: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(error) => {
@@ -49,13 +60,21 @@ pub fn handle_line(store: &Store, remote: Option<&ActiveServer>, line: &str) -> 
         // A notification carries no id and expects no response.
         return None;
     };
-    Some(dispatch(store, remote, method, value.get("params"), id))
+    Some(dispatch(
+        store,
+        remote,
+        scope,
+        method,
+        value.get("params"),
+        id,
+    ))
 }
 
 /// Routes a request to its handler and builds the JSON-RPC response.
 fn dispatch(
     store: &Store,
     remote: Option<&ActiveServer>,
+    scope: Option<&str>,
     method: &str,
     params: Option<&Value>,
     id: &Value,
@@ -70,11 +89,12 @@ fn dispatch(
             }),
         ),
         "ping" => respond(id, json!({})),
-        "tools/list" => respond(id, tools_list()),
+        "tools/list" => respond(id, tools_list(scope, remote)),
         "tools/call" => match tool_request(params) {
-            Ok((name, arguments)) => {
-                respond(id, tool_result(call_tool(store, remote, &name, arguments)))
-            }
+            Ok((name, arguments)) => respond(
+                id,
+                tool_result(call_tool(store, remote, scope, &name, arguments)),
+            ),
             Err(message) => rpc_error(Some(id), INVALID_PARAMS, &message),
         },
         _ => rpc_error(
@@ -106,6 +126,7 @@ fn tool_request(params: Option<&Value>) -> std::result::Result<(String, Value), 
 fn call_tool(
     store: &Store,
     remote: Option<&ActiveServer>,
+    scope: Option<&str>,
     name: &str,
     arguments: Value,
 ) -> Result<Value> {
@@ -137,8 +158,37 @@ fn call_tool(
         "delete_draft" => draft_delete(store, remote, &arguments),
         "check_blueprint" => blueprint_check(store, remote, &arguments),
         "generate_code" => generate_code(store, remote, &arguments),
-        _ => anyhow::bail!("unknown tool: {name}"),
+        other => match (remote, scope) {
+            (Some(server), Some(scope_id)) => native_tool_call(server, scope_id, other, arguments),
+            _ => anyhow::bail!("unknown tool: {name}"),
+        },
     }
+}
+
+/// Forwards one native fnscope tool call to the active server's MCP bridge.
+fn native_tool_call(
+    server: &ActiveServer,
+    scope_id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value> {
+    let payload = json!({ "name": name, "arguments": arguments });
+    let (status, body) = active_server::scoped_request(
+        server.port,
+        "POST",
+        &format!("/api/scopes/{scope_id}/agent/tools/call"),
+        Some(&payload),
+    )?;
+    if status != 200 {
+        anyhow::bail!(
+            "native tool {name} failed (HTTP {status}): {}",
+            tool_error(&body)
+        );
+    }
+    if body.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(body);
+    }
+    anyhow::bail!("{}", body)
 }
 
 /// Creates a project through the active server's HTTP route.
@@ -847,9 +897,9 @@ fn rpc_error(id: Option<&Value>, code: i64, message: &str) -> String {
     }
 }
 
-/// Returns the four-tool list with JSON Schemas.
-fn tools_list() -> Value {
-    json!({
+/// Returns the legacy tool list plus the native catalog for an active scope.
+fn tools_list(scope: Option<&str>, remote: Option<&ActiveServer>) -> Value {
+    let mut value = json!({
         "tools": [
             {
                 "name": "create_project",
@@ -1033,7 +1083,38 @@ fn tools_list() -> Value {
                 }
             }
         ]
-    })
+    });
+    if let (Some(scope_id), Some(server)) = (scope, remote) {
+        match active_server::get_json(
+            server.port,
+            &format!("/api/scopes/{}/agent/tools", percent_encode(scope_id)),
+        ) {
+            Ok(native) => {
+                if let Some(tools) = value
+                    .get_mut("tools")
+                    .and_then(|tools| tools.as_array_mut())
+                {
+                    // Native names are unique against the legacy names; keep order
+                    // deterministic so OpenCode's tool list is stable across turns.
+                    let mut native_tools = native
+                        .get("tools")
+                        .and_then(|tools| tools.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    native_tools.sort_by(|left, right| {
+                        left.get("name")
+                            .and_then(|name| name.as_str())
+                            .cmp(&right.get("name").and_then(|name| name.as_str()))
+                    });
+                    tools.extend(native_tools);
+                }
+            }
+            Err(error) => {
+                eprintln!("fnscope mcp: native tools unavailable for {scope_id}: {error}");
+            }
+        }
+    }
+    value
 }
 
 /// Percent-encodes a path for use in a URL query string.
@@ -1052,7 +1133,7 @@ fn percent_encode(input: &str) -> String {
 /// Runs the newline-delimited stdio loop until EOF, writing responses to stdout.
 ///
 /// Status and errors go to stderr so stdout stays pure protocol frames.
-pub fn serve(store: Store, remote: Option<ActiveServer>) {
+pub fn serve(store: Store, remote: Option<ActiveServer>, scope: Option<String>) {
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -1063,7 +1144,9 @@ pub fn serve(store: Store, remote: Option<ActiveServer>) {
                 break;
             }
         };
-        if let Some(response) = handle_line(&store, remote.as_ref(), &line) {
+        if let Some(response) =
+            handle_line_with_scope(&store, remote.as_ref(), scope.as_deref(), &line)
+        {
             if let Err(error) = writeln!(stdout, "{response}") {
                 eprintln!("fnscope mcp: write error: {error}");
                 break;

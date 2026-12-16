@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 14;
+pub const STORE_SCHEMA_VERSION: i64 = 15;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -540,6 +540,14 @@ impl Store {
                 opened_at TEXT NOT NULL,
                 sealed_at TEXT,
                 seal_reason TEXT
+            );
+            CREATE TABLE IF NOT EXISTS opencode_sessions (
+                assistant_session_id TEXT PRIMARY KEY
+                    REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                opencode_session_id TEXT NOT NULL,
+                directory TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS agent_scopes_session
                 ON agent_scopes(session_id, assistant_seq);
@@ -2449,6 +2457,47 @@ impl Store {
         read_assistant_session(&connection, scope_id)
     }
 
+    /// Returns the OpenCode session bound to one fnscope conversation, when any.
+    ///
+    /// The mapping is durable so a server restart or page reload keeps continuing
+    /// the same external OpenCode conversation instead of spawning a new one.
+    pub fn opencode_session_id(&self, assistant_session_id: &str) -> Result<Option<String>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT opencode_session_id FROM opencode_sessions
+                 WHERE assistant_session_id = ?1",
+                [assistant_session_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Binds one fnscope conversation to its OpenCode session (upsert).
+    pub fn set_opencode_session(
+        &self,
+        assistant_session_id: &str,
+        opencode_session_id: &str,
+        directory: &str,
+    ) -> Result<()> {
+        if assistant_session_id.trim().is_empty() || opencode_session_id.trim().is_empty() {
+            bail!("opencode session ids must not be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        connection.execute(
+            "INSERT INTO opencode_sessions
+                 (assistant_session_id, opencode_session_id, directory, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(assistant_session_id) DO UPDATE SET
+                 opencode_session_id = excluded.opencode_session_id,
+                 directory = excluded.directory,
+                 updated_at = excluded.updated_at",
+            params![assistant_session_id, opencode_session_id, directory, now],
+        )?;
+        Ok(())
+    }
+
     /// Reads one archived message by its session-local seq.
     pub fn get_assistant_message(
         &self,
@@ -4207,7 +4256,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "14", "the schema version must bump to 14");
+        assert_eq!(version, "15", "the schema version must bump to 15");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4671,7 +4720,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("version");
-        assert_eq!(version, "14");
+        assert_eq!(version, "15");
         drop(connection);
         let loaded = store
             .get_draft(&target, "dfn_checkout")
@@ -4760,7 +4809,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "14", "the schema version must bump to 14");
+        assert_eq!(version, "15", "the schema version must bump to 15");
         drop(connection);
 
         let blueprint = store
@@ -5143,7 +5192,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "14", "the schema version must bump to 14");
+        assert_eq!(version, "15", "the schema version must bump to 15");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -5229,7 +5278,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "14", "the schema version must bump to 14");
+        assert_eq!(version, "15", "the schema version must bump to 15");
         drop(connection);
 
         assert_eq!(

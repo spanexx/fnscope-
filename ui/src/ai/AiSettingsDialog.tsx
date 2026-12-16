@@ -28,6 +28,7 @@ import {
   TOKEN_CEILINGS,
 } from '../assistant/session';
 import type {
+  AgentRuntimePreference,
   AiSettings,
   AssistantCompactionMode,
   AssistantTokenCeiling,
@@ -56,6 +57,15 @@ const CEILING_LABEL: Record<AssistantTokenCeiling, string> = {
 const MODE_LABEL: Record<AssistantCompactionMode, string> = {
   deterministic: 'Deterministic',
   llm: 'LLM',
+};
+
+/** Assistant runtime choices shown in the setup dialog. */
+const RUNTIME_OPTIONS: AgentRuntimePreference[] = ['auto', 'opencode', 'builtin'];
+
+const RUNTIME_LABEL: Record<AgentRuntimePreference, string> = {
+  auto: 'Auto',
+  opencode: 'OpenCode',
+  builtin: 'Built-in',
 };
 
 /** One text field shape for the provider inputs. */
@@ -95,6 +105,7 @@ export default function AiSettingsDialog({
   const [compactionMode, setCompactionMode] = useState<AssistantCompactionMode>(
     DEFAULT_COMPACTION_MODE
   );
+  const [agentRuntime, setAgentRuntime] = useState<AgentRuntimePreference>('auto');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -120,6 +131,7 @@ export default function AiSettingsDialog({
         const budgets = sessionSettingsFromAi(loaded);
         setTokenCeiling(budgets.tokenCeiling);
         setCompactionMode(budgets.compactionMode);
+        setAgentRuntime(loaded.agentRuntimePreference ?? 'auto');
         setError(loaded.error ?? null);
       })
       .catch((caught) => {
@@ -170,6 +182,7 @@ export default function AiSettingsDialog({
         apiKey: apiKey.trim() || undefined,
         enrichScans,
         ...budgets,
+        agentRuntime,
       });
       setSettings(saved);
       setApiKey('');
@@ -184,9 +197,13 @@ export default function AiSettingsDialog({
           console.warn('[fnscope] session settings were not applied:', caught);
         }
       }
-      if (saved.configured) {
+      if (saved.agentRuntime === 'opencode') {
+        setNotice('Saved. OpenCode is now the assistant runtime.');
+        setSaving(false);
+      } else if (saved.configured) {
         await runTest();
       } else {
+        setSaving(false);
         setNotice('Saved. Add an API key or use a local endpoint to enable AI.');
       }
     } catch (caught) {
@@ -214,6 +231,7 @@ export default function AiSettingsDialog({
       const budgets = sessionSettingsFromAi(reset);
       setTokenCeiling(budgets.tokenCeiling);
       setCompactionMode(budgets.compactionMode);
+      setAgentRuntime(reset.agentRuntimePreference ?? 'auto');
       onSaved();
       setNotice('Saved settings removed.');
     } catch (caught) {
@@ -272,6 +290,50 @@ export default function AiSettingsDialog({
             </div>
           ) : (
             <form className="space-y-5" onSubmit={(event) => void handleSubmit(event)}>
+              <div className="space-y-3 border-b border-line/60 pb-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
+                      Assistant runtime
+                    </p>
+                    <p className="mt-1 text-[10.5px] leading-4 text-muted">
+                      Auto uses OpenCode when installed; otherwise the built-in loop.
+                    </p>
+                  </div>
+                  <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-bg p-0.5">
+                    {RUNTIME_OPTIONS.map((runtime) => (
+                      <button
+                        key={runtime}
+                        type="button"
+                        aria-pressed={agentRuntime === runtime}
+                        disabled={busy}
+                        onClick={() => setAgentRuntime(runtime)}
+                        title={
+                          runtime === 'auto'
+                            ? 'Use OpenCode when an OpenCode binary is available, otherwise built-in'
+                            : runtime === 'opencode'
+                              ? 'Run assistant turns through the local OpenCode sidecar'
+                              : 'Run assistant turns through the built-in Rust controller'
+                        }
+                        className={`rounded-md px-2 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                          agentRuntime === runtime
+                            ? 'bg-accent font-medium text-accent-ink'
+                            : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {RUNTIME_LABEL[runtime]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="font-mono text-[10px] leading-4 text-faint">
+                  {settings?.agentRuntime === 'opencode'
+                    ? `Active: OpenCode${settings.opencodeBinary ? ` · ${settings.opencodeBinary}` : ''}`
+                    : `Active: Built-in${settings?.opencodeAvailable === false ? ' · OpenCode not found' : ''}`}
+                  {settings?.opencodeReason ? ` · ${settings.opencodeReason}` : ''}
+                </p>
+              </div>
+
               <div className="space-y-3">
                 <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
                   Provider

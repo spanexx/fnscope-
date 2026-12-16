@@ -26,6 +26,10 @@ pub const DEFAULT_COMPACTION_MODE: &str = "deterministic";
 pub const TOKEN_CEILINGS: [i64; 3] = [16_000, 50_000, 200_000];
 /// Culture compaction modes the session builder understands.
 pub const COMPACTION_MODES: [&str; 2] = ["deterministic", "llm"];
+/// Runtime preferences the assistant understands.
+pub const AGENT_RUNTIMES: [&str; 3] = ["auto", "opencode", "builtin"];
+/// Default runtime preference: use OpenCode when an OpenCode binary is available.
+pub const DEFAULT_AGENT_RUNTIME: &str = "auto";
 
 fn default_token_ceiling() -> i64 {
     DEFAULT_TOKEN_CEILING
@@ -33,6 +37,10 @@ fn default_token_ceiling() -> i64 {
 
 fn default_compaction_mode() -> String {
     DEFAULT_COMPACTION_MODE.to_owned()
+}
+
+fn default_agent_runtime() -> String {
+    DEFAULT_AGENT_RUNTIME.to_owned()
 }
 
 /// File name beside the SQLite database.
@@ -82,6 +90,9 @@ pub struct SavedAiSettings {
     /// Culture compaction strategy persisted for the active session.
     #[serde(default = "default_compaction_mode")]
     pub compaction_mode: String,
+    /// Assistant runtime preference: `auto`, `opencode` or `builtin`.
+    #[serde(default = "default_agent_runtime")]
+    pub agent_runtime: String,
 }
 
 impl Default for SavedAiSettings {
@@ -93,6 +104,7 @@ impl Default for SavedAiSettings {
             enrich_scans: false,
             token_ceiling: DEFAULT_TOKEN_CEILING,
             compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
+            agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
         }
     }
 }
@@ -112,6 +124,8 @@ pub struct AiSettings {
     pub token_ceiling: i64,
     /// `deterministic` or `llm`.
     pub compaction_mode: String,
+    /// Saved runtime preference: `auto`, `opencode` or `builtin`.
+    pub agent_runtime: String,
     /// Which layer supplied the values.
     pub source: AiSource,
 }
@@ -148,6 +162,11 @@ impl AiSettings {
             enrich_scans: self.enrich_scans,
             token_ceiling: self.token_ceiling,
             compaction_mode: self.compaction_mode.clone(),
+            agent_runtime: self.agent_runtime.clone(),
+            agent_runtime_preference: self.agent_runtime.clone(),
+            opencode_available: false,
+            opencode_binary: String::new(),
+            opencode_reason: None,
             source: self.source,
             error,
         }
@@ -176,6 +195,17 @@ pub struct AiSettingsView {
     pub token_ceiling: i64,
     /// `deterministic` or `llm`.
     pub compaction_mode: String,
+    /// Effective runtime: `opencode` or `builtin`.
+    pub agent_runtime: String,
+    /// Saved preference: `auto`, `opencode` or `builtin`.
+    pub agent_runtime_preference: String,
+    /// True when an OpenCode binary was discovered.
+    pub opencode_available: bool,
+    /// Display path of the discovered OpenCode binary.
+    pub opencode_binary: String,
+    /// Why OpenCode is unavailable, when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_reason: Option<String>,
     /// Saved, environment or defaults.
     pub source: AiSource,
     /// A malformed config file, when one could not be read.
@@ -206,6 +236,9 @@ pub struct AiSettingsUpdate {
     /// New culture compaction mode; omitted preserves the saved value.
     #[serde(default)]
     pub compaction_mode: Option<String>,
+    /// New assistant runtime preference; omitted preserves the saved value.
+    #[serde(default)]
+    pub agent_runtime: Option<String>,
 }
 
 /// Path of the local AI config; sits beside the selected SQLite database.
@@ -239,7 +272,17 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
         .filter(|key| !key.is_empty());
     settings.compaction_mode = normalize_compaction_mode(&settings.compaction_mode);
     settings.token_ceiling = normalize_token_ceiling(settings.token_ceiling);
+    settings.agent_runtime = normalize_agent_runtime(&settings.agent_runtime);
     Ok(Some(settings))
+}
+
+/// Treats an unknown runtime preference as `auto`.
+pub fn normalize_agent_runtime(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "opencode" | "sidecar" => "opencode".to_owned(),
+        "builtin" | "rust" | "legacy" | "off" => "builtin".to_owned(),
+        _ => DEFAULT_AGENT_RUNTIME.to_owned(),
+    }
 }
 
 /// Treats an unknown budget as the documented default so old or hand-edited files load.
@@ -279,6 +322,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
             enrich_scans: saved.enrich_scans,
             token_ceiling: saved.token_ceiling,
             compaction_mode: saved.compaction_mode,
+            agent_runtime: saved.agent_runtime,
             source: AiSource::Saved,
         });
     }
@@ -307,6 +351,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
+        agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
         source,
     })
 }
@@ -320,6 +365,7 @@ pub fn defaults() -> AiSettings {
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
+        agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
         source: AiSource::Defaults,
     }
 }
@@ -354,6 +400,11 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
             return Err("compaction mode must be deterministic or llm".to_owned());
         }
     }
+    if let Some(agent_runtime) = update.agent_runtime.as_deref() {
+        if !AGENT_RUNTIMES.contains(&agent_runtime.trim().to_ascii_lowercase().as_str()) {
+            return Err("agent runtime must be auto, opencode or builtin".to_owned());
+        }
+    }
     Ok(())
 }
 
@@ -369,6 +420,10 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
         .as_ref()
         .map(|settings| settings.compaction_mode.clone())
         .unwrap_or_else(|| DEFAULT_COMPACTION_MODE.to_owned());
+    let saved_agent_runtime = existing
+        .as_ref()
+        .map(|settings| settings.agent_runtime.clone())
+        .unwrap_or_else(|| DEFAULT_AGENT_RUNTIME.to_owned());
     let api_key = if update.clear_api_key {
         None
     } else {
@@ -396,6 +451,11 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
             .map(str::trim)
             .map(str::to_owned)
             .unwrap_or(saved_compaction_mode),
+        agent_runtime: update
+            .agent_runtime
+            .as_deref()
+            .map(normalize_agent_runtime)
+            .unwrap_or(saved_agent_runtime),
     };
     let bytes = serde_json::to_vec_pretty(&saved)
         .map_err(|error| format!("could not encode AI settings: {error}"))?;
@@ -555,6 +615,7 @@ mod tests {
             enrich_scans: false,
             token_ceiling: Some(DEFAULT_TOKEN_CEILING),
             compaction_mode: Some(DEFAULT_COMPACTION_MODE.to_owned()),
+            agent_runtime: None,
         }
     }
 
@@ -726,6 +787,26 @@ mod tests {
         assert!(!path.exists());
         let after = effective(&path).expect("resolve");
         assert_ne!(after.source, AiSource::Saved);
+    }
+
+    #[test]
+    fn agent_runtime_preference_defaults_to_auto_and_round_trips() {
+        let path = temp_path();
+        let defaults = effective(&path).expect("resolve defaults");
+        assert_eq!(defaults.agent_runtime, DEFAULT_AGENT_RUNTIME);
+        let mut selected = update("http://localhost:11434/v1", "m", None);
+        selected.agent_runtime = Some("opencode".to_owned());
+        let saved = save(&path, selected).expect("save");
+        assert_eq!(saved.agent_runtime, "opencode");
+        let omitted = save(&path, update("http://localhost:11434/v1", "m2", None)).expect("save");
+        assert_eq!(omitted.agent_runtime, "opencode");
+        let mut builtin = update("http://localhost:11434/v1", "m2", None);
+        builtin.agent_runtime = Some("builtin".to_owned());
+        let switched = save(&path, builtin).expect("save");
+        assert_eq!(switched.agent_runtime, "builtin");
+        assert_eq!(normalize_agent_runtime("sidecar"), "opencode");
+        assert_eq!(normalize_agent_runtime("unknown"), "auto");
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
