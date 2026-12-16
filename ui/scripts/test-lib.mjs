@@ -1660,9 +1660,15 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.equal(exported.messages[1].thinking.length, 1);
   assert.equal(exported.messages[1].thinking[0].step, 1);
   assert.equal(exported.messages[1].thinking[0].summary, 'Short reasoning label');
+  assert.equal(exported.messages[1].thinking[0].durationMs, 12);
   assert.equal(
     exported.messages[1].thinking[0].text,
     'Full hidden reasoning line. Second unedited line.'
+  );
+  assert.equal(
+    exported.messages[1].events.some((event) => event.kind === 'ThoughtDelta'),
+    false,
+    'live-only ThoughtDelta rows must not be exported'
   );
 
   const midStream = collectThinking([
@@ -1679,7 +1685,7 @@ test('session export keeps message ids and resolves tool calls', () => {
       createdAt: '',
     },
   ]);
-  assert.deepEqual(midStream, [{ step: 3, text: 'still streaming' }]);
+  assert.deepEqual(midStream, []);
 
   const collected = collectToolCalls('s2', turns[1].events);
   assert.equal(collected.length, 1);
@@ -1694,13 +1700,168 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.match(markdown, /Session: session-1/);
   assert.match(markdown, /Focus: validate_arguments \(src\/lib\.rs\)/);
   assert.match(markdown, /### Thinking/);
-  assert.match(markdown, /Short reasoning label/);
+  assert.match(markdown, /#### Step 1 \(12ms\)/);
+  assert.doesNotMatch(markdown, /#### Step 1 · Short reasoning label/);
+  assert.doesNotMatch(markdown, /ThoughtDelta/);
   assert.match(markdown, /Full hidden reasoning line\. Second unedited line\./);
   assert.match(markdown, /spillPath: `\/tmp\/fnscope-spill\/s2\/call-1\.json`/);
   assert.match(markdown, /"symbol": "validate_arguments"/);
+  assert.match(markdown, /"truncated": true/);
+  assert.match(markdown, /"spillPath": "\/tmp\/fnscope-spill\/s2\/call-1\.json"/);
 
   const filename = exportSessionFilename(exported, 'json');
   assert.match(filename, /^fnscope-stage1-agent-2026-12-13_10-20-30\.json$/);
+});
+
+test('multi-step export keeps every message, thought and tool call whole in Markdown', () => {
+  const thoughtOne = `${'Analyse the create_record contract and verify the id field. '.repeat(30)}THOUGHT_ONE_END`;
+  const thoughtTwo = `${'Check the spill file metadata and confirm the full output path. '.repeat(30)}THOUGHT_TWO_END`;
+  assert.ok(thoughtOne.length > 800);
+  assert.ok(thoughtTwo.length > 800);
+  const turns = [
+    { id: 1, role: 'user', content: 'Create a record, inspect the result and report back.', seq: 1 },
+    {
+      id: 2,
+      role: 'assistant',
+      content: 'Created rec_42 and verified the spilled output. FINAL_ANSWER_SENTINEL',
+      seq: 2,
+      status: 'complete',
+      events: [
+        { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+        { seq: 2, kind: 'ThoughtDelta', payload: { step: 1, text: 'partial ' }, createdAt: '' },
+        {
+          seq: 3,
+          kind: 'ThoughtCompleted',
+          payload: {
+            step: 1,
+            durationMs: 1200,
+            summary: 'HEADING_SUMMARY_SHOULD_NOT_APPEAR',
+            fullText: thoughtOne,
+          },
+          createdAt: '',
+        },
+        {
+          seq: 4,
+          kind: 'ActionProposed',
+          callId: 'call-1',
+          payload: {
+            tool: 'flow.run',
+            argsPreview: '{"steps":[{"id":"create"}]}',
+            args: {
+              steps: [
+                { id: 'create', tool: 'workspace.invokeFn', args: { fnId: 'create_record' } },
+              ],
+              scratchpad: { tenant: 'acme' },
+            },
+            risk: 'unknown',
+          },
+          createdAt: '',
+        },
+        {
+          seq: 5,
+          kind: 'Observation',
+          callId: 'call-1',
+          payload: {
+            ok: true,
+            summary: 'flow completed 2 steps',
+            simulated: false,
+            durationMs: 45,
+            output:
+              '{"ok":true,"status":"completed","steps":[{"id":"create","ok":true,"output":{"id":"rec_42","status":"created"}}],"scratchpad":{"id":"rec_42"}}',
+          },
+          createdAt: '',
+        },
+        { seq: 6, kind: 'ThoughtStarted', payload: { step: 2 }, createdAt: '' },
+        { seq: 7, kind: 'ThoughtDelta', payload: { step: 2, text: 'more ' }, createdAt: '' },
+        {
+          seq: 8,
+          kind: 'ThoughtCompleted',
+          payload: {
+            step: 2,
+            durationMs: 340,
+            summary: 'SECOND_SUMMARY_NOT_IN_HEADING',
+            fullText: thoughtTwo,
+          },
+          createdAt: '',
+        },
+        {
+          seq: 9,
+          kind: 'ActionProposed',
+          callId: 'call-2',
+          payload: {
+            tool: 'workspace.read_file',
+            argsPreview: '{"path":"/tmp/fnscope-spill/s2/call-2.json"}',
+            args: { path: '/tmp/fnscope-spill/s2/call-2.json', offset: 1, limit: 50 },
+            risk: 'read',
+          },
+          createdAt: '',
+        },
+        {
+          seq: 10,
+          kind: 'Observation',
+          callId: 'call-2',
+          payload: {
+            ok: true,
+            summary: 'read spill file',
+            simulated: false,
+            durationMs: 3,
+            output:
+              '{"truncated":true,"fullChars":90000,"totalLines":1200,"spillPath":"/tmp/fnscope-spill/s2/call-2.json","headPreview":"first","tailPreview":"last"}',
+          },
+          createdAt: '',
+        },
+      ],
+    },
+    { id: 3, role: 'user', content: 'Thanks, anything else?', seq: 3 },
+    { id: 4, role: 'assistant', content: 'Nothing else — all done.', seq: 4, status: 'complete', events: [] },
+  ];
+  const exported = buildSessionExport({
+    sessionId: 'session-multi',
+    scope: { id: 'scope-multi', label: 'Multi Step', rootDir: 'agent' },
+    turns,
+    mode: 'build',
+    access: 'full',
+    now: new Date('2026-12-16T09:00:00Z'),
+  });
+  assert.equal(exported.messages.length, 4);
+  assert.equal(exported.messages[1].thinking.length, 2);
+  assert.equal(exported.messages[1].thinking[0].durationMs, 1200);
+  assert.equal(exported.messages[1].thinking[1].text, thoughtTwo);
+  assert.equal(exported.toolCalls.length, 2);
+  assert.equal(
+    exported.messages[1].events.some((event) => event.kind === 'ThoughtDelta'),
+    false
+  );
+
+  const markdown = renderSessionMarkdown(exported);
+  for (const content of [
+    'Create a record, inspect the result and report back.',
+    'Created rec_42 and verified the spilled output. FINAL_ANSWER_SENTINEL',
+    'Thanks, anything else?',
+    'Nothing else — all done.',
+  ]) {
+    assert.ok(markdown.includes(content), `missing message content: ${content}`);
+  }
+  assert.ok(markdown.includes(thoughtOne), 'first completed thought was cut off');
+  assert.ok(markdown.includes(thoughtTwo), 'second completed thought was cut off');
+  assert.ok(markdown.includes('#### Step 1 (1200ms)'));
+  assert.ok(markdown.includes('#### Step 2 (340ms)'));
+  const headings = markdown.split('\n').filter((line) => line.startsWith('#### Step '));
+  assert.ok(headings.length >= 2);
+  assert.ok(!headings.some((line) => line.includes('HEADING_SUMMARY_SHOULD_NOT_APPEAR')));
+  assert.ok(!headings.some((line) => line.includes('SECOND_SUMMARY_NOT_IN_HEADING')));
+  assert.ok(!markdown.includes('#### Step 1 ·'));
+  assert.ok(!headings.some((line) => line.includes('FINAL_ANSWER_SENTINEL')));
+  assert.ok(!markdown.includes('ThoughtDelta'));
+  assert.ok(markdown.includes('flow.run'));
+  assert.ok(markdown.includes('workspace.read_file'));
+  assert.ok(markdown.includes('"fnId": "create_record"'));
+  assert.ok(markdown.includes('"name"') || markdown.includes('"tenant": "acme"'));
+  assert.ok(markdown.includes('"id": "rec_42"'));
+  assert.ok(markdown.includes('"status": "created"'));
+  assert.ok(markdown.includes('  - output:\n    ```json\n    {\n'));
+  assert.ok(markdown.includes('"spillPath": "/tmp/fnscope-spill/s2/call-2.json"'));
+  assert.ok(!markdown.split('\n').some((line) => line.includes('{"ok":true,"status":"completed"')));
 });
 
 test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);

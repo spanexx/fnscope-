@@ -22,6 +22,7 @@ pub(crate) use tasks::parse_tasks;
 
 use crate::diagnostics::Diagnostics;
 use crate::events::{args_preview, AgentEvent, TaskItem};
+use crate::flow::{run_flow, FlowRunArgs, FLOW_TOOL_NAME};
 use crate::permission::PermissionGate;
 use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry};
@@ -66,6 +67,88 @@ impl<S: EventSink> DispatchObserver for ControllerObserver<'_, S> {
             label: describe_action(call),
         });
     }
+}
+
+/// Observer for nested flow steps: permission prompts stay visible, while the
+/// flow's own trace row is the single readable record of each step.
+struct FlowControllerObserver<'a, S: EventSink> {
+    sink: &'a mut S,
+    args_preview_chars: usize,
+}
+
+impl<S: EventSink> DispatchObserver for FlowControllerObserver<'_, S> {
+    fn permission_asked(&mut self, call: &ToolCall) {
+        self.sink.emit(AgentEvent::PermissionAsked {
+            call_id: call.id.clone(),
+            action: call.name.clone(),
+            resources: permission_resources(call),
+            preview: describe_permission(call, self.args_preview_chars.max(400)),
+        });
+    }
+
+    fn permission_replied(&mut self, call: &ToolCall, reply: &str, feedback: Option<&str>) {
+        self.sink.emit(AgentEvent::PermissionReplied {
+            call_id: call.id.clone(),
+            reply: reply.to_owned(),
+            feedback: feedback.map(str::to_owned),
+        });
+    }
+
+    fn action_started(&mut self, _call: &ToolCall) {}
+}
+
+/// Runs the special `flow.run` control tool through the same validation,
+/// permission gate and nested dispatcher as every other tool step.
+fn execute_flow_call<S: EventSink>(
+    scope_id: &str,
+    call: &ToolCall,
+    registry: &ToolRegistry,
+    gate: &mut dyn PermissionGate,
+    sink: &mut S,
+    args_preview_chars: usize,
+) -> ToolObservation {
+    let started = Instant::now();
+    let parsed = match serde_json::from_value::<FlowRunArgs>(call.args.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return ToolObservation::failed(call, "validation", format!("{}: {error}", call.name))
+        }
+    };
+    let authorized = {
+        let mut observer = FlowControllerObserver {
+            sink,
+            args_preview_chars,
+        };
+        let mut dispatcher =
+            ToolDispatcher::new(registry, gate, &mut observer).with_scope(scope_id);
+        dispatcher.authorize_custom(call)
+    };
+    if let Err(observation) = authorized {
+        return observation;
+    }
+    sink.emit(AgentEvent::ActionStarted {
+        call_id: call.id.clone(),
+        label: describe_action(call),
+    });
+    let outcome = {
+        let mut observer = FlowControllerObserver {
+            sink,
+            args_preview_chars,
+        };
+        let mut execute_step = |step_call: &ToolCall| -> ToolObservation {
+            let mut dispatcher =
+                ToolDispatcher::new(registry, gate, &mut observer).with_scope(scope_id);
+            dispatcher.dispatch(step_call)
+        };
+        run_flow(&parsed, &call.id, &mut execute_step)
+    };
+    ToolObservation::from_result_in_scope(
+        call,
+        outcome.result,
+        started.elapsed(),
+        crate::tool::ToolOrigin::Backend,
+        scope_id,
+    )
 }
 
 pub fn run<M: AgentModel, S: EventSink>(
@@ -114,7 +197,7 @@ pub fn run<M: AgentModel, S: EventSink>(
             let mut on_delta = |text: &str| {
                 if !text.is_empty() {
                     streamed_thought.push_str(text);
-                    sink.emit(AgentEvent::ThoughtDelta {
+                    sink.emit_live(AgentEvent::ThoughtDelta {
                         step,
                         text: text.to_owned(),
                     });
@@ -375,6 +458,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                     "duplicate",
                     "Duplicate tool call with identical arguments; inspect current state or change approach.",
                 )
+            } else if call.name == FLOW_TOOL_NAME && !registry.is_executable(&call.name) {
+                execute_flow_call(
+                    scope_id,
+                    &call,
+                    registry,
+                    gate,
+                    sink,
+                    config.args_preview_chars,
+                )
             } else {
                 let mut observer = ControllerObserver {
                     sink,
@@ -431,6 +523,28 @@ pub fn run<M: AgentModel, S: EventSink>(
                 if is_workspace_mutation(&call.name) {
                     let paths = invalidated_paths(&call, &observation.data);
                     sink.emit(AgentEvent::WorkspaceInvalidated { paths });
+                }
+                if call.name == FLOW_TOOL_NAME {
+                    // A flow that ran a mutating nested tool must refresh the UI graph too.
+                    let mut mutated = false;
+                    let mut paths = Vec::new();
+                    if let Some(steps) = observation.data.get("steps").and_then(Value::as_array) {
+                        for step in steps {
+                            let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
+                            if !is_workspace_mutation(tool) {
+                                continue;
+                            }
+                            mutated = true;
+                            if let Some(path) =
+                                step.pointer("/resolvedInputs/path").and_then(Value::as_str)
+                            {
+                                paths.push(path.to_owned());
+                            }
+                        }
+                    }
+                    if mutated {
+                        sink.emit(AgentEvent::WorkspaceInvalidated { paths });
+                    }
                 }
                 if matches!(
                     call.name.as_str(),
@@ -496,6 +610,17 @@ pub fn run<M: AgentModel, S: EventSink>(
                     duration_ms: Some(observation.duration_ms),
                     child_scope_id: None,
                     output: None,
+                });
+            } else if call.name == FLOW_TOOL_NAME {
+                // A failed flow still keeps its full per-step trace in the session log.
+                sink.emit(AgentEvent::Observation {
+                    call_id: call.id.clone(),
+                    ok: false,
+                    summary: observation.summary.clone(),
+                    simulated: observation.simulated,
+                    duration_ms: Some(observation.duration_ms),
+                    child_scope_id: None,
+                    output: (!observation.data.is_null()).then(|| observation.data.to_string()),
                 });
             } else {
                 let retryable = observation

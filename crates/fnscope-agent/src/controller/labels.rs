@@ -54,6 +54,15 @@ pub fn describe_action(call: &ToolCall) -> String {
         "workspace.scanProject" => "Scan  project".to_owned(),
         "workspace.generateCode" => "Generate  files".to_owned(),
         "workspace.invokeFn" => format!("Invoke  {}", arg("fnId")),
+        "flow.run" => {
+            let steps = call
+                .args
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            format!("Flow  {steps} step(s)")
+        }
         "workspace.searchFunctions" => {
             let query = arg("query");
             format!("Search  {}", if query.is_empty() { "*" } else { query })

@@ -958,3 +958,23 @@ expandable full reasoning, refetches on SSE `gap`/reconnect and in the ask `fina
 poll), and exports full thinking, arguments, spill paths, persisted events and child events in JSON
 and Markdown. Verification: `cargo fmt --all -- --check`, `cargo test --workspace`, `npm --prefix ui test`
 (165 passed), UI build + `UI_CHECK_OK (154 source files)`.
+
+### 111 — 2026-12-16 (Upgrade 2: live-only deltas, clean Markdown export and Flow Runner)
+
+Action: `ThoughtDelta` is now emitted through `EventSink::emit_live`; `StoreSink` broadcasts it
+transiently via `stream::publish_transient` without writing `agent_events`, so only
+`ThoughtCompleted` (with `fullText`) is persisted. The UI export filters legacy deltas and
+`collectThinking` reads only `ThoughtCompleted`. Markdown step headings are `#### Step N (Nms)`
+with no summary/final reply dump; full completed reasoning is in the body. Tool outputs are
+pretty-printed JSON fenced blocks like args; spill metadata stays intact. Added
+`crates/fnscope-agent/src/flow.rs` (`flow.run`) with typed schema, universal tool/fnId targets,
+shared scratchpad, `{{var.path}}` typed/embedded templates, extract path rollback, conditional
+branches (`==`, `!=`, comparisons, `contains`), `next`/`onFailure`/`end`/`halt`, cycle guard, and
+a per-step observability trace (`resolvedInputs`, `extracted`, `output`, `error`, `branch`,
+`durationMs`). Controller dispatches flow steps through the existing `ToolDispatcher`, permission
+gate and spill scope, logs failed flow traces as Observations, and invalidates the workspace when
+a nested mutation ran. Added flow unit tests plus a server end-to-end 4-step create → branch →
+approve → notify → audit chain with generated `rec-1` piped through scratchpad and persisted
+trace; added multi-step Markdown export coverage. Verification: `cargo fmt --all -- --check`,
+`cargo test --workspace`, `npm --prefix ui test` (166 passed), UI build +
+`UI_CHECK_OK (154 source files)`.

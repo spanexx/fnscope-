@@ -49,6 +49,7 @@ export interface ExportedToolCall {
 export interface ExportedThinking {
   step: number;
   summary?: string;
+  durationMs?: number;
   text: string;
 }
 
@@ -117,43 +118,45 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 /**
- * Collects the complete reasoning for every step. Completed fullText wins;
- * still-streaming turns fall back to the accumulated ThoughtDelta fragments so
- * an export taken mid-stream is never missing the thinking it already has.
+ * Drops live-only streaming fragments from an export. Older archives may still
+ * contain ThoughtDelta rows; new logs persist only the completed thought.
+ */
+export function exportableEvents(events: readonly AgentEventView[]): AgentEventView[] {
+  return events.filter((event) => event.kind !== 'ThoughtDelta');
+}
+
+/**
+ * Collects only the single completed thought per step. Word-by-word
+ * ThoughtDelta fragments are live UI data and are never exported.
  */
 export function collectThinking(events: readonly AgentEventView[]): ExportedThinking[] {
-  const byStep = new Map<
-    number,
-    { summary?: string; fullText?: string; deltas: string[] }
-  >();
+  const byStep = new Map<number, { summary?: string; fullText?: string; durationMs?: number }>();
   for (const event of events) {
+    if (event.kind !== 'ThoughtCompleted') continue;
     const payload = eventPayload(event);
     const step = Number(payload.step ?? 0);
-    if (event.kind === 'ThoughtDelta') {
-      const entry = byStep.get(step) ?? { deltas: [] };
-      const chunk = text(payload.text);
-      if (chunk) entry.deltas.push(chunk);
-      byStep.set(step, entry);
-    } else if (event.kind === 'ThoughtCompleted') {
-      const entry = byStep.get(step) ?? { deltas: [] };
-      const summary = text(payload.summary).trim();
-      if (summary) entry.summary = summary;
-      const fullText = text(payload.fullText);
-      if (fullText) entry.fullText = fullText;
-      byStep.set(step, entry);
+    const entry = byStep.get(step) ?? {};
+    const summary = text(payload.summary).trim();
+    if (summary) entry.summary = summary;
+    const fullText = text(payload.fullText);
+    if (fullText) entry.fullText = fullText;
+    if (typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs)) {
+      entry.durationMs = payload.durationMs;
     }
+    byStep.set(step, entry);
   }
   return [...byStep.entries()]
     .sort((left, right) => left[0] - right[0])
     .map(([step, entry]) => {
-      const body = entry.fullText || entry.deltas.join('') || entry.summary || '';
+      const body = entry.fullText || entry.summary || '';
       return {
         step,
         ...(entry.summary ? { summary: entry.summary } : {}),
+        ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
         text: body,
       };
     })
-    .filter((entry) => entry.text || entry.summary);
+    .filter((entry) => entry.text);
 }
 
 /**
@@ -246,8 +249,13 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
   const toolCalls: ExportedToolCall[] = [];
   for (const turn of input.turns) {
     const scopeId = typeof turn.seq === 'number' ? `s${turn.seq}` : 'local';
-    const events = Array.isArray(turn.events) ? turn.events : [];
-    const childScopes = turn.childScopes ?? {};
+    const events = exportableEvents(Array.isArray(turn.events) ? turn.events : []);
+    const childScopes = Object.fromEntries(
+      Object.entries(turn.childScopes ?? {}).map(([childId, childEvents]) => [
+        childId,
+        exportableEvents(Array.isArray(childEvents) ? childEvents : []),
+      ])
+    );
     const calls = collectToolCalls(scopeId, events);
     for (const [childId, childEvents] of Object.entries(childScopes)) {
       calls.push(...collectToolCalls(childId, Array.isArray(childEvents) ? childEvents : []));
@@ -310,9 +318,10 @@ function markdownContent(value: string): string {
 }
 
 function appendEventsMarkdown(lines: string[], heading: string, events: readonly AgentEventView[]): void {
-  if (!events.length) return;
+  const exportable = exportableEvents(events);
+  if (!exportable.length) return;
   lines.push('', heading, '');
-  for (const event of events) {
+  for (const event of exportable) {
     lines.push(
       `- #${event.seq} ${event.kind}${event.callId ? ` (${event.callId})` : ''}`
     );
@@ -322,6 +331,32 @@ function appendEventsMarkdown(lines: string[], heading: string, events: readonly
     }
     lines.push('  ```');
   }
+}
+
+/** Pretty-prints JSON payloads so output blocks are readable multi-line fences. */
+function formatToolOutput(raw: string): { text: string; language: string } {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return { text: JSON.stringify(JSON.parse(trimmed), null, 2), language: 'json' };
+    } catch {
+      // Not valid JSON; keep the raw text.
+    }
+  }
+  return { text: raw, language: 'text' };
+}
+
+/** Appends one indented fenced block used by args and tool output. */
+function appendFencedBlock(
+  lines: string[],
+  label: string,
+  body: string,
+  language: string,
+  indent: string
+): void {
+  lines.push(`${indent}- ${label}:`, `${indent}  \`\`\`${language}`);
+  for (const line of body.split('\n')) lines.push(`${indent}  ${line}`);
+  lines.push(`${indent}  \`\`\``);
 }
 
 function toolCallLine(call: ExportedToolCall): string {
@@ -371,26 +406,25 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     if (message.thinking.length) {
       lines.push('', '### Thinking', '');
       for (const thought of message.thinking) {
-        lines.push(
-          `#### Step ${thought.step}${thought.summary ? ` · ${thought.summary}` : ''}`,
-          '',
-          '```text',
-          thought.text,
-          '```'
-        );
+        const duration =
+          thought.durationMs !== undefined ? ` (${thought.durationMs}ms)` : '';
+        lines.push(`#### Step ${thought.step}${duration}`, '', '```text', thought.text, '```', '');
       }
     }
     if (message.toolCalls.length) {
       lines.push('', '### Tool calls', '');
       for (const call of message.toolCalls) {
         lines.push(toolCallLine(call));
-        if (call.argsPreview) lines.push(`  - args: \`${call.argsPreview}\``);
         if (call.args !== undefined) {
-          lines.push('  - args JSON:', '    ```json');
-          for (const line of JSON.stringify(call.args, null, 2).split('\n')) {
-            lines.push(`    ${line}`);
-          }
-          lines.push('    ```');
+          appendFencedBlock(
+            lines,
+            'args JSON',
+            JSON.stringify(call.args, null, 2),
+            'json',
+            '  '
+          );
+        } else if (call.argsPreview) {
+          lines.push(`  - args: \`${call.argsPreview}\``);
         }
         if (call.reason) lines.push(`  - reason: ${call.reason}`);
         if (call.permission?.reply) lines.push(`  - permission: ${call.permission.reply}`);
@@ -398,10 +432,8 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
           lines.push(`  - spillPath: \`${call.observation.spillPath}\``);
         }
         if (call.observation?.output) {
-          lines.push('  - output:');
-          lines.push('    ```');
-          for (const line of call.observation.output.split('\n')) lines.push(`    ${line}`);
-          lines.push('    ```');
+          const formatted = formatToolOutput(call.observation.output);
+          appendFencedBlock(lines, 'output', formatted.text, formatted.language, '  ');
         }
       }
     }

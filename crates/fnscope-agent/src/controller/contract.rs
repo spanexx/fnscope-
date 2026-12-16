@@ -148,6 +148,14 @@ pub trait AgentModel {
 pub trait EventSink {
     /// Persists and/or broadcasts one event.
     fn emit(&mut self, event: AgentEvent);
+
+    /// Broadcasts a transient live-only event without persisting it.
+    ///
+    /// Streaming thinking fragments use this path so the UI can render word by
+    /// word while the durable log keeps only the completed `ThoughtCompleted`.
+    fn emit_live(&mut self, event: AgentEvent) {
+        self.emit(event);
+    }
 }
 
 /// Controller limits.
