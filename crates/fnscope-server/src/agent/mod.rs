@@ -16,4 +16,5 @@ pub mod runs;
 pub mod store;
 pub mod stream;
 pub mod tools;
+pub mod trace;
 pub mod ui_bridge;

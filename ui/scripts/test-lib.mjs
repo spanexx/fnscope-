@@ -1631,6 +1631,23 @@ test('session export keeps message ids and resolves tool calls', () => {
     },
   ];
   const scope = { id: 'scope-1', label: 'Stage1 Agent', rootDir: 'agent' };
+  const trace = [
+    {
+      scopeId: 's2',
+      seq: 1,
+      at: '2026-12-13T10:20:00Z',
+      stage: 'turn.start',
+      message: 'runtime=opencode',
+      data: { mode: 'build' },
+    },
+    {
+      scopeId: 's2',
+      seq: 2,
+      at: '2026-12-13T10:20:01Z',
+      stage: 'mcp.call',
+      message: 'tools/call fnscope_workspace_write_file ok=true 3ms',
+    },
+  ];
   const exported = buildSessionExport({
     sessionId: 'session-1',
     scope,
@@ -1638,10 +1655,15 @@ test('session export keeps message ids and resolves tool calls', () => {
     mode: 'build',
     access: 'full',
     focus: { id: 'validate-arguments', name: 'validate_arguments', filePath: 'src/lib.rs' },
+    traces: { s2: trace },
+    runtime: { agent: 'opencode' },
     now: new Date('2026-12-13T10:20:30Z'),
   });
   assert.equal(exported.schema, 'fnscope.session.v1');
   assert.equal(exported.sessionId, 'session-1');
+  assert.deepEqual(exported.runtime, { agent: 'opencode' });
+  assert.deepEqual(exported.messages[1].trace, trace);
+  assert.equal(exported.messages[0].trace, undefined);
   assert.equal(exported.messages[0].ref, 'm1');
   assert.equal(exported.messages[1].ref, 'm2');
   assert.equal(exported.messages[1].toolCalls.length, 2);
@@ -1708,6 +1730,11 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.match(markdown, /"symbol": "validate_arguments"/);
   assert.match(markdown, /"truncated": true/);
   assert.match(markdown, /"spillPath": "\/tmp\/fnscope-spill\/s2\/call-1\.json"/);
+  assert.match(markdown, /- Runtime: opencode/);
+  assert.match(markdown, /### Trace/);
+  assert.match(markdown, /`turn\.start` — runtime=opencode/);
+  assert.match(markdown, /`mcp\.call` — tools\/call fnscope_workspace_write_file ok=true 3ms/);
+  assert.match(markdown, /"mode": "build"/);
 
   const filename = exportSessionFilename(exported, 'json');
   assert.match(filename, /^fnscope-stage1-agent-2026-12-13_10-20-30\.json$/);

@@ -34,7 +34,7 @@ import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
-import { fetchScopeEvents } from '../api';
+import { fetchScopeEvents, fetchScopeTrace } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
 import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
@@ -348,13 +348,19 @@ export default function AssistantPanel({
     // Refresh persisted rows first so a mid-stream or stalled turn exports
     // everything SQLite already has, not just what SSE happened to deliver.
     let exportTurns = turns;
+    const traces: Record<string, Awaited<ReturnType<typeof fetchScopeTrace>>> = {};
     if (!scope.compatibility) {
       exportTurns = await Promise.all(
         turns.map(async (turn) => {
           if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+          const scopeId = `s${turn.seq}`;
           try {
-            const events = await fetchScopeEvents(scope, `s${turn.seq}`);
+            const [events, trace] = await Promise.all([
+              fetchScopeEvents(scope, scopeId),
+              fetchScopeTrace(scope, scopeId).catch(() => []),
+            ]);
             const childScopes = await fetchChildScopes(scope, events.events);
+            if (trace.length) traces[scopeId] = trace;
             return {
               ...turn,
               events: events.events,
@@ -373,6 +379,8 @@ export default function AssistantPanel({
       mode,
       access,
       focus,
+      traces,
+      runtime: { agent: agentRuntime },
     });
     const text =
       format === 'json'

@@ -462,6 +462,22 @@ export interface ScopeEventsResponse {
   };
 }
 
+/** One persisted diagnostic trace entry for an Execution Scope. */
+export interface AgentTraceEntry {
+  scopeId: string;
+  seq: number;
+  at: string;
+  stage: string;
+  message: string;
+  data?: unknown;
+}
+
+/** Body of the per-scope trace route. */
+export interface ScopeTraceResponse {
+  scopeId: string;
+  entries: AgentTraceEntry[];
+}
+
 /** Request body; `include` names direct neighbours whose source may join this turn. */
 export interface AssistantRequest {
   fnId: string;

@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 15;
+pub const STORE_SCHEMA_VERSION: i64 = 16;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -142,6 +142,23 @@ pub struct AgentEvent {
     pub call_id: Option<String>,
     /// Event payload JSON.
     pub payload_json: String,
+    /// Creation instant.
+    pub created_at: String,
+}
+
+/// One append-only diagnostic trace entry for a scope, monotonic per scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTrace {
+    /// Owning execution scope.
+    pub scope_id: String,
+    /// Monotonic per scope.
+    pub seq: i64,
+    /// Trace stage, e.g. `sidecar.spawn`, `poll`, `mcp.call`.
+    pub stage: String,
+    /// Human-readable one-line detail.
+    pub message: String,
+    /// Optional structured detail JSON.
+    pub data_json: Option<String>,
     /// Creation instant.
     pub created_at: String,
 }
@@ -563,6 +580,17 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS agent_events_scope_seq
                 ON agent_events(scope_id, seq);
+            CREATE TABLE IF NOT EXISTS agent_traces (
+                scope_id TEXT NOT NULL REFERENCES agent_scopes(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                stage TEXT NOT NULL,
+                message TEXT NOT NULL,
+                data_json TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (scope_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS agent_traces_scope_seq
+                ON agent_traces(scope_id, seq);
             CREATE TABLE IF NOT EXISTS agent_permission_rules (
                 session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
                 tool TEXT NOT NULL,
@@ -2817,6 +2845,68 @@ impl Store {
         Ok(events)
     }
 
+    /// Appends one diagnostic trace row and allocates the next monotonic seq.
+    pub fn append_agent_trace(
+        &self,
+        scope_id: &str,
+        stage: &str,
+        message: &str,
+        data_json: Option<&str>,
+    ) -> Result<AgentTrace> {
+        let stage = stage.trim();
+        if stage.is_empty() {
+            bail!("trace stage must not be empty");
+        }
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_traces WHERE scope_id = ?1",
+            [scope_id],
+            |row| row.get(0),
+        )?;
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "INSERT INTO agent_traces (scope_id, seq, stage, message, data_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![scope_id, seq, stage, message, data_json, &now],
+        )?;
+        transaction.commit()?;
+        Ok(AgentTrace {
+            scope_id: scope_id.to_owned(),
+            seq,
+            stage: stage.to_owned(),
+            message: message.to_owned(),
+            data_json: data_json.map(str::to_owned),
+            created_at: now,
+        })
+    }
+
+    /// Lists one scope's trace entries after `after_seq` (0 means all), oldest first.
+    pub fn list_agent_traces(&self, scope_id: &str, after_seq: i64) -> Result<Vec<AgentTrace>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT scope_id, seq, stage, message, data_json, created_at
+             FROM agent_traces
+             WHERE scope_id = ?1 AND seq > ?2
+             ORDER BY seq ASC",
+        )?;
+        let rows = statement.query_map(params![scope_id, after_seq], |row| {
+            Ok(AgentTrace {
+                scope_id: row.get(0)?,
+                seq: row.get(1)?,
+                stage: row.get(2)?,
+                message: row.get(3)?,
+                data_json: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut traces = Vec::new();
+        for row in rows {
+            traces.push(row?);
+        }
+        Ok(traces)
+    }
+
     /// Latest `TasksUpdated` payload for one assistant session, across its scopes.
     ///
     /// The task list lives in the event log, not a table; the newest event is the
@@ -4256,7 +4346,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "15", "the schema version must bump to 15");
+        assert_eq!(version, "16", "the schema version must bump to 16");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4720,7 +4810,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("version");
-        assert_eq!(version, "15");
+        assert_eq!(version, "16");
         drop(connection);
         let loaded = store
             .get_draft(&target, "dfn_checkout")
@@ -4809,7 +4899,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "15", "the schema version must bump to 15");
+        assert_eq!(version, "16", "the schema version must bump to 16");
         drop(connection);
 
         let blueprint = store
@@ -5192,7 +5282,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "15", "the schema version must bump to 15");
+        assert_eq!(version, "16", "the schema version must bump to 16");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -5251,6 +5341,7 @@ mod tests {
             "assistant_messages",
             "agent_scopes",
             "agent_events",
+            "agent_traces",
         ] {
             let count: i64 = connection
                 .query_row(
@@ -5278,7 +5369,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "15", "the schema version must bump to 15");
+        assert_eq!(version, "16", "the schema version must bump to 16");
         drop(connection);
 
         assert_eq!(
@@ -5769,6 +5860,56 @@ mod tests {
             .expect("idempotent seal");
         let again = store.get_agent_scope("s2").expect("scope").expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn agent_trace_rows_are_monotonic_filtered_and_cascade_with_scope() {
+        let dir = TestDir::new("agent-traces");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let project_key = canonical_root(&project).expect("canonical root");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session(&project_key)
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+        let first = store
+            .append_agent_trace("s2", "turn.start", "runtime=opencode", None)
+            .expect("first trace");
+        let second = store
+            .append_agent_trace("s2", "sidecar.spawn", "healthy", Some("{\"port\":1234}"))
+            .expect("second trace");
+        assert_eq!((first.seq, second.seq), (1, 2));
+        assert_eq!(second.data_json.as_deref(), Some("{\"port\":1234}"));
+
+        let all = store.list_agent_traces("s2", 0).expect("all traces");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].stage, "turn.start");
+        assert_eq!(all[1].message, "healthy");
+        let after = store.list_agent_traces("s2", 1).expect("after first");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].seq, 2);
+        assert_eq!(
+            store.list_agent_traces("other", 0).expect("isolated"),
+            Vec::new()
+        );
+        assert!(store.append_agent_trace("s2", "   ", "bad", None).is_err());
+
+        {
+            let connection = store.lock();
+            connection
+                .execute(
+                    "DELETE FROM assistant_sessions WHERE id = ?1",
+                    [&session.id],
+                )
+                .expect("delete session");
+        }
+        assert!(store
+            .list_agent_traces("s2", 0)
+            .expect("after forget")
+            .is_empty());
     }
 
     #[test]

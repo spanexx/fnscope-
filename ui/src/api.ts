@@ -1,5 +1,6 @@
 import { graphSummary } from './lib/graph';
 import type {
+  AgentTraceEntry,
   AiSettings,
   AiSettingsUpdate,
   AiTestResult,
@@ -970,6 +971,16 @@ function assistantScopeEventsUrl(scope: ScopeDescriptor, scopeId: string): strin
   )}/events`;
 }
 
+/** URL of one Execution Scope's persisted diagnostic trace. */
+function assistantScopeTraceUrl(scope: ScopeDescriptor, scopeId: string): string {
+  if (scope.compatibility) {
+    throw new Error('assistant scope trace is unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/scopes/${encodeURIComponent(
+    scopeId
+  )}/trace`;
+}
+
 /** URL of the live Execution Scope event feed. */
 export function assistantScopeStreamUrl(scope: ScopeDescriptor): string {
   if (scope.compatibility) {
@@ -992,6 +1003,22 @@ export async function fetchScopeEvents(
     throw new SyntaxError('scope events response is malformed');
   }
   return raw as unknown as ScopeEventsResponse;
+}
+
+/**
+ * Reads one scope's persisted diagnostic trace. An older server has no route;
+ * the caller treats a failure as "no trace" and keeps the export unchanged.
+ */
+export async function fetchScopeTrace(
+  scope: ScopeDescriptor,
+  scopeId: string,
+  signal?: AbortSignal
+): Promise<AgentTraceEntry[]> {
+  const raw = await requestJson(assistantScopeTraceUrl(scope, scopeId), { signal });
+  if (!isRecord(raw) || !Array.isArray(raw.entries)) {
+    throw new SyntaxError('scope trace response is malformed');
+  }
+  return raw.entries as AgentTraceEntry[];
 }
 
 /** Resolves one suspended permission request inside a scope. */

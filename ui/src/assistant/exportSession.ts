@@ -7,6 +7,8 @@
  */
 import type {
   AgentEventView,
+  AgentRuntime,
+  AgentTraceEntry,
   AssistantContextSummary,
   AssistantMessageStatus,
   ScopeDescriptor,
@@ -69,6 +71,8 @@ export interface ExportedMessage {
   toolCalls: ExportedToolCall[];
   events: AgentEventView[];
   childScopes: Record<string, AgentEventView[]>;
+  /** Persisted runtime/MCP/poll diagnostics for this turn, when recorded. */
+  trace?: AgentTraceEntry[];
 }
 
 /** Everything the Markdown and JSON exports share. */
@@ -84,6 +88,8 @@ export interface SessionExport {
   exportedAt: string;
   mode: 'plan' | 'build';
   access: 'full' | 'limited';
+  /** Effective assistant runtime when the export was taken. */
+  runtime?: { agent: AgentRuntime | null };
   messages: ExportedMessage[];
   toolCalls: ExportedToolCall[];
 }
@@ -96,6 +102,10 @@ export interface SessionExportInput {
   mode: 'plan' | 'build';
   access: 'full' | 'limited';
   focus?: { id: string; name: string; filePath: string } | null;
+  /** Persisted trace entries keyed by execution scope id (`s2`, ...). */
+  traces?: Record<string, AgentTraceEntry[]>;
+  /** Effective assistant runtime at export time. */
+  runtime?: { agent: AgentRuntime | null };
   now?: Date;
 }
 
@@ -261,6 +271,7 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
       calls.push(...collectToolCalls(childId, Array.isArray(childEvents) ? childEvents : []));
     }
     toolCalls.push(...calls);
+    const trace = input.traces?.[scopeId];
     messages.push({
       id: turn.id,
       ref:
@@ -279,6 +290,7 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
       toolCalls: calls,
       events,
       childScopes,
+      ...(trace && trace.length ? { trace } : {}),
     });
   }
   return {
@@ -293,6 +305,7 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
     exportedAt: now.toISOString(),
     mode: input.mode,
     access: input.access,
+    ...(input.runtime ? { runtime: input.runtime } : {}),
     messages,
     toolCalls,
   };
@@ -315,6 +328,25 @@ export function exportSessionFilename(
 
 function markdownContent(value: string): string {
   return value.trim() || '_empty_';
+}
+
+function appendTraceMarkdown(
+  lines: string[],
+  heading: string,
+  trace: readonly AgentTraceEntry[]
+): void {
+  if (!trace.length) return;
+  lines.push('', heading, '');
+  for (const entry of trace) {
+    lines.push(`- #${entry.seq} ${entry.at} \`${entry.stage}\` — ${entry.message}`);
+    if (entry.data !== undefined) {
+      lines.push('  ```json');
+      for (const line of JSON.stringify(entry.data, null, 2).split('\n')) {
+        lines.push(`  ${line}`);
+      }
+      lines.push('  ```');
+    }
+  }
 }
 
 function appendEventsMarkdown(lines: string[], heading: string, events: readonly AgentEventView[]): void {
@@ -390,6 +422,9 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
       `- Focus: ${exportValue.focus.name} (${exportValue.focus.filePath})`
     );
   }
+  if (exportValue.runtime) {
+    lines.push(`- Runtime: ${exportValue.runtime.agent ?? 'unknown'}`);
+  }
   lines.push('', `Messages: ${exportValue.messages.length}`, `Tool calls: ${exportValue.toolCalls.length}`);
   for (const message of exportValue.messages) {
     lines.push('', `## ${message.ref} · ${message.role}${message.status ? ` · ${message.status}` : ''}`, '');
@@ -440,6 +475,7 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     if (message.actions?.length) {
       lines.push('', `Actions: ${message.actions.length} (see JSON export for envelopes)`);
     }
+    appendTraceMarkdown(lines, '### Trace', message.trace ?? []);
     appendEventsMarkdown(lines, '### Persisted events', message.events);
     for (const [childId, childEvents] of Object.entries(message.childScopes)) {
       appendEventsMarkdown(

@@ -261,6 +261,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             get(scoped_agent_scope_events),
         )
         .route(
+            "/api/scopes/{id}/assistant/scopes/{scope_id}/trace",
+            get(scoped_agent_scope_trace),
+        )
+        .route(
             "/api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}",
             post(scoped_agent_permission_reply),
         )
@@ -1933,17 +1937,19 @@ async fn scoped_agent_mcp(
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
+    let tracer = state.opencode.active_tracer(&id);
     let handled = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let tracer = tracer.as_deref();
         if body.is_array() {
             let responses: Vec<Value> = body
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|item| agent::mcp_bridge::handle_json_rpc(&ctx, item))
+                .filter_map(|item| agent::mcp_bridge::handle_traced_json_rpc(&ctx, item, tracer))
                 .collect();
             (!responses.is_empty()).then_some(Value::Array(responses))
         } else {
-            agent::mcp_bridge::handle_json_rpc(&ctx, &body)
+            agent::mcp_bridge::handle_traced_json_rpc(&ctx, &body, tracer)
         }
     })
     .await;
@@ -3245,6 +3251,43 @@ async fn scoped_agent_scope_events(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("scope event task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/scopes/{id}/assistant/scopes/{scope_id}/trace - persisted agent diagnostics.
+async fn scoped_agent_scope_trace(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, scope_id)): AxumPath<(String, String)>,
+    Query(query): Query<ScopeEventsQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let scope_id = scope_id.trim().to_owned();
+    if scope_id.len() > 80 || !scope_id.starts_with('s') || scope_id.contains('/') {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope id".to_owned());
+    }
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let after = query.after.max(0);
+    let loaded = tokio::task::spawn_blocking(move || {
+        agent::trace::load_scope_trace(&store, &scope_id, after)
+    })
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not load scope trace: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("scope trace task failed: {error}"),
         ),
     }
 }

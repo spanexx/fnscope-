@@ -145,6 +145,86 @@ fn tool_call_result(observation: &Value) -> Value {
     })
 }
 
+/// Handles one JSON-RPC request, tracing method/tool/ok/duration when a turn is live.
+pub fn handle_traced_json_rpc(
+    ctx: &McpContext,
+    request: &Value,
+    tracer: Option<&crate::agent::trace::Tracer>,
+) -> Option<Value> {
+    let Some(tracer) = tracer else {
+        return handle_json_rpc(ctx, request);
+    };
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .to_owned();
+    let tool = request
+        .pointer("/params/name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let started = std::time::Instant::now();
+    let response = handle_json_rpc(ctx, request);
+    let elapsed = started.elapsed().as_millis();
+    let rpc_error = response
+        .as_ref()
+        .and_then(|value| value.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let tool_failed = response
+        .as_ref()
+        .and_then(|value| value.pointer("/result/isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ok = rpc_error.is_none() && !tool_failed;
+    let detail = rpc_error.clone().or_else(|| {
+        if !tool_failed {
+            return None;
+        }
+        response
+            .as_ref()
+            .and_then(|value| value.pointer("/result/content/0/text"))
+            .and_then(Value::as_str)
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .and_then(|observation| {
+                observation
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| observation.get("summary").and_then(Value::as_str))
+                    .map(str::to_owned)
+            })
+    });
+    let mut data = json!({
+        "method": method,
+        "tool": tool,
+        "ok": ok,
+        "durationMs": elapsed,
+    });
+    if let Some(detail) = &detail {
+        data["detail"] = json!(detail.chars().take(400).collect::<String>());
+    }
+    let label = if tool.is_empty() {
+        method.clone()
+    } else {
+        format!("{method} {tool}")
+    };
+    let suffix = detail
+        .as_deref()
+        .map(|text| format!(" ({})", text.chars().take(160).collect::<String>()))
+        .unwrap_or_default();
+    tracer.record(
+        if method == "tools/call" {
+            "mcp.call"
+        } else {
+            "mcp.request"
+        },
+        format!("{label} ok={ok} {elapsed}ms{suffix}"),
+        Some(data),
+    );
+    response
+}
+
 /// Builds a JSON-RPC success response.
 fn rpc_ok(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -301,6 +381,80 @@ mod tests {
         )
         .expect("call response");
         assert_eq!(called["result"]["isError"], false);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn traced_mcp_calls_record_method_tool_and_outcome() {
+        let root = temp_dir("traced");
+        fs::write(root.join("hello.txt"), "hello").expect("fixture");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let tracer = crate::agent::trace::Tracer::new(Arc::clone(&store), "s1", None);
+        let ctx = McpContext {
+            scope_id: "default".to_owned(),
+            root: root.clone(),
+            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
+            store: Arc::clone(&store),
+        };
+        let init = handle_traced_json_rpc(
+            &ctx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            }),
+            Some(&tracer),
+        )
+        .expect("initialize response");
+        assert_eq!(init["result"]["serverInfo"]["name"], "fnscope");
+        let ok = handle_traced_json_rpc(
+            &ctx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "workspace.list_dir", "arguments": { "path": "." } }
+            }),
+            Some(&tracer),
+        )
+        .expect("call response");
+        assert_eq!(ok["result"]["isError"], false);
+        let failed = handle_traced_json_rpc(
+            &ctx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "no.such.tool", "arguments": {} }
+            }),
+            Some(&tracer),
+        )
+        .expect("failed call response");
+        assert_eq!(failed["result"]["isError"], true);
+        // No tracer leaves behavior and the trace log untouched.
+        assert!(handle_traced_json_rpc(
+            &ctx,
+            &json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }),
+            None
+        )
+        .is_some());
+
+        let traces = store.list_agent_traces("s1", 0).expect("traces");
+        assert_eq!(traces.len(), 3);
+        assert_eq!(traces[0].stage, "mcp.request");
+        assert!(traces[0].message.contains("initialize ok=true"));
+        assert_eq!(traces[1].stage, "mcp.call");
+        assert!(traces[1]
+            .message
+            .contains("tools/call workspace.list_dir ok=true"));
+        assert!(traces[2].message.contains("ok=false"));
         let _ = fs::remove_dir_all(root);
     }
 }
