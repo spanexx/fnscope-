@@ -37,7 +37,8 @@ and the in-process Tauri desktop app).
   working directory is the project root and its generated `OPENCODE_CONFIG` registers a
   remote MCP server named `fnscope` pointing at the live fnscope server's scope MCP URL.
 - The durable `opencode_sessions` table maps `assistant_session_id` to `opencode_session_id`
-  and directory with cascade delete from `assistant_sessions` (schema version 15).
+  and directory with cascade delete from `assistant_sessions` (schema version 16, which also
+  adds the `agent_traces` table).
 - Each OpenCode assistant turn opens the scope, sends project context + request, polls
   `/session/{id}/message`, `/session/{id}/todo` and `/session/status`, and translates
   snapshots into existing `AgentEvent` rows (steps, thoughts, tools, observations,
@@ -46,6 +47,22 @@ and the in-process Tauri desktop app).
   `cancelled`. Timeout/transport failures seal as `error` with a message.
 - Image attachments are rejected in the OpenCode path for this integration. OpenCode
   uses its own configured model/provider unless `FNSCOPE_OPENCODE_MODEL` is set.
+
+## Diagnostics and session export
+
+- Every OpenCode turn records append-only diagnostic rows in `agent_traces` (served by
+  `GET /api/scopes/{id}/assistant/scopes/{scope_id}/trace`) and mirrors them as plain lines
+  to `<temp>/fnscope-opencode/<project-scope>/fnscope-trace.log`.
+- Traced stages: `turn.start`, `sidecar.spawn|healthy|reuse|dead|spawn_failed`,
+  `session.create|reuse|recreate|create_failed`, `turn.baseline`, `prompt.send|accepted|failed`,
+  `poll.change` (change-only snapshot fingerprints), `mcp.request|mcp.call`, `turn.cancel`,
+  `turn.timeout`, `turn.polls`, `messages.failed`, `turn.finalize`, `event`,
+  `turn.finish`, `turn.error`, `turn.seal`.
+- JSON session exports include top-level `runtime` and per-message `trace`; Markdown
+  exports add `### Trace` sections.
+- Translator fidelity: no fabricated `Thinking` rows without reasoning, real reasoning
+  durations, canonical tool names/labels, unwrapped observation summaries/output/errors,
+  mutating-only `WorkspaceInvalidated` with paths, and `TasksUpdated` from `todo_write`.
 
 ## UI integration
 
@@ -60,10 +77,13 @@ and the in-process Tauri desktop app).
 
 ## Verification
 
-- Store mapping round-trip and overwrite tests; schema version assertions updated to 15.
-- Translator tests cover step/thought/tool/reply deduplication and todo mapping.
-- MCP bridge tests cover HTTP routes helpers, JSON-RPC initialize/list/call/notification
-  and backend-only tool listing.
+- Store mapping round-trip and overwrite tests; trace monotonic/cascade test; schema
+  version assertions updated to 16.
+- Translator tests cover step/thought/tool/reply deduplication, todo mapping, canonical
+  tool labels, observation unwrapping, mutating-tool classification, no fake thoughts,
+  snapshot fingerprints and trace persistence/log mirroring.
+- MCP bridge tests cover HTTP routes helpers, JSON-RPC initialize/list/call/notification,
+  backend-only tool listing and traced MCP request/call rows.
 - AI settings tests cover runtime preference defaults, save, preserve-when-omitted and
   normalization; existing server assistant tests stay deterministic with builtin preference.
 - UI build, UI check and UI test suite pass.
