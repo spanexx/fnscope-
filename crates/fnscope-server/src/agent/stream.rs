@@ -1,5 +1,6 @@
 //! In-process broadcast of persisted agent events to attached SSE clients.
 
+use fnscope_agent::AgentEvent as LiveAgentEvent;
 use fnscope_store::AgentEvent;
 use serde::Serialize;
 use std::sync::OnceLock;
@@ -30,6 +31,20 @@ impl From<&AgentEvent> for StreamEvent {
     }
 }
 
+impl StreamEvent {
+    /// Builds a live-only frame that has no persisted row or durable seq.
+    pub fn transient(scope_id: &str, event: &LiveAgentEvent) -> Self {
+        Self {
+            scope_id: scope_id.to_owned(),
+            seq: 0,
+            kind: event.kind().to_owned(),
+            call_id: event.call_id().map(str::to_owned),
+            payload: event.payload(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        }
+    }
+}
+
 fn bus() -> &'static broadcast::Sender<StreamEvent> {
     static BUS: OnceLock<broadcast::Sender<StreamEvent>> = OnceLock::new();
     BUS.get_or_init(|| {
@@ -41,6 +56,11 @@ fn bus() -> &'static broadcast::Sender<StreamEvent> {
 /// Publishes one persisted event. No subscribers is not an error.
 pub fn publish(event: &AgentEvent) {
     let _ = bus().send(StreamEvent::from(event));
+}
+
+/// Publishes one live-only event without writing it to the durable log.
+pub fn publish_transient(scope_id: &str, event: &LiveAgentEvent) {
+    let _ = bus().send(StreamEvent::transient(scope_id, event));
 }
 
 /// Subscribes to the live event feed.
@@ -70,5 +90,19 @@ mod tests {
         let json = serde_json::to_value(&frame).expect("serialize");
         assert_eq!(json["scopeId"], "s2");
         assert_eq!(json["callId"], "call-1");
+    }
+
+    #[test]
+    fn transient_thought_frames_are_live_only_and_carry_no_persisted_seq() {
+        let event = fnscope_agent::AgentEvent::ThoughtDelta {
+            step: 2,
+            text: "partial thought".to_owned(),
+        };
+        let frame = StreamEvent::transient("s3", &event);
+        assert_eq!(frame.scope_id, "s3");
+        assert_eq!(frame.seq, 0);
+        assert_eq!(frame.kind, "ThoughtDelta");
+        assert_eq!(frame.payload["step"], 2);
+        assert_eq!(frame.payload["text"], "partial thought");
     }
 }

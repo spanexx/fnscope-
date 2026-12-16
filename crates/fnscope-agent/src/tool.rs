@@ -91,6 +91,9 @@ pub struct ToolObservation {
     pub simulated: bool,
 }
 
+/// Registered tool used by `flow.run`'s `fnId` shorthand.
+pub(crate) const INVOKE_FN_TOOL: &str = "workspace.invokeFn";
+
 /// Observations are normalized to a bounded inline payload before they reach the model.
 /// Anything larger is spilled to `<temp_dir>/fnscope-spill/<scope_id>/` in full.
 pub const MAX_OBSERVATION_CHARS: usize = spill::INLINE_OBSERVATION_CHARS;
@@ -530,41 +533,42 @@ impl<'a> ToolDispatcher<'a> {
         self
     }
 
-    /// Validate, authorize, execute and normalize exactly one call.
-    pub fn dispatch(&mut self, call: &ToolCall) -> ToolObservation {
+    /// Validates one known tool call against its advertised schema.
+    fn validate_call(&self, call: &ToolCall) -> Result<(), ToolObservation> {
         if !self.registry.contains(&call.name) {
-            return ToolObservation::failed(
+            return Err(ToolObservation::failed(
                 call,
                 "not_found",
                 format!("unknown tool `{}`", call.name),
-            );
+            ));
         }
         let Some(spec) = self.registry.spec(&call.name) else {
-            return ToolObservation::failed(
+            return Err(ToolObservation::failed(
                 call,
                 "not_found",
                 format!("unknown tool `{}`", call.name),
-            );
+            ));
         };
         if let Err(error) = validate_arguments(spec, &call.args) {
-            return ToolObservation::failed(call, "validation", format!("{}: {error}", call.name));
-        }
-        if !self.registry.is_executable(&call.name) {
-            return ToolObservation::failed(
+            return Err(ToolObservation::failed(
                 call,
-                "not_executable",
-                format!("tool is not server-executable: {}", call.name),
-            );
+                "validation",
+                format!("{}: {error}", call.name),
+            ));
         }
+        Ok(())
+    }
 
+    /// Applies the permission gate and reports its lifecycle to the observer.
+    fn authorize_permission(&mut self, call: &ToolCall) -> Result<(), ToolObservation> {
         match self.gate.check(call) {
             Effect::Allow => {}
             Effect::Deny => {
-                return ToolObservation::failed(
+                return Err(ToolObservation::failed(
                     call,
                     "permission",
                     format!("permission denied: {}", call.name),
-                );
+                ));
             }
             Effect::Ask => {
                 self.observer.permission_asked(call);
@@ -582,10 +586,35 @@ impl<'a> ToolDispatcher<'a> {
                         let message = feedback
                             .filter(|text| !text.trim().is_empty())
                             .unwrap_or_else(|| "permission rejected".to_owned());
-                        return ToolObservation::failed(call, "permission", message);
+                        return Err(ToolObservation::failed(call, "permission", message));
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Validate and authorize a tool executed outside the dispatcher's own call
+    /// path (for example the outer `flow.run` call whose steps re-enter dispatch).
+    pub fn authorize_custom(&mut self, call: &ToolCall) -> Result<(), ToolObservation> {
+        self.validate_call(call)?;
+        self.authorize_permission(call)
+    }
+
+    /// Validate, authorize, execute and normalize exactly one call.
+    pub fn dispatch(&mut self, call: &ToolCall) -> ToolObservation {
+        if let Err(observation) = self.validate_call(call) {
+            return observation;
+        }
+        if !self.registry.is_executable(&call.name) {
+            return ToolObservation::failed(
+                call,
+                "not_executable",
+                format!("tool is not server-executable: {}", call.name),
+            );
+        }
+        if let Err(observation) = self.authorize_permission(call) {
+            return observation;
         }
 
         self.observer.action_started(call);
@@ -908,7 +937,7 @@ fn inline_schema_refs(value: &mut Value, defs: &Map<String, Value>) {
     }
 }
 
-fn typed_schema<T: schemars::JsonSchema>(name: &str, description: &str) -> ToolSpec {
+pub(crate) fn typed_schema<T: schemars::JsonSchema>(name: &str, description: &str) -> ToolSpec {
     let mut schema = serde_json::to_value(schema_for!(T)).unwrap_or(Value::Null);
     let defs = schema
         .get("$defs")

@@ -80,6 +80,7 @@ impl Policy {
             Rule::new("workspace.checkBlueprint", "*", Effect::Allow),
             Rule::new("workspace.scanProject", "*", Effect::Allow),
             Rule::new("workspace.invokeFn", "*", Effect::Allow),
+            Rule::new("flow.run", "*", Effect::Allow),
             Rule::new("blueprint.listSchemas", "*", Effect::Allow),
             Rule::new("tools.discover", "*", Effect::Allow),
             Rule::new("todo_write", "*", Effect::Allow),

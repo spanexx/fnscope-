@@ -7,6 +7,7 @@ pub mod controller;
 pub mod delegation;
 pub mod diagnostics;
 pub mod events;
+pub mod flow;
 pub mod permission;
 pub mod spill;
 pub mod tool;
@@ -22,6 +23,7 @@ pub use delegation::{
 };
 pub use diagnostics::{Diagnostics, DiagnosticsReport, NoDiagnostics};
 pub use events::{AgentEvent, TaskItem};
+pub use flow::{flow_run_spec, FlowRunArgs, FLOW_TOOL_NAME};
 pub use permission::{AllowAll, Effect, PermissionGate, PermissionReply, Policy, Rule};
 pub use tool::{
     invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, DiscoverHandler,

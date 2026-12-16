@@ -2431,3 +2431,57 @@ header; `ui/src/assistant/actions.ts` keeps only read-only normalization of arch
   no local action catalog or validators remain (`npm --prefix ui test`, `UI_CHECK_OK`).
 - `cargo test --workspace`, `cargo fmt --all -- --check`, `CULTURE_OK`, and
   `bash scripts/check-surfaces.sh` (`SURFACES_OK`) are the merge/sign-off gates.
+
+## 43. Live-only thought deltas and readable session export (2026-12-16, additive)
+
+`AgentEvent::ThoughtDelta` remains a live SSE event for word-by-word UI rendering, but it is
+**not persisted** in `agent_events`. `EventSink::emit_live` defaults to `emit` for in-memory test
+sinks; `StoreSink::emit_live` broadcasts `ThoughtDelta` through `agent::stream::publish_transient`
+and writes no SQLite row. Only the single completed `ThoughtCompleted` event (with `fullText`) is
+persisted and later exported.
+
+The browser export drops `ThoughtDelta` rows defensively for older archives. Markdown thinking
+headings use `#### Step <n> (<durationMs>ms)` without dumping the short summary or final reply into
+the heading; the full completed thought is rendered in the step body. Tool `output` blocks are
+pretty-printed JSON fences (like `args JSON`) while oversized outputs remain spill-file metadata
+with `spillPath`.
+
+## 44. Universal Flow Runner (`flow.run`) (2026-12-16, additive)
+
+`flow.run` is a core tool implemented in `fnscope-agent/src/flow.rs` and dispatched by the
+controller through the normal validation/permission path. Its typed arguments are:
+
+```json
+{
+  "steps": [{
+    "id": "create",
+    "name": "Create record",
+    "tool": "workspace.invokeFn",
+    "fnId": "create_record",
+    "args": { "name": "{{customer}}" },
+    "extract": { "recordId": "output.id", "status": "output.status" },
+    "branches": [{ "when": "output.status == 'pending'", "goto": "approve" }],
+    "next": "audit",
+    "onFailure": "fallback"
+  }],
+  "scratchpad": { "customer": "Ada" },
+  "maxExecutions": 64
+}
+```
+
+- A step sets `tool` (any registered executable tool) or `fnId` (shorthand for
+  `workspace.invokeFn` with `args` as function arguments).
+- A shared in-memory scratchpad starts from `scratchpad`; `extract` stores dot/bracket paths into
+  the step envelope (`output.id`, `output.items[0].id`, `ok`, `summary`, `error.kind`, `metadata`)
+  and rolls back partial updates on a missing path.
+- String leaves in `args` resolve `{{variable}}` / `{{variable.path}}` placeholders; a string that
+  is exactly one placeholder preserves the referenced JSON type, embedded placeholders stringify.
+- `branches` evaluate in order after each step; conditions support `==`, `!=`, `>`, `>=`, `<`,
+  `<=` and `contains` over `ok`, `summary`, `output`, `error`, `scratchpad` or an output-relative
+  path. `goto`/`next`/`onFailure` accept a step id, `end` (finish) or `halt` (stop early). An
+  unhandled failed step halts the flow with `status: "failed"`.
+- `maxExecutions` bounds branch loops (default 64, max 200). The outer result carries a readable
+  `steps[]` trace with each step's `resolvedInputs`, `extracted`, `output`, `error`, `branch`, and
+  `durationMs`, plus the final `scratchpad` and `finalOutput`; nested step calls go through
+  `ToolDispatcher` with the same scope spill folder and permission gate. A flow that runs a
+  mutating nested tool emits `WorkspaceInvalidated`.

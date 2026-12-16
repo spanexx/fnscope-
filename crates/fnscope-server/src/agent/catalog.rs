@@ -5,7 +5,7 @@
 //! P4 moves mutation tools server-side.
 
 use fnscope_agent::{
-    invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec,
+    flow_run_spec, invoke_fn_spec, todo_write_spec, upsert_draft_spec, upsert_schema_spec, ToolSpec,
 };
 use serde_json::{json, Value};
 
@@ -63,6 +63,7 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.checkBlueprint"
                     | "workspace.scanProject"
                     | "workspace.invokeFn"
+                    | "flow.run"
                     | "workspace.searchFunctions"
                     | "workspace.getFunction"
                     | "workspace.traceSymbol"
@@ -159,6 +160,11 @@ fn all_tools() -> Vec<ToolSpec> {
                 }),
                 &["tasks"],
             ),
+        ),
+        def(
+            "flow.run",
+            "Run an ordered chain of tool/function steps with a shared scratchpad and conditional routing.",
+            object(json!({ "steps": { "type": "array", "items": { "type": "object" } } }), &["steps"]),
         ),
         def(
             "ui.switchView",
@@ -607,6 +613,7 @@ fn all_tools() -> Vec<ToolSpec> {
         upsert_draft_spec(),
         todo_write_spec(),
         invoke_fn_spec(),
+        flow_run_spec(),
     ] {
         if let Some(entry) = catalog.iter_mut().find(|spec| spec.name == typed.name) {
             *entry = typed;

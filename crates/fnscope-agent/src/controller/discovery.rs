@@ -4,9 +4,10 @@ use crate::tools::{ToolRegistry, ToolSpec};
 use serde_json::{json, Value};
 
 /// Tools every turn can call without discovery: read-only or control tools.
-const CORE_TOOLS: [&str; 28] = [
+const CORE_TOOLS: [&str; 29] = [
     "tools.discover",
     "todo_write",
+    "flow.run",
     "workspace.searchFunctions",
     "workspace.getFunction",
     "workspace.traceSymbol",
