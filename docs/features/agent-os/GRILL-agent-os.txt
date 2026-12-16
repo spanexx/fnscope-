@@ -1,0 +1,105 @@
+# GRILL — Agent OS (detachable runtime kernel)
+
+Status: Locked
+Date: 2026-12-16
+Owner: orchestrator + agent-os
+
+## User request (verbatim)
+
+> I will go with option A, and I want you to start implementing it actually. From one to seven:
+> one-click installation, one setting screen, consistent safety rules, access to screen UI tools,
+> instant live streaming, both the thinking and everything, automatic cleanup that includes the
+> temp file and shutting down OpenCode, visible session logs. ... So, we're going to have OpenCode
+> as the operating system of this whole application, FN Scope. ... So now, I need you to I need it
+> to be able to be detachable. So you can we can just use another agent to replace OpenCode. So, I
+> don't want it to be like if you take out OpenCode, everything is going to be bad. So it needs to
+> be able to plug in any code agent inside it. ... make it detachable, implement all the things
+> you've mentioned. Use the gold stack delivery skill to stack this so you don't wait for me
+> because I'm about to sleep.
+
+> It does. Now proceed. Don't stop until you stack all on top of each other. It's good you loaded
+> the gold stack delivery skill. Now start, make all the decisions we said, and document it. And
+> always use the only two ways, feature pipeline or surgical change. In this case, I think it's
+> surgical change, but you decide anyway. Document all the decisions you make.
+
+## Locked answers
+
+Q: What does "OpenCode as the operating system" mean?
+A: The active agent engine is the executive layer of fnscope: it plans, reasons, and calls tools
+while fnscope supplies the workspace, project graph, Blueprint, terminal, UI, store, policy and
+event log. The OS analogy is kernel = active agent engine; drivers/syscalls = fnscope's unified
+tool gateway; processes = conversation scopes; security = fnscope permission policy; userland =
+fnscope UI; boot loader/device manager = engine registry.
+WHY: The user expanded the target from "OpenCode sidecar for the assistant" to "OpenCode (or any
+agent) is the operating system of the whole application".
+SOURCE: user explanation request and confirmation.
+
+Q: What does "detachable" mean?
+A: (1) Unplug OpenCode and fnscope still boots and works on Built-in or another engine; (2) swap
+the active engine from one place (OpenCode, Codex, Claude Code, Built-in, custom); (3) many
+engines can be installed while only one drives at a time; (4) engine quirks stay in adapters and
+degrade visibly through capabilities.
+WHY: The user wants any agent replaceable/pluggable without breaking fnscope.
+SOURCE: user request.
+
+Q: Which pipeline route applies?
+A: feature-pipeline (new feature pack `agent-os`). Not surgical-change.
+WHY: surgical-change excludes new surfaces, new contracts/locked decisions, and multi-package
+changes; this adds an engine kernel, generalized session storage, new APIs, UI and driver
+upgrades.
+SOURCE: feature-pipeline and surgical-change skill criteria; user delegated the choice.
+
+Q: What is the plug-in contract?
+A: A Rust `AgentDriver` kernel with built-in drivers (`builtin`, `opencode`) plus external engine
+manifests loaded from the user data directory (`engines/*.json`) that speak a documented NDJSON
+`fnscope-agent-v1` protocol over stdio. Every engine receives the same tool gateway (MCP) and
+emits the same canonical `AgentEvent` stream and engine session mapping.
+WHY: "Plug in any code agent" needs one stable ABI; external adapter processes can wrap Codex,
+Claude Code or custom agents without touching fnscope core.
+SOURCE: user request; existing event/MCP contracts.
+
+Q: How is safety kept consistent?
+A: OpenCode is configured to ask before mutating/risky tools; its permission requests are mapped
+onto fnscope's existing permission policy (`full`/`limited`/`plan`) and UI approval flow
+(`PermissionAsked`/`PermissionReplied` + per-scope reply route). The built-in driver keeps using
+`ServerPermission` unchanged. External adapters declare capability support and receive the MCP
+URL; engines without a permission capability are shown as such in the engine descriptor.
+WHY: "Consistent safety rules" means the active engine cannot bypass fnscope's gate silently.
+SOURCE: user request; existing permission contract.
+
+Q: How are screen/UI tools exposed?
+A: The MCP bridge no longer filters out frontend tools; it builds the same registry as the
+built-in loop, using the live runtime UI bridge (Tauri IPC on desktop, SSE on browser/CLI) and
+the active execution scope id for the turn.
+WHY: The user requires access to screen UI tools from the active agent engine.
+SOURCE: user request; existing unified tool registry.
+
+Q: How is streaming done?
+A: The OpenCode driver subscribes to the sidecar's SSE event stream and translates
+`message.part.delta` / `message.part.updated` into `ThoughtDelta`/`ThoughtCompleted`, tool
+actions and observations as they happen, with the existing polling loop retained only as a
+throttled reconciliation/fallback.
+WHY: The user asked for instant live streaming of thinking and everything else.
+SOURCE: user request; OpenCode OpenAPI `/event` stream.
+
+Q: How is session visibility handled?
+A: The engine session id is stored per `(engine_id, assistant_session_id)`. The UI shows the active
+engine plus a shortened/copyable external session id (never a wall of raw id), a trace/log drawer
+using the existing trace endpoint, and the session export includes engine runtime and trace.
+WHY: The user wants visible session logs but warned that long session ids need careful display.
+SOURCE: user request.
+
+Q: How are install and cleanup handled?
+A: Engine discovery resolves a bundled sibling binary and a pinned per-user engine install first,
+with an in-app one-click installer endpoint for the pinned OpenCode release; cleanup kills the
+sidecar process tree, removes its temp config/log/trace directory on project scope delete and
+server shutdown, and prunes stale temp directories at startup.
+WHY: One-click installation and automatic cleanup with no stray OpenCode processes or temp files.
+SOURCE: user request.
+
+Q: What is out of scope?
+A: Replacing the host OS; running multiple engines on one turn; full security sandboxing for
+arbitrary external adapter executables beyond capability disclosure; image attachments in the
+OpenCode/External paths (still rejected/declared).
+WHY: Keeps the kernel boundary honest and the stack shippable.
+SOURCE: scope discipline.

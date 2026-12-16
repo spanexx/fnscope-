@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 16;
+pub const STORE_SCHEMA_VERSION: i64 = 17;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -144,6 +144,23 @@ pub struct AgentEvent {
     pub payload_json: String,
     /// Creation instant.
     pub created_at: String,
+}
+
+/// One durable engine-session binding for a fnscope conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineSessionBinding {
+    /// Engine id, e.g. `opencode`, `codex` or `builtin`.
+    pub engine_id: String,
+    /// fnscope assistant session id.
+    pub assistant_session_id: String,
+    /// Engine-owned external session id.
+    pub external_session_id: String,
+    /// Working directory the engine session was bound to.
+    pub directory: String,
+    /// Creation instant.
+    pub created_at: String,
+    /// Last overwrite instant.
+    pub updated_at: String,
 }
 
 /// One append-only diagnostic trace entry for a scope, monotonic per scope.
@@ -566,6 +583,16 @@ impl Store {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS engine_sessions (
+                engine_id TEXT NOT NULL,
+                assistant_session_id TEXT NOT NULL
+                    REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                external_session_id TEXT NOT NULL,
+                directory TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (engine_id, assistant_session_id)
+            );
             CREATE INDEX IF NOT EXISTS agent_scopes_session
                 ON agent_scopes(session_id, assistant_seq);
             CREATE TABLE IF NOT EXISTS agent_events (
@@ -703,6 +730,14 @@ impl Store {
             "UPDATE fn_schema_edges
              SET target_kind = CASE WHEN COALESCE(target_kind, '') = '' THEN 'schema' ELSE target_kind END,
                  target_id = CASE WHEN COALESCE(target_id, '') = '' THEN target_schema_id ELSE target_id END",
+            [],
+        )?;
+        // Carry pre-kernel OpenCode session bindings into the generic engine table.
+        connection.execute(
+            "INSERT OR IGNORE INTO engine_sessions
+                 (engine_id, assistant_session_id, external_session_id, directory, created_at, updated_at)
+             SELECT 'opencode', assistant_session_id, opencode_session_id, directory, created_at, updated_at
+             FROM opencode_sessions",
             [],
         )?;
         connection.execute(
@@ -2485,45 +2520,104 @@ impl Store {
         read_assistant_session(&connection, scope_id)
     }
 
-    /// Returns the OpenCode session bound to one fnscope conversation, when any.
-    ///
-    /// The mapping is durable so a server restart or page reload keeps continuing
-    /// the same external OpenCode conversation instead of spawning a new one.
-    pub fn opencode_session_id(&self, assistant_session_id: &str) -> Result<Option<String>> {
+    /// Returns the external session bound to one conversation for one engine.
+    pub fn engine_session_id(
+        &self,
+        engine_id: &str,
+        assistant_session_id: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .read_engine_session(engine_id, assistant_session_id)?
+            .map(|row| row.external_session_id))
+    }
+
+    /// Reads one full engine session binding.
+    pub fn read_engine_session(
+        &self,
+        engine_id: &str,
+        assistant_session_id: &str,
+    ) -> Result<Option<EngineSessionBinding>> {
         let connection = self.lock();
         Ok(connection
             .query_row(
-                "SELECT opencode_session_id FROM opencode_sessions
-                 WHERE assistant_session_id = ?1",
-                [assistant_session_id],
-                |row| row.get(0),
+                "SELECT engine_id, assistant_session_id, external_session_id, directory,
+                        created_at, updated_at
+                 FROM engine_sessions
+                 WHERE engine_id = ?1 AND assistant_session_id = ?2",
+                params![engine_id, assistant_session_id],
+                map_engine_session,
             )
             .optional()?)
     }
 
-    /// Binds one fnscope conversation to its OpenCode session (upsert).
+    /// Lists every engine binding for one fnscope conversation.
+    pub fn list_engine_sessions(
+        &self,
+        assistant_session_id: &str,
+    ) -> Result<Vec<EngineSessionBinding>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT engine_id, assistant_session_id, external_session_id, directory,
+                    created_at, updated_at
+             FROM engine_sessions
+             WHERE assistant_session_id = ?1
+             ORDER BY engine_id ASC",
+        )?;
+        let rows = statement.query_map([assistant_session_id], map_engine_session)?;
+        let mut bindings = Vec::new();
+        for row in rows {
+            bindings.push(row?);
+        }
+        Ok(bindings)
+    }
+
+    /// Binds one fnscope conversation to one engine's external session (upsert).
+    pub fn set_engine_session(
+        &self,
+        engine_id: &str,
+        assistant_session_id: &str,
+        external_session_id: &str,
+        directory: &str,
+    ) -> Result<()> {
+        if engine_id.trim().is_empty()
+            || assistant_session_id.trim().is_empty()
+            || external_session_id.trim().is_empty()
+        {
+            bail!("engine, assistant and external session ids must not be empty");
+        }
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        connection.execute(
+            "INSERT INTO engine_sessions
+                 (engine_id, assistant_session_id, external_session_id, directory, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(engine_id, assistant_session_id) DO UPDATE SET
+                 external_session_id = excluded.external_session_id,
+                 directory = excluded.directory,
+                 updated_at = excluded.updated_at",
+            params![engine_id, assistant_session_id, external_session_id, directory, now],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the OpenCode session bound to one fnscope conversation, when any.
+    pub fn opencode_session_id(&self, assistant_session_id: &str) -> Result<Option<String>> {
+        self.engine_session_id("opencode", assistant_session_id)
+    }
+
+    /// Binds one fnscope conversation to its OpenCode session (legacy wrapper).
     pub fn set_opencode_session(
         &self,
         assistant_session_id: &str,
         opencode_session_id: &str,
         directory: &str,
     ) -> Result<()> {
-        if assistant_session_id.trim().is_empty() || opencode_session_id.trim().is_empty() {
-            bail!("opencode session ids must not be empty");
-        }
-        let now = Utc::now().to_rfc3339();
-        let connection = self.lock();
-        connection.execute(
-            "INSERT INTO opencode_sessions
-                 (assistant_session_id, opencode_session_id, directory, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT(assistant_session_id) DO UPDATE SET
-                 opencode_session_id = excluded.opencode_session_id,
-                 directory = excluded.directory,
-                 updated_at = excluded.updated_at",
-            params![assistant_session_id, opencode_session_id, directory, now],
-        )?;
-        Ok(())
+        self.set_engine_session(
+            "opencode",
+            assistant_session_id,
+            opencode_session_id,
+            directory,
+        )
     }
 
     /// Reads one archived message by its session-local seq.
@@ -3797,6 +3891,18 @@ fn map_agent_scope(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentScope> {
     })
 }
 
+/// Maps one `engine_sessions` row in the shared column order.
+fn map_engine_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<EngineSessionBinding> {
+    Ok(EngineSessionBinding {
+        engine_id: row.get(0)?,
+        assistant_session_id: row.get(1)?,
+        external_session_id: row.get(2)?,
+        directory: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
 /// Maps one `agent_events` row in the shared column order.
 fn map_agent_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentEvent> {
     Ok(AgentEvent {
@@ -4346,7 +4452,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "16", "the schema version must bump to 16");
+        assert_eq!(version, "17", "the schema version must bump to 17");
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4810,7 +4916,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("version");
-        assert_eq!(version, "16");
+        assert_eq!(version, "17");
         drop(connection);
         let loaded = store
             .get_draft(&target, "dfn_checkout")
@@ -4899,7 +5005,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "16", "the schema version must bump to 16");
+        assert_eq!(version, "17", "the schema version must bump to 17");
         drop(connection);
 
         let blueprint = store
@@ -5282,7 +5388,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "16", "the schema version must bump to 16");
+        assert_eq!(version, "17", "the schema version must bump to 17");
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -5342,6 +5448,7 @@ mod tests {
             "agent_scopes",
             "agent_events",
             "agent_traces",
+            "engine_sessions",
         ] {
             let count: i64 = connection
                 .query_row(
@@ -5369,7 +5476,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "16", "the schema version must bump to 16");
+        assert_eq!(version, "17", "the schema version must bump to 17");
         drop(connection);
 
         assert_eq!(
@@ -6040,6 +6147,61 @@ mod tests {
         }
         assert!(store.get_agent_scope("s4").expect("scope").is_none());
         assert!(store.list_agent_events("s4", 0).expect("events").is_empty());
+    }
+
+    #[test]
+    fn engine_sessions_are_per_engine_overwritable_and_cascade_with_session() {
+        let dir = TestDir::new("engine-sessions");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/engines")
+            .expect("session");
+        store
+            .set_engine_session("opencode", &session.id, "ses_1", "/projects/engines")
+            .expect("opencode binding");
+        store
+            .set_engine_session("codex", &session.id, "thread_1", "/projects/engines")
+            .expect("codex binding");
+        assert_eq!(
+            store
+                .engine_session_id("opencode", &session.id)
+                .expect("read"),
+            Some("ses_1".to_owned())
+        );
+        assert_eq!(
+            store.engine_session_id("codex", &session.id).expect("read"),
+            Some("thread_1".to_owned())
+        );
+        assert_eq!(
+            store.opencode_session_id(&session.id).expect("legacy"),
+            Some("ses_1".to_owned())
+        );
+
+        store
+            .set_engine_session("opencode", &session.id, "ses_2", "/projects/engines")
+            .expect("overwrite");
+        let all = store.list_engine_sessions(&session.id).expect("list");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].engine_id, "codex");
+        assert_eq!(all[1].external_session_id, "ses_2");
+        assert_eq!(all[1].directory, "/projects/engines");
+        assert!(store
+            .set_engine_session("", &session.id, "x", "/projects/engines")
+            .is_err());
+
+        {
+            let connection = store.lock();
+            connection
+                .execute(
+                    "DELETE FROM assistant_sessions WHERE id = ?1",
+                    [&session.id],
+                )
+                .expect("delete session");
+        }
+        assert!(store
+            .list_engine_sessions(&session.id)
+            .expect("after")
+            .is_empty());
     }
 
     #[test]

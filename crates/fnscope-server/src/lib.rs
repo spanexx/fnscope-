@@ -118,6 +118,8 @@ pub(crate) struct AppState {
     ui_bridge: RwLock<Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>>>,
     /// Optional OpenCode sidecar runtime selected by `FNSCOPE_AGENT_RUNTIME=opencode`.
     opencode: Arc<agent::opencode::OpencodeManager>,
+    /// Agent engine kernel: built-in, OpenCode and external adapters.
+    engines: Arc<agent::engine::EngineRegistry>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -137,7 +139,16 @@ impl AppState {
         let ai_config_path = ai_settings::config_path(config.db_path.as_deref());
         let ai = load_ai_runtime(&ai_config_path);
         let opencode = Arc::new(agent::opencode::OpencodeManager::from_env());
-        opencode.apply_preference(&ai.settings.agent_runtime);
+        let engines_dir = ai_config_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.join("engines"))
+            .unwrap_or_else(|| PathBuf::from("engines"));
+        let engines = Arc::new(agent::engine::EngineRegistry::new(
+            Arc::clone(&opencode),
+            engines_dir,
+        ));
+        engines.apply_preference(&ai.settings.agent_runtime);
         Self {
             registry: workspace::ScopeRegistry::new(config),
             bind,
@@ -148,6 +159,7 @@ impl AppState {
             runs: Arc::new(agent::runs::AgentRuns::new()),
             ui_bridge: RwLock::new(None),
             opencode,
+            engines,
         }
     }
 
@@ -207,6 +219,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.js", get(app_js))
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
+        .route("/api/agent/engines", get(agent_engines))
         .route("/api/workspace/refresh", post(refresh_workspace))
         .route("/api/workspace/open", post(open_workspace))
         .route("/api/workspace/create", post(create_workspace))
@@ -525,7 +538,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         .backend
         .is_some();
     let opencode = state.opencode.status();
-    let configured = backend_configured || opencode.runtime == "opencode";
+    let engines = state.engines.list();
+    let configured = backend_configured || engines.active != "builtin";
     Json(json!({
         "ok": true,
         "tool": "fnscope",
@@ -533,10 +547,18 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "ui_hash": ui_build_hash(),
         "assistant": {
             "configured": configured,
-            "agentRuntime": opencode.runtime,
+            "agentRuntime": engines.active,
             "opencodeAvailable": opencode.available,
         },
     }))
+}
+
+/// Lists installed agent engines and the active selection.
+async fn agent_engines(
+    State(state): State<Arc<AppState>>,
+) -> Json<agent::engine::EngineListResponse> {
+    state.engines.refresh_manifests();
+    Json(state.engines.list())
 }
 
 /// Lists every configured scope with its availability and relative root.
@@ -1937,7 +1959,10 @@ async fn scoped_agent_mcp(
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
-    let tracer = state.opencode.active_tracer(&id);
+    let tracer = state
+        .engines
+        .active_tracer(&id)
+        .or_else(|| state.opencode.active_tracer(&id));
     let handled = tokio::task::spawn_blocking(move || -> Option<Value> {
         let tracer = tracer.as_deref();
         if body.is_array() {
@@ -2338,7 +2363,7 @@ async fn ai_test(State(state): State<Arc<AppState>>) -> Response {
 fn reload_ai(state: &AppState) {
     let runtime = load_ai_runtime(&state.ai_config_path);
     state
-        .opencode
+        .engines
         .apply_preference(&runtime.settings.agent_runtime);
     *state
         .ai
@@ -2354,8 +2379,9 @@ fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut view = runtime.settings.view(runtime.error.clone());
     let opencode = state.opencode.status();
-    view.agent_runtime = opencode.runtime;
-    view.agent_runtime_preference = opencode.preference;
+    let engines = state.engines.list();
+    view.agent_runtime = engines.active;
+    view.agent_runtime_preference = engines.preference;
     view.opencode_available = opencode.available;
     view.opencode_binary = opencode.binary;
     view.opencode_reason = opencode.reason;
@@ -2454,8 +2480,8 @@ async fn answer_in_scope(
             ai.settings.compaction_mode.clone(),
         )
     };
-    let opencode_enabled = state.opencode.enabled();
-    if backend.is_none() && !opencode_enabled {
+    let active_engine = state.engines.active_id();
+    if backend.is_none() && active_engine == "builtin" {
         return assistant_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "assistant is not configured — open AI setup in the browser and save a URL, \
@@ -2708,7 +2734,7 @@ async fn answer_in_scope(
             } else {
                 state.runs.begin(&run_root, &run_scope)
             };
-            if state.opencode.enabled() {
+            if active_engine == "opencode" {
                 if image.is_some() {
                     if !run_root.is_empty() {
                         state.runs.end(&run_root, &run_scope, &cancel);
@@ -2774,6 +2800,97 @@ async fn answer_in_scope(
                     Err(error) => assistant_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("OpenCode sidecar task failed: {error}"),
+                    ),
+                };
+            }
+            if active_engine != "builtin" {
+                let Some(engine) = state.engines.external(&active_engine) else {
+                    if !run_root.is_empty() {
+                        state.runs.end(&run_root, &run_scope, &cancel);
+                    }
+                    return assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("agent engine `{active_engine}` is not registered"),
+                    );
+                };
+                if image.is_some() {
+                    if !run_root.is_empty() {
+                        state.runs.end(&run_root, &run_scope, &cancel);
+                    }
+                    return assistant_error(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "image attachments are not supported by agent engine `{active_engine}` yet"
+                        ),
+                    );
+                }
+                let mut engine_context = agent_context.clone();
+                if let Some(digest) = request
+                    .terminal_digest
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|digest| !digest.is_empty())
+                {
+                    engine_context.push_str("\n\nTerminal tail:\n");
+                    engine_context.push_str(digest);
+                }
+                let root = if run_root.is_empty() {
+                    scope.scan_root.clone()
+                } else {
+                    PathBuf::from(&run_root)
+                };
+                let registry = Arc::clone(&state.engines);
+                let engine_id = active_engine.clone();
+                let store_for_engine = Arc::clone(store);
+                let session_id = archived.session_id.clone();
+                let assistant_seq = archived.assistant_seq;
+                let project_scope_id = scope.id.clone();
+                let mcp_base_url = format!("http://127.0.0.1:{}", state.bind.port());
+                let question_for_engine = question.clone();
+                let mode_for_engine = mode.to_owned();
+                let access_for_engine = access.to_owned();
+                let cancel_for_engine = cancel.clone();
+                let ran = tokio::task::spawn_blocking(move || {
+                    let input = agent::engine::ExternalTurnInput {
+                        store: store_for_engine,
+                        session_id,
+                        assistant_seq,
+                        project_scope_id,
+                        mcp_base_url,
+                        root,
+                        mode: mode_for_engine,
+                        access: access_for_engine,
+                        question: question_for_engine,
+                        context: engine_context,
+                        cancel: cancel_for_engine,
+                        engine: &engine,
+                    };
+                    agent::engine::run_external_turn(&registry, input)
+                })
+                .await;
+                if !run_root.is_empty() {
+                    state.runs.end(&run_root, &run_scope, &cancel);
+                }
+                return match ran {
+                    Ok(Ok(result)) => Json(assistant::AssistantResponse {
+                        ok: true,
+                        answer: Some(result.answer),
+                        error: None,
+                        context: Some(summary),
+                        session_id: Some(archived.session_id.clone()),
+                        user_seq: Some(archived.user_seq),
+                        assistant_seq: Some(archived.assistant_seq),
+                        assistant_status: Some(result.status),
+                        wrote: result.wrote,
+                    })
+                    .into_response(),
+                    Ok(Err(error)) => assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Agent engine `{engine_id}` failed: {error}"),
+                    ),
+                    Err(error) => assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Agent engine `{engine_id}` task failed: {error}"),
                     ),
                 };
             }
@@ -4862,7 +4979,7 @@ mod tests {
             InvokeMode::Simulate,
         );
         let mut state = AppState::new(config);
-        state.opencode.apply_preference("builtin");
+        state.engines.apply_preference("builtin");
         state.ai_config_path = ai_path;
         state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
         if let Some(backend) = backend {
@@ -4910,7 +5027,7 @@ mod tests {
             String::new(),
         );
         let mut state = AppState::new(config);
-        state.opencode.apply_preference("builtin");
+        state.engines.apply_preference("builtin");
         state.ai_config_path = unique_ai_path();
         state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
         if let Some(backend) = backend {
