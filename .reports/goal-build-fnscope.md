@@ -1180,3 +1180,11 @@ new user/approval events, server startup marks streaming placeholders interrupte
 `app.*`/`ui.*` names/labels. Verification: UI 171 tests + `UI_CHECK_OK`; store startup test;
 opencode 21 tests; `cargo fmt --all -- --check`. Next: commit/push on top branch, rebuild/
 install surfaces, verify approval strip against live desktop/server.
+
+**Follow-up surface verification — 2026-12-17.** Commit `500bc02` pushed to PR #61; Desktop
+workflow run `50012439250` built the Windows installer/CLI; installed Windows CLI (`ui stamp
+a2ac8500559df847`), reinstalled WSL CLI, installed NSIS desktop (exit 0) and launched it
+(pid 8932, port 54992). `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for browser, WSL CLI,
+Windows CLI and Tauri desktop all at UI sources `a2ac8500559df847`. New server startup marked
+the dangling streaming m6 from the 08:26 run `interrupted` in SQLite; fresh hydration hides the
+empty interrupted placeholder while preserving live streaming turns for approval cards.
