@@ -1605,6 +1605,7 @@ fn flow_run_executes_a_four_step_dependent_chain_with_a_conditional_branch_and_l
     let mut gate = ServerPermission::new("s2", "build");
     let mut sink = super::sink::StoreSink {
         store: Arc::clone(&store),
+        session_id: session.id.clone(),
         scope_id: "s2".to_owned(),
         error: None,
         wrote: false,
@@ -1626,7 +1627,9 @@ fn flow_run_executes_a_four_step_dependent_chain_with_a_conditional_branch_and_l
     assert_eq!(outcome.answer, "Flow finished.");
     assert!(sink.error.is_none(), "{:?}", sink.error);
 
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     assert!(
         !events.iter().any(|event| event.kind == "ThoughtDelta"),
         "streaming deltas stay live-only"

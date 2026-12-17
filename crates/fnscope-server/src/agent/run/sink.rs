@@ -27,7 +27,7 @@ impl EventSink for StoreSink {
     /// only the completed thought is persisted when the step finishes.
     fn emit_live(&mut self, event: AgentEvent) {
         if matches!(event, AgentEvent::ThoughtDelta { .. }) {
-            stream::publish_transient(&self.scope_id, &event);
+            stream::publish_transient(&self.session_id, &self.scope_id, &event);
             return;
         }
         self.emit(event);
@@ -125,6 +125,7 @@ mod tests {
             .expect("scope");
         let mut sink = StoreSink {
             store: Arc::clone(&store),
+            session_id: session.id.clone(),
             scope_id: scope_id.clone(),
             error: None,
             wrote: false,
@@ -149,7 +150,7 @@ mod tests {
         }
         assert!(seen_live, "live substream should receive the delta");
         assert!(store
-            .list_agent_events(&scope_id, 0)
+            .list_agent_events(&session.id, &scope_id, 0)
             .expect("events")
             .is_empty());
         sink.emit(AgentEvent::ThoughtCompleted {
@@ -158,7 +159,9 @@ mod tests {
             summary: "word".to_owned(),
             full_text: Some("word word".to_owned()),
         });
-        let events = store.list_agent_events(&scope_id, 0).expect("events");
+        let events = store
+            .list_agent_events(&session.id, &scope_id, 0)
+            .expect("events");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "ThoughtCompleted");
         let _ = std::fs::remove_dir_all(dir);

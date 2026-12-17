@@ -36,9 +36,11 @@ impl StreamEvent {
 }
 
 impl StreamEvent {
-    /// Builds a live-only frame that has no persisted row or durable seq.
-    pub fn transient(scope_id: &str, event: &LiveAgentEvent) -> Self {
+    /// Builds a live-only frame that has no persisted row or durable seq; the
+    /// owning session keeps transient thoughts out of other projects' streams.
+    pub fn transient(session_id: &str, scope_id: &str, event: &LiveAgentEvent) -> Self {
         Self {
+            session_id: session_id.to_owned(),
             scope_id: scope_id.to_owned(),
             seq: 0,
             kind: event.kind().to_owned(),
@@ -63,8 +65,8 @@ pub fn publish(session_id: &str, event: &AgentEvent) {
 }
 
 /// Publishes one live-only event without writing it to the durable log.
-pub fn publish_transient(scope_id: &str, event: &LiveAgentEvent) {
-    let _ = bus().send(StreamEvent::transient(scope_id, event));
+pub fn publish_transient(session_id: &str, scope_id: &str, event: &LiveAgentEvent) {
+    let _ = bus().send(StreamEvent::transient(session_id, scope_id, event));
 }
 
 /// Subscribes to the live event feed.
@@ -104,7 +106,8 @@ mod tests {
             step: 2,
             text: "partial thought".to_owned(),
         };
-        let frame = StreamEvent::transient("s3", &event);
+        let frame = StreamEvent::transient("as_test", "s3", &event);
+        assert_eq!(frame.session_id, "as_test");
         assert_eq!(frame.scope_id, "s3");
         assert_eq!(frame.seq, 0);
         assert_eq!(frame.kind, "ThoughtDelta");
