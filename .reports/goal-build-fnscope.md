@@ -1127,7 +1127,7 @@ and mcp winner, winner-rule unit test. Scoped verification: `cargo fmt --all -- 
 `agent::guidance` (1), `agent::ab` (2), `agent::opencode` (21), `agent::engine` (4) all pass.
 Next: docs/layer commit, push, then Layer 6 (catalog + unified settings).
 
-### 115 — 2026-12-17 (Layer 6: curated catalog, unified Engine/Model/Thinking settings)
+### 116 — 2026-12-17 (Layer 6: curated catalog, unified Engine/Model/Thinking settings)
 
 Action: Added `agent/curated.rs` + `GET /api/agent/catalog`: curated engines (OpenCode, Codex,
 Claude Code, Kimi) plus custom external manifests, honest install kinds/hints (only OpenCode has
@@ -1165,7 +1165,7 @@ claude-code, kimi external-adapter hints) and 36 provider `/models` options with
 `current.model=deepseek-v4.1-flash`. Human merge gate remains; no merge performed. Next:
 operator reviews stack #56 and optionally reports the limited-mode live walk on this build.
 
-### 116 — 2026-12-17 (live-run follow-up: approval visibility, hydration, dangling streaming)
+### 117 — 2026-12-17 (live-run follow-up: approval visibility, hydration, dangling streaming)
 
 Run `fnscope-hospitality-2026-12-17_08-26-07.json` proved layers 4-5 working server-side:
 turn 1 and turn 2 completed with canonical permission labels, zero `ActionFailed`, drafts
@@ -1189,7 +1189,7 @@ Windows CLI and Tauri desktop all at UI sources `a2ac8500559df847`. New server s
 the dangling streaming m6 from the 08:26 run `interrupted` in SQLite; fresh hydration hides the
 empty interrupted placeholder while preserving live streaming turns for approval cards.
 
-### 117 — 2026-12-17 (project isolation fix: cross-project trace/SSE/approval leak)
+### 118 — 2026-12-17 (project isolation fix: cross-project trace/SSE/approval leak)
 
 Report: user created a new project and pasted prompt 1; immediately the browser-flow project's
 trace/thoughts and `the desktop webview did not acknowledge the UI command in time` row appeared
