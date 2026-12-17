@@ -88,10 +88,13 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
 - [ ] Full gates, commit Layer 4 green, push, stack registration.
 
 ## Phase 6 — Native guidance + A/B runner (layer 5, `feature/agent-os-native-guidance`)
-- [ ] Shared native fnscope guidance source; OpenCode `system` prompt + external engine request
-      guidance + mode rules; tests for presence/content and no keys in temp files.
-- [ ] Automatic MCP-vs-CLI A/B runner endpoint/script/fixture with structured comparison output
-      and unit tests.
+- [x] Shared native fnscope guidance source (`agent/guidance.rs`) used by OpenCode (system field
+      on the prompt request), external engine turn requests (`system` + `FNSCOPE_TOOL_TRANSPORT`)
+      with mode rules; tests for presence/content and no keys in temp files.
+- [x] Automatic MCP-vs-CLI A/B runner (`agent/ab.rs`, `POST /api/agent/ab`) runs isolated fixture
+      copies through both transports and reports validity, failures, tool volume, thoughts,
+      latency and trace volume with a deterministic winner; unit tests with a scripted adapter
+      prove both arms execute with shared guidance.
 - [ ] Full gates, commit Layer 5 green, push, stack registration.
 
 ## Phase 7 — Catalog + unified settings (layer 6, `feature/agent-os-catalog-settings`)

@@ -221,6 +221,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
         .route("/api/agent/engines", get(agent_engines))
+        .route("/api/agent/ab", post(agent_ab))
         .route(
             "/api/agent/engines/opencode/install",
             post(agent_engine_install),
@@ -568,6 +569,109 @@ async fn agent_engines(
 ) -> Json<agent::engine::EngineListResponse> {
     state.engines.refresh_manifests();
     Json(state.engines.list())
+}
+
+/// Request body for the automatic MCP-vs-CLI A/B runner.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentAbRequest {
+    /// External engine adapter id; defaults to the active engine.
+    #[serde(default)]
+    engine_id: Option<String>,
+    /// Prompt sent to both arms.
+    question: String,
+    /// Rendered project context sent to both arms.
+    #[serde(default)]
+    context: String,
+    /// `plan` or `build`; defaults to `build`.
+    #[serde(default)]
+    mode: Option<String>,
+    /// `full` or `limited`; defaults to `full`.
+    #[serde(default)]
+    access: Option<String>,
+    /// Optional fixture directory copied into each arm's isolated root.
+    #[serde(default)]
+    fixture_root: Option<String>,
+}
+
+/// POST /api/agent/ab - run the same prompt through MCP and CLI external-engine arms.
+async fn agent_ab(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AgentAbRequest>,
+) -> Response {
+    let question = match assistant::normalize_question(&request.question) {
+        Ok(question) => question,
+        Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+    };
+    let engine_id = request
+        .engine_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| state.engines.active_id());
+    if engine_id == "builtin" || engine_id == "opencode" {
+        return assistant_error(
+            StatusCode::BAD_REQUEST,
+            "A/B runner compares external engine adapters; configure an external engines/*.json manifest"
+                .to_owned(),
+        );
+    }
+    let mode = match request.mode.as_deref().map(str::trim).unwrap_or("") {
+        "" | "build" => "build",
+        "plan" => "plan",
+        other => {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                format!("unknown agent mode: {other}"),
+            )
+        }
+    };
+    let access = match request.access.as_deref().map(str::trim).unwrap_or("") {
+        "" | "full" => "full",
+        "limited" => "limited",
+        other => {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                format!("unknown access level: {other}"),
+            )
+        }
+    };
+    let fixture_root = request
+        .fixture_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if let Some(path) = fixture_root.as_ref() {
+        if !path.is_dir() {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                format!("fixtureRoot is not a directory: {}", path.display()),
+            );
+        }
+    }
+    let ab_request = agent::ab::AbRequest {
+        engine_id,
+        question,
+        context: request.context,
+        mode: mode.to_owned(),
+        access: access.to_owned(),
+        mcp_base_url: format!("http://127.0.0.1:{}", state.bind.port()),
+        fixture_root,
+    };
+    let registry = Arc::clone(&state.engines);
+    let ran = tokio::task::spawn_blocking(move || agent::ab::run_ab(&registry, &ab_request)).await;
+    match ran {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(error)) => {
+            assistant_error(StatusCode::BAD_REQUEST, format!("A/B run failed: {error}"))
+        }
+        Err(error) => assistant_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("A/B task failed: {error}"),
+        ),
+    }
 }
 
 /// Optional body for the one-click engine installer.
@@ -3031,6 +3135,7 @@ async fn answer_in_scope(
                         question: question_for_engine,
                         context: engine_context,
                         cancel: cancel_for_engine,
+                        tool_transport: None,
                         engine: &engine,
                     };
                     agent::engine::run_external_turn(&registry, input)

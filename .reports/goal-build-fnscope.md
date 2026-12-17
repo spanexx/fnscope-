@@ -1110,3 +1110,19 @@ Gate: scoped tests green (`agent::opencode` 20, `runner::python` 19, `workspace`
 Windows Node candidate is not readable under `/mnt/c/Program Files` (mode 111/dr-x). Same
 environmental class recorded on layer 3; not caused by Layer 4 (299 server lib tests passed).
 Next: commit/push Layer 4 on stack, then implement Layer 5 and Layer 6.
+
+### 115 — 2026-12-17 (Layer 5: shared native guidance + automatic MCP-vs-CLI A/B runner)
+
+Action: Added `agent/guidance.rs` as the one canonical fnscope guidance source
+(`assistant::system_prompt()` + runtime tool/draft/codegen/invoke/permission/UI/progress rules +
+plan/build mode). OpenCode now sends the full guidance in the prompt request's `system` field
+(`sidecar_prompt_body`); external NDJSON turns receive `system`, `toolTransport`, `cliCommand`
+and `FNSCOPE_TOOL_TRANSPORT`/`FNSCOPE_CLI_COMMAND` env. Added `agent/ab.rs` and
+`POST /api/agent/ab`: each arm copies the optional fixture into an isolated temp root/store,
+runs the external adapter with `toolTransport=mcp|cli`, measures validity/failures/tool
+calls/thought deltas/latency/trace rows, cleans up, and picks `mcp|cli|tie` deterministically.
+Tests: guidance content/mode test, OpenCode prompt-body system test, external adapter test
+asserts request guidance/transport, A/B runner scripted-adapter test proves both isolated arms
+and mcp winner, winner-rule unit test. Scoped verification: `cargo fmt --all -- --check`,
+`agent::guidance` (1), `agent::ab` (2), `agent::opencode` (21), `agent::engine` (4) all pass.
+Next: docs/layer commit, push, then Layer 6 (catalog + unified settings).

@@ -4,9 +4,11 @@
 //! controller, native tool-call adapter, read-only filesystem tools and the
 //! live stream.
 
+pub mod ab;
 pub mod catalog;
 pub mod diagnostics;
 pub mod engine;
+pub mod guidance;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod model;
