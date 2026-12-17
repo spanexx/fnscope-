@@ -1218,3 +1218,35 @@ Gate evidence: `cargo fmt --all -- --check`; `cargo test --workspace` all green 
 `npm --prefix ui run check` `UI_CHECK_OK (154 source files)`; `bash scripts/check-culture.sh`
 `CULTURE_OK`. Next: commit/push on PR #61, rebuild/install surfaces, verify live Test3/new
 project flow in browser without foreign trace, then `bash scripts/check-surfaces.sh`.
+
+**Live browser isolation verification — 2026-12-17.** Commit `e1aab96` pushed to PR #61;
+Desktop workflow run `50019959209` started on `feature/agent-os-catalog-settings`. Copied the
+real desktop DB (with browser-flow `as_...b9` / s4 and test3 `as_...18c` / s2) plus `ai.json`
+to a temp WSL store and started the rebuilt WSL CLI (`fnscope open --db ... --port 55050`).
+Opening that DB migrated it to schema 18 with `PRAGMA foreign_key_check` empty; all three
+projects' sessions/scopes/events survived with their own session keys (browser-flow 19 events,
+test3 307 events, isolation-check 125 events). Through the browser tab
+(`tab_b7c4e2bc-63e0-4c52-9943-cbea608028f3`) created a new project `Isolation Check` inside
+`test2/isolation-check`, opened the Assistant panel, and submitted: "Create a simple User schema
+with id and email fields and a greet draft function. Switch to the Graph view when done and
+summarize what you created." The panel streamed live immediately: thoughts (`ThoughtStarted`/
+`ThoughtDelta`/`ThoughtCompleted`), `InterimMessage`, `Blueprint upsertSchema` /
+`upsertDraft` tool rows, `Screen app.navigate` UI row acknowledged by the browser in 189ms
+(`UiCommand` + `Observation ok:true`), `FinalReply`, and `ScopeSealed final` in ~18s. DOM text
+had zero browser-flow/hospitality trace and zero "desktop webview did not acknowledge" or
+failure rows. Store rows confirm the new project's `s2` lives under its own session while
+test3's `s2` and browser-flow's `s4` are untouched (`fk check: []`). Test server stopped and
+orphan OpenCode sidecar killed.
+
+**Surface delivery + desktop verification — 2026-12-17.** Desktop workflow run `50019959209`
+completed success on `feature/agent-os-catalog-settings`. Downloaded `desktop-windows-x64` and
+`cli-windows-x64`; installed Windows CLI (`ui stamp: c75118ff0f30be37`), ran NSIS installer
+silently over the old app, and reinstalled WSL CLI. `bash scripts/check-surfaces.sh` ->
+`SURFACES_OK` for browser bundle, WSL CLI, Windows CLI and Tauri desktop all at UI sources
+`c75118ff0f30be37`. Launched installed `fnscope-desktop.exe` (pid 24812, port 54724):
+`/api/health` returned `ui_hash=c75118ff0f30be37`, `version=0.18.0`,
+`agentRuntime=opencode`, `configured=true`, `opencodeAvailable=true`. Real desktop DB was
+migrated to schema 18 with `PRAGMA foreign_key_check` empty and existing browser-flow session
+`as_...b9` / s4 preserved (user deleted test3 project from the app; that removal is expected).
+Temp stores, artifacts and scratch pages removed; browser tabs closed. Docs drift D-48 resolved,
+PRD-TRD/IMPL updated, PR #61 pushed; human merge gate remains.
