@@ -1082,3 +1082,31 @@ download URLs for `opencode-windows-x64`/`opencode-linux-x64` 1.19.5 answered HT
 risks: one transient 500 observed on the first smoke delete while the scope was still removed
 (second controlled turn+delete returned 200 cleanly); external NDJSON permissions remain
 declared-only; stack is open at PRs #54/#55/#57/#58 and stops at the human merge gate.
+
+### 114 — 2026-12-17 (Agent OS follow-up stack: trust layer + native guidance/catalog/settings)
+
+Route: **surgical-change** for Layer 4 `feature/agent-os-trust` (cited drift D-41..D-45,
+smallest fixes to existing locked Agent OS behavior); **feature-pipeline** for Layers 5/6
+(`feature/agent-os-native-guidance`, `feature/agent-os-catalog-settings`) under the existing
+`docs/features/agent-os/` pack (new shared guidance/A-B/catalog/settings surfaces; existing
+GRILL/PRD-TRD/IMPL updated with the locked 2026-12-17 answers). Authority: operator said
+"use goal stack delivery and do phase 1 and 2"; decisions inside scope delegated; human merge
+gate retained. Stack root: `feature/agent-os-lifecycle` @ `624a706` (stack #56).
+Layer 4 changes: `agent/process.rs` `hide_console` (`CREATE_NO_WINDOW`) applied to the OpenCode
+`cmd /C` sidecar, `taskkill`, external adapter spawn and `npx` typecheck; UI live fixes
+(`hasScopeWork` includes `ThoughtStarted`/`ThoughtDelta`, queued `ActionProposed`→`ActionStarted`
+tool rows, interim prose flush, EventSource keyed only by scope id with refetched catch-up and
+session-discovery busy poll, `ResizeObserver` snap-to-bottom and thought auto-follow);
+cancellation returns `cancelled` without `FinalReply` and Stop/error rehydrates via durable
+sessions; `blueprint.upsertDraft` requires `kind`; Python stateful class sequences and dataclass
+serialization in the Python harness + `workspace.invokeFn`; canonical approval labels/previews,
+permission→tool row merge, benign 404 replies.
+Gate: scoped tests green (`agent::opencode` 20, `runner::python` 19, `workspace` 3,
+`fnscope-agent` 52); UI 168 passed, `UI_CHECK_OK (154 source files)` after `bash ui/build.sh`;
+`CULTURE_OK`. Full `cargo test --workspace` failed only in 3 pre-existing Node-version tests
+(`runner::node::tests::a_stateful_class_sequence_reuses_one_instance`,
+`constructor_failures_stay_target_errors`, `missing_constructor_argument_is_reported`):
+`node` is v20.20.2 in this WSL and `--experimental-strip-types` requires Node 22+, while the
+Windows Node candidate is not readable under `/mnt/c/Program Files` (mode 111/dr-x). Same
+environmental class recorded on layer 3; not caused by Layer 4 (299 server lib tests passed).
+Next: commit/push Layer 4 on stack, then implement Layer 5 and Layer 6.

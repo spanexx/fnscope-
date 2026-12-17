@@ -284,7 +284,7 @@ fn all_tools() -> Vec<ToolSpec> {
                             "errors": { "type": "array", "items": { "type": "string" } },
                             "edges": { "type": "array", "items": edge }
                         }),
-                        &["name"],
+                        &["name", "kind"],
                     )
                 }),
                 &["draft"],

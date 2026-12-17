@@ -3,6 +3,7 @@
 //! These own real side effects. Each one goes through the same permission policy
 //! as every other tool, so `plan` mode can deny them without special cases.
 
+use crate::agent::process::hide_console;
 use crate::runner::{self, RunLimits, RunTarget};
 use crate::InvokeMode;
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
@@ -303,9 +304,9 @@ impl Tool for InvokeTool {
             }
             None => return simulated_result(&graph, &request, "SIMULATED"),
         };
-        if request.calls.is_some() && !matches!(mode, InvokeMode::Node) {
+        if request.calls.is_some() && !matches!(mode, InvokeMode::Node | InvokeMode::Python) {
             return ToolResult::failed(
-                "stateful call sequences require a TypeScript or JavaScript class target",
+                "stateful call sequences require a TypeScript, JavaScript or Python class target",
             );
         }
         if type_script && live_arg != Some(false) {
@@ -482,6 +483,7 @@ fn typescript_errors(root: &Path) -> Option<Vec<String>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut command);
     let limits = RunLimits {
         timeout: Duration::from_secs(60),
         ..RunLimits::default()
@@ -644,6 +646,47 @@ mod tests {
         assert_eq!(result.data["data"]["steps"][0]["data"], "u1");
         assert_eq!(result.data["data"]["steps"][1]["data"], "Ada");
         assert_eq!(result.data["data"]["finalState"]["users"]["u1"], "Ada");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stateful_python_sequence_runs_live_when_python_available() {
+        if !runtime_available(InvokeMode::Python) {
+            eprintln!("SKIP: no Python 3 runtime for stateful sequence");
+            return;
+        }
+        let root = temp_root("py-sequence");
+        std::fs::write(
+            root.join("counter.py"),
+            "class Counter:\n    def __init__(self, start=0):\n        self.value = start\n\n    def add(self, amount):\n        self.value += amount\n        return self.value\n\n    def read(self):\n        return self.value\n",
+        )
+        .expect("counter");
+        let graph = scan_graph(&root).expect("scan");
+        let add = graph
+            .functions
+            .iter()
+            .find(|function| function.name == "add")
+            .expect("add method");
+        let tool = InvokeTool::new(root.clone());
+        let result = tool.execute(&ToolCall {
+            id: "call-py-1".to_owned(),
+            name: "workspace.invokeFn".to_owned(),
+            args: json!({
+                "fnId": add.id,
+                "className": "Counter",
+                "receiverArgs": { "start": 10 },
+                "live": true,
+                "calls": [
+                    { "method": "add", "args": { "amount": 5 } },
+                    { "method": "read", "args": {} }
+                ]
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["simulated"], false);
+        assert_eq!(result.data["data"]["steps"][0]["data"], 15);
+        assert_eq!(result.data["data"]["steps"][1]["data"], 15);
+        assert_eq!(result.data["data"]["finalState"]["value"], 15);
         let _ = std::fs::remove_dir_all(root);
     }
 }

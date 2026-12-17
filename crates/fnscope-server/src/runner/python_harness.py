@@ -11,6 +11,8 @@ written to a duplicate of the original stdout and the process exits with
 import argparse
 import ast
 import asyncio
+import dataclasses
+import datetime
 import importlib
 import importlib.util
 import inspect
@@ -34,10 +36,23 @@ def _reject(value):
     raise TypeError(f"object of type {type(value).__name__} is not JSON serializable")
 
 
+def json_default(value):
+    """Serialize common Python values (dataclasses/dates/sets) instead of rejecting them."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    _reject(value)
+
+
 def emit(payload, stream_fd):
     """Write exactly one JSON object to the original stdout and exit immediately."""
     data = json.dumps(
-        payload, ensure_ascii=False, allow_nan=False, default=_reject
+        payload, ensure_ascii=False, allow_nan=False, default=json_default
     ).encode("utf-8")
     try:
         os.write(stream_fd, data)
@@ -435,6 +450,118 @@ def read_json_file(path, default):
         return json.load(handle)
 
 
+def read_calls(path):
+    """Loads a stateful method sequence, rejecting an empty/invalid payload."""
+    if not path:
+        return None
+    try:
+        parsed = read_json_file(path, None)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"invalid calls JSON: {exc}") from exc
+    if not isinstance(parsed, list) or not parsed:
+        raise ValueError("calls must be a non-empty array")
+    return parsed
+
+
+def sequence_owner(module, class_name, function_name, calls):
+    """Finds the class for a stateful sequence by explicit name, qualifier or unique method."""
+    if class_name:
+        owner = getattr(module, class_name, None)
+        if not inspect.isclass(owner):
+            raise AttributeError(
+                f"class '{class_name}' was not found in module '{module.__name__}'"
+            )
+        return owner
+    if "." in function_name:
+        owner_name = function_name.rsplit(".", 1)[0]
+        owner = getattr(module, owner_name, None)
+        if not inspect.isclass(owner):
+            raise AttributeError(
+                f"class '{owner_name}' was not found in module '{module.__name__}'"
+            )
+        return owner
+    method = str((calls[0] or {}).get("method") or "").strip()
+    if not method:
+        raise ValueError("every call needs a method")
+    matches = []
+    for value in vars(module).values():
+        if not inspect.isclass(value) or getattr(value, "__module__", None) != module.__name__:
+            continue
+        if callable(getattr(value, method, None)):
+            matches.append(value)
+    if not matches:
+        raise AttributeError(f"class export not found for method: {method}")
+    if len(matches) > 1:
+        names = ", ".join(owner.__name__ for owner in matches)
+        raise TypeError(
+            f"method '{method}' is defined on multiple classes ({names}); "
+            "the request does not name the class"
+        )
+    return matches[0]
+
+
+def run_stateful(module, class_name, function_name, receiver_args, calls):
+    """Constructs one receiver and runs the requested method sequence on it."""
+    owner = sequence_owner(module, class_name or "", function_name, calls)
+    display = f"{owner.__name__}.{calls[0].get('method')}"
+    receiver = construct_receiver(owner, display, receiver_args)
+    steps = []
+    for call in calls:
+        call = call if isinstance(call, dict) else {}
+        method = str(call.get("method") or "").strip()
+        if not method:
+            steps.append({"method": "", "ok": False, "error": "every call needs a method"})
+            break
+        target = getattr(receiver, method, None)
+        if not callable(target):
+            target = getattr(owner, method, None)
+        if not callable(target):
+            steps.append(
+                {
+                    "method": method,
+                    "ok": False,
+                    "error": f"class '{owner.__name__}' has no method '{method}'",
+                }
+            )
+            break
+        call_args = call.get("args")
+        if call_args is None:
+            call_args = {}
+        try:
+            result = call_function(target, call_args, [])
+            json.dumps(result, ensure_ascii=False, allow_nan=False, default=json_default)
+        except Exception as exc:
+            steps.append(
+                {
+                    "method": method,
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            break
+        steps.append({"method": method, "ok": True, "data": None if result is None else result})
+    final_state = {}
+    try:
+        raw_state = vars(receiver)
+    except TypeError:
+        raw_state = {}
+    for key, value in raw_state.items():
+        if str(key).startswith("_"):
+            continue
+        try:
+            json.dumps(value, ensure_ascii=False, allow_nan=False, default=json_default)
+            final_state[key] = value
+        except (TypeError, ValueError):
+            final_state[key] = repr(value)
+    ok = all(step["ok"] for step in steps)
+    error = next((step.get("error") for step in steps if not step["ok"]), None)
+    return {
+        "ok": ok,
+        "data": {"steps": steps, "finalState": final_state},
+        "error": error,
+    }
+
+
 def run(args):
     """Import, call and emit; every failure becomes a clean envelope."""
     saved_fd = os.dup(1)
@@ -446,18 +573,27 @@ def run(args):
     try:
         module = load_module(args.module, args.root)
         receiver_args = read_json_file(args.receiver, None)
-        fn = resolve_function(module, args.function, args.class_name or "", receiver_args)
-        params = read_json_file(args.params, [])
-        call_args = read_json_file(args.args, {})
-        result = call_function(fn, call_args, params)
+        calls = read_calls(args.calls)
+        if calls is not None:
+            outcome = run_stateful(
+                module, args.class_name or "", args.function, receiver_args, calls
+            )
+            envelope["ok"] = outcome["ok"]
+            envelope["data"] = outcome["data"]
+            envelope["error"] = outcome["error"]
+        else:
+            fn = resolve_function(module, args.function, args.class_name or "", receiver_args)
+            params = read_json_file(args.params, [])
+            call_args = read_json_file(args.args, {})
+            result = call_function(fn, call_args, params)
 
-        try:
-            json.dumps(result, ensure_ascii=False, allow_nan=False, default=_reject)
-        except (TypeError, ValueError) as exc:
-            raise NonSerializable(str(exc)) from exc
+            try:
+                json.dumps(result, ensure_ascii=False, allow_nan=False, default=json_default)
+            except (TypeError, ValueError) as exc:
+                raise NonSerializable(str(exc)) from exc
 
-        envelope["ok"] = True
-        envelope["data"] = result
+            envelope["ok"] = True
+            envelope["data"] = result
     except ModuleNotFoundError as exc:
         label = module_name(args.module, args.root)
         missing = exc.name or "unknown"
@@ -507,6 +643,7 @@ def build_parser():
     execute.add_argument("--function", required=True)
     execute.add_argument("--class-name", default="")
     execute.add_argument("--receiver", default="")
+    execute.add_argument("--calls", default="")
     execute.add_argument("--args", default="")
     execute.add_argument("--params", default="")
     execute.add_argument("--max-output", type=int, default=262144)

@@ -796,6 +796,8 @@ test('execution scopes number each tool batch and seal only when every step sett
   assert.equal(hasScopeWork([{ kind: 'StepStarted' }, { kind: 'FinalReply' }]), false);
   assert.equal(hasScopeWork([{ kind: 'ActionProposed' }]), true);
   assert.equal(hasScopeWork([{ kind: 'Observation' }]), true);
+  assert.equal(hasScopeWork([{ kind: 'ThoughtStarted' }]), true);
+  assert.equal(hasScopeWork([{ kind: 'ThoughtDelta' }]), true);
   assert.deepEqual(
     executionScopes([
       {
@@ -1048,6 +1050,78 @@ test('agent events merge one call into one live row and keep the plan', () => {
   assert.equal(steps[1].callId, undefined);
   assert.equal(steps[1].durationMs, 1000);
   assert.equal(scopeEventSteps(events).length, 2);
+});
+
+test('a tool proposal stays queued until the provider starts it', () => {
+  const events = [
+    {
+      seq: 1,
+      kind: 'ActionProposed',
+      callId: 'c1',
+      payload: { tool: 'workspace.write_file' },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'ActionStarted',
+      callId: 'c1',
+      payload: { label: 'Write  app/main.py' },
+      createdAt: '',
+    },
+  ];
+  const proposed = scopeEventStep(events[0]);
+  assert.equal(proposed.state, 'queued');
+  const queued = scopeEventSteps(events.slice(0, 1));
+  assert.equal(queued[0].state, 'queued');
+  assert.equal(queued[0].label, 'workspace.write_file');
+  const running = scopeEventSteps(events);
+  assert.equal(running[0].state, 'working');
+  assert.equal(running[0].label, 'Write  app/main.py');
+});
+
+test('a permission request and its later tool call merge into one row', () => {
+  const events = [
+    {
+      seq: 1,
+      kind: 'PermissionAsked',
+      callId: 'per_1',
+      payload: { action: 'workspace.generateCode', preview: 'OpenCode requests workspace.generateCode' },
+      createdAt: '',
+    },
+    {
+      seq: 2,
+      kind: 'PermissionReplied',
+      callId: 'per_1',
+      payload: { reply: 'once' },
+      createdAt: '',
+    },
+    {
+      seq: 3,
+      kind: 'ActionProposed',
+      callId: 'call_1',
+      payload: { tool: 'workspace.generateCode' },
+      createdAt: '',
+    },
+    {
+      seq: 4,
+      kind: 'ActionStarted',
+      callId: 'call_1',
+      payload: { label: 'Generate  files' },
+      createdAt: '',
+    },
+    {
+      seq: 5,
+      kind: 'ActionFailed',
+      callId: 'call_1',
+      payload: { error: 'denied' },
+      createdAt: '',
+    },
+  ];
+  const steps = scopeEventSteps(events);
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].state, 'failed');
+  assert.equal(steps[0].label, 'Action failed');
+  assert.equal(steps[0].callId, undefined);
 });
 
 test('a sealed scope leaves no spinner, step row or approval button', () => {

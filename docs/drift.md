@@ -263,6 +263,30 @@ D-39 is Wave 4 Step 13. `TauriIpcBridge` implements `UiBridgeTransport` over a `
 
 **D-40 -> Resolved 2026-12-16.** The Agent OS pack (`docs/features/agent-os/GRILL-agent-os.txt`, `PRD-TRD-agent-os.md`, `IMPL-agent-os.md`) locks the detachable engine contract and the OpenCode driver upgrades; verified by the layer gates (`cargo fmt --all -- --check`, `cargo test --workspace`, UI 166 tests + `UI_CHECK_OK`, `CULTURE_OK`), including store engine-session tests, external NDJSON adapter test, SSE translator tests, permission policy mapping tests and UI-tool MCP dispatch test. Older `ai-settings` pack wording remains historical; the effective contract is the Agent OS pack.
 
+    D-41 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §6 promises instant live streaming of thinking and tools, and the UI renders an Execution Scope as soon as work starts | The UI's `hasScopeWork` ignores `ThoughtStarted`/`ThoughtDelta`, so a new turn shows only "Thinking…" until the first thought completes (10.7s in turn 2 of the hospitality run); `observe_tool_part` emits `ActionStarted` together with the proposal for pending tools; and the busy fallback poll cannot discover a new scope when the first SSE frame is missed | Resolved | agent-os trust fixes
+
+**D-41 -> Resolved 2026-12-17.** Layer `feature/agent-os-trust` makes streaming thoughts immediate scope work, separates queued `ActionProposed` from `ActionStarted` until a tool actually runs, flushes completed interim text before tool work, stabilizes the SSE subscription, and lets the busy fallback poll discover new assistant scopes from the session archive.
+
+    D-42 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §6 and the Agent OS event contract seal a stopped turn as `cancelled`/`interrupted` and keep the UI aligned with the durable archive | `run_sidecar_turn` returned `Ok(("final", answer))` after a cancellation break, emitting a final reply and marking the turn complete; the UI never rehydrated after Stop/error, leaving local `local-*` user turns and a streaming assistant placeholder | Resolved | agent-os trust fixes
+
+**D-42 -> Resolved 2026-12-17.** Layer `feature/agent-os-trust` returns the loop's actual end reason, seals cancelled turns without `FinalReply`, and rehydrates the assistant session after Stop/error so archived turns replace local placeholders.
+
+    D-43 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §3 and the unified typed tool registry promise the advertised draft schema accepts valid model input | `blueprint.upsertDraft`'s typed input made `kind` optional while `DraftFnRecord` requires `kind`, causing five `invalid draft: missing field kind` failures in the hospitality run | Resolved | agent-os trust fixes
+
+**D-43 -> Resolved 2026-12-17.** Layer `feature/agent-os-trust` requires `kind` in the typed draft schema (with an explicit description) so the dispatcher rejects omissions at validation time and models are told the required field.
+
+    D-44 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §4 promises OpenCode approvals use fnscope's canonical permission labels and the same UI flow | Permission events carried raw `fnscope_*` tool names and `*` previews; permission rows used OpenCode request ids, so a rejected permission could leave a duplicate failed action row; already-resolved OpenCode replies were traced as errors (HTTP 404) | Resolved | agent-os trust fixes
+
+**D-44 -> Resolved 2026-12-17.** Layer `feature/agent-os-trust` canonicalizes approval actions/labels, humanizes `*` resource previews, maps permission rows to the canonical tool, and treats a 404 reply as already resolved.
+
+    D-45 | 2026-12-17 | docs/features/agent-os/GRILL-agent-os.txt (stateful testing via the unified tool gateway) and the built-in prompt promise `workspace.invokeFn` can test stateful class targets | `workspace.invokeFn` rejects stateful call sequences for Python, even though fnscope generates Python and the hospitality controller is Python; the model had to fall back to a bash one-liner | Resolved | agent-os trust fixes
+
+**D-45 -> Resolved 2026-12-17.** Layer `feature/agent-os-trust` supports stateful class method sequences for Python targets through the Python runner, with tests, while keeping Node/TS behavior.
+
+    D-46 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §3-§4 and the user requirement for detachable engines promise shared native fnscope guidance, a curated one-click agent catalog, unified Engine/Model/Thinking settings and an automatic MCP-vs-CLI A/B runner | `compose_prompt` sends only a three-line MCP note to OpenCode and external engines receive no shared native guidance; AI settings only list installed engines with a flat runtime toggle; there is no automatic MCP-vs-CLI comparison runner | Awaiting decision | agent-os native guidance
+
+D-46 is the next stack after the trust fixes: Layer 5 (`feature/agent-os-native-guidance`) adds shared native guidance and the automatic MCP-vs-CLI A/B runner; Layer 6 (`feature/agent-os-catalog-settings`) adds the curated agent catalog, unified Engine/Model/Thinking selector, and context-ceiling relabel/hide for external engines. It stays open until those layers ship.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

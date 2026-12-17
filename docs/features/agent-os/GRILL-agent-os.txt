@@ -103,3 +103,37 @@ arbitrary external adapter executables beyond capability disclosure; image attac
 OpenCode/External paths (still rejected/declared).
 WHY: Keeps the kernel boundary honest and the stack shippable.
 SOURCE: scope discipline.
+
+## Trust layer and native-guidance follow-up (2026-12-17)
+
+Q: What did the two live limited-access exports (`test2` 06:40 UTC and hospitality 07:00 UTC)
+force into the locked scope?
+A: Five trust-layer gaps must be fixed before feature work: (1) Windows sidecar/external
+processes must spawn with `CREATE_NO_WINDOW` (the blank black window is our `cmd /C` shim, not
+an OpenCode TUI); (2) live UI feedback must render a scope from the first thought delta, keep
+queued tools distinct from started tools, flush interim prose before tool work, stabilize the
+SSE subscription, and let busy reconciliation discover a new assistant scope when a frame is
+missed; (3) Stop/cancel must seal `cancelled`/`interrupted` without a `FinalReply`, and the UI
+must rehydrate the durable session so local user turns and streaming placeholders disappear;
+(4) `blueprint.upsertDraft` must require/default `kind` consistently with `DraftFnRecord`;
+(5) `workspace.invokeFn` must support stateful Python class sequences as well as TS/JS, and
+permission actions/previews must use canonical fnscope names with duplicate approval rows merged.
+WHY: The hospitality export showed the server streaming live (trace timestamps match event
+creation), correct limited-access approvals, and a working bash fallback, but exposed stale UI
+placeholders, hidden first thoughts, a 5-call draft retry loop, and Python stateful failure.
+SOURCE: operator live runs, transcripts `fnscope-test2-2026-12-17_06-40-34.json` and
+`fnscope-hospitality-2026-12-17_07-00-00.json`, and code inspection.
+
+Q: What is the next feature stack after the trust layer?
+A: Two stacked layers on top of the trust layer. Layer 5 (`feature/agent-os-native-guidance`)
+ships one shared native fnscope guidance source injected into OpenCode (system prompt) and
+external engines, covering tools, draft schemas, codegen/invoke constraints, permissions, UI
+tools and natural milestone updates instead of per-call synthetic lines; it also adds an
+automatic MCP-vs-CLI A/B runner (same prompt/fixture through both paths, comparing validity,
+retries, latency and cost). Layer 6 (`feature/agent-os-catalog-settings`) adds a curated
+one-click agent catalog (OpenCode, Codex, Claude Code, Kimi; custom adapter secondary), a unified
+Engine/Model/Thinking selector populated from provider/OpenCode model catalogs, and relabels or
+hides the fnscope prompt-budget ceiling when an external engine owns context.
+WHY: The transcript proved the remaining inconsistency is missing native system context and
+engine UX, not the OpenCode transport; the operator approved these capabilities.
+SOURCE: operator decision after the hospitality transcript; prior answer round.

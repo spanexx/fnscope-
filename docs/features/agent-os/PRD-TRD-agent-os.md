@@ -185,3 +185,40 @@ must leave fnscope fully usable, and multiple engines must be installable with o
 - No host-OS replacement, no sandboxing of arbitrary external executables beyond capability
   disclosure, no multi-engine driving of one turn, no image attachments in OpenCode/external.
 - No automatic merge or release; PR stack stops at the human review gate.
+
+## Follow-up stack (2026-12-17)
+
+### Trust layer (`feature/agent-os-trust`)
+- Windows child processes owned by the agent runtime suppress consoles (`CREATE_NO_WINDOW`);
+  the blank terminal on first message is the npm `.cmd` shim, not an OpenCode TUI.
+- Live events render immediately: `ThoughtStarted`/`ThoughtDelta` count as scope work, a tool is
+  queued from `ActionProposed` until `ActionStarted`, completed interim prose flushes before tool
+  rows, the UI EventSource is keyed only by scope id, and busy polling/reconnect discovers a new
+  assistant scope and replays durable events.
+- Cancellation returns the loop's real reason, seals `cancelled` without `FinalReply`, and the UI
+  rehydrates the durable session after Stop/error so local placeholders disappear.
+- `blueprint.upsertDraft` schema requires `kind`; `workspace.invokeFn` stateful method sequences
+  run for Python targets as well as TS/JS; OpenCode approval cards use canonical policy names and
+  meaningful previews; permission rows merge with the later tool call id; 404 replies are benign.
+- Snap-to-bottom uses a `ResizeObserver` on the inner thread and follows the live thought scroller.
+
+### Native guidance, catalog, settings and A/B runner (`feature/agent-os-native-guidance` + `feature/agent-os-catalog-settings`)
+- Shared native fnscope guidance is one Rust source used by built-in and external engines;
+  OpenCode receives it via the prompt's `system` field (not a 3-line hint). Guidance covers tools,
+  draft schemas, codegen/invoke rules, permissions, UI tools and milestone-style updates.
+- Automatic MCP-vs-CLI A/B runner executes the same fixture prompt on both paths and records a
+  structured comparison (tool validity, retries, steps, elapsed ms, estimated cost).
+- Curated agent catalog lists OpenCode, Codex, Claude Code and Kimi with availability, install
+  source and one-click install where supported; custom external manifests remain a secondary path.
+- Unified Engine/Model/Thinking selector reads model catalogs from the configured provider and
+  OpenCode `/provider` variants; unsupported thinking levels are hidden, not invented.
+- Context ceiling is labelled as the fnscope prompt budget and hidden/annotated when an external
+  engine owns context; external engine metadata in exports follows.
+
+## Trust-layer verification (Layer 4)
+- Rust: new unit tests for cancellation outcome, pending→running tool lifecycle, interim prose
+  flush, permission preview/404 handling, Python stateful class sequence, dataclass return
+  serialization and Python `workspace.invokeFn` live sequence.
+- UI: `hasScopeWork` streaming thoughts, queued-vs-working tool row, permission/tool row merge.
+- Gates: `cargo fmt --all -- --check`, `cargo test --workspace`, `npm --prefix ui test`,
+  `UI_CHECK_OK`, `CULTURE_OK`; surfaces rebuilt/reinstalled and `SURFACES_OK` after the stack.

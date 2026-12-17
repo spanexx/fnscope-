@@ -6,7 +6,7 @@
 import type { AgentEventView, AgentFocus, AgentFocusKind } from '../lib/types';
 
 /** Visual state of one timeline row. */
-export type ScopeEventStepState = 'working' | 'done' | 'failed' | 'approval' | 'info';
+export type ScopeEventStepState = 'queued' | 'working' | 'done' | 'failed' | 'approval' | 'info';
 
 /** One task in the agent's task manager. */
 export interface ScopeTask {
@@ -191,7 +191,7 @@ export function scopeEventStep(event: AgentEventView): ScopeEventStep | null {
         id,
         kind: event.kind,
         label: tool,
-        state: 'working',
+        state: 'queued',
         tool,
         ...(startedAt(event) ? { startedAt: startedAt(event) } : {}),
       };
@@ -291,15 +291,52 @@ export function scopeEventSteps(
   const steps: ScopeEventStep[] = [];
   const byCall = new Map<string, number>();
   const byId = new Map<string, number>();
+  const permissionByTool = new Map<string, number>();
   for (const event of events) {
     const step = scopeEventStep(event);
     if (!step) continue;
     const callId = event.callId ?? undefined;
+    const payload = record(event.payload);
+    const permissionTool = event.kind === 'PermissionAsked' ? text(payload.action) : '';
     const callIndex = callId ? byCall.get(callId) : undefined;
     const idIndex = byId.get(step.id);
-    const index = callIndex ?? idIndex;
+    let index = callIndex ?? idIndex;
+    // OpenCode permission requests use their own `per_…` id, while the tool part
+    // that follows uses `call_…`. Reuse the approval row when the canonical tool
+    // matches so one real call never renders as two rows.
+    if (
+      index === undefined &&
+      event.kind === 'ActionProposed' &&
+      step.tool &&
+      permissionByTool.has(step.tool)
+    ) {
+      const candidate = permissionByTool.get(step.tool);
+      const previousKind = candidate !== undefined ? steps[candidate]?.kind : undefined;
+      if (
+        candidate !== undefined &&
+        (previousKind === 'PermissionAsked' || previousKind === 'PermissionReplied')
+      ) {
+        index = candidate;
+        permissionByTool.delete(step.tool);
+      }
+    }
     if (index !== undefined) {
       const previous = steps[index];
+      if (event.kind === 'ActionProposed') {
+        steps[index] = {
+          ...previous,
+          kind: step.kind,
+          label: step.label,
+          tool: step.tool ?? previous.tool,
+          state: 'queued',
+          callId: undefined,
+          resources: undefined,
+          detail: undefined,
+          ...(previous.startedAt ? {} : step.startedAt ? { startedAt: step.startedAt } : {}),
+        };
+        if (callId) byCall.set(callId, index);
+        continue;
+      }
       if (event.kind === 'ActionStarted') {
         steps[index] = {
           ...previous,
@@ -381,6 +418,7 @@ export function scopeEventSteps(
     steps.push(step);
     byId.set(step.id, steps.length - 1);
     if (callId) byCall.set(callId, steps.length - 1);
+    if (permissionTool) permissionByTool.set(permissionTool, steps.length - 1);
   }
   if (!sealed) return steps;
   return steps.map((step) =>
