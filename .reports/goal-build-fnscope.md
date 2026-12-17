@@ -1126,3 +1126,25 @@ asserts request guidance/transport, A/B runner scripted-adapter test proves both
 and mcp winner, winner-rule unit test. Scoped verification: `cargo fmt --all -- --check`,
 `agent::guidance` (1), `agent::ab` (2), `agent::opencode` (21), `agent::engine` (4) all pass.
 Next: docs/layer commit, push, then Layer 6 (catalog + unified settings).
+
+### 115 — 2026-12-17 (Layer 6: curated catalog, unified Engine/Model/Thinking settings)
+
+Action: Added `agent/curated.rs` + `GET /api/agent/catalog`: curated engines (OpenCode, Codex,
+Claude Code, Kimi) plus custom external manifests, honest install kinds/hints (only OpenCode has
+the managed pinned one-click installer; external CLIs require a `fnscope-agent-v1` adapter per
+the locked GRILL) and model options from the configured provider `/models` with OpenCode
+`/provider` variant extraction (`high/low/max` etc.). Added `thinking` to `SavedAiSettings`,
+`AiSettings`, view/update validation and save preservation; cached OpenCode `/provider` after
+sidecar start; added optional `variant` to OpenCode prompt body; passed thinking through
+`OpencodeTurnInput`. UI: AI settings fetches catalog, renders catalog cards, model selector,
+thinking selector only for advertised variants, saves thinking, relabels Built-in budget as
+`fnscope prompt budget` and hides it with an ownership note for external engines. Tests:
+curated catalog/model/variant/normalization (4), ai_settings thinking round-trip/validation
+(18 total), OpenCode prompt variant test (21), UI `external engines own context and only
+advertised thinking levels show` + 169 UI tests; `UI_CHECK_OK (154 source files)` after UI
+build. Gate note: `cargo test --workspace` (with the three Node-20 `runner::node` tests skipped)
+passed 307 with one pre-existing environmental failure
+`agent::tools::workspace::tests::a_stateful_typescript_sequence_runs_live_when_node_supports_stripping`
+(5s timeout against `/mnt/c/Program Files/nodejs/node.exe`; same WSL Node20/interop class, not
+caused by Layer 6); `cargo fmt --all -- --check` and `CULTURE_OK` passed. Next: commit/push
+Layer 6, register stack, update final report/surfaces.

@@ -78,6 +78,9 @@ pub struct SavedAiSettings {
     /// Model name sent with each request.
     #[serde(default)]
     pub model: String,
+    /// Optional reasoning/thinking variant advertised by the provider/engine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
     /// Bearer token; absent for a keyless loopback endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -100,6 +103,7 @@ impl Default for SavedAiSettings {
         Self {
             base_url: String::new(),
             model: String::new(),
+            thinking: String::new(),
             api_key: None,
             enrich_scans: false,
             token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -116,6 +120,8 @@ pub struct AiSettings {
     pub base_url: String,
     /// Model name.
     pub model: String,
+    /// Optional reasoning/thinking variant; empty means provider default.
+    pub thinking: String,
     /// Bearer token, when one is configured.
     pub api_key: Option<String>,
     /// Whether future CLI scans enrich automatically.
@@ -153,6 +159,7 @@ impl AiSettings {
             configured: self.configured(),
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            thinking: self.thinking.clone(),
             vision: is_vision_model(&self.model),
             api_key_set: self
                 .api_key
@@ -183,6 +190,8 @@ pub struct AiSettingsView {
     pub base_url: String,
     /// Effective model.
     pub model: String,
+    /// Effective thinking variant; empty means provider default.
+    pub thinking: String,
     /// Whether the model accepts image content parts.
     pub vision: bool,
     /// Whether a key is stored or inherited.
@@ -221,6 +230,9 @@ pub struct AiSettingsUpdate {
     pub base_url: String,
     /// Model name.
     pub model: String,
+    /// New thinking variant; omitted preserves the saved choice.
+    #[serde(default)]
+    pub thinking: Option<String>,
     /// New key; blank preserves the saved one.
     #[serde(default)]
     pub api_key: Option<String>,
@@ -266,6 +278,7 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
         serde_json::from_str(&raw).map_err(|_| "AI settings file is not valid JSON".to_owned())?;
     settings.base_url = settings.base_url.trim().to_owned();
     settings.model = settings.model.trim().to_owned();
+    settings.thinking = crate::agent::curated::normalize_thinking(&settings.thinking);
     settings.api_key = settings
         .api_key
         .map(|key| key.trim().to_owned())
@@ -314,6 +327,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
             } else {
                 saved.model
             },
+            thinking: saved.thinking,
             api_key: saved.api_key,
             enrich_scans: saved.enrich_scans,
             token_ceiling: saved.token_ceiling,
@@ -343,6 +357,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
     Ok(AiSettings {
         base_url: env_base.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned()),
         model: env_model.unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
+        thinking: String::new(),
         api_key: env_key,
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -357,6 +372,7 @@ pub fn defaults() -> AiSettings {
     AiSettings {
         base_url: DEFAULT_BASE_URL.to_owned(),
         model: DEFAULT_MODEL.to_owned(),
+        thinking: String::new(),
         api_key: None,
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -385,6 +401,14 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
     }
     if update.model.trim().is_empty() {
         return Err("model is required".to_owned());
+    }
+    if let Some(thinking) = update.thinking.as_deref() {
+        let trimmed = thinking.trim();
+        if !trimmed.is_empty() && crate::agent::curated::normalize_thinking(trimmed).is_empty() {
+            return Err(
+                "thinking must be empty or a short token such as low, medium or high".to_owned(),
+            );
+        }
     }
     if let Some(token_ceiling) = update.token_ceiling {
         if !TOKEN_CEILINGS.contains(&token_ceiling) {
@@ -427,6 +451,10 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
         .as_ref()
         .map(|settings| settings.agent_runtime.clone())
         .unwrap_or_else(|| DEFAULT_AGENT_RUNTIME.to_owned());
+    let saved_thinking = existing
+        .as_ref()
+        .map(|settings| settings.thinking.clone())
+        .unwrap_or_default();
     let api_key = if update.clear_api_key {
         None
     } else {
@@ -445,6 +473,11 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
     let saved = SavedAiSettings {
         base_url: update.base_url.trim().to_owned(),
         model: update.model.trim().to_owned(),
+        thinking: update
+            .thinking
+            .as_deref()
+            .map(crate::agent::curated::normalize_thinking)
+            .unwrap_or(saved_thinking),
         api_key,
         enrich_scans: update.enrich_scans,
         token_ceiling: update.token_ceiling.unwrap_or(saved_token_ceiling),
@@ -613,6 +646,7 @@ mod tests {
         AiSettingsUpdate {
             base_url: base_url.to_owned(),
             model: model.to_owned(),
+            thinking: None,
             api_key: key.map(str::to_owned),
             clear_api_key: false,
             enrich_scans: false,
@@ -620,6 +654,23 @@ mod tests {
             compaction_mode: Some(DEFAULT_COMPACTION_MODE.to_owned()),
             agent_runtime: None,
         }
+    }
+
+    #[test]
+    fn thinking_round_trips_and_rejects_unsafe_tokens() {
+        let path = temp_path();
+        let mut first = update("https://api.example.com/v1", "m", None);
+        first.thinking = Some(" High ".to_owned());
+        let saved = save(&path, first).expect("save thinking");
+        assert_eq!(saved.thinking, "high");
+        let mut next = update("https://api.example.com/v1", "m2", None);
+        next.thinking = None;
+        let preserved = save(&path, next).expect("preserve thinking");
+        assert_eq!(preserved.thinking, "high");
+        let mut bad = update("https://api.example.com/v1", "m", None);
+        bad.thinking = Some("bad value!".to_owned());
+        assert!(save(&path, bad).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

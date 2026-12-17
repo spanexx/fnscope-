@@ -189,8 +189,12 @@ const {
   DEFAULT_COMPACTION_MODE,
   DEFAULT_TOKEN_CEILING,
   TOKEN_CEILINGS,
+  PROMPT_BUDGET_LABEL,
   engineDisplayName,
+  engineManagesOwnContext,
   hydrateConversation,
+  normalizeThinking,
+  thinkingOptions,
   insertMessageRef,
   normalizeCompactionMode,
   normalizeTokenCeiling,
@@ -1340,6 +1344,19 @@ test('context ceilings default to 200K while keeping 16K and 50K valid', () => {
   assert.equal(DEFAULT_TOKEN_CEILING, 200000);
   assert.equal(normalizeTokenCeiling(50000), 50000);
   assert.equal(normalizeTokenCeiling(100000), 200000);
+});
+
+test('external engines own context and only advertised thinking levels show', () => {
+  assert.equal(PROMPT_BUDGET_LABEL, 'fnscope prompt budget');
+  assert.equal(engineManagesOwnContext('opencode'), true);
+  assert.equal(engineManagesOwnContext('codex'), true);
+  assert.equal(engineManagesOwnContext('builtin'), false);
+  assert.equal(engineManagesOwnContext(null), false);
+  assert.deepEqual(thinkingOptions(['high', 'low', 'high']), ['default', 'high', 'low']);
+  assert.deepEqual(thinkingOptions(undefined), ['default']);
+  assert.equal(normalizeThinking('high', ['default', 'high']), 'high');
+  assert.equal(normalizeThinking('max', ['default', 'high']), 'default');
+  assert.equal(normalizeThinking('', ['default', 'high']), 'default');
 });
 
 test('focus events resolve the last target and clearing removes it', () => {

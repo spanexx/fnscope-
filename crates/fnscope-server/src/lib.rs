@@ -221,6 +221,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
         .route("/api/agent/engines", get(agent_engines))
+        .route("/api/agent/catalog", get(agent_catalog))
         .route("/api/agent/ab", post(agent_ab))
         .route(
             "/api/agent/engines/opencode/install",
@@ -569,6 +570,50 @@ async fn agent_engines(
 ) -> Json<agent::engine::EngineListResponse> {
     state.engines.refresh_manifests();
     Json(state.engines.list())
+}
+
+/// GET /api/agent/catalog - curated agent catalog, provider models and thinking variants.
+async fn agent_catalog(
+    State(state): State<Arc<AppState>>,
+) -> Json<agent::curated::AgentCatalogResponse> {
+    state.engines.refresh_manifests();
+    let settings = snapshot_settings(&state);
+    let api_key = settings.request_key();
+    let fallback_model = settings.model.clone();
+    let fetch_base = if settings.configured() {
+        settings.base_url.clone()
+    } else {
+        String::new()
+    };
+    let provider_catalog = state.opencode.provider_catalog();
+    let fallback_for_error = fallback_model.clone();
+    let models = tokio::task::spawn_blocking(move || {
+        agent::curated::model_options(
+            &fetch_base,
+            api_key.as_deref(),
+            &fallback_model,
+            provider_catalog.as_ref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        vec![agent::curated::ModelOption {
+            id: fallback_for_error.clone(),
+            label: fallback_for_error.clone(),
+            vision: crate::ai_settings::is_vision_model(&fallback_for_error),
+            thinking: Vec::new(),
+        }]
+    });
+    Json(agent::curated::response(&state.engines, &settings, models))
+}
+
+/// Clones the effective AI settings for catalog assembly without holding the lock.
+fn snapshot_settings(state: &AppState) -> ai_settings::AiSettings {
+    let ai = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ai.settings.clone()
 }
 
 /// Request body for the automatic MCP-vs-CLI A/B runner.
@@ -2731,6 +2776,7 @@ async fn answer_in_scope(
         session_compaction_mode,
         provider_base_url,
         provider_api_key,
+        thinking,
     ) = {
         let ai = state
             .ai
@@ -2744,6 +2790,7 @@ async fn answer_in_scope(
             ai.settings.compaction_mode.clone(),
             ai.settings.base_url.clone(),
             ai.settings.request_key(),
+            ai.settings.thinking.clone(),
         )
     };
     let active_engine = state.engines.active_id();
@@ -3042,6 +3089,7 @@ async fn answer_in_scope(
                         model: model.clone(),
                         api_key: provider_api_key,
                     }),
+                    thinking: (!thinking.trim().is_empty()).then_some(thinking.clone()),
                     cancel: cancel.clone(),
                 };
                 let manager = Arc::clone(&state.opencode);

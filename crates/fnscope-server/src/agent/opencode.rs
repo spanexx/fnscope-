@@ -419,6 +419,8 @@ pub struct OpencodeManager {
     installed_binary: Mutex<Option<PathBuf>>,
     /// Per-user engines directory scanned for an installed OpenCode binary.
     engine_dir: Mutex<Option<PathBuf>>,
+    /// Last `/provider` catalog fetched from a live sidecar (models + variants).
+    provider_catalog: Mutex<Option<Value>>,
 }
 
 impl OpencodeManager {
@@ -431,6 +433,7 @@ impl OpencodeManager {
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
         }
     }
 
@@ -579,6 +582,22 @@ impl OpencodeManager {
             binary: self.binary_display(),
             reason,
         }
+    }
+
+    /// Returns the last cached OpenCode `/provider` catalog, when a sidecar has answered.
+    pub fn provider_catalog(&self) -> Option<Value> {
+        self.provider_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Stores the latest `/provider` catalog fetched from a live sidecar.
+    fn set_provider_catalog(&self, value: Value) {
+        *self
+            .provider_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
     }
 
     /// Returns the live sidecar for a project scope, spawning it on first use.
@@ -737,6 +756,8 @@ pub struct OpencodeTurnInput {
     pub context: String,
     /// Saved fnscope AI provider settings projected into OpenCode.
     pub provider: Option<OpencodeProvider>,
+    /// Optional reasoning/thinking variant selected in AI settings.
+    pub thinking: Option<String>,
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
 }
@@ -2732,6 +2753,11 @@ fn run_sidecar_turn(
         input.provider.as_ref(),
     )?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
+    if let Ok((status, catalog)) = client.get_json("/provider") {
+        if status == 200 {
+            manager.set_provider_catalog(catalog);
+        }
+    }
     let session_id = ensure_session(
         &client,
         &input.store,
@@ -2761,6 +2787,7 @@ fn run_sidecar_turn(
         prompt_model
             .as_ref()
             .map(|(provider, model)| (provider.as_str(), model.as_str())),
+        input.thinking.as_deref(),
     );
     trace(
         "prompt.send",
@@ -3107,6 +3134,7 @@ fn sidecar_prompt_body(
     mode: &str,
     agent: &str,
     model: Option<(&str, &str)>,
+    thinking: Option<&str>,
 ) -> Value {
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
@@ -3115,6 +3143,12 @@ fn sidecar_prompt_body(
     });
     if let Some((provider, model)) = model {
         body["model"] = json!({ "providerID": provider, "modelID": model });
+    }
+    if let Some(variant) = thinking
+        .map(crate::agent::curated::normalize_thinking)
+        .filter(|variant| !variant.is_empty() && variant != "default")
+    {
+        body["variant"] = json!(variant);
     }
     body
 }
@@ -3305,6 +3339,7 @@ mod tests {
             "plan",
             "build",
             Some(("fnscope", "model-x")),
+            Some("high"),
         );
         let system = body["system"].as_str().expect("system guidance");
         assert!(system.contains("fnscope runtime rules"));
@@ -3313,7 +3348,10 @@ mod tests {
         assert_eq!(body["agent"], "build");
         assert_eq!(body["model"]["providerID"], "fnscope");
         assert_eq!(body["model"]["modelID"], "model-x");
+        assert_eq!(body["variant"], "high");
         assert_eq!(body["parts"][0]["text"], "User request");
+        let default = sidecar_prompt_body("x", "build", "build", None, Some("default"));
+        assert!(default.get("variant").is_none());
     }
 
     #[test]

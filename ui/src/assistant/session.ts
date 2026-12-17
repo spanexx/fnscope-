@@ -40,6 +40,34 @@ export function engineDisplayName(id: string | null | undefined): string {
       return id ?? 'Auto';
   }
 }
+
+/** Only the Built-in engine uses fnscope's prompt budget; external engines own context. */
+export function engineManagesOwnContext(engineId: string | null | undefined): boolean {
+  const id = (engineId ?? '').trim();
+  return id !== '' && id !== 'builtin';
+}
+
+/** Thinking choices shown for a model: Default plus only advertised variants. */
+export function thinkingOptions(advertised: readonly string[] | undefined): string[] {
+  const out = ['default'];
+  for (const raw of advertised ?? []) {
+    const value = raw.trim().toLowerCase();
+    if (value && value !== 'default' && !out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
+/** Keeps a selected thinking value only when the current model advertises it. */
+export function normalizeThinking(
+  value: string | null | undefined,
+  options: readonly string[]
+): string {
+  const candidate = (value ?? '').trim().toLowerCase();
+  return candidate && options.includes(candidate) ? candidate : 'default';
+}
+
+/** Label for the context ceiling now that it only governs the Built-in engine. */
+export const PROMPT_BUDGET_LABEL = 'fnscope prompt budget';
 /** Compaction modes the server accepts; a stale value falls back to deterministic. */
 export const COMPACTION_MODES: AssistantCompactionMode[] = ['deterministic', 'llm'];
 export const DEFAULT_TOKEN_CEILING: AssistantTokenCeiling = 200000;

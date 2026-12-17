@@ -667,6 +667,39 @@ export interface AgentEnginesResponse {
   engines: AgentEngineDescriptor[];
 }
 
+/** One curated or custom engine in the setup catalog. */
+export interface CuratedAgentEngine {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  command: string;
+  package?: string;
+  installKind: string;
+  installHint: string;
+  curated: boolean;
+  custom: boolean;
+  installed: boolean;
+  available: boolean;
+  active: boolean;
+  capabilities: AgentEngineCapabilities;
+}
+
+/** One selectable model with advertised thinking variants. */
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  vision: boolean;
+  thinking: string[];
+}
+
+/** Response of GET /api/agent/catalog. */
+export interface AgentCatalogResponse {
+  engines: CuratedAgentEngine[];
+  models: AgentModelOption[];
+  current: { model: string; thinking: string };
+}
+
 /** One engine-session binding for a conversation. */
 export interface EngineSessionBinding {
   engineId: string;
@@ -703,6 +736,8 @@ export interface AiSettings {
   configured: boolean;
   baseUrl: string;
   model: string;
+  /** Saved reasoning/thinking variant; empty means provider default. */
+  thinking?: string;
   /** Server-derived model capability; absent on older servers. */
   vision?: boolean;
   apiKeySet: boolean;
@@ -730,6 +765,8 @@ export interface AiSettings {
 export interface AiSettingsUpdate {
   baseUrl: string;
   model: string;
+  /** Empty/default clears the saved thinking variant. */
+  thinking?: string;
   apiKey?: string;
   clearApiKey?: boolean;
   enrichScans: boolean;
