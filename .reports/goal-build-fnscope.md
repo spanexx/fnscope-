@@ -1164,3 +1164,19 @@ Launched installed desktop app (pid 26100, port 54620): `/api/health` returned
 claude-code, kimi external-adapter hints) and 36 provider `/models` options with
 `current.model=deepseek-v4.1-flash`. Human merge gate remains; no merge performed. Next:
 operator reviews stack #56 and optionally reports the limited-mode live walk on this build.
+
+### 116 — 2026-12-17 (live-run follow-up: approval visibility, hydration, dangling streaming)
+
+Run `fnscope-hospitality-2026-12-17_08-26-07.json` proved layers 4-5 working server-side:
+turn 1 and turn 2 completed with canonical permission labels, zero `ActionFailed`, drafts
+succeeded first try, 5/3 interim milestone messages and SSE live event timestamps. Turn 3
+stopped at `PermissionAsked workspace.generateCode` at 08:21:36 and never progressed because
+the approval was not answered. Root causes fixed: `hydrateConversation` dropped empty
+`streaming` assistant placeholders (so a fresh/refreshed UI and busy discovery lost the active
+turn/approval card); pending approvals could sit below the fold; dead-process streaming rows
+stayed dangling across restart; `ui_*`/`app_*` tool names were not canonicalized. Fixes:
+keep streaming turns in hydration, pinned approval strip above the composer, force-stick on
+new user/approval events, server startup marks streaming placeholders interrupted, canonical
+`app.*`/`ui.*` names/labels. Verification: UI 171 tests + `UI_CHECK_OK`; store startup test;
+opencode 21 tests; `cargo fmt --all -- --check`. Next: commit/push on top branch, rebuild/
+install surfaces, verify approval strip against live desktop/server.

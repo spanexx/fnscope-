@@ -37,7 +37,13 @@ import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
 import { fetchAssistantEngine, fetchScopeEvents, fetchScopeTrace } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
-import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
+import {
+  pendingPermissions,
+  scopeEventSteps,
+  scopeGroups,
+  scopeTasks,
+  type ScopeEventStep,
+} from './agentEvents';
 import { engineDisplayName, insertMessageRef, shortenSessionId } from './session';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AgentTraceEntry, AssistantEngineInfo } from '../lib/types';
@@ -156,6 +162,8 @@ export default function AssistantPanel({
   const wasListening = useRef(false);
   const highlightedRef = useRef<number | null>(null);
   const stickToBottom = useRef(true);
+  const lastUserCount = useRef(0);
+  const lastPendingKey = useRef('');
   const copiedTimer = useRef<number | null>(null);
   const settleTimer = useRef<number | null>(null);
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
@@ -173,6 +181,26 @@ export default function AssistantPanel({
   const [traceLoading, setTraceLoading] = useState(false);
   const [traceError, setTraceError] = useState<string | null>(null);
   const [copiedSession, setCopiedSession] = useState(false);
+
+  const pendingApprovals = useMemo(() => {
+    const out: Array<{
+      scopeId: string;
+      callId: string;
+      action: string;
+      preview: string;
+      resources?: string[];
+    }> = [];
+    for (const turn of turns) {
+      if (turn.role !== 'assistant' || typeof turn.seq !== 'number') continue;
+      for (const entry of pendingPermissions(turn.events)) {
+        out.push({ scopeId: `s${turn.seq}`, ...entry });
+      }
+    }
+    return out;
+  }, [turns]);
+  const pendingKey = pendingApprovals
+    .map((entry) => `${entry.scopeId}:${entry.callId}`)
+    .join('|');
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -352,7 +380,17 @@ export default function AssistantPanel({
     if (!list) return;
     // Sending is an explicit intent to follow the new turn even if the user had
     // scrolled up; streaming updates only follow when they were already at the bottom.
-    if (turns[turns.length - 1]?.role === 'user') stickToBottom.current = true;
+    // Count users instead of peeking at the last turn: the live assistant turn can
+    // land in the same React batch as the user bubble.
+    const userCount = turns.filter((turn) => turn.role === 'user').length;
+    if (userCount !== lastUserCount.current) {
+      if (userCount > lastUserCount.current) stickToBottom.current = true;
+      lastUserCount.current = userCount;
+    }
+    if (pendingKey !== lastPendingKey.current) {
+      if (pendingKey) stickToBottom.current = true;
+      lastPendingKey.current = pendingKey;
+    }
     if (!stickToBottom.current) return;
     scrollToBottom();
     // Markdown and font reflow land a frame after the commit; settle once more
@@ -361,7 +399,7 @@ export default function AssistantPanel({
     settleTimer.current = window.setTimeout(() => {
       if (stickToBottom.current) scrollToBottom();
     }, 90);
-  }, [turns, busy, scrollToBottom]);
+  }, [turns, busy, pendingKey, scrollToBottom]);
 
   // The HUD expands to the latest reply without touching terminal focus. Hydration
   // may finish after the drawer opens, so wait for the data-seq node to exist.
@@ -1602,6 +1640,68 @@ export default function AssistantPanel({
                   <X className="h-2.5 w-2.5" aria-hidden="true" />
                 </button>
               </span>
+            ))}
+          </div>
+        ) : null}
+
+        {pendingApprovals.length ? (
+          <div
+            data-approval-strip
+            className="shrink-0 space-y-1.5 border-t border-warn/35 bg-warn/10 px-3 py-2"
+          >
+            {pendingApprovals.map((approval) => (
+              <div
+                key={`${approval.scopeId}:${approval.callId}`}
+                data-approval-banner={approval.scopeId}
+                className="rounded-md border border-warn/40 bg-surface/95 px-2.5 py-2"
+              >
+                <p className="text-[9px] font-semibold uppercase tracking-[0.08em] text-warn">
+                  Approval needed {'\u00b7'} #{approval.scopeId}
+                </p>
+                <p className="mt-0.5 break-words text-[12px] font-medium text-ink">
+                  {approval.action} needs approval
+                </p>
+                {approval.preview ? (
+                  <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-bg/70 px-1.5 py-1 font-mono text-[11px] leading-4 text-muted">
+                    {approval.preview}
+                  </pre>
+                ) : null}
+                {approval.resources?.length ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {approval.resources.map((resource) => (
+                      <span
+                        key={resource}
+                        className="min-w-0 break-all rounded border border-line bg-surface/70 px-1 py-0.5 font-mono text-[11px] text-muted"
+                      >
+                        {resource}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void replyPermission(approval.scopeId, approval.callId, 'once')}
+                    className="rounded border border-accent bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    Allow once
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void replyPermission(approval.scopeId, approval.callId, 'always')}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    Always
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void replyPermission(approval.scopeId, approval.callId, 'reject')}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-[10.5px] text-muted hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
         ) : null}

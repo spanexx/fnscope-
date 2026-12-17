@@ -171,8 +171,14 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
     if (message.seq <= focusSeq) continue;
     const content =
       message.role === 'user' ? stripActiveContext(message.content) : message.content;
-    // A streaming placeholder that never got an answer is not a rendered turn.
-    if (message.role === 'assistant' && !content.trim() && !message.actions?.length) {
+    // Keep an in-progress streaming turn: its scope events may include the
+    // pending approval card. Empty finished/interrupted placeholders stay hidden.
+    if (
+      message.role === 'assistant' &&
+      !content.trim() &&
+      !message.actions?.length &&
+      message.status !== 'streaming'
+    ) {
       continue;
     }
     const actions = restoreActionChips(message.actions, message.status);

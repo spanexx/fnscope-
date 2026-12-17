@@ -1347,16 +1347,16 @@ fn tool_suffix(tool: &str) -> &str {
     tool.strip_prefix("fnscope_").unwrap_or(tool)
 }
 
-/// Maps a prefixed MCP tool back to the canonical fnscope catalog name for labels.
+/// Maps a prefixed or MCP-underscored tool back to the canonical fnscope catalog name.
 fn canonical_tool_name(tool: &str) -> String {
-    let Some(rest) = tool.strip_prefix("fnscope_") else {
-        return tool.to_owned();
-    };
+    let rest = tool.strip_prefix("fnscope_").unwrap_or(tool);
     for (prefix, namespace) in [
         ("workspace_", "workspace"),
         ("blueprint_", "blueprint"),
         ("terminal_", "terminal"),
         ("tools_", "tools"),
+        ("ui_", "ui"),
+        ("app_", "app"),
     ] {
         if let Some(tail) = rest.strip_prefix(prefix) {
             return format!("{namespace}.{tail}");
@@ -3242,6 +3242,8 @@ mod tests {
             canonical_tool_name("fnscope_blueprint_upsertSchema"),
             "blueprint.upsertSchema"
         );
+        assert_eq!(canonical_tool_name("ui_switchView"), "ui.switchView");
+        assert_eq!(canonical_tool_name("app_navigate"), "app.navigate");
         assert_eq!(canonical_tool_name("bash"), "bash");
         let label = tool_action_label(
             "fnscope_workspace_write_file",

@@ -940,7 +940,10 @@ impl WorkspaceServer {
         let _ = crate::agent::opencode::prune_stale(stale);
         let _ = crate::agent::engine::prune_stale_engines(stale);
         if let Some(path) = config.db_path.as_ref() {
-            Store::open(path)?;
+            let store = Store::open(path)?;
+            // A previous process can die with an in-flight placeholder; never let a
+            // stale streaming turn masquerade as live or expose its old approval card.
+            let _ = store.interrupt_streaming_assistant_messages();
         }
         let listener = tokio::net::TcpListener::bind(config.bind).await?;
         let addr = listener.local_addr()?;

@@ -2295,6 +2295,18 @@ impl Store {
         Ok(())
     }
 
+    /// Marks assistant placeholders left `streaming` by a dead process as interrupted.
+    pub fn interrupt_streaming_assistant_messages(&self) -> Result<usize> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages SET status = 'interrupted' WHERE status = 'streaming'",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+
     /// Updates one placeholder's content, actions and status; absent fields are kept.
     pub fn update_assistant_message(
         &self,
@@ -6235,6 +6247,35 @@ mod tests {
             .actions_json
             .as_deref()
             .is_some_and(|json| json.contains("deleteSchema")));
+    }
+
+    #[test]
+    fn startup_marks_dangling_streaming_placeholders_interrupted() {
+        let dir = TestDir::new("assistant-dangling-streaming");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/dangling")
+            .expect("session");
+        let placeholder = store
+            .append_assistant_message(&session.id, "assistant", "", "streaming", None, None)
+            .expect("placeholder");
+        assert_eq!(
+            store
+                .interrupt_streaming_assistant_messages()
+                .expect("interrupt"),
+            1
+        );
+        let message = store
+            .get_assistant_message(&session.id, placeholder.seq)
+            .expect("read")
+            .expect("message");
+        assert_eq!(message.status, "interrupted");
+        assert_eq!(
+            store
+                .interrupt_streaming_assistant_messages()
+                .expect("second pass"),
+            0
+        );
     }
 
     #[test]

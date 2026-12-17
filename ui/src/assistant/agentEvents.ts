@@ -532,8 +532,47 @@ export function toolCategory(tool: string): string {
   if (tool === 'workspace.setFocus' || tool === 'workspace.clearFocus') return 'Focus';
   if (tool.startsWith('terminal.')) return 'Shell';
   if (tool === 'task') return 'Task';
-  if (tool.startsWith('ui.')) return 'UI';
+  if (tool.startsWith('ui.') || tool.startsWith('app.')) return 'UI';
   return 'Tool';
+}
+
+/** One unresolved approval request from a turn's durable events. */
+export interface PendingPermission {
+  /** Provider request id used by the reply route. */
+  callId: string;
+  /** Canonical fnscope action, e.g. `workspace.generateCode`. */
+  action: string;
+  /** Human-readable preview shown on the approval card. */
+  preview: string;
+  /** Files/commands named by the request, when any. */
+  resources?: string[];
+}
+
+/** Returns approvals still waiting for a reply, in event order. */
+export function pendingPermissions(
+  events: readonly AgentEventView[] | undefined
+): PendingPermission[] {
+  if (!Array.isArray(events) || !events.length) return [];
+  const asked = new Map<string, PendingPermission>();
+  const replied = new Set<string>();
+  for (const event of events) {
+    if (event.kind === 'PermissionAsked' && event.callId) {
+      const payload = record(event.payload);
+      const resources = Array.isArray(payload.resources)
+        ? payload.resources.map((entry) => text(entry)).filter(Boolean)
+        : [];
+      asked.set(event.callId, {
+        callId: event.callId,
+        action: text(payload.action) || 'Action',
+        preview: text(payload.preview),
+        ...(resources.length ? { resources } : {}),
+      });
+    }
+    if (event.kind === 'PermissionReplied' && event.callId) {
+      replied.add(event.callId);
+    }
+  }
+  return [...asked.values()].filter((entry) => !replied.has(entry.callId));
 }
 
 /** The last resolved focus across one event list; `none` clears it. */

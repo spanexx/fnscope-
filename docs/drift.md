@@ -287,6 +287,10 @@ D-39 is Wave 4 Step 13. `TauriIpcBridge` implements `UiBridgeTransport` over a `
 
 **D-46 -> Resolved 2026-12-17.** Layers 5-6 ship `agent/guidance.rs` (OpenCode `system` field and external request/env guidance), `agent/ab.rs` with `POST /api/agent/ab`, `agent/curated.rs` + `GET /api/agent/catalog`, the `thinking` setting persisted in `ai.json` (sent as OpenCode `variant` and exposed only from provider/OpenCode variants), and the settings dialog catalog/model/thinking/context-budget controls. Decision: Codex, Claude Code and Kimi appear as curated external adapter targets with detection/hints; only OpenCode gets a pinned one-click installer because the locked Agent OS contract requires a `fnscope-agent-v1` adapter wrapper for arbitrary external CLIs (no fake raw-CLI manifests).
 
+    D-47 | 2026-12-17 | Agent OS `PRD-TRD` §4-§6 promise the pending approval card stays answerable and an in-progress turn survives hydration/reload; busy discovery should surface a new assistant scope | The hospitality 08:26 run stalled at `PermissionAsked workspace.generateCode`: `hydrateConversation` dropped empty `streaming` assistant placeholders, so a new/refreshed browser lost the live turn and its approval card and busy discovery could not adopt it; pending approvals could sit outside the timeline viewport; startup left dead-process `streaming` rows dangling; `app_*`/`ui_*` tool names stayed underscored | Resolved | agent-os trust fixes follow-up
+
+**D-47 -> Resolved 2026-12-17.** Kept in-progress streaming assistant turns during hydration, added a pinned approval strip above the composer with Allow once/Always/Reject, force-stick on new user/approval events and ResizeObserver content growth, marked dangling streaming placeholders interrupted on server startup, and canonicalized `ui_*`/`app_*` names and labels. Tests: UI hydration/pending-permission cases (171 UI tests total), `UI_CHECK_OK`, store startup-interrupt test, opencode canonical-name test.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

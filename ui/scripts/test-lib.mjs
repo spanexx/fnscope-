@@ -216,6 +216,7 @@ const {
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const {
   hasUnresolvedFailures,
+  pendingPermissions,
   scopeEventStep,
   scopeEventSteps,
   scopeTasks,
@@ -666,6 +667,73 @@ test('hydrated turns keep seq and rebuild chips at the stopped confirmation', ()
   });
   assert.deepEqual(dirty.turns[0].actions, undefined);
   assert.deepEqual(restoreActionChips(undefined, 'complete'), []);
+});
+
+test('hydration keeps an in-progress streaming turn so pending approvals survive reload', () => {
+  const view = {
+    id: 'as1',
+    scopeId: 'project-aa4316ec85a1a5c7',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+  };
+  const hydrated = hydrateConversation({
+    session: view,
+    messages: [
+      { id: 'am5', seq: 5, ref: 'm5', role: 'user', content: 'go', status: 'complete', createdAt: '' },
+      {
+        id: 'am6',
+        seq: 6,
+        ref: 'm6',
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+        createdAt: '',
+      },
+      {
+        id: 'am7',
+        seq: 7,
+        ref: 'm7',
+        role: 'assistant',
+        content: '',
+        status: 'interrupted',
+        createdAt: '',
+      },
+    ],
+  });
+  assert.deepEqual(
+    hydrated.turns.map((turn) => [turn.seq, turn.role, turn.status]),
+    [
+      [5, 'user', 'complete'],
+      [6, 'assistant', 'streaming'],
+    ]
+  );
+});
+
+test('pending permissions list unresolved approvals and disappear after a reply', () => {
+  const asked = {
+    seq: 1,
+    kind: 'PermissionAsked',
+    callId: 'per_1',
+    payload: {
+      action: 'workspace.generateCode',
+      preview: 'OpenCode requests workspace.generateCode',
+      resources: ['src/app.py'],
+    },
+    createdAt: '',
+  };
+  const pending = pendingPermissions([asked]);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].callId, 'per_1');
+  assert.equal(pending[0].action, 'workspace.generateCode');
+  assert.deepEqual(pending[0].resources, ['src/app.py']);
+  const replied = pendingPermissions([
+    asked,
+    { seq: 2, kind: 'PermissionReplied', callId: 'per_1', payload: { reply: 'once' }, createdAt: '' },
+  ]);
+  assert.equal(replied.length, 0);
 });
 
 test('legacy hidden context is stripped before a user turn is shown or replayed', () => {
