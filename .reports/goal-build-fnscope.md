@@ -1148,3 +1148,19 @@ passed 307 with one pre-existing environmental failure
 (5s timeout against `/mnt/c/Program Files/nodejs/node.exe`; same WSL Node20/interop class, not
 caused by Layer 6); `cargo fmt --all -- --check` and `CULTURE_OK` passed. Next: commit/push
 Layer 6, register stack, update final report/surfaces.
+
+**Layer 5/6 delivery evidence — 2026-12-17.** Stack PRs open on stack #56: #54
+`feat/opencode-sidecar` → #55 `feature/agent-os-kernel` → #57 `feature/opencode-driver-native` →
+#58 `feature/agent-os-lifecycle` → #59 `feature/agent-os-trust` → #60
+`feature/agent-os-native-guidance` → #61 `feature/agent-os-catalog-settings` (top). Desktop
+workflow run `50005958703` succeeded on the top branch; Windows CLI artifact installed
+(`ui stamp: e49579caab0c2fc5`), WSL CLI reinstalled via `cargo install --path crates/fnscope-cli
+--locked --force --root ~/.local`, Windows NSIS desktop installer run silently (exit 0; new
+`fnscope-desktop.exe` 55,957,504 bytes). `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for
+browser bundle, WSL CLI, Windows CLI and Tauri desktop all at UI sources `e49579caab0c2fc5`.
+Launched installed desktop app (pid 26100, port 54620): `/api/health` returned
+`ui_hash=e49579caab0c2fc5`, `version=0.18.0`, `agentRuntime=opencode`, `opencodeAvailable=true`;
+`GET /api/agent/catalog` returned the curated engines (opencode active/available; codex,
+claude-code, kimi external-adapter hints) and 36 provider `/models` options with
+`current.model=deepseek-v4.1-flash`. Human merge gate remains; no merge performed. Next:
+operator reviews stack #56 and optionally reports the limited-mode live walk on this build.
