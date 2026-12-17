@@ -26,7 +26,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 17;
+pub const STORE_SCHEMA_VERSION: i64 = 18;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -564,8 +564,8 @@ impl Store {
             CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
                 ON assistant_messages(session_id, seq);
             CREATE TABLE IF NOT EXISTS agent_scopes (
-                id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
                 assistant_seq INTEGER NOT NULL,
                 parent_scope_id TEXT,
                 mode TEXT NOT NULL,
@@ -573,7 +573,8 @@ impl Store {
                 title TEXT NOT NULL DEFAULT '',
                 opened_at TEXT NOT NULL,
                 sealed_at TEXT,
-                seal_reason TEXT
+                seal_reason TEXT,
+                PRIMARY KEY (session_id, id)
             );
             CREATE TABLE IF NOT EXISTS opencode_sessions (
                 assistant_session_id TEXT PRIMARY KEY
@@ -597,27 +598,29 @@ impl Store {
                 ON agent_scopes(session_id, assistant_seq);
             CREATE TABLE IF NOT EXISTS agent_events (
                 id TEXT PRIMARY KEY,
-                scope_id TEXT NOT NULL REFERENCES agent_scopes(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
                 seq INTEGER NOT NULL,
                 kind TEXT NOT NULL,
                 call_id TEXT,
                 payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                UNIQUE(scope_id, seq)
+                UNIQUE(session_id, scope_id, seq),
+                FOREIGN KEY (session_id, scope_id)
+                    REFERENCES agent_scopes(session_id, id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS agent_events_scope_seq
-                ON agent_events(scope_id, seq);
             CREATE TABLE IF NOT EXISTS agent_traces (
-                scope_id TEXT NOT NULL REFERENCES agent_scopes(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
                 seq INTEGER NOT NULL,
                 stage TEXT NOT NULL,
                 message TEXT NOT NULL,
                 data_json TEXT,
                 created_at TEXT NOT NULL,
-                PRIMARY KEY (scope_id, seq)
+                PRIMARY KEY (session_id, scope_id, seq),
+                FOREIGN KEY (session_id, scope_id)
+                    REFERENCES agent_scopes(session_id, id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS agent_traces_scope_seq
-                ON agent_traces(scope_id, seq);
             CREATE TABLE IF NOT EXISTS agent_permission_rules (
                 session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
                 tool TEXT NOT NULL,
@@ -725,6 +728,96 @@ impl Store {
                 connection.execute(statement, [])?;
             }
         }
+        let agent_events_have_session = connection
+            .prepare("PRAGMA table_info(agent_events)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|name| name == "session_id");
+        if !agent_events_have_session {
+            // Schema 18: namespace execution scopes/events/traces by assistant session
+            // so `s2` in two projects can never overwrite or broadcast into each other.
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(
+                r#"
+                CREATE TABLE agent_scopes_v18 (
+                    session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                    id TEXT NOT NULL,
+                    assistant_seq INTEGER NOT NULL,
+                    parent_scope_id TEXT,
+                    mode TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    opened_at TEXT NOT NULL,
+                    sealed_at TEXT,
+                    seal_reason TEXT,
+                    PRIMARY KEY (session_id, id)
+                );
+                INSERT INTO agent_scopes_v18
+                    (session_id, id, assistant_seq, parent_scope_id, mode, status, title,
+                     opened_at, sealed_at, seal_reason)
+                SELECT session_id, id, assistant_seq, parent_scope_id, mode, status, title,
+                       opened_at, sealed_at, seal_reason
+                FROM agent_scopes;
+                CREATE TABLE agent_events_v18 (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    scope_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    call_id TEXT,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(session_id, scope_id, seq),
+                    FOREIGN KEY (session_id, scope_id)
+                        REFERENCES agent_scopes_v18(session_id, id) ON DELETE CASCADE
+                );
+                INSERT INTO agent_events_v18
+                    (id, session_id, scope_id, seq, kind, call_id, payload_json, created_at)
+                SELECT e.id, s.session_id, e.scope_id, e.seq, e.kind, e.call_id, e.payload_json, e.created_at
+                FROM agent_events e
+                JOIN agent_scopes s ON s.id = e.scope_id;
+                CREATE TABLE agent_traces_v18 (
+                    session_id TEXT NOT NULL,
+                    scope_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    stage TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    data_json TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, scope_id, seq),
+                    FOREIGN KEY (session_id, scope_id)
+                        REFERENCES agent_scopes_v18(session_id, id) ON DELETE CASCADE
+                );
+                INSERT INTO agent_traces_v18
+                    (session_id, scope_id, seq, stage, message, data_json, created_at)
+                SELECT s.session_id, t.scope_id, t.seq, t.stage, t.message, t.data_json, t.created_at
+                FROM agent_traces t
+                JOIN agent_scopes s ON s.id = t.scope_id;
+                DROP TABLE agent_events;
+                DROP TABLE agent_traces;
+                DROP TABLE agent_scopes;
+                ALTER TABLE agent_scopes_v18 RENAME TO agent_scopes;
+                ALTER TABLE agent_events_v18 RENAME TO agent_events;
+                ALTER TABLE agent_traces_v18 RENAME TO agent_traces;
+                CREATE INDEX agent_scopes_session ON agent_scopes(session_id, assistant_seq);
+                CREATE INDEX agent_events_scope_seq ON agent_events(session_id, scope_id, seq);
+                CREATE INDEX agent_traces_scope_seq ON agent_traces(session_id, scope_id, seq);
+                "#,
+            )?;
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        // Created after the v17 -> v18 rebuild because legacy event/trace tables lack session_id.
+        connection.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS agent_events_scope_seq
+                ON agent_events(session_id, scope_id, seq);
+            CREATE INDEX IF NOT EXISTS agent_traces_scope_seq
+                ON agent_traces(session_id, scope_id, seq);
+            "#,
+        )?;
         // Backfill the discriminator/id columns for stores created before D-34.
         connection.execute(
             "UPDATE fn_schema_edges
@@ -2674,15 +2767,21 @@ impl Store {
         let transaction = connection.transaction()?;
         let now = Utc::now().to_rfc3339();
         // Scope ids are per-session (`s2` in every project). Reusing an id starts
-        // a new turn, so stale scope rows and their events must not survive.
-        transaction.execute("DELETE FROM agent_events WHERE scope_id = ?1", [scope_id])?;
+        // a new turn in that session only; other sessions keep their own rows.
+        transaction.execute(
+            "DELETE FROM agent_events WHERE session_id = ?1 AND scope_id = ?2",
+            params![session_id, scope_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM agent_traces WHERE session_id = ?1 AND scope_id = ?2",
+            params![session_id, scope_id],
+        )?;
         transaction.execute(
             "INSERT INTO agent_scopes
-                 (id, session_id, assistant_seq, parent_scope_id, mode, status, title,
+                 (session_id, id, assistant_seq, parent_scope_id, mode, status, title,
                   opened_at, sealed_at, seal_reason)
              VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, NULL, NULL)
-             ON CONFLICT(id) DO UPDATE SET
-                session_id = excluded.session_id,
+             ON CONFLICT(session_id, id) DO UPDATE SET
                 assistant_seq = excluded.assistant_seq,
                 parent_scope_id = excluded.parent_scope_id,
                 mode = excluded.mode,
@@ -2692,8 +2791,8 @@ impl Store {
                 sealed_at = NULL,
                 seal_reason = NULL",
             params![
-                scope_id,
                 session_id,
+                scope_id,
                 assistant_seq,
                 parent_scope_id,
                 mode,
@@ -2705,8 +2804,8 @@ impl Store {
             .query_row(
                 "SELECT id, session_id, assistant_seq, parent_scope_id, mode, status, title,
                         opened_at, sealed_at, seal_reason
-                 FROM agent_scopes WHERE id = ?1",
-                [scope_id],
+                 FROM agent_scopes WHERE session_id = ?1 AND id = ?2",
+                params![session_id, scope_id],
                 map_agent_scope,
             )
             .optional()?
@@ -2856,22 +2955,28 @@ impl Store {
         Ok(rows)
     }
 
-    /// Reads one scope by id.
-    pub fn get_agent_scope(&self, scope_id: &str) -> Result<Option<AgentScope>> {
+    /// Reads one scope by session and id.
+    pub fn get_agent_scope(&self, session_id: &str, scope_id: &str) -> Result<Option<AgentScope>> {
         let connection = self.lock();
         Ok(connection
             .query_row(
                 "SELECT id, session_id, assistant_seq, parent_scope_id, mode, status, title,
                         opened_at, sealed_at, seal_reason
-                 FROM agent_scopes WHERE id = ?1",
-                [scope_id],
+                 FROM agent_scopes WHERE session_id = ?1 AND id = ?2",
+                params![session_id, scope_id],
                 map_agent_scope,
             )
             .optional()?)
     }
 
-    /// Seals one scope with a final reason; sealing an already sealed scope is a no-op.
-    pub fn seal_agent_scope(&self, scope_id: &str, status: &str, reason: &str) -> Result<()> {
+    /// Seals one session's scope with a final reason; sealing an already sealed scope is a no-op.
+    pub fn seal_agent_scope(
+        &self,
+        session_id: &str,
+        scope_id: &str,
+        status: &str,
+        reason: &str,
+    ) -> Result<()> {
         if !matches!(status, "open" | "awaiting_approval" | "sealed") {
             bail!("unknown scope status: {status}");
         }
@@ -2886,9 +2991,9 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let changed = transaction.execute(
             "UPDATE agent_scopes
-             SET status = ?2, sealed_at = COALESCE(sealed_at, ?3), seal_reason = COALESCE(seal_reason, ?4)
-             WHERE id = ?1",
-            params![scope_id, status, &now, reason],
+             SET status = ?3, sealed_at = COALESCE(sealed_at, ?4), seal_reason = COALESCE(seal_reason, ?5)
+             WHERE session_id = ?1 AND id = ?2",
+            params![session_id, scope_id, status, &now, reason],
         )?;
         if changed == 0 {
             bail!("unknown agent scope: {scope_id}");
@@ -2897,9 +3002,10 @@ impl Store {
         Ok(())
     }
 
-    /// Appends one event and allocates the next monotonic seq inside the transaction.
+    /// Appends one event and allocates the next monotonic seq inside the session's scope.
     pub fn append_agent_event(
         &self,
+        session_id: &str,
         scope_id: &str,
         kind: &str,
         call_id: Option<&str>,
@@ -2911,16 +3017,27 @@ impl Store {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let seq: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_events WHERE scope_id = ?1",
-            [scope_id],
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_events
+             WHERE session_id = ?1 AND scope_id = ?2",
+            params![session_id, scope_id],
             |row| row.get(0),
         )?;
         let id = new_assistant_id("ae");
         let now = Utc::now().to_rfc3339();
         transaction.execute(
-            "INSERT INTO agent_events (id, scope_id, seq, kind, call_id, payload_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![&id, scope_id, seq, kind, call_id, payload_json, &now],
+            "INSERT INTO agent_events
+                 (id, session_id, scope_id, seq, kind, call_id, payload_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                &id,
+                session_id,
+                scope_id,
+                seq,
+                kind,
+                call_id,
+                payload_json,
+                &now
+            ],
         )?;
         transaction.commit()?;
         Ok(AgentEvent {
@@ -2934,16 +3051,22 @@ impl Store {
         })
     }
 
-    /// Lists one scope's events after `after_seq` (0 means all), oldest first.
-    pub fn list_agent_events(&self, scope_id: &str, after_seq: i64) -> Result<Vec<AgentEvent>> {
+    /// Lists one session scope's events after `after_seq` (0 means all), oldest first.
+    pub fn list_agent_events(
+        &self,
+        session_id: &str,
+        scope_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<AgentEvent>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT id, scope_id, seq, kind, call_id, payload_json, created_at
              FROM agent_events
-             WHERE scope_id = ?1 AND seq > ?2
+             WHERE session_id = ?1 AND scope_id = ?2 AND seq > ?3
              ORDER BY seq ASC",
         )?;
-        let rows = statement.query_map(params![scope_id, after_seq], map_agent_event)?;
+        let rows =
+            statement.query_map(params![session_id, scope_id, after_seq], map_agent_event)?;
         let mut events = Vec::new();
         for row in rows {
             events.push(row?);
@@ -2954,6 +3077,7 @@ impl Store {
     /// Appends one diagnostic trace row and allocates the next monotonic seq.
     pub fn append_agent_trace(
         &self,
+        session_id: &str,
         scope_id: &str,
         stage: &str,
         message: &str,
@@ -2966,15 +3090,17 @@ impl Store {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         let seq: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_traces WHERE scope_id = ?1",
-            [scope_id],
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_traces
+             WHERE session_id = ?1 AND scope_id = ?2",
+            params![session_id, scope_id],
             |row| row.get(0),
         )?;
         let now = Utc::now().to_rfc3339();
         transaction.execute(
-            "INSERT INTO agent_traces (scope_id, seq, stage, message, data_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![scope_id, seq, stage, message, data_json, &now],
+            "INSERT INTO agent_traces
+                 (session_id, scope_id, seq, stage, message, data_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![session_id, scope_id, seq, stage, message, data_json, &now],
         )?;
         transaction.commit()?;
         Ok(AgentTrace {
@@ -2987,16 +3113,21 @@ impl Store {
         })
     }
 
-    /// Lists one scope's trace entries after `after_seq` (0 means all), oldest first.
-    pub fn list_agent_traces(&self, scope_id: &str, after_seq: i64) -> Result<Vec<AgentTrace>> {
+    /// Lists one session scope's trace entries after `after_seq` (0 means all), oldest first.
+    pub fn list_agent_traces(
+        &self,
+        session_id: &str,
+        scope_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<AgentTrace>> {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT scope_id, seq, stage, message, data_json, created_at
              FROM agent_traces
-             WHERE scope_id = ?1 AND seq > ?2
+             WHERE session_id = ?1 AND scope_id = ?2 AND seq > ?3
              ORDER BY seq ASC",
         )?;
-        let rows = statement.query_map(params![scope_id, after_seq], |row| {
+        let rows = statement.query_map(params![session_id, scope_id, after_seq], |row| {
             Ok(AgentTrace {
                 scope_id: row.get(0)?,
                 seq: row.get(1)?,
@@ -3022,7 +3153,7 @@ impl Store {
         let payload = connection
             .query_row(
                 "SELECT e.payload_json FROM agent_events e
-                 JOIN agent_scopes s ON s.id = e.scope_id
+                 JOIN agent_scopes s ON s.session_id = e.session_id AND s.id = e.scope_id
                  WHERE s.session_id = ?1 AND e.kind = 'TasksUpdated'
                  ORDER BY e.created_at DESC, e.seq DESC
                  LIMIT 1",
@@ -3091,6 +3222,21 @@ impl Store {
                 [project_id],
             )?;
         }
+        transaction.execute(
+            "DELETE FROM agent_events
+             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
+        transaction.execute(
+            "DELETE FROM agent_traces
+             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
+        transaction.execute(
+            "DELETE FROM agent_scopes
+             WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
         transaction.execute(
             "DELETE FROM assistant_messages
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
@@ -4464,7 +4610,11 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "17", "the schema version must bump to 17");
+        assert_eq!(
+            version,
+            STORE_SCHEMA_VERSION.to_string(),
+            "the schema version must track the latest migration"
+        );
         drop(connection);
 
         let target = dir.path().join("project");
@@ -4928,7 +5078,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("version");
-        assert_eq!(version, "17");
+        assert_eq!(version, STORE_SCHEMA_VERSION.to_string());
         drop(connection);
         let loaded = store
             .get_draft(&target, "dfn_checkout")
@@ -5017,7 +5167,11 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "17", "the schema version must bump to 17");
+        assert_eq!(
+            version,
+            STORE_SCHEMA_VERSION.to_string(),
+            "the schema version must track the latest migration"
+        );
         drop(connection);
 
         let blueprint = store
@@ -5400,7 +5554,11 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "17", "the schema version must bump to 17");
+        assert_eq!(
+            version,
+            STORE_SCHEMA_VERSION.to_string(),
+            "the schema version must track the latest migration"
+        );
         drop(connection);
 
         let schemas = store.list_schemas(&target).expect("schemas");
@@ -5488,7 +5646,11 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "17", "the schema version must bump to 17");
+        assert_eq!(
+            version,
+            STORE_SCHEMA_VERSION.to_string(),
+            "the schema version must track the latest migration"
+        );
         drop(connection);
 
         assert_eq!(
@@ -5943,10 +6105,17 @@ mod tests {
         assert!(scope.sealed_at.is_none());
 
         let first = store
-            .append_agent_event("s2", "ScopeOpened", None, "{\"title\":\"Execution Scope\"}")
+            .append_agent_event(
+                &session.id,
+                "s2",
+                "ScopeOpened",
+                None,
+                "{\"title\":\"Execution Scope\"}",
+            )
             .expect("first event");
         let second = store
             .append_agent_event(
+                &session.id,
                 "s2",
                 "ActionProposed",
                 Some("call-1"),
@@ -5955,19 +6124,23 @@ mod tests {
             .expect("second event");
         assert_eq!((first.seq, second.seq), (1, 2));
 
-        let all = store.list_agent_events("s2", 0).expect("list all");
+        let all = store
+            .list_agent_events(&session.id, "s2", 0)
+            .expect("list all");
         assert_eq!(all.len(), 2);
         assert_eq!(all[1].kind, "ActionProposed");
         assert_eq!(all[1].call_id.as_deref(), Some("call-1"));
-        let after_first = store.list_agent_events("s2", 1).expect("list after");
+        let after_first = store
+            .list_agent_events(&session.id, "s2", 1)
+            .expect("list after");
         assert_eq!(after_first.len(), 1);
         assert_eq!(after_first[0].seq, 2);
 
         store
-            .seal_agent_scope("s2", "sealed", "final")
+            .seal_agent_scope(&session.id, "s2", "sealed", "final")
             .expect("seal");
         let sealed = store
-            .get_agent_scope("s2")
+            .get_agent_scope(&session.id, "s2")
             .expect("read scope")
             .expect("scope exists");
         assert_eq!(sealed.status, "sealed");
@@ -5975,9 +6148,12 @@ mod tests {
         assert!(sealed.sealed_at.is_some());
         // A second seal cannot rewrite the original reason.
         store
-            .seal_agent_scope("s2", "sealed", "step_limit")
+            .seal_agent_scope(&session.id, "s2", "sealed", "step_limit")
             .expect("idempotent seal");
-        let again = store.get_agent_scope("s2").expect("scope").expect("row");
+        let again = store
+            .get_agent_scope(&session.id, "s2")
+            .expect("scope")
+            .expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));
     }
 
@@ -5995,26 +6171,40 @@ mod tests {
             .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
             .expect("open scope");
         let first = store
-            .append_agent_trace("s2", "turn.start", "runtime=opencode", None)
+            .append_agent_trace(&session.id, "s2", "turn.start", "runtime=opencode", None)
             .expect("first trace");
         let second = store
-            .append_agent_trace("s2", "sidecar.spawn", "healthy", Some("{\"port\":1234}"))
+            .append_agent_trace(
+                &session.id,
+                "s2",
+                "sidecar.spawn",
+                "healthy",
+                Some("{\"port\":1234}"),
+            )
             .expect("second trace");
         assert_eq!((first.seq, second.seq), (1, 2));
         assert_eq!(second.data_json.as_deref(), Some("{\"port\":1234}"));
 
-        let all = store.list_agent_traces("s2", 0).expect("all traces");
+        let all = store
+            .list_agent_traces(&session.id, "s2", 0)
+            .expect("all traces");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].stage, "turn.start");
         assert_eq!(all[1].message, "healthy");
-        let after = store.list_agent_traces("s2", 1).expect("after first");
+        let after = store
+            .list_agent_traces(&session.id, "s2", 1)
+            .expect("after first");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].seq, 2);
         assert_eq!(
-            store.list_agent_traces("other", 0).expect("isolated"),
+            store
+                .list_agent_traces(&session.id, "other", 0)
+                .expect("isolated"),
             Vec::new()
         );
-        assert!(store.append_agent_trace("s2", "   ", "bad", None).is_err());
+        assert!(store
+            .append_agent_trace(&session.id, "s2", "   ", "bad", None)
+            .is_err());
 
         {
             let connection = store.lock();
@@ -6026,7 +6216,7 @@ mod tests {
                 .expect("delete session");
         }
         assert!(store
-            .list_agent_traces("s2", 0)
+            .list_agent_traces(&session.id, "s2", 0)
             .expect("after forget")
             .is_empty());
     }
@@ -6043,6 +6233,7 @@ mod tests {
             .expect("open scope");
         store
             .append_agent_event(
+                &session.id,
                 "s2",
                 "TasksUpdated",
                 None,
@@ -6051,6 +6242,7 @@ mod tests {
             .expect("first checklist");
         store
             .append_agent_event(
+                &session.id,
                 "s2",
                 "TasksUpdated",
                 None,
@@ -6066,7 +6258,7 @@ mod tests {
     }
 
     #[test]
-    fn reusing_a_scope_id_in_a_new_session_clears_stale_events() {
+    fn reusing_a_scope_id_in_another_session_keeps_events_isolated() {
         let dir = TestDir::new("agent-scope-reuse");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
         let first = store
@@ -6076,10 +6268,10 @@ mod tests {
             .open_agent_scope("s2", &first.id, 2, None, "build", "Execution Scope")
             .expect("open first");
         store
-            .append_agent_event("s2", "ScopeOpened", None, "{}")
+            .append_agent_event(&first.id, "s2", "ScopeOpened", None, "{}")
             .expect("event");
         store
-            .seal_agent_scope("s2", "sealed", "final")
+            .seal_agent_scope(&first.id, "s2", "sealed", "final")
             .expect("seal first");
 
         let second = store
@@ -6088,14 +6280,159 @@ mod tests {
         store
             .open_agent_scope("s2", &second.id, 2, None, "plan", "Execution Scope")
             .expect("open second");
-        let scope = store.get_agent_scope("s2").expect("scope").expect("row");
+        let scope = store
+            .get_agent_scope(&second.id, "s2")
+            .expect("scope")
+            .expect("row");
         assert_eq!(scope.session_id, second.id);
         assert_eq!(scope.mode, "plan");
         assert_eq!(scope.status, "open");
         assert!(scope.seal_reason.is_none());
         assert!(
-            store.list_agent_events("s2", 0).expect("events").is_empty(),
+            store
+                .list_agent_events(&second.id, "s2", 0)
+                .expect("events")
+                .is_empty(),
             "a reused id must not inherit another session's events"
+        );
+        assert_eq!(
+            store
+                .list_agent_events(&first.id, "s2", 0)
+                .expect("first session events")
+                .len(),
+            1,
+            "another session must not clear the first session's events"
+        );
+        assert_eq!(
+            store
+                .get_agent_scope(&first.id, "s2")
+                .expect("first scope")
+                .expect("row")
+                .session_id,
+            first.id
+        );
+    }
+
+    #[test]
+    fn schema_seventeen_agent_rows_migrate_into_session_scoped_keys() {
+        let dir = TestDir::new("agent-scope-migrate");
+        let path = dir.path().join("fnscope.db");
+        {
+            let connection = Connection::open(&path).expect("legacy db");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE assistant_sessions (
+                        id TEXT PRIMARY KEY,
+                        scope_id TEXT NOT NULL UNIQUE,
+                        culture_notes TEXT NOT NULL DEFAULT '',
+                        compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                        token_ceiling INTEGER NOT NULL DEFAULT 200000,
+                        focus_seq INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE agent_scopes (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        assistant_seq INTEGER NOT NULL,
+                        parent_scope_id TEXT,
+                        mode TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        opened_at TEXT NOT NULL,
+                        sealed_at TEXT,
+                        seal_reason TEXT
+                    );
+                    CREATE TABLE agent_events (
+                        id TEXT PRIMARY KEY,
+                        scope_id TEXT NOT NULL REFERENCES agent_scopes(id) ON DELETE CASCADE,
+                        seq INTEGER NOT NULL,
+                        kind TEXT NOT NULL,
+                        call_id TEXT,
+                        payload_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        UNIQUE(scope_id, seq)
+                    );
+                    CREATE TABLE agent_traces (
+                        scope_id TEXT NOT NULL REFERENCES agent_scopes(id) ON DELETE CASCADE,
+                        seq INTEGER NOT NULL,
+                        stage TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        data_json TEXT,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (scope_id, seq)
+                    );
+                    INSERT INTO assistant_sessions
+                        (id, scope_id, created_at, updated_at)
+                    VALUES ('as_legacy', '/legacy/project', 't0', 't0');
+                    INSERT INTO agent_scopes
+                        (id, session_id, assistant_seq, mode, status, title, opened_at, seal_reason)
+                    VALUES ('s2', 'as_legacy', 2, 'build', 'sealed', 'Execution Scope', 't1', 'final');
+                    INSERT INTO agent_events
+                        (id, scope_id, seq, kind, payload_json, created_at)
+                    VALUES ('ae_1', 's2', 1, 'ScopeOpened', '{}', 't2');
+                    INSERT INTO agent_traces
+                        (scope_id, seq, stage, message, created_at)
+                    VALUES ('s2', 1, 'turn.start', 'legacy', 't3');
+                    "#,
+                )
+                .expect("seed legacy schema");
+        }
+        let store = Store::open(&path).expect("migrate legacy store");
+        let scope = store
+            .get_agent_scope("as_legacy", "s2")
+            .expect("scope")
+            .expect("row");
+        assert_eq!(scope.seal_reason.as_deref(), Some("final"));
+        let events = store
+            .list_agent_events("as_legacy", "s2", 0)
+            .expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "ScopeOpened");
+        let traces = store
+            .list_agent_traces("as_legacy", "s2", 0)
+            .expect("traces");
+        assert_eq!(traces.len(), 1);
+        assert_eq!(traces[0].message, "legacy");
+
+        // The rebuilt tables must keep per-session keys and foreign-key cascades live.
+        let second = store
+            .get_or_create_assistant_session("/another/project")
+            .expect("second session");
+        store
+            .open_agent_scope("s2", &second.id, 2, None, "build", "Execution Scope")
+            .expect("open second s2");
+        store
+            .append_agent_event(&second.id, "s2", "ScopeOpened", None, "{}")
+            .expect("append second event");
+        assert_eq!(
+            store
+                .list_agent_events("as_legacy", "s2", 0)
+                .expect("legacy events")
+                .len(),
+            1,
+            "a second session reusing s2 must not clear migrated rows"
+        );
+        assert!(store
+            .append_agent_event("as_missing", "s2", "ScopeOpened", None, "{}")
+            .is_err());
+        {
+            let connection = store.lock();
+            connection
+                .execute("DELETE FROM assistant_sessions WHERE id = ?1", [&second.id])
+                .expect("delete second session");
+        }
+        assert!(store
+            .list_agent_events(&second.id, "s2", 0)
+            .expect("second events")
+            .is_empty());
+        assert_eq!(
+            store
+                .list_agent_events("as_legacy", "s2", 0)
+                .expect("legacy events after delete")
+                .len(),
+            1
         );
     }
 
@@ -6146,7 +6483,7 @@ mod tests {
             .open_agent_scope("s4", &session.id, 4, None, "plan", "Execution Scope")
             .expect("open scope");
         store
-            .append_agent_event("s4", "ScopeOpened", None, "{}")
+            .append_agent_event(&session.id, "s4", "ScopeOpened", None, "{}")
             .expect("event");
         {
             let connection = store.lock();
@@ -6157,8 +6494,14 @@ mod tests {
                 )
                 .expect("delete session");
         }
-        assert!(store.get_agent_scope("s4").expect("scope").is_none());
-        assert!(store.list_agent_events("s4", 0).expect("events").is_empty());
+        assert!(store
+            .get_agent_scope(&session.id, "s4")
+            .expect("scope")
+            .is_none());
+        assert!(store
+            .list_agent_events(&session.id, "s4", 0)
+            .expect("events")
+            .is_empty());
     }
 
     #[test]
@@ -6729,6 +7072,81 @@ mod tests {
             .list_assistant_messages(&recreated.id, 10)
             .expect("list")
             .is_empty());
+    }
+
+    #[test]
+    fn forgetting_one_project_keeps_another_projects_scopes_with_the_same_id() {
+        let dir = TestDir::new("agent-forget-isolated");
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        fs::create_dir_all(&first_root).expect("first root");
+        fs::create_dir_all(&second_root).expect("second root");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = store
+            .upsert_graph(&first_root, "first", "first", "", &sample_graph())
+            .expect("first graph");
+        let second = store
+            .upsert_graph(&second_root, "second", "second", "", &sample_graph())
+            .expect("second graph");
+        let first_session = store
+            .get_or_create_assistant_session(&first.root)
+            .expect("first session");
+        let second_session = store
+            .get_or_create_assistant_session(&second.root)
+            .expect("second session");
+        for (session_id, kind) in [(&first_session.id, "first"), (&second_session.id, "second")] {
+            store
+                .open_agent_scope("s2", session_id, 2, None, "build", "Execution Scope")
+                .expect("open scope");
+            store
+                .append_agent_event(session_id, "s2", "ScopeOpened", None, "{}")
+                .expect("event");
+            store
+                .append_agent_trace(session_id, "s2", "turn.start", kind, None)
+                .expect("trace");
+        }
+
+        assert!(store.forget(&first_root).expect("forget first"));
+        assert!(store
+            .get_agent_scope(&first_session.id, "s2")
+            .expect("first scope")
+            .is_none());
+        assert!(store
+            .list_agent_events(&first_session.id, "s2", 0)
+            .expect("first events")
+            .is_empty());
+        assert!(store
+            .list_agent_traces(&first_session.id, "s2", 0)
+            .expect("first traces")
+            .is_empty());
+        assert_eq!(
+            store
+                .get_agent_scope(&second_session.id, "s2")
+                .expect("second scope")
+                .expect("row")
+                .session_id,
+            second_session.id
+        );
+        assert_eq!(
+            store
+                .list_agent_events(&second_session.id, "s2", 0)
+                .expect("second events")
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .list_agent_traces(&second_session.id, "s2", 0)
+                .expect("second traces")[0]
+                .message,
+            "second"
+        );
+        assert_eq!(
+            store
+                .agent_scope_ids_for_root(&second_root)
+                .expect("second ids"),
+            vec!["s2".to_owned()]
+        );
     }
 
     #[test]

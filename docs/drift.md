@@ -291,6 +291,12 @@ D-39 is Wave 4 Step 13. `TauriIpcBridge` implements `UiBridgeTransport` over a `
 
 **D-47 -> Resolved 2026-12-17.** Kept in-progress streaming assistant turns during hydration, added a pinned approval strip above the composer with Allow once/Always/Reject, force-stick on new user/approval events and ResizeObserver content growth, marked dangling streaming placeholders interrupted on server startup, and canonicalized `ui_*`/`app_*` names and labels. Tests: UI hydration/pending-permission cases (171 UI tests total), `UI_CHECK_OK`, store startup-interrupt test, opencode canonical-name test.
 
+    D-48 | 2026-12-17 | docs/features/agent-os/PRD-TRD-agent-os.md §6 promises each project's live assistant trace is independent and SSE events are the project's own persisted events | Execution scope ids (`s2`, `s4`) are reused in every project, but schema 17 keyed `agent_scopes.id` globally and `open_agent_scope` deleted/overwrote `agent_events` by `scope_id` alone; even after that, global SSE broadcast delivered every project's frames to every browser tab, `liveEvents` merged by scope id, and pending permission keys used only `(scope_id, call_id)` | Resolved | agent-os catalog settings follow-up
+
+D-48 is the Test3 leak report: creating a new project and submitting prompt 1 immediately showed another running browser project's thoughts/trace and a `desktop webview did not acknowledge the UI command in time` row, then the shared `s2` rows vanished when the other project opened/sealed its own `s2`. Store schema 18 keys scopes/events/traces by `(session_id, scope_id)` (with a v17→v18 migration preserving rows), `StreamEvent` carries `sessionId` and the stream route filters to the route project's session, the UI reconnects/clears per project, and permission pending keys include the assistant session (reply route resolves the project's session).
+
+**D-48 -> Resolved 2026-12-17.** Verified by: `cargo test -p fnscope-store --lib` (60 passed, including `reusing_a_scope_id_in_another_session_keeps_events_isolated`, `schema_seventeen_agent_rows_migrate_into_session_scoped_keys`, `forgetting_one_project_keeps_another_projects_scopes_with_the_same_id`), `cargo test -p fnscope-server --lib` (312 passed, including `assistant_stream_drops_another_projects_events_that_reuse_the_same_scope_id` and `agent::permission` 7 tests), UI 171 tests + `UI_CHECK_OK (154 source files)`, `cargo fmt --all -- --check`, `CULTURE_OK`.
+
 ## Review rule (non-negotiable)
 
 When a review finds a gap between a locked doc and the code, append the entry

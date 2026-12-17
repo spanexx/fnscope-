@@ -12,6 +12,8 @@ const STORE_RETRY_DELAYS_MS: [u64; 4] = [10, 25, 50, 100];
 pub(super) struct StoreSink {
     /// Shared store that owns the scope rows.
     pub(super) store: Arc<Store>,
+    /// Owning assistant session for session-scoped scope/event keys.
+    pub(super) session_id: String,
     /// Scope whose events this sink appends.
     pub(super) scope_id: String,
     /// First persistence error, surfaced after the controller run.
@@ -39,12 +41,13 @@ impl EventSink for StoreSink {
         let call_id = event.call_id().map(str::to_owned);
         let payload = event.payload().to_string();
         let store = Arc::clone(&self.store);
+        let session_id = self.session_id.clone();
         let scope_id = self.scope_id.clone();
         let result = with_transient_retry(|| {
-            store.append_agent_event(&scope_id, kind, call_id.as_deref(), &payload)
+            store.append_agent_event(&session_id, &scope_id, kind, call_id.as_deref(), &payload)
         });
         match result {
-            Ok(stored) => stream::publish(&stored),
+            Ok(stored) => stream::publish(&self.session_id, &stored),
             Err(error) => {
                 // Record the first failure but keep trying later events: one busy
                 // write must not hide the rest of the turn from the transcript.

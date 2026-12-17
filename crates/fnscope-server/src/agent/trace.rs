@@ -46,11 +46,12 @@ pub struct ScopeTraceResponse {
 /// Loads persisted trace entries after `after_seq` (0 means all), oldest first.
 pub fn load_scope_trace(
     store: &Store,
+    session_id: &str,
     scope_id: &str,
     after_seq: i64,
 ) -> anyhow::Result<ScopeTraceResponse> {
     let entries = store
-        .list_agent_traces(scope_id, after_seq)?
+        .list_agent_traces(session_id, scope_id, after_seq)?
         .into_iter()
         .map(|row| TraceView {
             scope_id: row.scope_id,
@@ -76,15 +77,22 @@ pub fn load_scope_trace(
 /// file mirror has had its chance to record the line.
 pub struct Tracer {
     store: Arc<Store>,
+    session_id: String,
     scope_id: String,
     log_path: Option<PathBuf>,
 }
 
 impl Tracer {
-    /// Creates a tracer for one execution scope.
-    pub fn new(store: Arc<Store>, scope_id: impl Into<String>, log_path: Option<PathBuf>) -> Self {
+    /// Creates a tracer for one execution scope inside an assistant session.
+    pub fn new(
+        store: Arc<Store>,
+        session_id: impl Into<String>,
+        scope_id: impl Into<String>,
+        log_path: Option<PathBuf>,
+    ) -> Self {
         Self {
             store,
+            session_id: session_id.into(),
             scope_id: scope_id.into(),
             log_path,
         }
@@ -101,9 +109,13 @@ impl Tracer {
         let data_json = data
             .filter(|value| !value.is_null())
             .map(|value| value.to_string());
-        let stored =
-            self.store
-                .append_agent_trace(&self.scope_id, stage, &message, data_json.as_deref());
+        let stored = self.store.append_agent_trace(
+            &self.session_id,
+            &self.scope_id,
+            stage,
+            &message,
+            data_json.as_deref(),
+        );
         let at = match &stored {
             Ok(row) => row.created_at.clone(),
             Err(_) => unix_millis_text(),
@@ -165,7 +177,12 @@ mod tests {
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
         let log_path = root.join("nested").join("fnscope-trace.log");
-        let tracer = Tracer::new(Arc::clone(&store), "s1", Some(log_path.clone()));
+        let tracer = Tracer::new(
+            Arc::clone(&store),
+            session.id.clone(),
+            "s1",
+            Some(log_path.clone()),
+        );
         tracer.record(
             "turn.start",
             "runtime=opencode",
@@ -173,7 +190,7 @@ mod tests {
         );
         tracer.record("turn.finish", "reason=final", None);
 
-        let loaded = load_scope_trace(&store, "s1", 0).expect("load trace");
+        let loaded = load_scope_trace(&store, &session.id, "s1", 0).expect("load trace");
         assert_eq!(loaded.scope_id, "s1");
         assert_eq!(loaded.entries.len(), 2);
         assert_eq!(loaded.entries[0].stage, "turn.start");
@@ -191,9 +208,14 @@ mod tests {
         let (root, store) = temp_store("missing-scope");
         let store = Arc::new(store);
         let log_path = root.join("fnscope-trace.log");
-        let tracer = Tracer::new(Arc::clone(&store), "s404", Some(log_path.clone()));
+        let tracer = Tracer::new(
+            Arc::clone(&store),
+            "as_missing",
+            "s404",
+            Some(log_path.clone()),
+        );
         tracer.record("turn.start", "orphan", None);
-        assert!(load_scope_trace(&store, "s404", 0)
+        assert!(load_scope_trace(&store, "as_missing", "s404", 0)
             .expect("load")
             .entries
             .is_empty());

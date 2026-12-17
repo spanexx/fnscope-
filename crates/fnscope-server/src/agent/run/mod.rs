@@ -100,8 +100,13 @@ pub fn run_turn_with_ui(
     ui: Option<Arc<dyn UiBridgeTransport>>,
 ) -> anyhow::Result<AgentTurnResult> {
     let scope_id = format!("s{}", input.assistant_seq);
-    let ui = ui
-        .unwrap_or_else(|| Arc::new(SseUiBridge::new(Arc::clone(&input.store), scope_id.clone())));
+    let ui = ui.unwrap_or_else(|| {
+        Arc::new(SseUiBridge::new(
+            Arc::clone(&input.store),
+            input.session_id.clone(),
+            scope_id.clone(),
+        ))
+    });
     input.store.open_agent_scope(
         &scope_id,
         &input.session_id,
@@ -173,9 +178,12 @@ pub fn run_turn_with_ui(
         Some(&outcome.answer),
         None,
     )?;
-    input
-        .store
-        .seal_agent_scope(&scope_id, "sealed", outcome.reason.as_str())?;
+    input.store.seal_agent_scope(
+        &input.session_id,
+        &scope_id,
+        "sealed",
+        outcome.reason.as_str(),
+    )?;
 
     Ok(AgentTurnResult {
         scope_id,
@@ -216,6 +224,7 @@ fn execute_scope_with_ui(
     let mut model = FenceModel::new(backend, system, history, context, image);
     let mut sink = StoreSink {
         store: Arc::clone(store),
+        session_id: session_id.to_owned(),
         scope_id: scope_id.to_owned(),
         error: None,
         wrote: false,

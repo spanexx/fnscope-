@@ -399,7 +399,8 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let tracer = crate::agent::trace::Tracer::new(Arc::clone(&store), "s1", None);
+        let tracer =
+            crate::agent::trace::Tracer::new(Arc::clone(&store), session.id.clone(), "s1", None);
         let ctx = McpContext {
             scope_id: "default".to_owned(),
             tool_scope_id: "default".to_owned(),
@@ -452,7 +453,9 @@ mod tests {
         )
         .is_some());
 
-        let traces = store.list_agent_traces("s1", 0).expect("traces");
+        let traces = store
+            .list_agent_traces(&session.id, "s1", 0)
+            .expect("traces");
         assert_eq!(traces.len(), 3);
         assert_eq!(traces[0].stage, "mcp.request");
         assert!(traces[0].message.contains("initialize ok=true"));

@@ -10,6 +10,8 @@ use tokio::sync::broadcast;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamEvent {
+    /// Assistant session that owns the execution scope (filters cross-project tabs).
+    pub session_id: String,
     pub scope_id: String,
     pub seq: i64,
     pub kind: String,
@@ -18,9 +20,11 @@ pub struct StreamEvent {
     pub created_at: String,
 }
 
-impl From<&AgentEvent> for StreamEvent {
-    fn from(event: &AgentEvent) -> Self {
+impl StreamEvent {
+    /// Builds one wire frame bound to its owning assistant session.
+    pub fn from_event(session_id: &str, event: &AgentEvent) -> Self {
         Self {
+            session_id: session_id.to_owned(),
             scope_id: event.scope_id.clone(),
             seq: event.seq,
             kind: event.kind.clone(),
@@ -53,9 +57,9 @@ fn bus() -> &'static broadcast::Sender<StreamEvent> {
     })
 }
 
-/// Publishes one persisted event. No subscribers is not an error.
-pub fn publish(event: &AgentEvent) {
-    let _ = bus().send(StreamEvent::from(event));
+/// Publishes one persisted event scoped to its assistant session. No subscribers is not an error.
+pub fn publish(session_id: &str, event: &AgentEvent) {
+    let _ = bus().send(StreamEvent::from_event(session_id, event));
 }
 
 /// Publishes one live-only event without writing it to the durable log.
@@ -83,11 +87,13 @@ mod tests {
             payload_json: r#"{"ok":true}"#.to_owned(),
             created_at: "now".to_owned(),
         };
-        let frame = StreamEvent::from(&event);
+        let frame = StreamEvent::from_event("as_test", &event);
+        assert_eq!(frame.session_id, "as_test");
         assert_eq!(frame.scope_id, "s2");
         assert_eq!(frame.seq, 4);
         assert_eq!(frame.payload["ok"], true);
         let json = serde_json::to_value(&frame).expect("serialize");
+        assert_eq!(json["sessionId"], "as_test");
         assert_eq!(json["scopeId"], "s2");
         assert_eq!(json["callId"], "call-1");
     }

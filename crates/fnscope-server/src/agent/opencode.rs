@@ -1256,6 +1256,7 @@ fn ensure_session(
 /// Persists then broadcasts one controller-shaped event for this scope.
 struct Emitter {
     store: Arc<Store>,
+    session_id: String,
     scope_id: String,
     tracer: Option<Arc<Tracer>>,
     error: Option<String>,
@@ -1263,13 +1264,20 @@ struct Emitter {
 }
 
 impl Emitter {
-    fn new(store: Arc<Store>, scope_id: String) -> Self {
-        Self::with_tracer(store, scope_id, None)
+    #[cfg(test)]
+    fn new(store: Arc<Store>, session_id: String, scope_id: String) -> Self {
+        Self::with_tracer(store, session_id, scope_id, None)
     }
 
-    fn with_tracer(store: Arc<Store>, scope_id: String, tracer: Option<Arc<Tracer>>) -> Self {
+    fn with_tracer(
+        store: Arc<Store>,
+        session_id: String,
+        scope_id: String,
+        tracer: Option<Arc<Tracer>>,
+    ) -> Self {
         Self {
             store,
+            session_id,
             scope_id,
             tracer,
             error: None,
@@ -1290,10 +1298,13 @@ impl Emitter {
         let kind = event.kind();
         let call_id = event.call_id().map(str::to_owned);
         let payload = event.payload().to_string();
-        match self
-            .store
-            .append_agent_event(&self.scope_id, kind, call_id.as_deref(), &payload)
-        {
+        match self.store.append_agent_event(
+            &self.session_id,
+            &self.scope_id,
+            kind,
+            call_id.as_deref(),
+            &payload,
+        ) {
             Ok(stored) => {
                 self.trace(
                     "event",
@@ -1304,7 +1315,7 @@ impl Emitter {
                         "callId": stored.call_id,
                     })),
                 );
-                stream::publish(&stored)
+                stream::publish(&self.session_id, &stored)
             }
             Err(error) => {
                 self.trace(
@@ -2168,6 +2179,7 @@ pub fn run_turn(
     )?;
     let tracer = Arc::new(Tracer::new(
         Arc::clone(&input.store),
+        input.session_id.clone(),
         scope_id.clone(),
         Some(trace_log_path(&input.project_scope_id)),
     ));
@@ -2198,6 +2210,7 @@ pub fn run_turn(
     manager.set_active_tracer(&input.project_scope_id, Arc::clone(&tracer));
     let mut emitter = Emitter::with_tracer(
         Arc::clone(&input.store),
+        input.session_id.clone(),
         scope_id.clone(),
         Some(Arc::clone(&tracer)),
     );
@@ -2243,7 +2256,9 @@ pub fn run_turn(
     emitter.emit(AgentEvent::ScopeSealed {
         reason: reason.to_owned(),
     });
-    input.store.seal_agent_scope(&scope_id, "sealed", reason)?;
+    input
+        .store
+        .seal_agent_scope(&input.session_id, &scope_id, "sealed", reason)?;
     tracer.record(
         "turn.seal",
         format!("status={status} reason={reason} wrote={}", emitter.wrote),
@@ -2645,8 +2660,13 @@ fn handle_permission_event(
                 resources,
                 preview,
             });
-            let reply =
-                permission::wait_until(execution_scope, &request_id, deadline, &input.cancel);
+            let reply = permission::wait_until(
+                &input.session_id,
+                execution_scope,
+                &request_id,
+                deadline,
+                &input.cancel,
+            );
             let (label, feedback) = match &reply {
                 PermissionReply::Once => ("once", None),
                 PermissionReply::Always => ("always", None),
@@ -3307,7 +3327,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let message = assistant_message(
             "msg_a",
@@ -3323,7 +3343,7 @@ mod tests {
         state.observe_messages(&[message], &mut emitter);
         state.finish(&mut emitter);
         let kinds = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .map(|event| event.kind)
@@ -3396,7 +3416,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let tool = |status: &str, output: Option<&str>| {
             let mut tool_state = json!({
@@ -3418,7 +3438,7 @@ mod tests {
         );
         let kinds = |store: &Store| -> Vec<String> {
             store
-                .list_agent_events("s1", 0)
+                .list_agent_events(&session.id, "s1", 0)
                 .expect("events")
                 .into_iter()
                 .map(|event| event.kind)
@@ -3489,7 +3509,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let message = assistant_message(
             "msg_interim",
@@ -3504,7 +3524,9 @@ mod tests {
             ],
         );
         state.observe_messages(&[message], &mut emitter);
-        let events = store.list_agent_events("s1", 0).expect("events");
+        let events = store
+            .list_agent_events(&session.id, "s1", 0)
+            .expect("events");
         let interim: Vec<_> = events
             .iter()
             .filter(|event| event.kind == "InterimMessage")
@@ -3565,7 +3587,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let running = assistant_message(
             "msg_a",
@@ -3609,7 +3631,7 @@ mod tests {
         let answer = state.finish(&mut emitter);
         assert_eq!(answer, "Final answer.");
         let events = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .map(|event| event.kind)
@@ -3740,7 +3762,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let event = |kind: &str, properties: Value| json!({ "id": "evt_test", "type": kind, "properties": properties });
 
@@ -3775,7 +3797,7 @@ mod tests {
         }
         let kinds = |store: &Store| -> Vec<String> {
             store
-                .list_agent_events("s1", 0)
+                .list_agent_events(&session.id, "s1", 0)
                 .expect("events")
                 .into_iter()
                 .map(|event| event.kind)
@@ -3797,7 +3819,7 @@ mod tests {
             1
         );
         let delta_texts: Vec<String> = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .filter(|event| event.kind == "ThoughtDelta")

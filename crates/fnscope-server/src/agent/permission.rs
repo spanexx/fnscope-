@@ -18,16 +18,17 @@ fn pending() -> &'static Mutex<HashMap<String, mpsc::Sender<PermissionReply>>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn key(scope_id: &str, call_id: &str) -> String {
-    format!("{scope_id}:{call_id}")
+/// Composite key includes the assistant session: execution scope ids (`s2`) repeat per project.
+fn key(session_id: &str, scope_id: &str, call_id: &str) -> String {
+    format!("{session_id}\u{1f}{scope_id}\u{1f}{call_id}")
 }
 
-/// Resolves one pending request; false when it is unknown or expired.
-pub fn reply(scope_id: &str, call_id: &str, reply: PermissionReply) -> bool {
+/// Resolves one pending request in its session; false when unknown or expired.
+pub fn reply(session_id: &str, scope_id: &str, call_id: &str, reply: PermissionReply) -> bool {
     let sender = pending()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&key(scope_id, call_id));
+        .remove(&key(session_id, scope_id, call_id));
     match sender {
         Some(sender) => sender.send(reply).is_ok(),
         None => false,
@@ -40,6 +41,7 @@ pub fn reply(scope_id: &str, call_id: &str, reply: PermissionReply) -> bool {
 /// protocol (OpenCode SSE, external adapters) and route them through the same
 /// `POST .../permissions/{call_id}` reply route the built-in loop uses.
 pub fn wait_until(
+    session_id: &str,
     scope_id: &str,
     call_id: &str,
     deadline: Instant,
@@ -49,7 +51,7 @@ pub fn wait_until(
     pending()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key(scope_id, call_id), sender);
+        .insert(key(session_id, scope_id, call_id), sender);
     let reply = loop {
         if cancel.is_cancelled() {
             break PermissionReply::Reject(Some("cancelled".to_owned()));
@@ -68,7 +70,7 @@ pub fn wait_until(
     pending()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&key(scope_id, call_id));
+        .remove(&key(session_id, scope_id, call_id));
     reply
 }
 
@@ -172,7 +174,7 @@ impl PermissionGate for ServerPermission {
         pending()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key(&self.scope_id, &call.id), sender);
+            .insert(key(&self.session_id, &self.scope_id, &call.id), sender);
         let reply = receiver
             .recv_timeout(PERMISSION_TIMEOUT)
             .unwrap_or_else(|_| {
@@ -181,7 +183,7 @@ impl PermissionGate for ServerPermission {
         pending()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&key(&self.scope_id, &call.id));
+            .remove(&key(&self.session_id, &self.scope_id, &call.id));
         reply
     }
 
@@ -529,7 +531,15 @@ mod tests {
             gate.ask(&call)
         });
         std::thread::sleep(Duration::from_millis(80));
+        // Another session reusing the same scope and call ids cannot answer this wait.
+        assert!(!reply(
+            "as_other",
+            &scope,
+            "call-resume",
+            PermissionReply::Reject(Some("stop".to_owned()))
+        ));
         assert!(reply(
+            "",
             &scope,
             "call-resume",
             PermissionReply::Reject(Some("stop".to_owned()))
@@ -538,6 +548,6 @@ mod tests {
             handle.join().expect("reply thread"),
             PermissionReply::Reject(Some("stop".to_owned()))
         );
-        assert!(!reply(&scope, "call-resume", PermissionReply::Once));
+        assert!(!reply("", &scope, "call-resume", PermissionReply::Once));
     }
 }

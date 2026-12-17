@@ -216,7 +216,7 @@ fn run_arm(
             arm.error = Some(error.to_string());
         }
     }
-    if let Ok(events) = store.list_agent_events(&scope_id, 0) {
+    if let Ok(events) = store.list_agent_events(&session.id, &scope_id, 0) {
         for event in events {
             match event.kind.as_str() {
                 "ActionProposed" => arm.tool_calls += 1,
@@ -226,7 +226,7 @@ fn run_arm(
             }
         }
     }
-    if let Ok(traces) = store.list_agent_traces(&scope_id, 0) {
+    if let Ok(traces) = store.list_agent_traces(&session.id, &scope_id, 0) {
         arm.trace_events = traces.len();
     }
     arm.elapsed_ms = elapsed_ms;

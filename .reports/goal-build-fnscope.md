@@ -1188,3 +1188,33 @@ a2ac8500559df847`), reinstalled WSL CLI, installed NSIS desktop (exit 0) and lau
 Windows CLI and Tauri desktop all at UI sources `a2ac8500559df847`. New server startup marked
 the dangling streaming m6 from the 08:26 run `interrupted` in SQLite; fresh hydration hides the
 empty interrupted placeholder while preserving live streaming turns for approval cards.
+
+### 117 — 2026-12-17 (project isolation fix: cross-project trace/SSE/approval leak)
+
+Report: user created a new project and pasted prompt 1; immediately the browser-flow project's
+trace/thoughts and `the desktop webview did not acknowledge the UI command in time` row appeared
+in the new project, then the desktop trace disappeared when the other project finished.
+Root cause (drift D-48): schema 17 keyed `agent_scopes.id` globally, so `s2` in two projects
+shared/deleted each other's events/traces; SSE broadcast did not carry a session id and the
+stream route forwarded every project's frames; UI merged live rows by `scopeId`; pending
+permission keys used only `(scope_id, call_id)`.
+Fix:
+- Store schema 18: `agent_scopes` PK `(session_id, id)`, `agent_events`/`agent_traces` carry
+  `session_id` with composite FKs/cascades; in-place v17→v18 migration preserves existing rows;
+  all scope/event/trace methods, `latest_agent_tasks`, `forget`, `agent_scope_ids_for_root` and
+  tests updated to session-scoped keys.
+- `StreamEvent` carries `sessionId`; `scoped_agent_stream` resolves the route project's assistant
+  session and drops foreign-session frames before the optional `scopeId` filter; UI EventSource
+  reconnects per project + scope and clears `liveEvents`/`liveTurnIds` on project switch.
+- Permission pending map key includes assistant session; reply route resolves the project's
+  session; `wait_until` callers pass session id.
+- Tests added: `schema_seventeen_agent_rows_migrate_into_session_scoped_keys` (migration +
+  composite cascade), `reusing_a_scope_id_in_another_session_keeps_events_isolated` (now also
+  asserts the first session keeps its rows), `forgetting_one_project_keeps_another_projects_scopes_with_the_same_id`,
+  `assistant_stream_drops_another_projects_events_that_reuse_the_same_scope_id`, and permission
+  cross-session reply rejection.
+Gate evidence: `cargo fmt --all -- --check`; `cargo test --workspace` all green (777 tests:
+69+52+49+7+12+31+185+312+60); `bash ui/build.sh`; `npm --prefix ui test` 171 passed;
+`npm --prefix ui run check` `UI_CHECK_OK (154 source files)`; `bash scripts/check-culture.sh`
+`CULTURE_OK`. Next: commit/push on PR #61, rebuild/install surfaces, verify live Test3/new
+project flow in browser without foreign trace, then `bash scripts/check-surfaces.sh`.
