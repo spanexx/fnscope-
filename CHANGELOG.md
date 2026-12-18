@@ -3,6 +3,36 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.19.0 — model picker, tabbed AI settings and a working desktop window
+
+### Added
+
+- `GET /api/agent/catalog` runs `<opencode> models --verbose` (8 s bound, 60 s cache) and merges
+  OpenCode-native models ahead of configured provider `/models`; `ModelOption` additively exposes
+  `provider`, `source` (`opencode`|`provider`) and `free`, and `CatalogCurrent` adds `source`.
+- Advertised thinking variants are sorted canonically (`none, minimal, low, medium, high, xhigh,
+  max`, then alphabetical) with `default` as the implicit first choice.
+- `ai.json`, `AiSettingsView` and `AiSettingsUpdate` add `modelSource` (`provider`|`opencode`);
+  omitted values preserve the saved source and invalid values return HTTP 400.
+- OpenCode-native `provider/model` selections skip the `fnscope` provider override and send native
+  `providerID`/`modelID` and `variant` in the sidecar prompt body.
+- Shared `ModelBrowser` (`ui/src/ai/ModelBrowser.tsx`) with search, Recent + provider groups, Free
+  badges, provider sublabels and a variant panel; pure helpers in `ui/src/ai/models.ts`.
+- Composer model pill (name + Free badge + chevron) and thinking dropdown persist immediately via
+  `PUT /api/ai/settings`.
+
+### Changed
+
+- AI Settings is a compact fixed-header/footer modal with **Model**, **Provider** and **Memory**
+  tabs; Model embeds the model browser, runtime selector and engine catalog.
+- Built-in hides OpenCode-native entries; external engines display that they own model selection.
+
+### Fixed
+
+- Blank Tauri window: `AssistantPanel.tsx` shadowed the `currentModelOption` import with a
+  self-referential `const`, causing a TDZ error before React mounted; renamed to
+  `selectedModelOption`.
+
 ## Unreleased — Unified tool architecture sign-off (Wave 4)
 
 ### Added
