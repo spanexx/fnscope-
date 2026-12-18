@@ -55,11 +55,17 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    welcome screen offers only New project; removing the last project closes the dialog. A created
    project shows the Goal button; the Goal workspace header names the project and states that
    goals/skills/plans live inside it while the assistant and operator stay global.
-8. **Goal and history presentation fix.** Goal viewer strips a leading Markdown heading that
-   repeats the goal title, hides the single-goal duplicate list (New goal stays in the header),
-   and excludes the current approved revision from Goal history so one goal never shows the same
-   preview twice; previous revisions and pending proposals remain visible with Approve/Reject.
-   Verified by `goalMarkdownBody` UI assertions and browser reload of the demo project.
+8. **Folded lists + shared Markdown preview modal + Add Skill modal.** Goal and Skill tabs are
+   folded rows showing only name and description; clicking a row opens the shared
+   `MarkdownPreviewModal` (`AppModal` shell) with rendered Markdown, constraints/history/actions
+   for goals or instructions/use/delete for skills. `Add Skill` opens an `AppModal` creation form
+   and closes on success; goal New/Edit swaps the Goal tab to the editor rather than showing a
+   form under the list. Verified in the browser: Goal list row `Book rooms for guests` opened the
+   Markdown preview modal with constraints and Edit/Delete/Close; Skill list row opened the
+   shared preview with its numbered workflow; Add Skill modal created `Domain first planning`,
+   wrote `.agents/skills/skill-<hex>/SKILL.md` and closed; deleting it via its preview removed
+   the file and restored the builtin skill as active. Plan by patch remains the ordered 1, 2, 3
+   patches with schema/draft links.
 9. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
    server: empty store shows no Goal button; created project `Goal Walkthrough`; opened Goal
    workspace; wrote title + Markdown goal with Write/Preview, saved revision 1, saw Markdown

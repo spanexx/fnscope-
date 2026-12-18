@@ -2589,16 +2589,18 @@ or plain text.
 UI: the top-bar Goal button appears only while an active stored project is selected; with no
 projects it is absent and removing the last project closes the workspace. Every Goal workspace
 names its active project and states that goals/skills/plans live inside that project while the
-assistant and operator stay global. The Goal tab writes a title plus Markdown goal in a
-Write/Preview editor with constraints, renders the active goal as Markdown once (dropping a
-leading heading that only repeats the title), edits as approved revisions, shows the project goals
-list only when more than one goal exists, and history lists only previous revisions and pending
-proposals with Approve/Reject — the current approved goal is not repeated; import of JSON/plain
-text remains available. The Skill and Plan by patch tabs show skills and ordered
-plans whose schema/draft ids open the corresponding block. Type labels in function Inputs,
-Return type, Return fields and draft Story inputs/returns that resolve to a project schema or
-draft (case/separator-insensitive, unwrapping arrays, `<...>` wrappers, generics and unions via
-`ui/src/lib/typeLinks.ts`) render as buttons calling the existing schema/draft inspector
-navigation; non-matching labels stay plain text. The locked five `ViewId` canvas views are
-unchanged.
+assistant and operator stay global. The Goal tab is a folded list showing each goal's title and
+plain description; clicking a goal opens the shared `MarkdownPreviewModal` (an `AppModal` shell)
+with rendered Markdown, constraints, prior revisions/pending proposals and Make active/Edit/
+Delete actions. New goal/Edit switches the Goal tab to a title + Markdown editor (Write/Preview)
+with constraints; JSON/plain-text import remains under a folded details row. The Skills tab is a
+folded list showing only each skill's name and description, with an Add Skill (+) button that
+opens an `AppModal` creation form; clicking a skill opens the same shared Markdown preview modal
+with its instructions and Use/Delete actions. The Plan by patch tab shows ordered patches 1, 2,
+3... with status and schema/draft ids that open the corresponding blocks. Type labels in
+function Inputs, Return type, Return fields and draft Story inputs/returns that resolve to a
+project schema or draft (case/separator-insensitive, unwrapping arrays, `<...>` wrappers, generics
+and unions via `ui/src/lib/typeLinks.ts`) render as buttons calling the existing schema/draft
+inspector navigation; non-matching labels stay plain text. The locked five `ViewId` canvas views
+are unchanged.
 

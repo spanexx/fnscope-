@@ -33,7 +33,9 @@ Worktree: `feature/goal-concepts`
 
 ## Phase 5 — UI
 - [x] `ui/src/lib/goals.ts` pure helpers/types + API client functions.
-- [x] `GoalDialog` modal (goal import/edit/proposals, skills, plans per patch).
+- [x] Shared `AppModal` shell + `MarkdownPreviewModal` used for folded goal/skill previews.
+- [x] Folded Goal and Skill lists (name + description rows), Add Skill modal, goal list/editor
+      swap, Plan by patch tabs.
 - [x] TopBar Goal button + App wiring.
 - [x] `ui/src/lib/typeLinks.ts` + clickable type badges in Inputs/Outputs + App wiring.
 - [x] UI tests.

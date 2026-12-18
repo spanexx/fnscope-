@@ -1375,3 +1375,23 @@ for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_
 source files)`; rebuilt `ui/dist` (stamp `1fe760f0cdb90770`). Surface delivery: workflow run
 `50318648763` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
 `check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: 1fe760f0cdb90770`.
+
+### 122 — 2026-12-18 (Shared Markdown preview modal; folded goal and skill lists; Add Skill modal)
+
+User feedback asked for goals and skills to read as folded lists (name + description only),
+clicking either to open a shared Markdown Preview modal reused across the application, and the
+skill creation form moved behind an Add Skill (+) modal instead of sitting inline; Plan by patch
+stays ordered 1, 2, 3 patches. Spoken back with `say`.
+
+Action: added `ui/src/components/AppModal.tsx` (shared modal shell: overlay, focus trap, header,
+scroll body, footer) and `ui/src/components/MarkdownPreviewModal.tsx` (shared Markdown preview
+built on AppModal). Rewrote `GoalDialog.tsx`: Goal tab is a folded list (title + plain
+description + active badge) with New goal (+) and a preview modal carrying Markdown body,
+constraints, prior revisions/pending proposals and Make active/Edit/Delete actions; New goal/Edit
+swaps the list to the inline editor. Skills tab is a folded list (name + description + active
+badge) with Add Skill (+) opening an AppModal form (name, description, Markdown instructions);
+clicking a skill opens the same Markdown preview modal with Use this skill / Delete skill.
+Goals/skills history no longer duplicates the current preview; goal body strips a leading title
+heading. Browser-verified folded Goal list -> preview modal, folded Skills list -> preview modal,
+Add Skill modal creates a skill file under `.agents/skills/<slug>/SKILL.md` and closes, and
+deleting the custom skill via preview restores builtin active.

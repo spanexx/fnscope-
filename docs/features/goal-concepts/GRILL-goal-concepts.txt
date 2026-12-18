@@ -84,6 +84,19 @@ Write/Preview toggle, and input/return type labels in function and draft Stories
 referenced schema or draft.
 SOURCE: user correction 2026-12-18 and screenshot with "No projects yet" still showing Goal.
 
+[agent decision] Folded goal/skill lists with a shared Markdown preview modal
+WHY: Dense inline goal/skill bodies and an always-visible skill creation form made the workspace
+feel cluttered and inconsistent. Goals and skills are now folded rows showing only the name and
+description. Clicking a goal opens its Markdown preview in a central `MarkdownPreviewModal`
+(title, revision/active subtitle, rendered Markdown, constraints and history actions); clicking
+a skill opens the same shared preview modal with its instructions and use/delete actions. `Add
+Skill` opens an `AppModal` creation form instead of leaving a form on the page; goal create/edit
+replaces the list inside the Goal tab. `AppModal` is the reusable modal shell for previews and
+forms. Plan by patch keeps its ordered 1, 2, 3 patches with schema/draft links.
+SOURCE: user feedback 2026-12-18 asking for folded goal and skill lists, a shared Markdown
+preview modal used across the application, an Add Skill (+) creation modal instead of an inline
+form, and keeping Plan by patch unchanged.
+
 [agent decision] Clickable input/return types
 WHY: Type badges currently render as inert text; resolving a type name (including arrays,
 generics and unions such as `Foo[]`, `Array<Foo>`, `Promise<Foo>`) to a project schema name and

@@ -108,15 +108,18 @@ to every engine. Built-in, OpenCode and external engines all receive context thr
   `fnscope` keeps the welcome/New project screen and there is no Goal button or dialog; removing
   the last project closes the Goal workspace. The dialog header names the active project and says
   that goals/skills/plans live inside it while the assistant/operator stay global.
-- Goal tab: a roomy editor with a title field, a Markdown goal editor (Write/Preview tabs) and
-  constraints lines; active goal is rendered as Markdown once (a leading heading that repeats the
-  title is stripped) with an Edit button that saves a new approved revision and a New goal button
-  in the header. Scanned/stored projects can set a goal exactly like new projects. A secondary
-  "Paste a goal instead" area still accepts JSON or plain text, the project goals list appears
-  only when more than one goal exists, and history lists only previous revisions and pending
-  proposals (never the current approved goal shown above), with Approve/Reject on proposed ones.
-- Skill tab: skill cards with built-in/custom badges, active selection (persisted via
-  `/goal-state`), import custom skill form (name, description, instructions).
+- Goal tab: a folded list of goals showing only each goal's title and plain description, with a
+  New goal button (+). Clicking a goal opens the shared `MarkdownPreviewModal` (`AppModal` shell
+  with rendered Markdown title, revision/active subtitle, constraints, prior revisions and
+  pending proposals as optional children, plus Make active/Edit/Delete actions). New goal/Edit
+  swaps the list for the roomy editor with title, Markdown goal editor (Write/Preview tabs) and
+  constraints; no form sits under the list. Scanning/stored projects can set goals too; a
+  secondary "Paste a goal instead" details section still accepts JSON/plain text.
+- Skill tab: a folded list showing only each skill's name and description, with an Add Skill
+  button (+). Clicking a skill opens the same `MarkdownPreviewModal` with its instructions and
+  Use this skill / Delete skill actions. Add Skill opens an `AppModal` creation form (name,
+  description, Markdown instructions) and closes on success; no creation form sits inline.
+  Every project skill is saved under `.agents/skills/<slug>/SKILL.md` for agent discovery.
 - Plan tab: plans for the active goal, each plan card with skill id, summary and ordered
   patches; patch rows show status, summary, schema ids and draft ids as buttons that open/select
   the corresponding schema or draft; empty state explains prompting the assistant.

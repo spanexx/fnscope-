@@ -15,9 +15,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import AppModal from '../components/AppModal';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
+import MarkdownPreviewModal from '../components/MarkdownPreviewModal';
 import { INPUT, LABEL, TEXTAREA } from '../components/formStyles';
 import MarkdownEditor from './MarkdownEditor';
 import {
@@ -35,12 +37,13 @@ import {
   updateGoalState,
 } from '../api';
 import {
-  skillName,
+  goalMarkdownBody,
   normalizeGoalState,
   parseGoalText,
   patchStatusLabel,
-  goalMarkdownBody,
+  plainSummary,
   planProgress,
+  skillName,
   type SkillRecord,
   type GoalDetailResult,
   type GoalRecord,
@@ -82,9 +85,15 @@ function parseConstraints(text: string): string[] {
     .filter(Boolean);
 }
 
+/** Short plain description shown in folded goal and skill lists. */
+function goalDescription(goal: GoalRecord): string {
+  const body = goalMarkdownBody(goal.intent, goal.title) || goal.intent;
+  return plainSummary(body, 170) || 'No description yet.';
+}
+
 /**
- * Goal workspace for one project: write and review the user-owned goal in
- * Markdown, swap the planning skill and read plans patch by patch.
+ * Goal workspace for one project: folded goal list and skill list that open in
+ * the shared Markdown preview modal, plus per-patch plans.
  */
 export default function GoalDialog({
   open,
@@ -115,14 +124,21 @@ export default function GoalDialog({
   const [skillNameInput, setSkillNameInput] = useState('');
   const [skillDescription, setSkillDescription] = useState('');
   const [skillInstructions, setSkillInstructions] = useState('');
+  const [previewGoal, setPreviewGoal] = useState<GoalRecord | null>(null);
+  const [previewSkill, setPreviewSkill] = useState<SkillRecord | null>(null);
+  const [skillFormOpen, setSkillFormOpen] = useState(false);
 
   const openDialog = open && Boolean(scope) && !scope?.compatibility;
+  const nestedModalOpen = Boolean(previewGoal || previewSkill || skillFormOpen);
 
   const requestClose = useCallback(() => {
     if (!busy) onClose();
   }, [busy, onClose]);
 
-  useFocusTrap(dialogRef, openDialog, requestClose, { initialFocus: true, restoreFocus: true });
+  useFocusTrap(dialogRef, openDialog && !nestedModalOpen, requestClose, {
+    initialFocus: true,
+    restoreFocus: true,
+  });
 
   const load = useCallback(
     async (preferGoalId?: string | null) => {
@@ -165,6 +181,9 @@ export default function GoalDialog({
     if (!openDialog || !scope) return;
     setTab('goal');
     setFormMode('view');
+    setPreviewGoal(null);
+    setPreviewSkill(null);
+    setSkillFormOpen(false);
     setError(null);
     setNotice(null);
     void load();
@@ -213,21 +232,28 @@ export default function GoalDialog({
       .catch((caught) => setError(errorMessage(caught)));
   }
 
+  function openGoalPreview(goal: GoalRecord) {
+    selectGoal(goal.id);
+    setPreviewGoal(goal);
+  }
+
   function startCreateGoal() {
     setFormMode('create');
     setEditTitle('');
     setEditIntent('');
     setEditConstraints('');
+    setPreviewGoal(null);
     setError(null);
     setNotice(null);
   }
 
-  function startEditGoal() {
-    if (!activeGoal) return;
-    setEditTitle(activeGoal.title);
-    setEditIntent(activeGoal.intent);
-    setEditConstraints(activeGoal.constraints.join('\n'));
+  function startEditGoalFrom(goal: GoalRecord) {
+    setSelectedGoalId(goal.id);
+    setEditTitle(goal.title);
+    setEditIntent(goal.intent);
+    setEditConstraints(goal.constraints.join('\n'));
     setFormMode('edit');
+    setPreviewGoal(null);
     setError(null);
     setNotice(null);
   }
@@ -291,6 +317,7 @@ export default function GoalDialog({
     await perform(async (valid) => {
       await deleteGoal(valid, goalId);
       setFormMode('view');
+      setPreviewGoal(null);
       await load();
     }, 'Goal deleted.');
   }
@@ -317,6 +344,7 @@ export default function GoalDialog({
       setGoalState(state);
       setActiveSkillId(state.activeSkillId);
       await load(selectedGoalId);
+      setPreviewSkill(null);
     }, 'Active skill changed.');
   }
 
@@ -336,15 +364,17 @@ export default function GoalDialog({
       setSkillNameInput('');
       setSkillDescription('');
       setSkillInstructions('');
+      setSkillFormOpen(false);
       await load(selectedGoalId);
-    }, 'Custom skill imported and selected.');
+    }, 'Skill added and selected.');
   }
 
   async function removeSkill(skillId: string) {
     await perform(async (valid) => {
       await deleteSkill(valid, skillId);
+      setPreviewSkill(null);
       await load(selectedGoalId);
-    }, 'Custom skill deleted.');
+    }, 'Skill deleted.');
   }
 
   function openSchema(schemaId: string) {
@@ -364,22 +394,30 @@ export default function GoalDialog({
 
   const activeSkillIdNow = activeSkillId || goalState.activeSkillId;
   const activeSkill = skills.find((skill) => skill.id === activeSkillIdNow) ?? null;
-  const activeGoalBody = activeGoal
-    ? goalMarkdownBody(activeGoal.intent, activeGoal.title)
+  const previewSkillCurrent = previewSkill
+    ? skills.find((skill) => skill.id === previewSkill.id) ?? previewSkill
+    : null;
+  const previewGoalIsActive = Boolean(
+    previewGoal && goalState.activeGoalId === previewGoal.id
+  );
+  const previewGoalDetail =
+    previewGoal && detail?.goal?.id === previewGoal.id ? detail : null;
+  const previewGoalHistory = previewGoalDetail
+    ? previewGoalDetail.revisions.filter(
+        (revision) =>
+          !(
+            revision.status === 'approved' &&
+            previewGoalDetail.goal?.revision === revision.revision
+          )
+      )
+    : [];
+  const previewGoalBody = previewGoal
+    ? goalMarkdownBody(previewGoal.intent, previewGoal.title)
     : '';
   const shownPlans = selectedGoalId
     ? plans.filter((plan) => plan.goalId === selectedGoalId)
     : plans;
   const planList = shownPlans.length ? shownPlans : plans;
-  const isActiveGoal = Boolean(activeGoal && goalState.activeGoalId === activeGoal.id);
-  // The current approved goal is rendered once in the viewer above; history lists only
-  // previous revisions and pending proposals so the same content is never repeated.
-  const historyRevisions = detail
-    ? detail.revisions.filter(
-        (revision) =>
-          !(revision.status === 'approved' && activeGoal?.revision === revision.revision)
-      )
-    : [];
 
   return (
     <div className="fixed inset-0 z-[75] grid place-items-center p-4 sm:p-7">
@@ -415,7 +453,7 @@ export default function GoalDialog({
               <p className="mt-1 max-w-[720px] text-[12.5px] leading-5 text-muted">
                 This goal workspace lives inside{' '}
                 <span className="font-medium text-ink">{projectLabel}</span>. Each project keeps its
-                own goal, skills and plans; the assistant and operator stay global.
+                own goals, skills and plans; the assistant and operator stay global.
               </p>
             </div>
           </div>
@@ -463,7 +501,7 @@ export default function GoalDialog({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          {error ? (
+          {error && !skillFormOpen ? (
             <div
               role="alert"
               className="mb-4 flex items-start gap-2.5 rounded-lg border border-err/35 bg-err/10 px-3.5 py-2.5 text-[13px] leading-5 text-ink"
@@ -491,19 +529,15 @@ export default function GoalDialog({
             >
               {formMode !== 'view' ? (
                 <section className="rounded-xl border border-line bg-bg p-5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-[15px] font-semibold text-ink">
-                        {formMode === 'create'
-                          ? 'Write a goal for this project'
-                          : 'Edit this project goal'}
-                      </h3>
-                      <p className="mt-1 text-[12.5px] leading-5 text-muted">
-                        Write freely in Markdown. Switch to Preview to read it the way the assistant
-                        will. Saving an edit records a new approved revision.
-                      </p>
-                    </div>
-                  </div>
+                  <h3 className="text-[15px] font-semibold text-ink">
+                    {formMode === 'create'
+                      ? 'Write a goal for this project'
+                      : 'Edit this project goal'}
+                  </h3>
+                  <p className="mt-1 text-[12.5px] leading-5 text-muted">
+                    Write freely in Markdown. Switch to Preview to read it the way the assistant
+                    will. Saving an edit records a new approved revision.
+                  </p>
                   <div className="mt-4 space-y-4">
                     <div>
                       <label htmlFor="fnscope-goal-edit-title" className={LABEL}>
@@ -523,7 +557,7 @@ export default function GoalDialog({
                       value={editIntent}
                       onChange={setEditIntent}
                       placeholder={'# Book rooms for guests\n\nLet guests reserve a room, see availability and avoid double bookings.\n\n- Guests can cancel a reservation\n- Staff can mark a room ready'}
-                      minHeightClass="min-h-[280px]"
+                      minHeightClass="min-h-[260px]"
                     />
                     <div>
                       <label htmlFor="fnscope-goal-edit-constraints" className={LABEL}>
@@ -547,11 +581,7 @@ export default function GoalDialog({
                       >
                         {formMode === 'create' ? 'Set project goal' : 'Save new revision'}
                       </Button>
-                      <Button
-                        size="md"
-                        disabled={busy}
-                        onClick={() => setFormMode('view')}
-                      >
+                      <Button size="md" disabled={busy} onClick={() => setFormMode('view')}>
                         Cancel
                       </Button>
                       {busy ? (
@@ -563,297 +593,118 @@ export default function GoalDialog({
                     </div>
                   </div>
                 </section>
-              ) : activeGoal ? (
-                <section className="overflow-hidden rounded-xl border border-line bg-bg">
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line bg-surface px-5 py-4">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <h3 className="text-[16px] font-semibold text-ink">{activeGoal.title}</h3>
-                        <Badge tone="accent">revision {activeGoal.revision}</Badge>
-                        {isActiveGoal ? (
-                          <Badge tone="ok">active</Badge>
-                        ) : (
-                          <Badge tone="neutral">not active</Badge>
-                        )}
-                      </div>
-                      <p className="mt-1 font-mono text-[10.5px] text-faint">
-                        {activeGoal.id} · {projectLabel}
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-ink">Goals</h3>
+                      <p className="mt-1 max-w-[640px] text-[12.5px] leading-5 text-muted">
+                        Click a goal to preview it as Markdown. The active goal guides planning
+                        for {projectLabel}.
                       </p>
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {!isActiveGoal ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy}
-                          onClick={() => void activateGoal(activeGoal.id)}
-                        >
-                          Make active
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy || loading}
-                        onClick={startCreateGoal}
-                        title="Add another goal to this project"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        New goal
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={startEditGoal}
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Edit
-                      </Button>
-                      <IconButton
-                        label={`Delete goal ${activeGoal.title}`}
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void removeGoal(activeGoal.id)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </IconButton>
-                    </div>
-                  </div>
-                  <div className="px-5 py-4">
-                    <div className="assistant-markdown text-[14px]">
-                      {activeGoalBody ? (
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {activeGoalBody}
-                        </ReactMarkdown>
-                      ) : (
-                        <p className="text-[13px] leading-5 text-muted">
-                          No further detail beyond the title yet. Use Edit to expand this goal.
-                        </p>
-                      )}
-                    </div>
-                    {activeGoal.constraints.length ? (
-                      <div className="mt-4 border-t border-line/70 pt-3">
-                        <span className={LABEL}>Constraints and non-goals</span>
-                        <ul className="mt-1 grid gap-1.5 sm:grid-cols-2">
-                          {activeGoal.constraints.map((constraint) => (
-                            <li
-                              key={constraint}
-                              className="flex items-start gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-[12.5px] leading-5 text-muted"
-                            >
-                              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-                              <span>{constraint}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                  </div>
-                </section>
-              ) : !loading ? (
-                <section className="rounded-xl border border-dashed border-line-strong bg-bg px-6 py-8 text-center">
-                  <span className="mx-auto grid h-11 w-11 place-items-center rounded-full border border-accent/25 bg-accent/10 text-accent">
-                    <Target className="h-5 w-5" aria-hidden="true" />
-                  </span>
-                  <h3 className="mt-3 text-[15px] font-semibold text-ink">
-                    No goal yet for {projectLabel}
-                  </h3>
-                  <p className="mx-auto mt-1.5 max-w-[520px] text-[13px] leading-5 text-muted">
-                    Describe what this project should achieve in Markdown. Every project, including
-                    projects you already scanned, can have its own persistent goal. The assistant
-                    plans from it and may only propose edits for you to approve.
-                  </p>
-                  <div className="mt-4 flex flex-wrap justify-center gap-2">
                     <Button
                       variant="primary"
-                      size="md"
+                      size="sm"
                       disabled={busy || loading}
                       onClick={startCreateGoal}
                     >
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                      Write a project goal
-                    </Button>
-                  </div>
-                </section>
-              ) : null}
-
-              {goals.length > 1 && formMode === 'view' ? (
-                <section className="rounded-xl border border-line bg-bg p-5">
-                  <div className="mb-3">
-                    <h3 className="text-[14px] font-semibold text-ink">Project goals</h3>
-                    <p className="mt-0.5 text-[12px] text-muted">
-                      {goals.length} goals are stored for this project. Select another goal to view
-                      it or make it active; the active goal guides planning.
-                    </p>
-                  </div>
-                  <div className="space-y-2">
-                    {goals.map((goal) => {
-                      const active = goalState.activeGoalId === goal.id;
-                      const selected = selectedGoalId === goal.id;
-                      return (
-                        <div
-                          key={goal.id}
-                          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 ${
-                            selected
-                              ? 'border-accent/45 bg-accent/10'
-                              : 'border-line bg-surface'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => selectGoal(goal.id)}
-                            className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                          >
-                            <span className="block truncate text-[13px] font-medium text-ink">
-                              {goal.title}
-                            </span>
-                            <span className="mt-0.5 block text-[11.5px] text-muted">
-                              revision {goal.revision}
-                              {selected ? ' · selected' : ''}
-                            </span>
-                          </button>
-                          <div className="flex shrink-0 items-center gap-2">
-                            {active ? (
-                              <Badge tone="ok">active</Badge>
-                            ) : (
-                              <Button
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => void activateGoal(goal.id)}
-                              >
-                                Make active
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-
-              {historyRevisions.length > 0 ? (
-                <section className="rounded-xl border border-line bg-bg p-5">
-                  <div className="mb-3">
-                    <h3 className="text-[14px] font-semibold text-ink">Goal history</h3>
-                    <p className="mt-0.5 text-[12px] text-muted">
-                      Previous revisions and pending proposals. The current approved goal is shown
-                      above. Agent proposals wait here until you approve or reject them.
-                    </p>
-                  </div>
-                  <div className="space-y-2.5">
-                    {historyRevisions.map((revision) => {
-                      const revisionBody = goalMarkdownBody(revision.intent, revision.title);
-                      return (
-                        <article
-                          key={revision.id}
-                          className={`rounded-lg border px-4 py-3 ${
-                            revision.status === 'proposed'
-                              ? 'border-warn/40 bg-warn/[0.06]'
-                              : 'border-line bg-surface'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge tone="neutral">revision {revision.revision}</Badge>
-                            <Badge
-                              tone={
-                                revision.status === 'approved'
-                                  ? 'ok'
-                                  : revision.status === 'proposed'
-                                    ? 'warn'
-                                    : 'err'
-                              }
-                            >
-                              {revision.status}
-                            </Badge>
-                            <Badge tone="neutral">by {revision.author}</Badge>
-                            <span className="ml-1 truncate text-[13px] font-medium text-ink">
-                              {revision.title}
-                            </span>
-                          </div>
-                          {revisionBody ? (
-                            <div className="assistant-markdown mt-1.5 text-[13px]">
-                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                {revisionBody}
-                              </ReactMarkdown>
-                            </div>
-                          ) : (
-                            <p className="mt-1.5 text-[12px] text-muted">
-                              No detail beyond the title in this revision.
-                            </p>
-                          )}
-                          {revision.note ? (
-                            <p className="mt-1.5 text-[11.5px] text-faint">
-                              Note: {revision.note}
-                            </p>
-                          ) : null}
-                          {revision.status === 'proposed' ? (
-                            <div className="mt-3 flex flex-wrap gap-2 border-t border-warn/20 pt-2.5">
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                disabled={busy}
-                                onClick={() => void approveRevision(revision.revision)}
-                              >
-                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                Approve
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                disabled={busy}
-                                onClick={() => void rejectRevision(revision.revision)}
-                              >
-                                Reject
-                              </Button>
-                            </div>
-                          ) : null}
-                        </article>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-
-              <details className="group rounded-xl border border-line bg-bg">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-5 py-3 text-[13px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
-                  Paste a goal instead (JSON or plain text)
-                  <span className="font-mono text-[10.5px] text-faint group-open:hidden">Open</span>
-                  <span className="hidden font-mono text-[10.5px] text-faint group-open:inline">
-                    Close
-                  </span>
-                </summary>
-                <div className="border-t border-line px-5 py-4">
-                  <p className="text-[12px] leading-5 text-muted">
-                    Paste JSON <span className="font-mono">{'{title, intent, constraints}'}</span> or
-                    plain text: the first line is the title and the rest is the intent. Importing
-                    adds the goal to this project and activates it.
-                  </p>
-                  <textarea
-                    aria-label="Goal text"
-                    rows={4}
-                    value={importText}
-                    onChange={(event) => setImportText(event.target.value)}
-                    placeholder={'Book rooms for guests\nLet guests reserve a room, see availability and avoid double bookings.'}
-                    className={`${TEXTAREA} mt-2 font-sans text-[13px] leading-5`}
-                  />
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="secondary"
-                      disabled={busy || loading}
-                      onClick={() => void importGoal()}
-                    >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      Import goal
+                      New goal
                     </Button>
-                    {busy ? (
-                      <span className="flex items-center gap-1.5 text-[12px] text-muted">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        Working
-                      </span>
-                    ) : null}
                   </div>
+
+                  {goals.length > 0 ? (
+                    <div className="space-y-2.5">
+                      {goals.map((goal) => {
+                        const active = goalState.activeGoalId === goal.id;
+                        return (
+                          <button
+                            key={goal.id}
+                            type="button"
+                            onClick={() => openGoalPreview(goal)}
+                            className="group flex w-full items-start justify-between gap-3 rounded-xl border border-line bg-bg px-4 py-3.5 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate text-[14px] font-semibold text-ink group-hover:text-accent">
+                                {goal.title}
+                              </span>
+                              <span className="mt-1 block text-[12.5px] leading-5 text-muted">
+                                {goalDescription(goal)}
+                              </span>
+                            </span>
+                            {active ? <Badge tone="ok">active</Badge> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : !loading ? (
+                    <section className="rounded-xl border border-dashed border-line-strong bg-bg px-6 py-8 text-center">
+                      <span className="mx-auto grid h-11 w-11 place-items-center rounded-full border border-accent/25 bg-accent/10 text-accent">
+                        <Target className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <h3 className="mt-3 text-[15px] font-semibold text-ink">
+                        No goal yet for {projectLabel}
+                      </h3>
+                      <p className="mx-auto mt-1.5 max-w-[520px] text-[13px] leading-5 text-muted">
+                        Describe what this project should achieve in Markdown. Every project,
+                        including projects you already scanned, can have its own persistent goal.
+                      </p>
+                      <div className="mt-4 flex justify-center">
+                        <Button
+                          variant="primary"
+                          size="md"
+                          disabled={busy || loading}
+                          onClick={startCreateGoal}
+                        >
+                          <Plus className="h-4 w-4" aria-hidden="true" />
+                          Write a project goal
+                        </Button>
+                      </div>
+                    </section>
+                  ) : null}
+
+                  <details className="group rounded-xl border border-line bg-bg">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-5 py-3 text-[13px] font-medium text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+                      Paste a goal instead (JSON or plain text)
+                      <span className="font-mono text-[10.5px] text-faint group-open:hidden">
+                        Open
+                      </span>
+                      <span className="hidden font-mono text-[10.5px] text-faint group-open:inline">
+                        Close
+                      </span>
+                    </summary>
+                    <div className="border-t border-line px-5 py-4">
+                      <p className="text-[12px] leading-5 text-muted">
+                        Paste JSON{' '}
+                        <span className="font-mono">{'{title, intent, constraints}'}</span> or plain
+                        text: the first line is the title and the rest is the intent. Importing adds
+                        the goal to this project and activates it.
+                      </p>
+                      <textarea
+                        aria-label="Goal text"
+                        rows={4}
+                        value={importText}
+                        onChange={(event) => setImportText(event.target.value)}
+                        placeholder={
+                          'Book rooms for guests\nLet guests reserve a room, see availability and avoid double bookings.'
+                        }
+                        className={`${TEXTAREA} mt-2 font-sans text-[13px] leading-5`}
+                      />
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="secondary"
+                          disabled={busy || loading}
+                          onClick={() => void importGoal()}
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          Import goal
+                        </Button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-              </details>
+              )}
             </div>
           ) : null}
 
@@ -862,136 +713,57 @@ export default function GoalDialog({
               role="tabpanel"
               id="fnscope-goal-panel-skill"
               aria-labelledby="fnscope-goal-tab-skill"
-              className="space-y-5"
+              className="space-y-4"
             >
-              <div>
-                <h3 className="text-[15px] font-semibold text-ink">Planning skills</h3>
-                <p className="mt-1 text-[12.5px] leading-5 text-muted">
-                  The active skill guides how the assistant plans from {projectLabel}&apos;s goal.
-                  Every skill in this project is written to{' '}
-                  <span className="font-mono text-ink">.agents/skills/&lt;name&gt;/SKILL.md</span> so
-                  OpenCode and other coding agents discover it automatically. Swap in your own
-                  without touching code; the shipped default stays available.
-                </p>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h3 className="text-[15px] font-semibold text-ink">Skills</h3>
+                  <p className="mt-1 max-w-[660px] text-[12.5px] leading-5 text-muted">
+                    Click a skill to preview its instructions. Every skill in this project is
+                    written to{' '}
+                    <span className="font-mono text-ink">.agents/skills/&lt;name&gt;/SKILL.md</span>{' '}
+                    so OpenCode and other coding agents discover it automatically. The active skill
+                    guides planning for {projectLabel}.
+                  </p>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={busy || loading}
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setSkillFormOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add Skill
+                </Button>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {skills.map((skill) => {
                   const isActive = skill.id === activeSkillIdNow;
                   return (
-                    <section
+                    <button
                       key={skill.id}
-                      className={`rounded-xl border p-5 ${
-                        isActive ? 'border-accent/45 bg-accent/[0.06]' : 'border-line bg-bg'
-                      }`}
+                      type="button"
+                      onClick={() => setPreviewSkill(skill)}
+                      className="group flex w-full items-start justify-between gap-3 rounded-xl border border-line bg-bg px-4 py-3.5 text-left transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[14px] font-semibold text-ink">
-                              {skill.name}
-                            </span>
-                            <Badge tone={skill.builtin ? 'info' : 'accent'}>
-                              {skill.builtin ? 'built-in' : 'custom'}
-                            </Badge>
-                            {isActive ? <Badge tone="ok">active</Badge> : null}
-                          </div>
-                          {skill.description ? (
-                            <p className="mt-1.5 text-[13px] leading-5 text-muted">
-                              {skill.description}
-                            </p>
-                          ) : null}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {!isActive ? (
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              disabled={busy}
-                              onClick={() => void chooseSkill(skill.id)}
-                            >
-                              Use this skill
-                            </Button>
-                          ) : null}
-                          {!skill.builtin ? (
-                            <IconButton
-                              label={`Delete skill ${skill.name}`}
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => void removeSkill(skill.id)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </IconButton>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-surface px-4 py-3 text-[13px] leading-6 text-muted">
-                        {skill.instructions}
-                      </div>
-                    </section>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[14px] font-semibold text-ink group-hover:text-accent">
+                          {skill.name}
+                        </span>
+                        <span className="mt-1 block text-[12.5px] leading-5 text-muted">
+                          {skill.description.trim() || 'No description yet.'}
+                        </span>
+                      </span>
+                      {isActive ? <Badge tone="ok">active</Badge> : null}
+                    </button>
                   );
                 })}
               </div>
-
-              <section className="rounded-xl border border-line bg-bg p-5">
-                <h3 className="text-[14px] font-semibold text-ink">Import your own skill</h3>
-                <p className="mt-1 text-[12.5px] leading-5 text-muted">
-                  Detach the shipped skill and swap in your own planning method. It is saved under{' '}
-                  <span className="font-mono text-ink">.agents/skills</span> in this project and
-                  becomes the active skill for this project only.
-                </p>
-                <div className="mt-4 grid gap-3 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="fnscope-skill-name" className={LABEL}>
-                      Name
-                    </label>
-                    <input
-                      id="fnscope-skill-name"
-                      type="text"
-                      value={skillNameInput}
-                      onChange={(event) => setSkillNameInput(event.target.value)}
-                      placeholder="Domain-first planning"
-                      className={INPUT}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="fnscope-skill-description" className={LABEL}>
-                      Description (optional)
-                    </label>
-                    <input
-                      id="fnscope-skill-description"
-                      type="text"
-                      value={skillDescription}
-                      onChange={(event) => setSkillDescription(event.target.value)}
-                      className={INPUT}
-                    />
-                  </div>
-                </div>
-                <div className="mt-3">
-                  <label htmlFor="fnscope-skill-instructions" className={LABEL}>
-                    Instructions
-                  </label>
-                  <textarea
-                    id="fnscope-skill-instructions"
-                    rows={5}
-                    value={skillInstructions}
-                    onChange={(event) => setSkillInstructions(event.target.value)}
-                    placeholder="How the assistant should plan from the goal, step by step..."
-                    className={`${TEXTAREA} font-sans text-[13px] leading-5`}
-                  />
-                </div>
-                <div className="mt-4">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    disabled={busy || loading}
-                    onClick={() => void importSkill()}
-                  >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    Import skill
-                  </Button>
-                </div>
-              </section>
             </div>
           ) : null}
 
@@ -1008,9 +780,12 @@ export default function GoalDialog({
                     Plans for {activeGoal ? activeGoal.title : projectLabel}
                   </h3>
                   <p className="mt-1 max-w-[640px] text-[12.5px] leading-5 text-muted">
-                    Active skill: <span className="text-ink">{activeSkill ? activeSkill.name : activeSkillIdNow}</span>.
-                    Each plan is an ordered list of patches; patch rows link to the real schemas and
-                    drafts in this project.
+                    Active skill:{' '}
+                    <span className="text-ink">
+                      {activeSkill ? activeSkill.name : activeSkillIdNow}
+                    </span>
+                    . Each plan is an ordered list of patches; patch rows link to the real schemas
+                    and drafts in this project.
                   </p>
                 </div>
                 {onAskAssistant ? (
@@ -1145,6 +920,283 @@ export default function GoalDialog({
           ) : null}
         </div>
       </section>
+
+      <MarkdownPreviewModal
+        open={Boolean(previewGoal)}
+        title={previewGoal?.title || ''}
+        subtitle={
+          previewGoal ? (
+            <span>
+              Goal &middot; revision {previewGoal.revision}
+              {previewGoalIsActive ? ' · Active' : ''}
+            </span>
+          ) : undefined
+        }
+        markdown={previewGoalBody}
+        onClose={() => setPreviewGoal(null)}
+        footer={
+          previewGoal ? (
+            <>
+              {!previewGoalIsActive ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void activateGoal(previewGoal.id)}
+                >
+                  Make active
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => startEditGoalFrom(previewGoal)}
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                Edit
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={busy}
+                onClick={() => void removeGoal(previewGoal.id)}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Delete
+              </Button>
+              <Button size="sm" onClick={() => setPreviewGoal(null)}>
+                Close
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {previewGoal && previewGoal.constraints.length ? (
+          <div>
+            <span className={LABEL}>Constraints and non-goals</span>
+            <ul className="mt-1 grid gap-1.5 sm:grid-cols-2">
+              {previewGoal.constraints.map((constraint) => (
+                <li
+                  key={constraint}
+                  className="flex items-start gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-[12.5px] leading-5 text-muted"
+                >
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+                  <span>{constraint}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {previewGoal && previewGoalHistory.length > 0 ? (
+          <div className={previewGoal.constraints.length ? 'mt-4' : undefined}>
+            <h4 className="mb-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-faint">
+              Goal history
+            </h4>
+            <div className="space-y-2.5">
+              {previewGoalHistory.map((revision) => {
+                const revisionBody = goalMarkdownBody(revision.intent, revision.title);
+                return (
+                  <article
+                    key={revision.id}
+                    className={`rounded-lg border px-4 py-3 ${
+                      revision.status === 'proposed'
+                        ? 'border-warn/40 bg-warn/[0.06]'
+                        : 'border-line bg-surface'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone="neutral">revision {revision.revision}</Badge>
+                      <Badge
+                        tone={
+                          revision.status === 'approved'
+                            ? 'ok'
+                            : revision.status === 'proposed'
+                              ? 'warn'
+                              : 'err'
+                        }
+                      >
+                        {revision.status}
+                      </Badge>
+                      <Badge tone="neutral">by {revision.author}</Badge>
+                      <span className="ml-1 truncate text-[13px] font-medium text-ink">
+                        {revision.title}
+                      </span>
+                    </div>
+                    {revisionBody ? (
+                      <div className="assistant-markdown mt-1.5 text-[13px]">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {revisionBody}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-[12px] text-muted">
+                        No detail beyond the title in this revision.
+                      </p>
+                    )}
+                    {revision.note ? (
+                      <p className="mt-1.5 text-[11.5px] text-faint">Note: {revision.note}</p>
+                    ) : null}
+                    {revision.status === 'proposed' ? (
+                      <div className="mt-3 flex flex-wrap gap-2 border-t border-warn/20 pt-2.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy}
+                          onClick={() => void approveRevision(revision.revision)}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() => void rejectRevision(revision.revision)}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    ) : null}
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </MarkdownPreviewModal>
+
+      <MarkdownPreviewModal
+        open={Boolean(previewSkillCurrent)}
+        title={previewSkillCurrent?.name || ''}
+        subtitle={
+          previewSkillCurrent ? (
+            <span>
+              Skill
+              {previewSkillCurrent.builtin ? ' · Built-in' : ' · Custom'}
+              {previewSkillCurrent.id === activeSkillIdNow ? ' · Active' : ''}
+            </span>
+          ) : undefined
+        }
+        markdown={previewSkillCurrent?.instructions || ''}
+        onClose={() => setPreviewSkill(null)}
+        footer={
+          previewSkillCurrent ? (
+            <>
+              {previewSkillCurrent.id !== activeSkillIdNow ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void chooseSkill(previewSkillCurrent.id)}
+                >
+                  Use this skill
+                </Button>
+              ) : null}
+              {!previewSkillCurrent.builtin ? (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void removeSkill(previewSkillCurrent.id)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Delete skill
+                </Button>
+              ) : null}
+              <Button size="sm" onClick={() => setPreviewSkill(null)}>
+                Close
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {previewSkillCurrent?.description ? (
+          <p className="text-[12.5px] leading-5 text-muted">{previewSkillCurrent.description}</p>
+        ) : null}
+      </MarkdownPreviewModal>
+
+      <AppModal
+        open={skillFormOpen}
+        onClose={() => setSkillFormOpen(false)}
+        eyebrow="Skills"
+        title="Add Skill"
+        subtitle={
+          <span>
+            Saved under <span className="font-mono text-ink">.agents/skills</span> in {projectLabel}{' '}
+            and made active for this project.
+          </span>
+        }
+        icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
+        maxWidthClass="max-w-[620px]"
+        busy={busy}
+        footer={
+          <>
+            <Button size="md" disabled={busy} onClick={() => setSkillFormOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={busy || loading}
+              onClick={() => void importSkill()}
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add Skill
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          {error ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-err/35 bg-err/10 px-3 py-2 text-[12.5px] leading-5 text-ink"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-err" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          ) : null}
+          <div>
+            <label htmlFor="fnscope-skill-name" className={LABEL}>
+              Name
+            </label>
+            <input
+              id="fnscope-skill-name"
+              type="text"
+              value={skillNameInput}
+              onChange={(event) => setSkillNameInput(event.target.value)}
+              placeholder="Domain-first planning"
+              className={INPUT}
+            />
+          </div>
+          <div>
+            <label htmlFor="fnscope-skill-description" className={LABEL}>
+              Description
+            </label>
+            <input
+              id="fnscope-skill-description"
+              type="text"
+              value={skillDescription}
+              onChange={(event) => setSkillDescription(event.target.value)}
+              placeholder="One sentence shown in the skills list"
+              className={INPUT}
+            />
+          </div>
+          <div>
+            <label htmlFor="fnscope-skill-instructions" className={LABEL}>
+              Instructions (Markdown)
+            </label>
+            <textarea
+              id="fnscope-skill-instructions"
+              rows={8}
+              value={skillInstructions}
+              onChange={(event) => setSkillInstructions(event.target.value)}
+              placeholder={'1. Read the project goal.\n2. Design schemas before drafts.\n3. Save ordered patches with plan.upsert.'}
+              className={`${TEXTAREA} font-sans text-[13px] leading-5`}
+            />
+          </div>
+        </div>
+      </AppModal>
     </div>
   );
 }
