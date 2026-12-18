@@ -48,8 +48,8 @@ import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
 import {
-  normalizeConcept,
-  normalizeConceptList,
+  normalizeSkill,
+  normalizeSkillList,
   normalizeGoalDetail,
   normalizeGoalList,
   normalizeGoalRecord,
@@ -57,8 +57,8 @@ import {
   normalizeGoalState,
   normalizePlanList,
   normalizePlanRecord,
-  type ConceptListResult,
-  type ConceptRecord,
+  type SkillListResult,
+  type SkillRecord,
   type GoalDetailResult,
   type GoalListResult,
   type GoalRecord,
@@ -1597,7 +1597,7 @@ function goalRecordFrom(raw: unknown, label: string): GoalRecord {
   return goal;
 }
 
-/** Load every goal in the scope plus the active goal/concept pointers. */
+/** Load every goal in the scope plus the active goal/skill pointers. */
 export async function fetchGoals(
   scope: ScopeDescriptor,
   signal?: AbortSignal
@@ -1690,62 +1690,62 @@ export async function rejectGoalRevision(
   return parsed;
 }
 
-/** List the builtin and custom concepts with the active concept id. */
-export async function fetchConcepts(
+/** List the builtin and custom skills with the active skill id. */
+export async function fetchSkills(
   scope: ScopeDescriptor,
   signal?: AbortSignal
-): Promise<ConceptListResult> {
-  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/concepts`, { signal });
-  return normalizeConceptList(raw);
+): Promise<SkillListResult> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/skills`, { signal });
+  return normalizeSkillList(raw);
 }
 
-function conceptFrom(raw: unknown, label: string): ConceptRecord {
-  const concept = normalizeConcept(isRecord(raw) && 'concept' in raw ? raw.concept : raw);
-  if (!concept) throw new SyntaxError(`${label} did not return a concept`);
-  return concept;
+function skillFrom(raw: unknown, label: string): SkillRecord {
+  const skill = normalizeSkill(isRecord(raw) && 'skill' in raw ? raw.skill : raw);
+  if (!skill) throw new SyntaxError(`${label} did not return a skill`);
+  return skill;
 }
 
-/** Import a custom concept. */
-export async function createConcept(
+/** Import a custom skill. */
+export async function createSkill(
   scope: ScopeDescriptor,
   payload: { name: string; description?: string; instructions: string },
   signal?: AbortSignal
-): Promise<ConceptRecord> {
-  const url = `${goalScopeUrl(scope)}/concepts`;
+): Promise<SkillRecord> {
+  const url = `${goalScopeUrl(scope)}/skills`;
   const raw = await requestJsonDetailed(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     signal,
   });
-  return conceptFrom(raw, url);
+  return skillFrom(raw, url);
 }
 
-/** Update a custom concept (the builtin concept is immutable). */
-export async function updateConcept(
+/** Update a custom skill (the builtin skill is immutable). */
+export async function updateSkill(
   scope: ScopeDescriptor,
-  conceptId: string,
+  skillId: string,
   payload: { name: string; description?: string; instructions: string },
   signal?: AbortSignal
-): Promise<ConceptRecord> {
-  const url = `${goalScopeUrl(scope)}/concepts/${encodeURIComponent(conceptId)}`;
+): Promise<SkillRecord> {
+  const url = `${goalScopeUrl(scope)}/skills/${encodeURIComponent(skillId)}`;
   const raw = await requestJsonDetailed(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     signal,
   });
-  return conceptFrom(raw, url);
+  return skillFrom(raw, url);
 }
 
-/** Delete a custom concept. */
-export async function deleteConcept(
+/** Delete a custom skill. */
+export async function deleteSkill(
   scope: ScopeDescriptor,
-  conceptId: string,
+  skillId: string,
   signal?: AbortSignal
 ): Promise<void> {
   await requestJsonDetailed(
-    `${goalScopeUrl(scope)}/concepts/${encodeURIComponent(conceptId)}`,
+    `${goalScopeUrl(scope)}/skills/${encodeURIComponent(skillId)}`,
     { method: 'DELETE', signal }
   );
 }
@@ -1805,7 +1805,7 @@ export async function deletePlan(
   );
 }
 
-/** Read the active goal/concept pointers. */
+/** Read the active goal/skill pointers. */
 export async function fetchGoalState(
   scope: ScopeDescriptor,
   signal?: AbortSignal
@@ -1814,10 +1814,10 @@ export async function fetchGoalState(
   return normalizeGoalState(raw);
 }
 
-/** Select the active goal and/or concept. */
+/** Select the active goal and/or skill. */
 export async function updateGoalState(
   scope: ScopeDescriptor,
-  patch: { activeGoalId?: string | null; activeConceptId?: string | null },
+  patch: { activeGoalId?: string | null; activeSkillId?: string | null },
   signal?: AbortSignal
 ): Promise<GoalState> {
   const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goal-state`, {

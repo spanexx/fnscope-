@@ -17,9 +17,9 @@ check() {
   fi
 }
 
-check "schema 19 goal tables" 'CREATE TABLE IF NOT EXISTS goals'
+check "schema 20 goal and skill tables" 'CREATE TABLE IF NOT EXISTS goals'
 check "goal model types" 'pub struct GoalRecord'
-check "builtin concept" 'builtin-default'
+check "builtin skill" 'builtin-default'
 check "plan patch model" 'pub struct PlanPatch'
 check "goal routes" '/api/scopes/\{id\}/goals'
 check "goal agent tools" 'goal\.proposeEdit'

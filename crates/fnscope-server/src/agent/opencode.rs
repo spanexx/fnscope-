@@ -1423,7 +1423,7 @@ fn canonical_tool_name(tool: &str) -> String {
         ("ui_", "ui"),
         ("app_", "app"),
         ("goal_", "goal"),
-        ("concept_", "concept"),
+        ("skill_", "skill"),
         ("plan_", "plan"),
     ] {
         if let Some(tail) = rest.strip_prefix(prefix) {

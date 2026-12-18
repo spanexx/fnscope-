@@ -1,4 +1,4 @@
-//! Prompt block that shows current approved goal, active concept and latest plan.
+//! Prompt block that shows current approved goal, active skill and latest plan.
 //!
 //! Every engine (built-in, OpenCode, external) receives the same text through
 //! the shared turn context, so planning from the goal works identically.
@@ -11,19 +11,19 @@ pub fn render(context: &GoalContext) -> String {
     out.push_str(
         "\nRules: plan from the approved goal; you may only propose goal edits with \
 goal.proposeEdit and the user must approve them. Store plans with plan.upsert, one ordered patch \
-at a time, referencing real schemaIds and draftIds. Follow the active concept instructions.",
+at a time, referencing real schemaIds and draftIds. Follow the active skill instructions.",
     );
-    out.push_str("\nActive concept: ");
-    out.push_str(&context.concept.id);
+    out.push_str("\nActive skill: ");
+    out.push_str(&context.skill.id);
     out.push_str(" — ");
-    out.push_str(&context.concept.name);
-    if !context.concept.description.trim().is_empty() {
+    out.push_str(&context.skill.name);
+    if !context.skill.description.trim().is_empty() {
         out.push_str(" (");
-        out.push_str(context.concept.description.trim());
+        out.push_str(context.skill.description.trim());
         out.push(')');
     }
-    out.push_str("\nConcept instructions:\n");
-    out.push_str(context.concept.instructions.trim());
+    out.push_str("\nSkill instructions:\n");
+    out.push_str(context.skill.instructions.trim());
     out.push('\n');
     match &context.goal {
         Some(goal) => {
@@ -46,8 +46,8 @@ at a time, referencing real schemaIds and draftIds. Follow the active concept in
     }
     if let Some(plan) = &context.plan {
         out.push_str(&format!(
-            "Latest plan {} (concept {}, goal revision {}): {}\n",
-            plan.id, plan.concept_id, plan.goal_revision, plan.title
+            "Latest plan {} (skill {}, goal revision {}): {}\n",
+            plan.id, plan.skill_id, plan.goal_revision, plan.title
         ));
         if !plan.summary.trim().is_empty() {
             out.push_str(&format!("Plan summary: {}\n", plan.summary.trim()));
@@ -101,11 +101,11 @@ at a time, referencing real schemaIds and draftIds. Follow the active concept in
 mod tests {
     use super::*;
     use fnscope_model::{
-        default_concept, GoalRecord, GoalRevision, GoalState, PlanPatch, PlanRecord,
+        default_skill, GoalRecord, GoalRevision, GoalState, PlanPatch, PlanRecord,
     };
 
     #[test]
-    fn renders_goal_concept_patches_and_proposals() {
+    fn renders_goal_skill_patches_and_proposals() {
         let context = GoalContext {
             state: GoalState::default(),
             goal: Some(GoalRecord {
@@ -116,12 +116,12 @@ mod tests {
                 revision: 1,
                 ..GoalRecord::default()
             }),
-            concept: default_concept(),
+            skill: default_skill(),
             plan: Some(PlanRecord {
                 id: "plan_1".to_owned(),
                 goal_id: "goal_1".to_owned(),
                 goal_revision: 1,
-                concept_id: "builtin-default".to_owned(),
+                skill_id: "builtin-default".to_owned(),
                 title: "Reservations".to_owned(),
                 summary: "schema first".to_owned(),
                 patches: vec![PlanPatch {
@@ -144,7 +144,7 @@ mod tests {
                 ..GoalRevision::default()
             }],
             goals: Vec::new(),
-            concepts: vec![default_concept()],
+            skills: vec![default_skill()],
         };
         let text = render(&context);
         assert!(text.starts_with("Goal workspace:"));

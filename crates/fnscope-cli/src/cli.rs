@@ -287,11 +287,11 @@ pub enum Commands {
         command: GoalCommands,
     },
 
-    /// List and import detachable planning concepts.
-    Concept {
-        /// One concept operation (`list`, `import`).
+    /// List and import detachable planning skills.
+    Skill {
+        /// One skill operation (`list`, `import`).
         #[command(subcommand)]
-        command: ConceptCommands,
+        command: SkillCommands,
     },
 
     /// List goal-driven per-patch plans.
@@ -385,10 +385,10 @@ pub enum GoalCommands {
     },
 }
 
-/// Concept subcommands; the builtin default is always listed.
+/// Skill subcommands; the builtin default is always listed.
 #[derive(Debug, Subcommand)]
-pub enum ConceptCommands {
-    /// List the builtin and custom concepts and the active concept.
+pub enum SkillCommands {
+    /// List the builtin and custom skills and the active skill.
     List {
         /// Project directory.
         #[arg(long, value_name = "DIR")]
@@ -400,12 +400,12 @@ pub enum ConceptCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Import a custom concept from JSON or plain text and select it.
+    /// Import a custom skill from JSON or plain text and select it.
     Import {
         /// Project directory.
         #[arg(long, value_name = "DIR")]
         path: PathBuf,
-        /// Concept file: JSON (`name`, `description`, `instructions`) or plain text.
+        /// Skill file: JSON (`name`, `description`, `instructions`) or plain text.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         /// SQLite store path; defaults to the per-user data directory.
@@ -1261,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn goal_concept_and_plan_subcommands_parse_imports_and_revisions() {
+    fn goal_skill_and_plan_subcommands_parse_imports_and_revisions() {
         let import = Cli::try_parse_from([
             "fnscope",
             "goal",
@@ -1316,22 +1316,22 @@ mod tests {
             other => panic!("expected goal approve, got {other:?}"),
         }
 
-        let concept = Cli::try_parse_from([
+        let skill = Cli::try_parse_from([
             "fnscope",
-            "concept",
+            "skill",
             "import",
             "--path",
             "app",
             "--file",
-            "concept.json",
+            "skill.json",
             "--db",
             "team.db",
         ])
-        .expect("concept import parses");
+        .expect("skill import parses");
         assert!(matches!(
-            concept.command.expect("concept is a subcommand"),
-            Commands::Concept {
-                command: ConceptCommands::Import { .. }
+            skill.command.expect("skill is a subcommand"),
+            Commands::Skill {
+                command: SkillCommands::Import { .. }
             }
         ));
 

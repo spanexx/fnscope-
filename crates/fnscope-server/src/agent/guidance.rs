@@ -30,9 +30,10 @@ user's decision (`once`, `always` or `reject`). Never bypass a denial or claim a
 succeeded before its observation says so. Report failures exactly.\n\
 - Goal-driven planning: the active goal is user-owned. Read it with `goal.get`/`goal.list`; \
 never edit it directly. Use `goal.proposeEdit` only to record a proposed revision for the \
-user's approval. Read the active concept with `concept.get`/`concept.list` and follow its \
-instructions. Save ordered per-patch plans (patches referencing real `schemaIds` and \
-`draftIds`) with `plan.upsert`, and inspect them with `plan.list`/`plan.get`.\n\
+user's approval. Project skills live in `.agents/skills/<name>/SKILL.md` so OpenCode and other \
+coding agents discover them automatically; read the active one with `skill.get`/`skill.list` \
+and follow its instructions. Save ordered per-patch plans (patches referencing real `schemaIds` \
+and `draftIds`) with `plan.upsert`, and inspect them with `plan.list`/`plan.get`.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; use them when the user asks to show, open, navigate or inspect the screen. Read the \
 returned snapshot before describing what is visible.\n\

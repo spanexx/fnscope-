@@ -24,6 +24,7 @@ import type { CanvasViewProps } from '../props';
 import InspectSwitcher from '../InspectSwitcher';
 import { InlineEmpty } from '../Panels';
 import type { DraftFnRecord } from '../../lib/types';
+import { resolveTypeLink, type TypeLinkTarget } from '../../lib/typeLinks';
 
 /** Tone per severity, shared with the finding callouts. */
 const FINDING_TONE: Record<BlueprintSeverity, 'err' | 'warn' | 'accent'> = {
@@ -55,6 +56,13 @@ export default function DraftStory(props: CanvasViewProps & { draft: DraftFnReco
     if (target.kind === 'draft') props.onSelectDraft(target.id, false);
     else props.onSelectSchema(target.id, false);
   };
+  const openType = (target: TypeLinkTarget) => {
+    if (target.kind === 'schema') props.onOpenSchema(target.id);
+    else props.onOpenDraft(target.id);
+  };
+  const returnLink = draft.returns
+    ? resolveTypeLink(draft.returns, schemas, drafts)
+    : null;
 
   return (
     <div className="ws-canvas-frame" data-draft-story={draft.id}>
@@ -153,23 +161,40 @@ export default function DraftStory(props: CanvasViewProps & { draft: DraftFnReco
                       <span>Required</span>
                       <span>Default</span>
                     </div>
-                    {inputs.map((input) => (
-                      <div
-                        key={input.id}
-                        className="grid grid-cols-[1.3fr_1fr_0.8fr_0.8fr] items-center gap-2 border-b border-line/60 px-2.5 py-1.5 last:border-b-0"
-                      >
-                        <span className="truncate font-mono text-[12px] text-ink">{input.name}</span>
-                        <span className="truncate font-mono text-[11.5px] text-info">
-                          {input.fieldType}
-                        </span>
-                        <span className="font-mono text-[11px] text-muted">
-                          {input.required ? 'required' : 'optional'}
-                        </span>
-                        <span className="truncate font-mono text-[11px] text-faint">
-                          {input.default || '—'}
-                        </span>
-                      </div>
-                    ))}
+                    {inputs.map((input) => {
+                      const link = resolveTypeLink(input.fieldType, schemas, drafts);
+                      return (
+                        <div
+                          key={input.id}
+                          className="grid grid-cols-[1.3fr_1fr_0.8fr_0.8fr] items-center gap-2 border-b border-line/60 px-2.5 py-1.5 last:border-b-0"
+                        >
+                          <span className="truncate font-mono text-[12px] text-ink">
+                            {input.name}
+                          </span>
+                          {link ? (
+                            <button
+                              type="button"
+                              onClick={() => openType(link)}
+                              aria-label={`View ${link.kind} ${link.label} referenced by input ${input.name}`}
+                              title={`View ${link.kind} ${link.label} (${input.fieldType})`}
+                              className="truncate text-left font-mono text-[11.5px] text-info underline decoration-dotted underline-offset-2 hover:text-info/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                            >
+                              {input.fieldType}
+                            </button>
+                          ) : (
+                            <span className="truncate font-mono text-[11.5px] text-info">
+                              {input.fieldType}
+                            </span>
+                          )}
+                          <span className="font-mono text-[11px] text-muted">
+                            {input.required ? 'required' : 'optional'}
+                          </span>
+                          <span className="truncate font-mono text-[11px] text-faint">
+                            {input.default || '—'}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <InlineEmpty title="No inputs" detail="This draft declares no typed inputs." />
@@ -182,7 +207,19 @@ export default function DraftStory(props: CanvasViewProps & { draft: DraftFnReco
                     Return type
                   </div>
                   <div className="rounded-md border border-ok/25 bg-ok/[0.06] px-2.5 py-1.5 font-mono text-[12px] text-ok">
-                    {draft.returns || 'unspecified'}
+                    {returnLink ? (
+                      <button
+                        type="button"
+                        onClick={() => openType(returnLink)}
+                        aria-label={`View ${returnLink.kind} ${returnLink.label} returned by ${draft.name}`}
+                        title={`View ${returnLink.kind} ${returnLink.label} (${draft.returns})`}
+                        className="text-left underline decoration-dotted underline-offset-2 hover:text-ok/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        {draft.returns || 'unspecified'}
+                      </button>
+                    ) : (
+                      draft.returns || 'unspecified'
+                    )}
                   </div>
                 </div>
                 <div>

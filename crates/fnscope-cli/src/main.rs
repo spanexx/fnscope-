@@ -26,8 +26,8 @@ use fnscope_store::{
 
 use crate::active_server::ActiveServer;
 use crate::cli::{
-    Cli, Commands, ConceptCommands, DraftCommands, GoalCommands, InvokeKind, PlanCommands,
-    SchemaCommands,
+    Cli, Commands, DraftCommands, GoalCommands, InvokeKind, PlanCommands, SchemaCommands,
+    SkillCommands,
 };
 use crate::workspace::WorkspaceSelection;
 
@@ -862,34 +862,34 @@ pub fn run_goal(command: GoalCommands) -> Result<()> {
     }
 }
 
-/// Runs one `fnscope concept` subcommand.
-pub fn run_concept(command: ConceptCommands) -> Result<()> {
+/// Runs one `fnscope skill` subcommand.
+pub fn run_skill(command: SkillCommands) -> Result<()> {
     match command {
-        ConceptCommands::List { path, db, json } => {
+        SkillCommands::List { path, db, json } => {
             let (_, root) = schema_target(&path)?;
             let store = open_store(db)?;
-            let concepts = store.list_concepts(Path::new(&root))?;
+            let skills = store.list_skills(Path::new(&root))?;
             let state = store.goal_state(Path::new(&root))?;
             let body = serde_json::json!({
-                "concepts": concepts,
-                "activeConceptId": state.active_concept_id,
+                "skills": skills,
+                "activeSkillId": state.active_skill_id,
             });
             if json {
                 println!("{}", serde_json::to_string(&body)?);
             } else {
-                for concept in &concepts {
-                    let active = if concept.id == state.active_concept_id {
+                for skill in &skills {
+                    let active = if skill.id == state.active_skill_id {
                         " *"
                     } else {
                         ""
                     };
-                    let kind = if concept.builtin { "builtin" } else { "custom" };
-                    println!("{}  {}  {}{}", concept.id, kind, concept.name, active);
+                    let kind = if skill.builtin { "builtin" } else { "custom" };
+                    println!("{}  {}  {}{}", skill.id, kind, skill.name, active);
                 }
             }
             Ok(())
         }
-        ConceptCommands::Import {
+        SkillCommands::Import {
             path,
             file,
             db,
@@ -897,26 +897,25 @@ pub fn run_concept(command: ConceptCommands) -> Result<()> {
         } => {
             let (_, root) = schema_target(&path)?;
             let text = std::fs::read_to_string(&file)
-                .with_context(|| format!("reading concept file {}", file.display()))?;
-            let (name, description, instructions) = parse_concept_text(&text);
+                .with_context(|| format!("reading skill file {}", file.display()))?;
+            let (name, description, instructions) = parse_skill_text(&text);
             let store = open_store(db)?;
-            let concept =
-                store.create_concept(Path::new(&root), &name, &description, &instructions)?;
-            let state = store.set_goal_state(Path::new(&root), None, Some(&concept.id))?;
-            let body = serde_json::json!({ "concept": concept, "state": state });
+            let skill = store.create_skill(Path::new(&root), &name, &description, &instructions)?;
+            let state = store.set_goal_state(Path::new(&root), None, Some(&skill.id))?;
+            let body = serde_json::json!({ "skill": skill, "state": state });
             if json {
                 println!("{}", serde_json::to_string(&body)?);
             } else {
-                println!("imported concept {}: {}", concept.name, concept.id);
+                println!("imported skill {}: {}", skill.name, skill.id);
             }
             Ok(())
         }
     }
 }
 
-/// Parses concept import text: JSON `{name,description,instructions}` or plain text
+/// Parses skill import text: JSON `{name,description,instructions}` or plain text
 /// whose first non-empty line is the name and the rest is the instructions.
-fn parse_concept_text(text: &str) -> (String, String, String) {
+fn parse_skill_text(text: &str) -> (String, String, String) {
     let trimmed = text.trim();
     if trimmed.starts_with('{') {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
@@ -978,11 +977,11 @@ pub fn run_plan(command: PlanCommands) -> Result<()> {
             } else {
                 for plan in &plans {
                     println!(
-                        "{}  {} ({} patch(es), concept {})",
+                        "{}  {} ({} patch(es), skill {})",
                         plan.id,
                         plan.title,
                         plan.patches.len(),
-                        plan.concept_id
+                        plan.skill_id
                     );
                     for (index, patch) in plan.patches.iter().enumerate() {
                         println!(
@@ -2061,7 +2060,7 @@ async fn main() -> Result<()> {
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
         Commands::Goal { command } => run_goal(command),
-        Commands::Concept { command } => run_concept(command),
+        Commands::Skill { command } => run_skill(command),
         Commands::Plan { command } => run_plan(command),
     }
 }

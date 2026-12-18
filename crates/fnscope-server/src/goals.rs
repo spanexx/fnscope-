@@ -1,4 +1,4 @@
-//! HTTP routes for user-owned goals, detachable concepts and per-patch plans.
+//! HTTP routes for user-owned goals, detachable skills and per-patch plans.
 //!
 //! Every handler resolves the scope through the same store-backed project root as
 //! schemas and drafts, so the agent tools and the browser read one truth.
@@ -276,8 +276,8 @@ pub(crate) async fn reject_goal(
     }
 }
 
-/// GET /api/scopes/{id}/concepts
-pub(crate) async fn list_concepts(
+/// GET /api/scopes/{id}/skills
+pub(crate) async fn list_skills(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
@@ -287,24 +287,24 @@ pub(crate) async fn list_concepts(
     };
     let loaded = tokio::task::spawn_blocking(move || {
         let root = FsPath::new(&root);
-        let concepts = store.list_concepts(root)?;
+        let skills = store.list_skills(root)?;
         let state = store.goal_state(root)?;
-        Ok::<_, anyhow::Error>((concepts, state))
+        Ok::<_, anyhow::Error>((skills, state))
     })
     .await;
     match loaded {
-        Ok(Ok((concepts, state))) => Json(json!({
-            "concepts": concepts,
-            "activeConceptId": state.active_concept_id,
+        Ok(Ok((skills, state))) => Json(json!({
+            "skills": skills,
+            "activeSkillId": state.active_skill_id,
         }))
         .into_response(),
-        Ok(Err(error)) => bad_request(format!("could not list concepts: {error}")),
-        Err(error) => blocking_error("concept task failed", error),
+        Ok(Err(error)) => bad_request(format!("could not list skills: {error}")),
+        Err(error) => blocking_error("skill task failed", error),
     }
 }
 
-/// POST /api/scopes/{id}/concepts
-pub(crate) async fn create_concept(
+/// POST /api/scopes/{id}/skills
+pub(crate) async fn create_skill(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(body): Json<Value>,
@@ -329,20 +329,20 @@ pub(crate) async fn create_concept(
         .unwrap_or("")
         .to_owned();
     let created = tokio::task::spawn_blocking(move || {
-        store.create_concept(FsPath::new(&root), &name, &description, &instructions)
+        store.create_skill(FsPath::new(&root), &name, &description, &instructions)
     })
     .await;
     match created {
-        Ok(Ok(concept)) => Json(concept).into_response(),
-        Ok(Err(error)) => bad_request(format!("could not create concept: {error}")),
-        Err(error) => blocking_error("concept task failed", error),
+        Ok(Ok(skill)) => Json(skill).into_response(),
+        Ok(Err(error)) => bad_request(format!("could not create skill: {error}")),
+        Err(error) => blocking_error("skill task failed", error),
     }
 }
 
-/// PUT /api/scopes/{id}/concepts/{concept_id}
-pub(crate) async fn update_concept(
+/// PUT /api/scopes/{id}/skills/{skill_id}
+pub(crate) async fn update_skill(
     State(state): State<Arc<AppState>>,
-    Path((id, concept_id)): Path<(String, String)>,
+    Path((id, skill_id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
     let (store, root) = match scope_store(&state, &id) {
@@ -365,9 +365,9 @@ pub(crate) async fn update_concept(
         .unwrap_or("")
         .to_owned();
     let updated = tokio::task::spawn_blocking(move || {
-        store.update_concept(
+        store.update_skill(
             FsPath::new(&root),
-            &concept_id,
+            &skill_id,
             &name,
             &description,
             &instructions,
@@ -375,31 +375,31 @@ pub(crate) async fn update_concept(
     })
     .await;
     match updated {
-        Ok(Ok(Some(concept))) => Json(concept).into_response(),
-        Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "concept not found".to_owned()),
-        Ok(Err(error)) => bad_request(format!("could not update concept: {error}")),
-        Err(error) => blocking_error("concept task failed", error),
+        Ok(Ok(Some(skill))) => Json(skill).into_response(),
+        Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "skill not found".to_owned()),
+        Ok(Err(error)) => bad_request(format!("could not update skill: {error}")),
+        Err(error) => blocking_error("skill task failed", error),
     }
 }
 
-/// DELETE /api/scopes/{id}/concepts/{concept_id}
-pub(crate) async fn delete_concept(
+/// DELETE /api/scopes/{id}/skills/{skill_id}
+pub(crate) async fn delete_skill(
     State(state): State<Arc<AppState>>,
-    Path((id, concept_id)): Path<(String, String)>,
+    Path((id, skill_id)): Path<(String, String)>,
 ) -> Response {
     let (store, root) = match scope_store(&state, &id) {
         Ok(value) => value,
         Err(response) => return response,
     };
-    let concept_for_reply = concept_id.clone();
+    let skill_for_reply = skill_id.clone();
     let deleted =
-        tokio::task::spawn_blocking(move || store.delete_concept(FsPath::new(&root), &concept_id))
+        tokio::task::spawn_blocking(move || store.delete_skill(FsPath::new(&root), &skill_id))
             .await;
     match deleted {
-        Ok(Ok(true)) => Json(json!({ "ok": true, "deleted": concept_for_reply })).into_response(),
-        Ok(Ok(false)) => error_response(StatusCode::NOT_FOUND, "concept not found".to_owned()),
-        Ok(Err(error)) => bad_request(format!("could not delete concept: {error}")),
-        Err(error) => blocking_error("concept task failed", error),
+        Ok(Ok(true)) => Json(json!({ "ok": true, "deleted": skill_for_reply })).into_response(),
+        Ok(Ok(false)) => error_response(StatusCode::NOT_FOUND, "skill not found".to_owned()),
+        Ok(Err(error)) => bad_request(format!("could not delete skill: {error}")),
+        Err(error) => blocking_error("skill task failed", error),
     }
 }
 
@@ -507,7 +507,7 @@ pub(crate) async fn get_goal_state(
     }
 }
 
-/// PUT /api/scopes/{id}/goal-state — select active goal/concept.
+/// PUT /api/scopes/{id}/goal-state — select active goal/skill.
 pub(crate) async fn put_goal_state(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -523,17 +523,17 @@ pub(crate) async fn put_goal_state(
         Some(Value::String(value)) => Some(value.clone()),
         Some(_) => return bad_request("activeGoalId must be a string or null"),
     };
-    let active_concept: Option<String> = match body.get("activeConceptId") {
+    let active_skill: Option<String> = match body.get("activeSkillId") {
         None => None,
         Some(Value::Null) => Some(String::new()),
         Some(Value::String(value)) => Some(value.clone()),
-        Some(_) => return bad_request("activeConceptId must be a string"),
+        Some(_) => return bad_request("activeSkillId must be a string"),
     };
     let updated = tokio::task::spawn_blocking(move || {
         store.set_goal_state(
             FsPath::new(&root),
             active_goal.as_deref(),
-            active_concept.as_deref(),
+            active_skill.as_deref(),
         )
     })
     .await;

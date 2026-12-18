@@ -18,16 +18,16 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    default_concept, BlueprintSnapshot, CallerRef, ConceptRecord, DraftFnInput, DraftFnRecord,
-    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
-    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
-    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
-    SchemaRecord, SchemaRelation, Step, StepKind, SymbolBreadcrumb, DEFAULT_CONCEPT_ID,
+    default_skill, BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep,
+    EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink,
+    GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch, PlanRecord,
+    ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
+    SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, DEFAULT_SKILL_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 19;
+pub const STORE_SCHEMA_VERSION: i64 = 20;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -680,7 +680,7 @@ impl Store {
                 PRIMARY KEY (project_id, id),
                 UNIQUE(project_id, goal_id, revision)
             );
-            CREATE TABLE IF NOT EXISTS concepts (
+            CREATE TABLE IF NOT EXISTS skills (
                 project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 id TEXT NOT NULL,
                 name TEXT NOT NULL,
@@ -695,7 +695,7 @@ impl Store {
                 id TEXT NOT NULL,
                 goal_id TEXT NOT NULL,
                 goal_revision INTEGER NOT NULL,
-                concept_id TEXT NOT NULL,
+                skill_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 summary TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
@@ -718,11 +718,45 @@ impl Store {
             CREATE TABLE IF NOT EXISTS project_goal_state (
                 project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
                 active_goal_id TEXT,
-                active_concept_id TEXT NOT NULL DEFAULT 'builtin-default',
+                active_skill_id TEXT NOT NULL DEFAULT 'builtin-default',
                 updated_at TEXT NOT NULL
             );
             "#,
         )?;
+        // Schema 20: concepts became project-local skills. Move old rows and columns in place
+        // so every existing goal/concept database survives the upgrade.
+        let has_old_skills_table: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_old_skills_table > 0 {
+            connection.execute_batch(
+                r#"
+                INSERT OR REPLACE INTO skills
+                    (project_id, id, name, description, instructions, created_at, updated_at)
+                SELECT project_id, id, name, description, instructions, created_at, updated_at
+                FROM concepts;
+                DROP TABLE concepts;
+                "#,
+            )?;
+        }
+        let plan_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(plans)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if plan_columns.iter().any(|name| name == "concept_id") {
+            connection.execute_batch("ALTER TABLE plans RENAME COLUMN concept_id TO skill_id")?;
+        }
+        let state_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(project_goal_state)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if state_columns.iter().any(|name| name == "active_concept_id") {
+            connection.execute_batch(
+                "ALTER TABLE project_goal_state RENAME COLUMN active_concept_id TO active_skill_id",
+            )?;
+        }
         // Add the ID columns in place so existing project history survives the upgrade.
         for (table, column, statement) in [
             (
@@ -1254,6 +1288,7 @@ impl Store {
             ],
         )?;
         transaction.commit()?;
+        write_skill_file(Path::new(&root), &default_skill())?;
 
         Ok(summary)
     }
@@ -3273,7 +3308,7 @@ impl Store {
             "plans",
             "goal_revisions",
             "goals",
-            "concepts",
+            "skills",
             "project_goal_state",
             "function_schema_links",
             "fn_schema_edges",
@@ -3440,25 +3475,25 @@ impl Store {
         ))
     }
 
-    /// Reads the active goal/concept row or the builtin defaults.
+    /// Reads the active goal/skill row or the builtin defaults.
     fn load_goal_state(connection: &Connection, project_id: i64) -> Result<GoalState> {
         let row: Option<(Option<String>, String)> = connection
             .query_row(
-                "SELECT active_goal_id, active_concept_id FROM project_goal_state WHERE project_id = ?1",
+                "SELECT active_goal_id, active_skill_id FROM project_goal_state WHERE project_id = ?1",
                 [project_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((active_goal_id, active_concept_id)) => GoalState {
+            Some((active_goal_id, active_skill_id)) => GoalState {
                 active_goal_id,
-                active_concept_id,
+                active_skill_id,
             },
             None => GoalState::default(),
         })
     }
 
-    /// Upserts the project's active goal/concept pointers.
+    /// Upserts the project's active goal/skill pointers.
     fn write_goal_state(
         connection: &Connection,
         project_id: i64,
@@ -3467,18 +3502,13 @@ impl Store {
     ) -> Result<()> {
         connection.execute(
             "INSERT INTO project_goal_state
-             (project_id, active_goal_id, active_concept_id, updated_at)
+             (project_id, active_goal_id, active_skill_id, updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(project_id) DO UPDATE SET
                 active_goal_id = excluded.active_goal_id,
-                active_concept_id = excluded.active_concept_id,
+                active_skill_id = excluded.active_skill_id,
                 updated_at = excluded.updated_at",
-            params![
-                project_id,
-                state.active_goal_id,
-                state.active_concept_id,
-                now
-            ],
+            params![project_id, state.active_goal_id, state.active_skill_id, now],
         )?;
         Ok(())
     }
@@ -3491,7 +3521,7 @@ impl Store {
     ) -> Result<Option<PlanRecord>> {
         let row: Option<(String, String, String, String, i64, String, String, String)> = connection
             .query_row(
-                "SELECT id, goal_id, concept_id, title, goal_revision, summary, created_at,
+                "SELECT id, goal_id, skill_id, title, goal_revision, summary, created_at,
                             updated_at
                      FROM plans WHERE project_id = ?1 AND id = ?2",
                 params![project_id, plan_id],
@@ -3509,7 +3539,7 @@ impl Store {
                 },
             )
             .optional()?;
-        let Some((id, goal_id, concept_id, title, goal_revision, summary, created_at, updated_at)) =
+        let Some((id, goal_id, skill_id, title, goal_revision, summary, created_at, updated_at)) =
             row
         else {
             return Ok(None);
@@ -3546,7 +3576,7 @@ impl Store {
             id,
             goal_id,
             goal_revision,
-            concept_id,
+            skill_id,
             title,
             summary,
             patches,
@@ -4010,7 +4040,7 @@ impl Store {
                 .optional()?;
             let next_state = GoalState {
                 active_goal_id: next,
-                active_concept_id: state.active_concept_id,
+                active_skill_id: state.active_skill_id,
             };
             let now = Utc::now().to_rfc3339();
             Self::write_goal_state(&tx, project_id, &next_state, &now)?;
@@ -4019,14 +4049,14 @@ impl Store {
         Ok(true)
     }
 
-    /// Lists the builtin concept followed by project custom concepts.
-    pub fn list_concepts(&self, root: &Path) -> Result<Vec<ConceptRecord>> {
+    /// Lists the builtin skill followed by project custom skills.
+    pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        let mut concepts = vec![default_concept()];
+        let mut skills = vec![default_skill()];
         let mut statement = connection.prepare(
             "SELECT id, name, description, instructions, created_at, updated_at
-             FROM concepts WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+             FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
         )?;
         let rows = statement.query_map([project_id], |row| {
             Ok((
@@ -4040,7 +4070,7 @@ impl Store {
         })?;
         for row in rows {
             let (id, name, description, instructions, created_at, updated_at) = row?;
-            concepts.push(ConceptRecord {
+            skills.push(SkillRecord {
                 id,
                 name,
                 description,
@@ -4050,21 +4080,25 @@ impl Store {
                 updated_at,
             });
         }
-        Ok(concepts)
+        sync_skill_files(Path::new(&canonical_root(root)?), &skills)?;
+        Ok(skills)
     }
 
-    /// Reads one concept by id, including the builtin default.
-    pub fn get_concept(&self, root: &Path, concept_id: &str) -> Result<Option<ConceptRecord>> {
-        if concept_id == DEFAULT_CONCEPT_ID || concept_id.trim().is_empty() {
-            return Ok(Some(default_concept()));
+    /// Reads one skill by id, including the builtin default.
+    pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
+        let project_root = PathBuf::from(canonical_root(root)?);
+        if skill_id == DEFAULT_SKILL_ID || skill_id.trim().is_empty() {
+            let skill = default_skill();
+            write_skill_file(&project_root, &skill)?;
+            return Ok(Some(skill));
         }
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let row: Option<(String, String, String, String, String, String)> = connection
             .query_row(
                 "SELECT id, name, description, instructions, created_at, updated_at
-                 FROM concepts WHERE project_id = ?1 AND id = ?2",
-                params![project_id, concept_id],
+                 FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
                 |row| {
                     Ok((
                         row.get(0)?,
@@ -4077,8 +4111,8 @@ impl Store {
                 },
             )
             .optional()?;
-        Ok(row.map(
-            |(id, name, description, instructions, created_at, updated_at)| ConceptRecord {
+        let skill = row.map(
+            |(id, name, description, instructions, created_at, updated_at)| SkillRecord {
                 id,
                 name,
                 description,
@@ -4087,33 +4121,37 @@ impl Store {
                 created_at,
                 updated_at,
             },
-        ))
+        );
+        if let Some(skill) = &skill {
+            write_skill_file(&project_root, skill)?;
+        }
+        Ok(skill)
     }
 
-    /// Imports a custom planning concept for one project.
-    pub fn create_concept(
+    /// Imports a custom planning skill for one project.
+    pub fn create_skill(
         &self,
         root: &Path,
         name: &str,
         description: &str,
         instructions: &str,
-    ) -> Result<ConceptRecord> {
+    ) -> Result<SkillRecord> {
         let name = name.trim();
         let instructions = instructions.trim();
         if name.is_empty() || instructions.is_empty() {
-            bail!("concept name and instructions are required");
+            bail!("skill name and instructions are required");
         }
-        let id = new_assistant_id("concept");
+        let id = new_assistant_id("skill");
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         connection.execute(
-            "INSERT INTO concepts
+            "INSERT INTO skills
              (project_id, id, name, description, instructions, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
             params![project_id, id, name, description.trim(), instructions, now],
         )?;
-        Ok(ConceptRecord {
+        let skill = SkillRecord {
             id,
             name: name.to_owned(),
             description: description.trim().to_owned(),
@@ -4121,31 +4159,33 @@ impl Store {
             builtin: false,
             created_at: now.clone(),
             updated_at: now,
-        })
+        };
+        write_skill_file(Path::new(&canonical_root(root)?), &skill)?;
+        Ok(skill)
     }
 
-    /// Updates a custom concept; the builtin concept is immutable.
-    pub fn update_concept(
+    /// Updates a custom skill; the builtin skill is immutable.
+    pub fn update_skill(
         &self,
         root: &Path,
-        concept_id: &str,
+        skill_id: &str,
         name: &str,
         description: &str,
         instructions: &str,
-    ) -> Result<Option<ConceptRecord>> {
-        if concept_id == DEFAULT_CONCEPT_ID {
-            bail!("the builtin concept cannot be edited");
+    ) -> Result<Option<SkillRecord>> {
+        if skill_id == DEFAULT_SKILL_ID {
+            bail!("the builtin skill cannot be edited");
         }
         let name = name.trim();
         let instructions = instructions.trim();
         if name.is_empty() || instructions.is_empty() {
-            bail!("concept name and instructions are required");
+            bail!("skill name and instructions are required");
         }
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         let changed = connection.execute(
-            "UPDATE concepts SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
+            "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
              WHERE project_id = ?5 AND id = ?6",
             params![
                 name,
@@ -4153,65 +4193,70 @@ impl Store {
                 instructions,
                 now,
                 project_id,
-                concept_id
+                skill_id
             ],
         )?;
         if changed == 0 {
             return Ok(None);
         }
         let created_at: String = connection.query_row(
-            "SELECT created_at FROM concepts WHERE project_id = ?1 AND id = ?2",
-            params![project_id, concept_id],
+            "SELECT created_at FROM skills WHERE project_id = ?1 AND id = ?2",
+            params![project_id, skill_id],
             |row| row.get(0),
         )?;
-        Ok(Some(ConceptRecord {
-            id: concept_id.to_owned(),
+        let skill = SkillRecord {
+            id: skill_id.to_owned(),
             name: name.to_owned(),
             description: description.trim().to_owned(),
             instructions: instructions.to_owned(),
             builtin: false,
             created_at,
             updated_at: now,
-        }))
+        };
+        write_skill_file(Path::new(&canonical_root(root)?), &skill)?;
+        Ok(Some(skill))
     }
 
-    /// Deletes a custom concept; the builtin concept can never be deleted.
-    pub fn delete_concept(&self, root: &Path, concept_id: &str) -> Result<bool> {
-        if concept_id == DEFAULT_CONCEPT_ID {
-            bail!("the builtin concept cannot be deleted");
+    /// Deletes a custom skill; the builtin skill can never be deleted.
+    pub fn delete_skill(&self, root: &Path, skill_id: &str) -> Result<bool> {
+        if skill_id == DEFAULT_SKILL_ID {
+            bail!("the builtin skill cannot be deleted");
         }
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
         let deleted = tx.execute(
-            "DELETE FROM concepts WHERE project_id = ?1 AND id = ?2",
-            params![project_id, concept_id],
+            "DELETE FROM skills WHERE project_id = ?1 AND id = ?2",
+            params![project_id, skill_id],
         )?;
         if deleted > 0 {
             let mut state = Self::load_goal_state(&tx, project_id)?;
-            if state.active_concept_id == concept_id {
-                state.active_concept_id = DEFAULT_CONCEPT_ID.to_owned();
+            if state.active_skill_id == skill_id {
+                state.active_skill_id = DEFAULT_SKILL_ID.to_owned();
                 let now = Utc::now().to_rfc3339();
                 Self::write_goal_state(&tx, project_id, &state, &now)?;
             }
         }
         tx.commit()?;
+        if deleted > 0 {
+            remove_skill_file(Path::new(&canonical_root(root)?), skill_id);
+        }
         Ok(deleted > 0)
     }
 
-    /// Returns the project's active goal and concept pointers.
+    /// Returns the project's active goal and skill pointers.
     pub fn goal_state(&self, root: &Path) -> Result<GoalState> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
         Self::load_goal_state(&connection, project_id)
     }
 
-    /// Updates active goal/concept pointers; `Some("")` clears the active goal.
+    /// Updates active goal/skill pointers; `Some("")` clears the active goal.
     pub fn set_goal_state(
         &self,
         root: &Path,
         active_goal_id: Option<&str>,
-        active_concept_id: Option<&str>,
+        active_skill_id: Option<&str>,
     ) -> Result<GoalState> {
         let mut connection = self.lock();
         let tx = connection.transaction()?;
@@ -4228,28 +4273,28 @@ impl Store {
                 state.active_goal_id = Some(goal_id.to_owned());
             }
         }
-        if let Some(concept_id) = active_concept_id {
-            let concept_id = concept_id.trim();
-            let concept_id = if concept_id.is_empty() {
-                DEFAULT_CONCEPT_ID
+        if let Some(skill_id) = active_skill_id {
+            let skill_id = skill_id.trim();
+            let skill_id = if skill_id.is_empty() {
+                DEFAULT_SKILL_ID
             } else {
-                concept_id
+                skill_id
             };
-            let exists = if concept_id == DEFAULT_CONCEPT_ID {
+            let exists = if skill_id == DEFAULT_SKILL_ID {
                 true
             } else {
                 tx.query_row(
-                    "SELECT 1 FROM concepts WHERE project_id = ?1 AND id = ?2",
-                    params![project_id, concept_id],
+                    "SELECT 1 FROM skills WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, skill_id],
                     |row| row.get::<_, i64>(0),
                 )
                 .optional()?
                 .is_some()
             };
             if !exists {
-                bail!("unknown concept: {concept_id}");
+                bail!("unknown skill: {skill_id}");
             }
-            state.active_concept_id = concept_id.to_owned();
+            state.active_skill_id = skill_id.to_owned();
         }
         let now = Utc::now().to_rfc3339();
         Self::write_goal_state(&tx, project_id, &state, &now)?;
@@ -4257,28 +4302,28 @@ impl Store {
         Ok(state)
     }
 
-    /// Assembles the active goal, concept, latest plan and proposals for prompt injection.
+    /// Assembles the active goal, skill, latest plan and proposals for prompt injection.
     pub fn goal_context(&self, root: &Path) -> Result<GoalContext> {
         let state = self.goal_state(root)?;
         let goals = self.list_goals(root)?;
-        let concepts = self.list_concepts(root)?;
+        let skills = self.list_skills(root)?;
         let goal = match &state.active_goal_id {
             Some(id) => self.get_goal(root, id)?,
             None => None,
         };
-        let concept = concepts
+        let skill = skills
             .iter()
-            .find(|concept| concept.id == state.active_concept_id)
+            .find(|skill| skill.id == state.active_skill_id)
             .cloned()
-            .unwrap_or_else(default_concept);
+            .unwrap_or_else(default_skill);
         let mut goal_context = GoalContext {
             state,
             goal,
-            concept,
+            skill,
             plan: None,
             proposals: Vec::new(),
             goals,
-            concepts,
+            skills,
         };
         if let Some(goal) = &goal_context.goal {
             goal_context.proposals = self
@@ -4337,7 +4382,7 @@ impl Store {
         Self::load_plan(&connection, project_id, plan_id)
     }
 
-    /// Creates or replaces a plan after validating goal, concept and patch references.
+    /// Creates or replaces a plan after validating goal, skill and patch references.
     pub fn save_plan(&self, root: &Path, plan: &PlanRecord) -> Result<PlanRecord> {
         let mut connection = self.lock();
         let tx = connection.transaction()?;
@@ -4353,24 +4398,24 @@ impl Store {
         };
         let goal = Self::load_goal(&tx, project_id, &goal_id)?
             .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
-        let concept_id = if plan.concept_id.trim().is_empty() {
-            state.active_concept_id.clone()
+        let skill_id = if plan.skill_id.trim().is_empty() {
+            state.active_skill_id.clone()
         } else {
-            plan.concept_id.trim().to_owned()
+            plan.skill_id.trim().to_owned()
         };
-        let concept_ok = if concept_id == DEFAULT_CONCEPT_ID {
+        let skill_ok = if skill_id == DEFAULT_SKILL_ID {
             true
         } else {
             tx.query_row(
-                "SELECT 1 FROM concepts WHERE project_id = ?1 AND id = ?2",
-                params![project_id, concept_id],
+                "SELECT 1 FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
                 |row| row.get::<_, i64>(0),
             )
             .optional()?
             .is_some()
         };
-        if !concept_ok {
-            bail!("unknown concept: {concept_id}");
+        if !skill_ok {
+            bail!("unknown skill: {skill_id}");
         }
         let plan_id = if plan.id.trim().is_empty() {
             new_assistant_id("plan")
@@ -4492,13 +4537,13 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO plans
-             (project_id, id, goal_id, goal_revision, concept_id, title, summary, created_at,
+             (project_id, id, goal_id, goal_revision, skill_id, title, summary, created_at,
               updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(project_id, id) DO UPDATE SET
                 goal_id = excluded.goal_id,
                 goal_revision = excluded.goal_revision,
-                concept_id = excluded.concept_id,
+                skill_id = excluded.skill_id,
                 title = excluded.title,
                 summary = excluded.summary,
                 updated_at = excluded.updated_at",
@@ -4507,7 +4552,7 @@ impl Store {
                 plan_id,
                 goal_id,
                 goal_revision,
-                concept_id,
+                skill_id,
                 title,
                 summary,
                 created_at,
@@ -4543,7 +4588,7 @@ impl Store {
             id: plan_id,
             goal_id,
             goal_revision,
-            concept_id,
+            skill_id,
             title,
             summary,
             patches,
@@ -4592,6 +4637,73 @@ fn normalize_string_list(items: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// Filesystem-safe skill folder name derived from the stable skill id.
+fn skill_slug(skill_id: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in skill_id.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(lower);
+        } else {
+            pending_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "skill".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// Writes one project skill as `.agents/skills/<slug>/SKILL.md` so coding agents discover it.
+fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
+    let slug = skill_slug(&skill.id);
+    let directory = project_root.join(".agents").join("skills").join(&slug);
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("creating skill folder {}", directory.display()))?;
+    let description = if skill.description.trim().is_empty() {
+        skill.name.trim()
+    } else {
+        skill.description.trim()
+    };
+    let description_yaml = serde_json::to_string(description)?;
+    let body = format!(
+        "---\nname: {slug}\ndescription: {description_yaml}\n---\n\n# {}\n\n{}\n",
+        skill.name.trim(),
+        skill.instructions.trim()
+    );
+    let path = directory.join("SKILL.md");
+    if fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+        fs::write(&path, body).with_context(|| format!("writing skill file {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Materializes every skill of one project into its `.agents/skills` folder.
+fn sync_skill_files(project_root: &Path, skills: &[SkillRecord]) -> Result<()> {
+    for skill in skills {
+        write_skill_file(project_root, skill)?;
+    }
+    Ok(())
+}
+
+/// Removes the managed skill folder when its row is deleted.
+fn remove_skill_file(project_root: &Path, skill_id: &str) {
+    let directory = project_root
+        .join(".agents")
+        .join("skills")
+        .join(skill_slug(skill_id));
+    if directory.is_dir() {
+        let _ = fs::remove_dir_all(directory);
+    }
 }
 
 /// Canonical project key: absolute, symlink-free, forward slashes.
@@ -8603,7 +8715,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_nineteen_migrates_goal_tables_from_a_v18_store() {
+    fn schema_twenty_migrates_goal_tables_from_a_v18_store() {
         let dir = TestDir::new("goal-migrate");
         let db = dir.path().join("fnscope.db");
         {
@@ -8614,7 +8726,7 @@ mod tests {
                 "plans",
                 "goal_revisions",
                 "goals",
-                "concepts",
+                "skills",
                 "project_goal_state",
             ] {
                 connection
@@ -8641,7 +8753,7 @@ mod tests {
         for table in [
             "goals",
             "goal_revisions",
-            "concepts",
+            "skills",
             "plans",
             "plan_patches",
             "project_goal_state",
@@ -8655,6 +8767,144 @@ mod tests {
                 .expect("table lookup");
             assert_eq!(exists, 1, "{table} must exist after migration");
         }
+    }
+
+    #[test]
+    fn schema_twenty_migrates_concept_rows_columns_and_plan_skill_ids() {
+        let dir = TestDir::new("skill-migrate-19");
+        let db = dir.path().join("fnscope.db");
+        let root = dir.path().join("project");
+        let skill_id;
+        let goal_id;
+        {
+            let store = Store::open(&db).expect("open store");
+            store
+                .create_project(&root, &sample_blueprint())
+                .expect("create project");
+            let skill = store
+                .create_skill(&root, "Domain first", "entities first", "Plan entities")
+                .expect("skill");
+            skill_id = skill.id.clone();
+            let goal = store
+                .create_goal(
+                    &root,
+                    "Book rooms",
+                    "Let guests reserve rooms",
+                    Vec::new(),
+                    "test",
+                )
+                .expect("goal");
+            goal_id = goal.id.clone();
+            store
+                .set_goal_state(&root, Some(&goal_id), Some(&skill_id))
+                .expect("state");
+            let plan = store
+                .save_plan(
+                    &root,
+                    &PlanRecord {
+                        title: "Reservations".to_owned(),
+                        patches: vec![PlanPatch {
+                            title: "First patch".to_owned(),
+                            ..PlanPatch::default()
+                        }],
+                        ..PlanRecord::default()
+                    },
+                )
+                .expect("plan");
+            assert_eq!(plan.skill_id, skill_id);
+            // Rewind the database to the schema-19 names used before skills.
+            let connection = store.lock();
+            connection
+                .execute_batch(
+                    "ALTER TABLE project_goal_state RENAME COLUMN active_skill_id TO active_concept_id;
+                     ALTER TABLE plans RENAME COLUMN skill_id TO concept_id;
+                     ALTER TABLE skills RENAME TO concepts;
+                     UPDATE meta SET value = '19' WHERE key = 'schema_version';",
+                )
+                .expect("rewind to 19");
+        }
+        let store = Store::open(&db).expect("reopen migrates");
+        let state = store.goal_state(&root).expect("state");
+        assert_eq!(state.active_goal_id.as_deref(), Some(goal_id.as_str()));
+        assert_eq!(state.active_skill_id, skill_id);
+        let skills = store.list_skills(&root).expect("skills");
+        assert!(skills
+            .iter()
+            .any(|skill| skill.id == skill_id && skill.name == "Domain first"));
+        let plans = store.list_plans(&root).expect("plans");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].skill_id, skill_id);
+        let connection = store.lock();
+        let old_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("lookup concepts");
+        assert_eq!(old_table, 0);
+    }
+
+    #[test]
+    fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
+        let dir = TestDir::new("skill-files");
+        let root = dir.path().join("project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .create_project(&root, &sample_blueprint())
+            .expect("create project");
+        let builtin_file = root
+            .join(".agents")
+            .join("skills")
+            .join("builtin-default")
+            .join("SKILL.md");
+        let builtin_text = fs::read_to_string(&builtin_file).expect("builtin skill file");
+        assert!(builtin_text.contains("name: builtin-default"));
+        assert!(builtin_text.contains("description: \"Goal-driven planning"));
+        assert!(builtin_text.contains("Schema-by-schema"));
+        assert!(builtin_text.contains("Gradual code generation"));
+
+        let custom = store
+            .create_skill(
+                &root,
+                "Domain first",
+                "entities before flows",
+                "Start with entities\nThen drafts",
+            )
+            .expect("skill");
+        let custom_file = root
+            .join(".agents")
+            .join("skills")
+            .join(skill_slug(&custom.id))
+            .join("SKILL.md");
+        let custom_text = fs::read_to_string(&custom_file).expect("custom skill file");
+        assert!(custom_text.contains(&format!("name: {}", skill_slug(&custom.id))));
+        assert!(custom_text.contains("entities before flows"));
+        assert!(custom_text.contains("Start with entities"));
+        assert!(custom_text.contains("Then drafts"));
+
+        // Listing an existing project repairs a missing builtin skill file.
+        fs::remove_file(&builtin_file).expect("remove builtin file");
+        store.list_skills(&root).expect("list skills");
+        assert!(builtin_file.exists());
+
+        store
+            .update_skill(
+                &root,
+                &custom.id,
+                "Domain first v2",
+                "better",
+                "Entities, then patches",
+            )
+            .expect("update")
+            .expect("skill");
+        let updated_text = fs::read_to_string(&custom_file).expect("updated skill file");
+        assert!(updated_text.contains("Domain first v2"));
+        assert!(updated_text.contains("Entities, then patches"));
+
+        assert!(store.delete_skill(&root, &custom.id).expect("delete"));
+        assert!(!custom_file.exists());
+        assert!(builtin_file.exists());
     }
 
     #[test]
@@ -8758,36 +9008,36 @@ mod tests {
     }
 
     #[test]
-    fn concepts_include_builtin_and_support_custom_swap_and_delete() {
-        let (_dir, store, root) = project_with_store("concept-crud");
-        let concepts = store.list_concepts(&root).expect("list");
-        assert_eq!(concepts[0].id, DEFAULT_CONCEPT_ID);
-        assert!(concepts[0].builtin);
-        assert!(concepts[0].instructions.contains("Schema-by-schema"));
+    fn skills_include_builtin_and_support_custom_swap_and_delete() {
+        let (_dir, store, root) = project_with_store("skill-crud");
+        let skills = store.list_skills(&root).expect("list");
+        assert_eq!(skills[0].id, DEFAULT_SKILL_ID);
+        assert!(skills[0].builtin);
+        assert!(skills[0].instructions.contains("Schema-by-schema"));
         assert!(store
-            .update_concept(&root, DEFAULT_CONCEPT_ID, "Builtin", "", "changed")
+            .update_skill(&root, DEFAULT_SKILL_ID, "Builtin", "", "changed")
             .is_err());
-        assert!(store.delete_concept(&root, DEFAULT_CONCEPT_ID).is_err());
+        assert!(store.delete_skill(&root, DEFAULT_SKILL_ID).is_err());
 
         let custom = store
-            .create_concept(
+            .create_skill(
                 &root,
                 "Domain first",
                 "entities first",
                 "Start with entities\nThen drafts",
             )
-            .expect("create concept");
+            .expect("create skill");
         assert!(!custom.builtin);
         let state = store
             .set_goal_state(&root, None, Some(&custom.id))
             .expect("select custom");
-        assert_eq!(state.active_concept_id, custom.id);
+        assert_eq!(state.active_skill_id, custom.id);
         let context = store.goal_context(&root).expect("context");
-        assert_eq!(context.concept.name, "Domain first");
-        assert!(context.concept.instructions.contains("Then drafts"));
+        assert_eq!(context.skill.name, "Domain first");
+        assert!(context.skill.instructions.contains("Then drafts"));
 
         let updated = store
-            .update_concept(
+            .update_skill(
                 &root,
                 &custom.id,
                 "Domain first v2",
@@ -8795,19 +9045,19 @@ mod tests {
                 "Entities, then patches",
             )
             .expect("update")
-            .expect("concept");
+            .expect("skill");
         assert_eq!(updated.name, "Domain first v2");
         assert!(store
-            .get_concept(&root, &custom.id)
+            .get_skill(&root, &custom.id)
             .unwrap()
             .unwrap()
             .instructions
             .contains("patches"));
 
-        assert!(store.delete_concept(&root, &custom.id).expect("delete"));
+        assert!(store.delete_skill(&root, &custom.id).expect("delete"));
         let state = store.goal_state(&root).expect("state");
-        assert_eq!(state.active_concept_id, DEFAULT_CONCEPT_ID);
-        assert_eq!(store.list_concepts(&root).expect("list").len(), 1);
+        assert_eq!(state.active_skill_id, DEFAULT_SKILL_ID);
+        assert_eq!(store.list_skills(&root).expect("list").len(), 1);
     }
 
     #[test]
@@ -8887,7 +9137,7 @@ mod tests {
             .expect("save plan");
         assert_eq!(saved.goal_id, goal.id);
         assert_eq!(saved.goal_revision, 1);
-        assert_eq!(saved.concept_id, DEFAULT_CONCEPT_ID);
+        assert_eq!(saved.skill_id, DEFAULT_SKILL_ID);
         assert_eq!(saved.patches.len(), 2);
         assert_eq!(saved.patches[0].status, "planned");
         assert_eq!(store.list_plans(&root).expect("list").len(), 1);
@@ -8944,7 +9194,7 @@ mod tests {
     }
 
     #[test]
-    fn forget_removes_goal_concept_and_plan_rows() {
+    fn forget_removes_goal_skill_and_plan_rows() {
         let (_dir, store, root) = project_with_store("goal-forget");
         let goal = store
             .create_goal(
@@ -8955,11 +9205,11 @@ mod tests {
                 "import",
             )
             .expect("goal");
-        let concept = store
-            .create_concept(&root, "Mine", "", "My planning method")
-            .expect("concept");
+        let skill = store
+            .create_skill(&root, "Mine", "", "My planning method")
+            .expect("skill");
         store
-            .set_goal_state(&root, Some(&goal.id), Some(&concept.id))
+            .set_goal_state(&root, Some(&goal.id), Some(&skill.id))
             .expect("state");
         store
             .save_plan(
@@ -8979,7 +9229,7 @@ mod tests {
         for table in [
             "goals",
             "goal_revisions",
-            "concepts",
+            "skills",
             "plans",
             "plan_patches",
             "project_goal_state",

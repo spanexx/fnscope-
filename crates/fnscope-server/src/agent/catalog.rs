@@ -79,8 +79,8 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "terminal.open"
                     | "goal.list"
                     | "goal.get"
-                    | "concept.list"
-                    | "concept.get"
+                    | "skill.list"
+                    | "skill.get"
                     | "plan.list"
                     | "plan.get"
             ) || spec.name.starts_with("ui.")
@@ -361,7 +361,7 @@ fn all_tools() -> Vec<ToolSpec> {
         ),
         def(
             "goal.list",
-            "List every project goal and the active goal/concept pointers.",
+            "List every project goal and the active goal/skill pointers.",
             object(json!({}), &[]),
         ),
         def(
@@ -394,16 +394,16 @@ fn all_tools() -> Vec<ToolSpec> {
             ),
         ),
         def(
-            "concept.list",
-            "List the builtin and custom planning concepts and the active concept.",
+            "skill.list",
+            "List the builtin and custom planning skills and the active skill.",
             object(json!({}), &[]),
         ),
         def(
-            "concept.get",
-            "Read one planning concept (default: the active concept) with its instructions.",
+            "skill.get",
+            "Read one planning skill (default: the active skill) with its instructions.",
             object(
                 json!({
-                    "conceptId": { "type": "string" }
+                    "skillId": { "type": "string" }
                 }),
                 &[],
             ),
@@ -435,7 +435,7 @@ fn all_tools() -> Vec<ToolSpec> {
                 json!({
                     "id": { "type": "string" },
                     "goalId": { "type": "string" },
-                    "conceptId": { "type": "string" },
+                    "skillId": { "type": "string" },
                     "title": { "type": "string" },
                     "summary": { "type": "string" },
                     "goalRevision": { "type": "integer" },

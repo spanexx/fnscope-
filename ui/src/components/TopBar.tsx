@@ -46,8 +46,11 @@ interface TopBarProps {
   openingFolder: boolean;
   onOpenFolder: () => void;
   onNewProject: () => void;
-  /** Open the goal workspace dialog (goal, concept and per-patch plan). */
-  onOpenGoal: () => void;
+  /**
+   * Open the goal workspace dialog for the active project. Absent when no
+   * project is selected, because goals only exist inside projects.
+   */
+  onOpenGoal?: () => void;
 }
 
 /** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
@@ -151,16 +154,18 @@ export default function TopBar({
         <span className="hidden lg:inline">New project</span>
       </button>
 
-      <button
-        type="button"
-        aria-label="Goal workspace"
-        title="Set the project goal, swap planning concepts and read plans by patch"
-        onClick={onOpenGoal}
-        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-      >
-        <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-        <span className="hidden lg:inline">Goal</span>
-      </button>
+      {onOpenGoal ? (
+        <button
+          type="button"
+          aria-label="Goal workspace"
+          title="Set this project's goal, swap planning skills and read plans by patch"
+          onClick={onOpenGoal}
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          <span className="hidden lg:inline">Goal</span>
+        </button>
+      ) : null}
 
       {desktop ? (
         <IconButton

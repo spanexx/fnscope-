@@ -2509,39 +2509,48 @@ the generated sidecar config omits the `fnscope` provider/model override and the
 `model: { providerID, modelID }` with `variant` from `thinking`. The `FNSCOPE_OPENCODE_MODEL`
 environment override still wins.
 
-## 46. Goal, detachable Concept and per-patch Plan (2026-12-18, additive)
+## 46. Goal, detachable Skill and per-patch Plan (2026-12-18, additive)
 
-Store schema 19 adds project-scoped tables with foreign keys to `projects(id)`:
-`goals`, `goal_revisions`, `concepts`, `plans`, `plan_patches` and `project_goal_state`.
-`forget` deletes every row in these tables for the project. Existing v18 databases migrate by
-creating the missing tables and stamping `schema_version = 19`.
+Store schema 20 adds project-scoped tables with foreign keys to `projects(id)`:
+`goals`, `goal_revisions`, `skills`, `plans`, `plan_patches` and `project_goal_state`.
+Existing v18 databases migrate by creating the missing tables; v19 databases also rename the
+old `concepts` rows into `skills` and rename `plans.concept_id` / `project_goal_state.active_concept_id`
+to `skill_id` / `active_skill_id`; both stamp `schema_version = 20`.
+
+Every project skill is materialized as `.agents/skills/<slug>/SKILL.md` (YAML frontmatter `name`
++ `description`, then a heading and the skill instructions) so OpenCode and other coding agents
+discover project skills automatically. The builtin skill is written on project creation and
+repaired on skill listing; custom skills are written on create/update and their managed folder is
+removed on delete. `<slug>` is the skill id lowercased with non-alphanumeric runs replaced by `-`
+(`builtin-default`, `skill-<hex>`).
 
 Model types (`fnscope-model`) and constants:
 
-- `DEFAULT_CONCEPT_ID = "builtin-default"`; `default_concept() -> ConceptRecord` is the
-  code-owned planning concept that always exists and is immutable to users (schema-by-schema,
-  function-by-function, draft-by-draft, then gradual code generation).
+- `DEFAULT_SKILL_ID = "builtin-default"`; `default_skill() -> SkillRecord` is the
+  code-owned planning skill that always exists and is immutable to users, with a workflow for
+  schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
+  `plan.upsert`, then gradual code generation.
 - `GoalRecord { id, title, intent, constraints: Vec<String>, revision, created_at, updated_at }`.
 - `GoalRevision { id, goal_id, revision, title, intent, constraints, status, author, note, created_at }`
   where `status` is `approved | proposed | rejected` and `author` is `user | agent`.
-- `ConceptRecord { id, name, description, instructions, builtin, created_at, updated_at }`.
-- `GoalState { active_goal_id: Option<String>, active_concept_id }`.
+- `SkillRecord { id, name, description, instructions, builtin, created_at, updated_at }`.
+- `GoalState { active_goal_id: Option<String>, active_skill_id }`.
 - `PlanPatch { id, title, summary, status, schema_ids, draft_ids, depends_on }` with status
   `planned | in_progress | done`.
-- `PlanRecord { id, goal_id, goal_revision, concept_id, title, summary, patches, created_at, updated_at }`.
-- `GoalContext { state, goal, concept, plan, proposals, goals, concepts }`.
+- `PlanRecord { id, goal_id, goal_revision, skill_id, title, summary, patches, created_at, updated_at }`.
+- `GoalContext { state, goal, skill, plan, proposals, goals, skills }`.
 - `parse_goal_text(&str) -> (String, String, Vec<String>)` accepts JSON `{title,intent,constraints}`
   or plain text where the first non-empty line is the title and the rest is the intent.
 
 Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
 `propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
-`list_concepts`, `get_concept`, `create_concept`, `update_concept`, `delete_concept`,
+`list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
 `goal_state`, `set_goal_state`, `goal_context`, `list_plans`, `plans_for_goal`, `get_plan`,
 `save_plan`, `delete_plan`. `update_goal` appends an `approved` revision authored by the caller;
 `propose_goal_edit` appends a `proposed` revision authored by `agent` and never changes the live
 goal; approval copies that revision onto the goal, rejection leaves the goal unchanged. The
-builtin concept cannot be updated or deleted; deleting the active custom concept resets the
-active concept to builtin. `save_plan` fills omitted `goal_id`/`concept_id` from active state,
+builtin skill cannot be updated or deleted; deleting the active custom skill resets the
+active skill to builtin. `save_plan` fills omitted `goal_id`/`skill_id` from active state,
 validates schema/draft references against stored blueprint records and `depends_on` against
 patch ids.
 
@@ -2554,35 +2563,40 @@ HTTP routes (same scope resolution as schemas; JSON error `{ error }`, 400 inval
 - `DELETE /api/scopes/{id}/goals/{goal_id}` -> `{ ok, deleted }`
 - `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/approve` -> updated goal
 - `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/reject` -> rejected revision
-- `GET /api/scopes/{id}/concepts` -> `{ concepts, activeConceptId }`
-- `POST /api/scopes/{id}/concepts` body `{ name, description?, instructions }` -> concept
-- `PUT /api/scopes/{id}/concepts/{concept_id}` -> updated custom concept
-- `DELETE /api/scopes/{id}/concepts/{concept_id}` -> `{ ok, deleted }`
+- `GET /api/scopes/{id}/skills` -> `{ skills, activeSkillId }`
+- `POST /api/scopes/{id}/skills` body `{ name, description?, instructions }` -> skill
+- `PUT /api/scopes/{id}/skills/{skill_id}` -> updated custom skill
+- `DELETE /api/scopes/{id}/skills/{skill_id}` -> `{ ok, deleted }`
 - `GET /api/scopes/{id}/plans?goalId=` -> `{ plans }`
 - `GET /api/scopes/{id}/plans/{plan_id}` -> plan
 - `POST /api/scopes/{id}/plans` body plan -> saved plan
 - `DELETE /api/scopes/{id}/plans/{plan_id}` -> `{ ok, deleted }`
-- `GET|PUT /api/scopes/{id}/goal-state` body `{ activeGoalId?, activeConceptId? }` -> state
+- `GET|PUT /api/scopes/{id}/goal-state` body `{ activeGoalId?, activeSkillId? }` -> state
 
 Agent tools (catalog + unified registry for builtin, OpenCode and external engines; read tools
 allowed in `plan` mode, mutations denied): `goal.list`, `goal.get`, `goal.proposeEdit`,
-`concept.list`, `concept.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
+`skill.list`, `skill.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
 `goal.proposeEdit` is the only agent write to goals and always produces a proposed revision.
 `answer_in_scope` appends a `Goal workspace:` block to the shared turn context containing the
-active concept instructions, active goal/runtime constraints, the latest plan with every patch
+active skill instructions, active goal/runtime constraints, the latest plan with every patch
 and its schema/draft/dependency references, pending proposals and the rule that the agent plans
 from the goal and may only propose edits. `runtime_rules` carries the same rules for every engine.
 
-CLI: `fnscope goal list|import|show|approve|reject`, `fnscope concept list|import`, and
+CLI: `fnscope goal list|import|show|approve|reject`, `fnscope skill list|import`, and
 `fnscope plan list` accept `--path` and optional `--db`/`--json`; `--file` on imports accepts JSON
 or plain text.
 
-UI: top-bar Goal button opens the Goal workspace dialog (Goal, Concept, Plan by patch tabs).
-The dialog imports/edits goals, lists revisions with Approve/Reject for proposals, lists builtin
-and custom concepts with active selection/import/delete, and shows plans with ordered patches
-whose schema and draft ids open the corresponding block. Type labels in Inputs, Return type and
-Return fields that resolve to a project schema or draft (case/separator-insensitive, unwrapping
-arrays, `<...>` wrappers, generics and unions via `ui/src/lib/typeLinks.ts`) render as buttons
-that call the existing schema/draft inspector navigation; non-matching labels stay plain text.
-The locked five `ViewId` canvas views are unchanged.
+UI: the top-bar Goal button appears only while an active stored project is selected; with no
+projects it is absent and removing the last project closes the workspace. Every Goal workspace
+names its active project and states that goals/skills/plans live inside that project while the
+assistant and operator stay global. The Goal tab writes a title plus Markdown goal in a
+Write/Preview editor with constraints, renders the active goal as Markdown, edits as approved
+revisions, lists project goals and shows history with Approve/Reject for proposals; import of
+JSON/plain text remains available. The Skill and Plan by patch tabs show skills and ordered
+plans whose schema/draft ids open the corresponding block. Type labels in function Inputs,
+Return type, Return fields and draft Story inputs/returns that resolve to a project schema or
+draft (case/separator-insensitive, unwrapping arrays, `<...>` wrappers, generics and unions via
+`ui/src/lib/typeLinks.ts`) render as buttons calling the existing schema/draft inspector
+navigation; non-matching labels stay plain text. The locked five `ViewId` canvas views are
+unchanged.
 

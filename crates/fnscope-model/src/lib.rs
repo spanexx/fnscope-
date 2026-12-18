@@ -1429,26 +1429,29 @@ pub struct GeneratePlan {
     pub applied: bool,
 }
 
-/// Built-in concept that guides goal-driven planning when the user has not swapped concepts.
-pub const DEFAULT_CONCEPT_ID: &str = "builtin-default";
+/// Built-in skill that guides goal-driven planning when the user has not swapped skills.
+pub const DEFAULT_SKILL_ID: &str = "builtin-default";
 
-/// The original fnscope planning concept, always present and never stored per project.
+/// The original fnscope planning skill, always present and never stored per project.
 ///
 /// It walks planning schema-by-schema, then function-by-function, then draft-by-draft,
 /// before gradual code generation so any engine following it produces reviewable plans.
-pub fn default_concept() -> ConceptRecord {
-    ConceptRecord {
-        id: DEFAULT_CONCEPT_ID.to_owned(),
-        name: "fnscope default concept".to_owned(),
+pub fn default_skill() -> SkillRecord {
+    SkillRecord {
+        id: DEFAULT_SKILL_ID.to_owned(),
+        name: "fnscope default planning skill".to_owned(),
         description: "Goal-driven planning from data model to gradual code generation.".to_owned(),
         instructions: "Plan from the user's goal, one patch at a time.\n\
+Workflow:\n\
 1. Schema-by-schema: name the persistent entities, fields, relations and constraints needed by \
 each goal patch. Create real schemas before drafting behaviour.\n\
 2. Function-by-function: for each goal patch list the draft functions (kind, name, inputs, \
 outputs, errors and which schemas they read or mutate). Wire each draft to those schemas.\n\
 3. Draft-by-draft: detail ordered steps, validation, branch cases and error paths inside each \
 draft so the behaviour is complete before code exists.\n\
-4. Gradual code generation: order patches so foundational schemas and drafts land first; only \
+4. Save the ordered patches with plan.upsert, linking the real schemaIds and draftIds and \
+listing dependsOn patch ids.\n\
+5. Gradual code generation: order patches so foundational schemas and drafts land first; only \
 then generate code for one coherent patch at a time, verify it, and move to the next.\n\
 Base every patch on the current approved goal; propose goal edits for approval instead of \
 changing the goal yourself."
@@ -1522,11 +1525,11 @@ pub struct GoalRevision {
     pub created_at: String,
 }
 
-/// Detachable planning concept; `builtin-default` is provided by code, others are per project.
+/// Detachable planning skill; `builtin-default` is provided by code, others are per project.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ConceptRecord {
-    /// Stable id; `builtin-default` for the shipped concept.
+pub struct SkillRecord {
+    /// Stable id; `builtin-default` for the shipped skill.
     #[serde(default)]
     pub id: String,
     /// Display name.
@@ -1535,44 +1538,44 @@ pub struct ConceptRecord {
     /// Short description of the planning method.
     #[serde(default)]
     pub description: String,
-    /// Full instructions injected into every agent turn when this concept is active.
+    /// Full instructions injected into every agent turn when this skill is active.
     #[serde(default)]
     pub instructions: String,
-    /// True only for the code-owned default concept.
+    /// True only for the code-owned default skill.
     #[serde(default)]
     pub builtin: bool,
-    /// Creation instant; empty for the builtin concept.
+    /// Creation instant; empty for the builtin skill.
     #[serde(default)]
     pub created_at: String,
-    /// Last update instant; empty for the builtin concept.
+    /// Last update instant; empty for the builtin skill.
     #[serde(default)]
     pub updated_at: String,
 }
 
-/// Project-level active goal and concept pointers.
+/// Project-level active goal and skill pointers.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalState {
     /// Currently active goal id, when the project has one.
     #[serde(default)]
     pub active_goal_id: Option<String>,
-    /// Currently active concept id.
-    #[serde(default = "default_concept_id")]
-    pub active_concept_id: String,
+    /// Currently active skill id.
+    #[serde(default = "default_skill_id")]
+    pub active_skill_id: String,
 }
 
 impl Default for GoalState {
     fn default() -> Self {
         Self {
             active_goal_id: None,
-            active_concept_id: default_concept_id(),
+            active_skill_id: default_skill_id(),
         }
     }
 }
 
-/// Supplies the builtin concept id when older payloads omit it.
-fn default_concept_id() -> String {
-    DEFAULT_CONCEPT_ID.to_owned()
+/// Supplies the builtin skill id when older payloads omit it.
+fn default_skill_id() -> String {
+    DEFAULT_SKILL_ID.to_owned()
 }
 
 /// One ordered planning patch inside a plan; references real blueprint records.
@@ -1607,7 +1610,7 @@ fn default_patch_status() -> String {
     "planned".to_owned()
 }
 
-/// A goal-driven plan made of ordered patches; stored per goal and concept.
+/// A goal-driven plan made of ordered patches; stored per goal and skill.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanRecord {
@@ -1620,9 +1623,9 @@ pub struct PlanRecord {
     /// Goal revision the plan targets.
     #[serde(default)]
     pub goal_revision: i64,
-    /// Concept used to produce the plan.
+    /// Skill used to produce the plan.
     #[serde(default)]
-    pub concept_id: String,
+    pub skill_id: String,
     /// Plan title.
     #[serde(default)]
     pub title: String,
@@ -1640,19 +1643,19 @@ pub struct PlanRecord {
     pub updated_at: String,
 }
 
-/// Everything the store knows about the active goal, concept and latest plan.
+/// Everything the store knows about the active goal, skill and latest plan.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalContext {
-    /// Active goal/concept pointers.
+    /// Active goal/skill pointers.
     #[serde(default)]
     pub state: GoalState,
     /// Active approved goal, when any.
     #[serde(default)]
     pub goal: Option<GoalRecord>,
-    /// Active concept record (falls back to the builtin default).
+    /// Active skill record (falls back to the builtin default).
     #[serde(default)]
-    pub concept: ConceptRecord,
+    pub skill: SkillRecord,
     /// Latest plan for the active goal, when any.
     #[serde(default)]
     pub plan: Option<PlanRecord>,
@@ -1662,9 +1665,9 @@ pub struct GoalContext {
     /// Every goal in the project.
     #[serde(default)]
     pub goals: Vec<GoalRecord>,
-    /// Builtin plus custom concepts.
+    /// Builtin plus custom skills.
     #[serde(default)]
-    pub concepts: Vec<ConceptRecord>,
+    pub skills: Vec<SkillRecord>,
 }
 
 /// Parses goal import text: JSON goal (`title`, `intent`, `constraints`) or plain text

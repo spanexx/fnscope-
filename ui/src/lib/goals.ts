@@ -1,6 +1,6 @@
 /**
- * Goal, concept and per-patch plan shapes plus tolerant normalizers for the
- * additive goal/concept/plan HTTP routes. Pure helpers live here so the UI
+ * Goal, skill and per-patch plan shapes plus tolerant normalizers for the
+ * additive goal/skill/plan HTTP routes. Pure helpers live here so the UI
  * tests can bundle them without React.
  */
 
@@ -30,7 +30,7 @@ export interface GoalRevision {
   createdAt: string;
 }
 
-export interface ConceptRecord {
+export interface SkillRecord {
   id: string;
   name: string;
   description: string;
@@ -42,7 +42,7 @@ export interface ConceptRecord {
 
 export interface GoalState {
   activeGoalId: string | null;
-  activeConceptId: string;
+  activeSkillId: string;
 }
 
 export interface PlanPatch {
@@ -59,7 +59,7 @@ export interface PlanRecord {
   id: string;
   goalId: string;
   goalRevision: number;
-  conceptId: string;
+  skillId: string;
   title: string;
   summary: string;
   patches: PlanPatch[];
@@ -72,9 +72,9 @@ export interface GoalListResult {
   state: GoalState;
 }
 
-export interface ConceptListResult {
-  concepts: ConceptRecord[];
-  activeConceptId: string;
+export interface SkillListResult {
+  skills: SkillRecord[];
+  activeSkillId: string;
 }
 
 export interface GoalDetailResult {
@@ -133,8 +133,8 @@ export function parseGoalText(input: string): {
   return { title, intent, constraints: [] };
 }
 
-/** Parses concept import text: JSON (`name`, `description`, `instructions`) or plain. */
-export function parseConceptText(input: string): {
+/** Parses skill import text: JSON (`name`, `description`, `instructions`) or plain. */
+export function parseSkillText(input: string): {
   name: string;
   description: string;
   instructions: string;
@@ -198,7 +198,7 @@ export function normalizeGoalRevision(value: unknown): GoalRevision | null {
   };
 }
 
-export function normalizeConcept(value: unknown): ConceptRecord | null {
+export function normalizeSkill(value: unknown): SkillRecord | null {
   if (!isRecord(value)) return null;
   const id = text(value.id).trim();
   const name = text(value.name).trim();
@@ -220,7 +220,7 @@ export function normalizeGoalState(value: unknown): GoalState {
   const activeGoal = raw.activeGoalId;
   return {
     activeGoalId: typeof activeGoal === 'string' && activeGoal ? activeGoal : null,
-    activeConceptId: text(raw.activeConceptId, 'builtin-default') || 'builtin-default',
+    activeSkillId: text(raw.activeSkillId, 'builtin-default') || 'builtin-default',
   };
 }
 
@@ -252,7 +252,7 @@ export function normalizePlanRecord(value: unknown): PlanRecord | null {
     id,
     goalId: text(value.goalId),
     goalRevision: count(value.goalRevision),
-    conceptId: text(value.conceptId, 'builtin-default'),
+    skillId: text(value.skillId, 'builtin-default'),
     title,
     summary: text(value.summary),
     patches,
@@ -284,16 +284,16 @@ export function normalizeGoalDetail(raw: unknown): GoalDetailResult {
   };
 }
 
-export function normalizeConceptList(raw: unknown): ConceptListResult {
+export function normalizeSkillList(raw: unknown): SkillListResult {
   const record = isRecord(raw) ? raw : {};
-  const concepts = Array.isArray(record.concepts)
-    ? record.concepts
-        .map(normalizeConcept)
-        .filter((concept): concept is ConceptRecord => Boolean(concept))
+  const skills = Array.isArray(record.skills)
+    ? record.skills
+        .map(normalizeSkill)
+        .filter((skill): skill is SkillRecord => Boolean(skill))
     : [];
   return {
-    concepts,
-    activeConceptId: text(record.activeConceptId, 'builtin-default') || 'builtin-default',
+    skills,
+    activeSkillId: text(record.activeSkillId, 'builtin-default') || 'builtin-default',
   };
 }
 
@@ -319,9 +319,9 @@ export function planProgress(plan: PlanRecord): { done: number; total: number } 
   };
 }
 
-/** Display name for a concept id, falling back to the id itself. */
-export function conceptName(concepts: ConceptRecord[], conceptId: string): string {
-  return concepts.find((concept) => concept.id === conceptId)?.name ?? conceptId;
+/** Display name for a skill id, falling back to the id itself. */
+export function skillName(skills: SkillRecord[], skillId: string): string {
+  return skills.find((skill) => skill.id === skillId)?.name ?? skillId;
 }
 
 /** Latest plan for a goal, or null. */
@@ -330,4 +330,20 @@ export function latestPlan(plans: PlanRecord[]): PlanRecord | null {
   return [...plans].sort((a, b) =>
     (a.updatedAt || a.createdAt).localeCompare(b.updatedAt || b.createdAt)
   )[plans.length - 1];
+}
+
+/** Collapses Markdown goal text into one plain preview sentence. */
+export function plainSummary(markdown: string, limit = 160): string {
+  const text = markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[*_~>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 1))}…`;
 }

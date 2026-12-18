@@ -893,6 +893,11 @@ function WorkspaceApp() {
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
 
+  // Goals live inside projects: dropping the last project closes the goal dialog.
+  useEffect(() => {
+    if (!scope && goalOpen) setGoalOpen(false);
+  }, [scope, goalOpen]);
+
   /** A server-owned write in #sN changed files; reload the graph and keyed views. */
   useEffect(() => {
     const handler = () => {
@@ -2629,7 +2634,7 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
-          onOpenGoal={() => setGoalOpen(true)}
+          onOpenGoal={scope && !scope.compatibility ? () => setGoalOpen(true) : undefined}
         />
       }
       sidebar={
@@ -2910,14 +2915,16 @@ function WorkspaceApp() {
         onCreated={newProjectCreated}
         initialDraft={newProjectDraft}
       />
-      <GoalDialog
-        open={goalOpen}
-        scope={scope}
-        onClose={() => setGoalOpen(false)}
-        onOpenSchema={openSchemaEditor}
-        onOpenDraft={openDraftEditor}
-        onAskAssistant={openAssistant}
-      />
+      {scope && !scope.compatibility ? (
+        <GoalDialog
+          open={goalOpen}
+          scope={scope}
+          onClose={() => setGoalOpen(false)}
+          onOpenSchema={openSchemaEditor}
+          onOpenDraft={openDraftEditor}
+          onAskAssistant={openAssistant}
+        />
+      ) : null}
       <GenerateDialog
         plan={generatePlan}
         onConfirm={confirmGenerate}

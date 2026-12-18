@@ -1281,3 +1281,44 @@ NSIS desktop bundle, `check-surfaces.sh` returned `SURFACES_OK` and the installe
 was verified through WebView2 devtools: UI mounted with no console errors, the composer model pill
 opened the shared picker (OpenCode group, Free badges, Default/None/High variant panel), and
 `/api/health` reported `ui_hash: 8908aa915fb8e8a4`.
+
+### 119 — 2026-12-18 (Goal workspace: user-owned goal, detachable concepts, per-patch plans, clickable types)
+
+User request (verbatim): " I want the user to be able to set up their goal for the project. The
+
+### 119 — 2026-12-18 (Goal workspace: user-owned goal, detachable concepts, per-patch plans, clickable types)
+
+User request (verbatim): "I want the user to be able to set up their goal for the project. The
+goal should be persistent and user-owned. The agent should build plans from the goal, and it may
+only propose edits to a goal for the user to approve. Also I want concepts to be detachable/
+pluggable: the user can swap in their own concept. Ship an original default concept that guides
+planning schema-by-schema, function-by-function, draft-by-draft, then gradual code generation. I
+want the plans shown per patch of the goal and to see how the AI plans from a goal. Also make the
+input parameter types like `create reservation` clickable to view the referenced model/type.
+Install locally and let me walk through it in the browser: create a project, import a goal, and
+prompt the in-browser AI to produce schema/function/draft plans."
+
+Decisions recorded at decision time in `docs/features/goal-concepts/GRILL-goal-concepts.txt`
+(`Status: Locked`, each `[agent decision]` with WHY/SOURCE): goal persistence/revisions (schema
+19), pluggable concepts with code-owned builtin, ordered per-patch plans validated against real
+schemas/drafts, unified agent tools + shared prompt context for every engine, HTTP/CLI/Goal
+dialog surface, clickable input/return type labels resolved to schemas/drafts. Why: preserve the
+user-owned goal boundary while making planning work identically in builtin/OpenCode/external
+engines and reviewable patch by patch. Source: user request + AGENTS.md lock/three-surface rules.
+
+Action: Feature pack `docs/features/goal-concepts/` (GRILL/PRD-TRD/IMPL/pre+post sims/VERIFY);
+drift D-50 and contract §46 added. Store schema 19 adds goals, goal_revisions, concepts, plans,
+plan_patches, project_goal_state with v18→v19 migration and forget cleanup. Server adds goal/
+concept/plan/goal-state routes, agent tools `goal.*`/`concept.*`/`plan.*` (plan-mode read-only),
+shared `Goal workspace:` context injected in `answer_in_scope`, and guidance rules. CLI adds
+`goal`/`concept`/`plan` commands. UI adds top-bar Goal dialog (goal import/edit, proposal
+approve/reject, concept swap/import, plans per patch with schema/draft links) and clickable
+Inputs/Return/Return-field type badges via `typeLinks.ts`.
+
+Verification: `cargo fmt --all -- --check`; `cargo test --workspace` green (store 65, server 323,
+UI bundle test 177, all workspace suites); `npm --prefix ui test` 177 passed (3 new goal/type-link
+tests); `npm --prefix ui run check` -> `UI_CHECK_OK (160 source files)`; `bash ui/build.sh`
+rebuilt dist; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash
+docs/features/goal-concepts/simulate-post.sh` -> `POST_SIM_OK`. Feature commit `3a51cf0` pushed
+on `feature/goal-concepts`; Desktop workflow run `50284476236` started for Windows CLI + Tauri
+artifacts.

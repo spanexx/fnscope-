@@ -1,17 +1,17 @@
-//! Native goal, concept and plan tools shared by every agent engine.
+//! Native goal, skill and plan tools shared by every agent engine.
 //!
 //! Agent code can read the user-owned goal, propose edits that wait for user
-//! approval, inspect detachable concepts and store ordered per-patch plans.
+//! approval, inspect detachable skills and store ordered per-patch plans.
 //! It can never approve a proposal or mutate the goal directly.
 
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
-use fnscope_model::{PlanRecord, DEFAULT_CONCEPT_ID};
+use fnscope_model::{PlanRecord, DEFAULT_SKILL_ID};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// One goal/concept/plan tool; `name` is the canonical catalog name.
+/// One goal/skill/plan tool; `name` is the canonical catalog name.
 pub struct GoalTool {
     name: &'static str,
     root: PathBuf,
@@ -29,15 +29,15 @@ impl GoalTool {
     }
 }
 
-/// Every goal, concept and plan tool to register for one turn.
+/// Every goal, skill and plan tool to register for one turn.
 pub fn goal_tools(root: impl Into<PathBuf>, store: Arc<Store>) -> Vec<Box<dyn Tool>> {
     let root = root.into();
     [
         "goal.list",
         "goal.get",
         "goal.proposeEdit",
-        "concept.list",
-        "concept.get",
+        "skill.list",
+        "skill.get",
         "plan.list",
         "plan.get",
         "plan.upsert",
@@ -82,16 +82,16 @@ fn constraints_arg(call: &ToolCall) -> Option<Vec<String>> {
 impl Tool for GoalTool {
     fn spec(&self) -> ToolSpec {
         let description = match self.name {
-            "goal.list" => "List every project goal and the active goal/concept pointers.",
+            "goal.list" => "List every project goal and the active goal/skill pointers.",
             "goal.get" => "Read one goal (default: the active goal) with revisions and plans.",
             "goal.proposeEdit" => {
                 "Propose an edit to the user-owned goal. This only records a proposed revision; the user must approve it."
             }
-            "concept.list" => {
-                "List the builtin and custom planning concepts and the active concept."
+            "skill.list" => {
+                "List the builtin and custom planning skills and the active skill."
             }
-            "concept.get" => {
-                "Read one planning concept (default: the active concept) with its instructions."
+            "skill.get" => {
+                "Read one planning skill (default: the active skill) with its instructions."
             }
             "plan.list" => "List saved plans, optionally filtered by goalId.",
             "plan.get" => "Read one plan with its ordered patches.",
@@ -123,9 +123,9 @@ impl Tool for GoalTool {
                 "properties": { "goalId": { "type": "string" } },
                 "additionalProperties": false
             }),
-            "concept.get" => json!({
+            "skill.get" => json!({
                 "type": "object",
-                "properties": { "conceptId": { "type": "string" } },
+                "properties": { "skillId": { "type": "string" } },
                 "additionalProperties": false
             }),
             "plan.get" | "plan.delete" => json!({
@@ -139,7 +139,7 @@ impl Tool for GoalTool {
                 "properties": {
                     "id": { "type": "string" },
                     "goalId": { "type": "string" },
-                    "conceptId": { "type": "string" },
+                    "skillId": { "type": "string" },
                     "title": { "type": "string" },
                     "summary": { "type": "string" },
                     "goalRevision": { "type": "integer" },
@@ -271,21 +271,21 @@ impl Tool for GoalTool {
                     }
                 }
             }
-            "concept.list" => match (self.store.list_concepts(root), self.store.goal_state(root)) {
-                (Ok(concepts), Ok(state)) => ToolResult::done(
-                    format!("{} concept(s)", concepts.len()),
-                    json!({ "concepts": concepts, "activeConceptId": state.active_concept_id }),
+            "skill.list" => match (self.store.list_skills(root), self.store.goal_state(root)) {
+                (Ok(skills), Ok(state)) => ToolResult::done(
+                    format!("{} skill(s)", skills.len()),
+                    json!({ "skills": skills, "activeSkillId": state.active_skill_id }),
                 ),
                 (Err(error), _) | (_, Err(error)) => {
-                    ToolResult::failed(format!("could not read concepts: {error}"))
+                    ToolResult::failed(format!("could not read skills: {error}"))
                 }
             },
-            "concept.get" => {
-                let concept_id = if let Some(id) = text_arg(call, "conceptId") {
+            "skill.get" => {
+                let skill_id = if let Some(id) = text_arg(call, "skillId") {
                     id
                 } else {
                     match self.store.goal_state(root) {
-                        Ok(state) => state.active_concept_id,
+                        Ok(state) => state.active_skill_id,
                         Err(error) => {
                             return ToolResult::failed(format!(
                                 "could not read goal state: {error}"
@@ -293,18 +293,17 @@ impl Tool for GoalTool {
                         }
                     }
                 };
-                let concept_id = if concept_id.trim().is_empty() {
-                    DEFAULT_CONCEPT_ID.to_owned()
+                let skill_id = if skill_id.trim().is_empty() {
+                    DEFAULT_SKILL_ID.to_owned()
                 } else {
-                    concept_id
+                    skill_id
                 };
-                match self.store.get_concept(root, &concept_id) {
-                    Ok(Some(concept)) => ToolResult::done(
-                        format!("concept {}", concept.name),
-                        json!({ "concept": concept }),
-                    ),
-                    Ok(None) => ToolResult::failed(format!("unknown concept: {concept_id}")),
-                    Err(error) => ToolResult::failed(format!("could not read concept: {error}")),
+                match self.store.get_skill(root, &skill_id) {
+                    Ok(Some(skill)) => {
+                        ToolResult::done(format!("skill {}", skill.name), json!({ "skill": skill }))
+                    }
+                    Ok(None) => ToolResult::failed(format!("unknown skill: {skill_id}")),
+                    Err(error) => ToolResult::failed(format!("could not read skill: {error}")),
                 }
             }
             "plan.list" => {
@@ -446,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn concept_and_plan_tools_work_through_the_registry_names() {
+    fn skill_and_plan_tools_work_through_the_registry_names() {
         let (root, store) = temp_project();
         let goal = store
             .create_goal(
@@ -475,11 +474,11 @@ mod tests {
             fnscope_store::CreateSchemaOutcome::Created(schema) => schema.id,
             fnscope_store::CreateSchemaOutcome::Duplicate => panic!("duplicate"),
         };
-        let concepts = GoalTool::new("concept.list", &root, Arc::clone(&store))
-            .execute(&call("concept.list", json!({})));
-        assert!(concepts.ok);
-        assert_eq!(concepts.data["concepts"][0]["id"], DEFAULT_CONCEPT_ID);
-        assert_eq!(concepts.data["concepts"][0]["builtin"], true);
+        let skills = GoalTool::new("skill.list", &root, Arc::clone(&store))
+            .execute(&call("skill.list", json!({})));
+        assert!(skills.ok);
+        assert_eq!(skills.data["skills"][0]["id"], DEFAULT_SKILL_ID);
+        assert_eq!(skills.data["skills"][0]["builtin"], true);
 
         let plan = GoalTool::new("plan.upsert", &root, Arc::clone(&store));
         let result = plan.execute(&call(
@@ -495,7 +494,7 @@ mod tests {
         ));
         assert!(result.ok, "{}", result.summary);
         assert_eq!(result.data["plan"]["goalId"], goal.id);
-        assert_eq!(result.data["plan"]["conceptId"], DEFAULT_CONCEPT_ID);
+        assert_eq!(result.data["plan"]["skillId"], DEFAULT_SKILL_ID);
         assert_eq!(result.data["plan"]["patches"].as_array().unwrap().len(), 2);
     }
 

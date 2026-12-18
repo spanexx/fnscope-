@@ -861,8 +861,6 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "blueprint.upsertEdge",
         "blueprint.upsertSchema",
         "blueprint.wireEdge",
-        "concept.get",
-        "concept.list",
         "flow.run",
         "goal.get",
         "goal.list",
@@ -871,6 +869,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "plan.get",
         "plan.list",
         "plan.upsert",
+        "skill.get",
+        "skill.list",
         "terminal.open",
         "terminal.read",
         "terminal.run",
@@ -932,7 +932,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(registry.is_executable("blueprint.getDraft"));
     assert!(registry.is_executable("blueprint.getSchema"));
     assert!(registry.is_executable("goal.proposeEdit"));
-    assert!(registry.is_executable("concept.get"));
+    assert!(registry.is_executable("skill.get"));
     assert!(registry.is_executable("plan.upsert"));
     assert!(registry.is_executable("plan.delete"));
     let plan_tools: Vec<String> = crate::agent::catalog::tools_for_mode("plan")
@@ -942,8 +942,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     for read_tool in [
         "goal.list",
         "goal.get",
-        "concept.list",
-        "concept.get",
+        "skill.list",
+        "skill.get",
         "plan.list",
         "plan.get",
     ] {

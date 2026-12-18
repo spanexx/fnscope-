@@ -25,15 +25,16 @@ async function bundle(entry, name) {
 const { shortPath, formatCount } = await bundle('src/lib/format.ts', 'format');
 const {
   parseGoalText,
-  parseConceptText,
+  parseSkillText,
   normalizeGoalList,
   normalizeGoalDetail,
-  normalizeConceptList,
+  normalizeSkillList,
   normalizePlanList,
   planProgress,
   patchStatusLabel,
   latestPlan,
-  conceptName,
+  skillName,
+  plainSummary,
 } = await bundle('src/lib/goals.ts', 'goals');
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/lib/typeLinks.ts',
@@ -5130,7 +5131,7 @@ test('canvas gestures never start from a portal dialog or an interactive card', 
   );
 });
 
-test('goal and concept text import accepts JSON and plain text', () => {
+test('goal and skill text import accepts JSON and plain text', () => {
   assert.deepEqual(
     parseGoalText(
       '{"title":"Book rooms","intent":"Let guests reserve rooms","constraints":["no overbooking"]}'
@@ -5148,19 +5149,19 @@ test('goal and concept text import accepts JSON and plain text', () => {
   });
   assert.equal(parseGoalText('Single line goal').title, 'Single line goal');
   assert.deepEqual(
-    parseConceptText(
+    parseSkillText(
       '{"name":"Layers","description":"bottom up","instructions":"Plan data first then drafts"}'
     ),
     { name: 'Layers', description: 'bottom up', instructions: 'Plan data first then drafts' }
   );
-  assert.deepEqual(parseConceptText('Layers\nSchema first\nThen drafts'), {
+  assert.deepEqual(parseSkillText('Layers\nSchema first\nThen drafts'), {
     name: 'Layers',
     description: '',
     instructions: 'Schema first\nThen drafts',
   });
 });
 
-test('goal, concept and plan payloads normalize plan-by-patch data', () => {
+test('goal, skill and plan payloads normalize plan-by-patch data', () => {
   const list = normalizeGoalList({
     goals: [
       {
@@ -5171,12 +5172,12 @@ test('goal, concept and plan payloads normalize plan-by-patch data', () => {
         revision: 3,
       },
     ],
-    state: { activeGoalId: 'goal_1', activeConceptId: 'concept_x' },
+    state: { activeGoalId: 'goal_1', activeSkillId: 'skill_x' },
   });
   assert.equal(list.goals.length, 1);
   assert.equal(list.goals[0].revision, 3);
   assert.deepEqual(list.goals[0].constraints, ['no double booking']);
-  assert.equal(list.state.activeConceptId, 'concept_x');
+  assert.equal(list.state.activeSkillId, 'skill_x');
 
   const detail = normalizeGoalDetail({
     goal: list.goals[0],
@@ -5188,7 +5189,7 @@ test('goal, concept and plan payloads normalize plan-by-patch data', () => {
         id: 'plan_1',
         goalId: 'goal_1',
         goalRevision: 1,
-        conceptId: 'builtin-default',
+        skillId: 'builtin-default',
         title: 'Reservations',
         patches: [
           { id: 'p1', title: 'Schema', schemaIds: ['schema_1'], status: 'done' },
@@ -5204,22 +5205,24 @@ test('goal, concept and plan payloads normalize plan-by-patch data', () => {
   assert.deepEqual(planProgress(plan), { done: 1, total: 2 });
   assert.equal(patchStatusLabel('in_progress'), 'in progress');
 
-  const concepts = normalizeConceptList({
-    concepts: [
-      { id: 'builtin-default', name: 'fnscope default concept', instructions: 'Schema-by-schema', builtin: true },
-      { id: 'concept_x', name: 'Custom', instructions: 'My method' },
+  const skills = normalizeSkillList({
+    skills: [
+      { id: 'builtin-default', name: 'fnscope default skill', instructions: 'Schema-by-schema', builtin: true },
+      { id: 'skill_x', name: 'Custom', instructions: 'My method' },
     ],
-    activeConceptId: 'concept_x',
+    activeSkillId: 'skill_x',
   });
-  assert.equal(concepts.concepts[0].builtin, true);
-  assert.equal(concepts.concepts[1].builtin, false);
-  assert.equal(conceptName(concepts.concepts, 'concept_x'), 'Custom');
-  assert.equal(concepts.activeConceptId, 'concept_x');
+  assert.equal(skills.skills[0].builtin, true);
+  assert.equal(skills.skills[1].builtin, false);
+  assert.equal(skillName(skills.skills, 'skill_x'), 'Custom');
+  assert.equal(skills.activeSkillId, 'skill_x');
 
   const older = { ...plan, id: 'plan_old', updatedAt: '2026-01-01T00:00:00Z' };
   const newer = { ...plan, id: 'plan_new', updatedAt: '2026-02-01T00:00:00Z' };
   assert.equal(latestPlan([newer, older])?.id, 'plan_new');
   assert.equal(normalizePlanList({ plans: [newer] }).length, 1);
+  assert.equal(plainSummary('# Book rooms\n- Guests can **reserve** a room\n- Staff can mark it ready'), 'Book rooms Guests can reserve a room Staff can mark it ready');
+  assert.equal(plainSummary('a'.repeat(20), 10).endsWith('…'), true);
 });
 
 test('type labels resolve to schemas or drafts through wrappers and unions', () => {

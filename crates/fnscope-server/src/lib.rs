@@ -271,12 +271,12 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             post(goals::reject_goal),
         )
         .route(
-            "/api/scopes/{id}/concepts",
-            get(goals::list_concepts).post(goals::create_concept),
+            "/api/scopes/{id}/skills",
+            get(goals::list_skills).post(goals::create_skill),
         )
         .route(
-            "/api/scopes/{id}/concepts/{concept_id}",
-            put(goals::update_concept).delete(goals::delete_concept),
+            "/api/scopes/{id}/skills/{skill_id}",
+            put(goals::update_skill).delete(goals::delete_skill),
         )
         .route(
             "/api/scopes/{id}/plans",
@@ -2962,7 +2962,7 @@ async fn answer_in_scope(
         context.push_str("\n\nScreen snapshot:\n");
         context.push_str(&serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_owned()));
     }
-    // Every engine sees the same user-owned goal, active concept instructions and
+    // Every engine sees the same user-owned goal, active skill instructions and
     // latest per-patch plan before the turn runs.
     if let (Some(store), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) {
         if let Ok(goal_context) = store.goal_context(Path::new(root)) {
@@ -8802,7 +8802,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn goal_concept_plan_routes_round_trip_and_map_errors() {
+    async fn goal_skill_plan_routes_round_trip_and_map_errors() {
         let dir = std::env::temp_dir().join(format!(
             "fnscope-goal-routes-{}-{}",
             std::process::id(),
@@ -8821,7 +8821,7 @@ mod tests {
         let empty = body_json(empty).await;
         assert_eq!(empty["goals"].as_array().unwrap().len(), 0);
         assert!(empty["state"]["activeGoalId"].is_null());
-        assert_eq!(empty["state"]["activeConceptId"], "builtin-default");
+        assert_eq!(empty["state"]["activeSkillId"], "builtin-default");
 
         let created = call(
             app.clone(),
@@ -8951,20 +8951,20 @@ mod tests {
         );
         assert_eq!(detail["revisions"].as_array().unwrap().len(), 4);
 
-        let concepts = call(
+        let skills = call(
             app.clone(),
-            schema_request("GET", &format!("{base}/concepts"), None),
+            schema_request("GET", &format!("{base}/skills"), None),
         )
         .await;
-        let concepts = body_json(concepts).await;
-        assert_eq!(concepts["concepts"][0]["id"], "builtin-default");
-        assert_eq!(concepts["concepts"][0]["builtin"], true);
+        let skills = body_json(skills).await;
+        assert_eq!(skills["skills"][0]["id"], "builtin-default");
+        assert_eq!(skills["skills"][0]["builtin"], true);
 
-        let created_concept = call(
+        let created_skill = call(
             app.clone(),
             schema_request(
                 "POST",
-                &format!("{base}/concepts"),
+                &format!("{base}/skills"),
                 Some(json!({
                     "name": "Domain first",
                     "description": "entities before flows",
@@ -8973,30 +8973,27 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(created_concept.status(), StatusCode::OK);
-        let created_concept = body_json(created_concept).await;
-        let concept_id = created_concept["id"]
-            .as_str()
-            .expect("concept id")
-            .to_owned();
+        assert_eq!(created_skill.status(), StatusCode::OK);
+        let created_skill = body_json(created_skill).await;
+        let skill_id = created_skill["id"].as_str().expect("skill id").to_owned();
 
         let selected = call(
             app.clone(),
             schema_request(
                 "PUT",
                 &format!("{base}/goal-state"),
-                Some(json!({ "activeConceptId": concept_id })),
+                Some(json!({ "activeSkillId": skill_id })),
             ),
         )
         .await;
         assert_eq!(selected.status(), StatusCode::OK);
-        assert_eq!(body_json(selected).await["activeConceptId"], concept_id);
+        assert_eq!(body_json(selected).await["activeSkillId"], skill_id);
 
-        let updated_concept = call(
+        let updated_skill = call(
             app.clone(),
             schema_request(
                 "PUT",
-                &format!("{base}/concepts/{concept_id}"),
+                &format!("{base}/skills/{skill_id}"),
                 Some(json!({
                     "name": "Domain first v2",
                     "description": "entities before flows",
@@ -9005,14 +9002,14 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(updated_concept.status(), StatusCode::OK);
-        assert_eq!(body_json(updated_concept).await["name"], "Domain first v2");
+        assert_eq!(updated_skill.status(), StatusCode::OK);
+        assert_eq!(body_json(updated_skill).await["name"], "Domain first v2");
 
         let builtin_edit = call(
             app.clone(),
             schema_request(
                 "PUT",
-                &format!("{base}/concepts/builtin-default"),
+                &format!("{base}/skills/builtin-default"),
                 Some(json!({ "name": "X", "instructions": "Y" })),
             ),
         )
@@ -9020,7 +9017,7 @@ mod tests {
         assert_eq!(builtin_edit.status(), StatusCode::BAD_REQUEST);
         let builtin_delete = call(
             app.clone(),
-            schema_request("DELETE", &format!("{base}/concepts/builtin-default"), None),
+            schema_request("DELETE", &format!("{base}/skills/builtin-default"), None),
         )
         .await;
         assert_eq!(builtin_delete.status(), StatusCode::BAD_REQUEST);
@@ -9046,7 +9043,7 @@ mod tests {
         let plan_id = saved_plan["id"].as_str().expect("plan id").to_owned();
         assert_eq!(saved_plan["goalId"], goal_id);
         assert_eq!(saved_plan["goalRevision"], 3);
-        assert_eq!(saved_plan["conceptId"], concept_id);
+        assert_eq!(saved_plan["skillId"], skill_id);
         assert_eq!(saved_plan["patches"].as_array().unwrap().len(), 2);
         assert_eq!(saved_plan["patches"][1]["dependsOn"][0], "patch_schema");
 
@@ -9092,18 +9089,18 @@ mod tests {
         .await;
         assert_eq!(missing_plan.status(), StatusCode::NOT_FOUND);
 
-        let deleted_concept = call(
+        let deleted_skill = call(
             app.clone(),
-            schema_request("DELETE", &format!("{base}/concepts/{concept_id}"), None),
+            schema_request("DELETE", &format!("{base}/skills/{skill_id}"), None),
         )
         .await;
-        assert_eq!(deleted_concept.status(), StatusCode::OK);
+        assert_eq!(deleted_skill.status(), StatusCode::OK);
         let state = call(
             app.clone(),
             schema_request("GET", &format!("{base}/goal-state"), None),
         )
         .await;
-        assert_eq!(body_json(state).await["activeConceptId"], "builtin-default");
+        assert_eq!(body_json(state).await["activeSkillId"], "builtin-default");
 
         let bad_goal = call(
             app.clone(),
