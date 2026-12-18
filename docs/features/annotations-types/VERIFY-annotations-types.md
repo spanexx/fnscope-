@@ -138,9 +138,10 @@ Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), `2aa4a1f` (Phase 2 
 - WSL CLI reinstalled from the tree (`cargo install --path crates/fnscope-cli --locked
   --force --root ~/.local`); CLI `type`, `annotation`, `change` commands verified live.
 - Desktop workflow run `50376127773` (commit `2aa4a1f`): `Package Windows CLI`,
-  `Package Windows x64` and `Package macOS Apple Silicon` succeeded; `Package Linux x64`
-  failed in CI (not a code gate; Windows/user surfaces built and installed) and
-  `Package macOS Intel` was still in progress at recording time.
+  `Package Windows x64`, `Package macOS Intel` and `Package macOS Apple Silicon`
+  succeeded; `Package Linux x64` failed in Tauri bundling when the bundler could not
+  download its AppImage helper (`io: Connection refused`), a CI/network failure rather
+  than a code gate; Windows/user surfaces built and installed.
 - Windows CLI refreshed from `cli-windows-x64` artifact (`fnscope 0.19.0`, ui stamp
   `cf1bf274b63d899b`).
 - Tauri desktop NSIS `fnscope_0.19.0_x64-setup.exe` from `desktop-windows-x64` installed
