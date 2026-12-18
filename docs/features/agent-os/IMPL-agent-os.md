@@ -8,6 +8,9 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
 | 1 | `feature/agent-os-kernel` | Store engine_sessions + engine registry/kernel + Built-in/OpenCode/External drivers + AI settings/health/engines API + tests |
 | 2 | `feature/opencode-driver-native` | Unified provider settings config, SSE streaming, permission bridge, UI tools in MCP bridge + tests |
 | 3 | `feature/agent-os-lifecycle` | One-click install/discovery, cleanup lifecycle, visible session log API/UI/export + tests + surfaces |
+| 4 | `feature/agent-os-trust` | Trust-layer fixes from the live limited-access exports (consoles, live UI, cancel/hydration, draft schema, Python invokeFn, permission rows) |
+| 5 | `feature/agent-os-native-guidance` | Shared native fnscope guidance for every engine + automatic MCP-vs-CLI A/B runner |
+| 6 | `feature/agent-os-catalog-settings` | Curated one-click agent catalog, unified Engine/Model/Thinking selector, context-ceiling relabel/hide |
 
 ## Phase 0 — docs + pre-sim
 - [x] GRILL-agent-os.txt locked
@@ -69,6 +72,34 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
 - [x] Commit each layer green, push, open PR, register native `gh stack` chain; never merge.
 - [x] Rebuild/install surfaces where feasible and run `bash scripts/check-surfaces.sh`; verify
       desktop window + live smoke.
+
+## Phase 5 — Trust layer (layer 4, `feature/agent-os-trust`)
+- [x] Windows agent-runtime spawns hide consoles (`CREATE_NO_WINDOW` in `agent/process.rs` used by
+      OpenCode sidecar, taskkill, external adapters and npx typecheck).
+- [x] Live UI: `ThoughtStarted`/`ThoughtDelta` count as scope work; tool proposals stay queued
+      until `ActionStarted`; interim prose flushes before tool work; EventSource keyed by scope
+      id; reconnect/busy poll discovers new assistant scopes; `ResizeObserver` snap-to-bottom and
+      thought auto-follow.
+- [x] Cancellation: `run_sidecar_turn` returns `cancelled` without `FinalReply`; UI rehydrates
+      the durable archive after Stop/error.
+- [x] Schema/capability/approval: draft `kind` required in typed schema; Python stateful class
+      sequences in `workspace.invokeFn` (harness + tests); canonical permission previews/actions;
+      permission/tool row merge and benign 404 replies.
+- [ ] Full gates, commit Layer 4 green, push, stack registration.
+
+## Phase 6 — Native guidance + A/B runner (layer 5, `feature/agent-os-native-guidance`)
+- [ ] Shared native fnscope guidance source; OpenCode `system` prompt + external engine request
+      guidance + mode rules; tests for presence/content and no keys in temp files.
+- [ ] Automatic MCP-vs-CLI A/B runner endpoint/script/fixture with structured comparison output
+      and unit tests.
+- [ ] Full gates, commit Layer 5 green, push, stack registration.
+
+## Phase 7 — Catalog + unified settings (layer 6, `feature/agent-os-catalog-settings`)
+- [ ] Curated agent catalog metadata/API + one-click install actions (OpenCode, Codex, Claude
+      Code, Kimi; custom adapter secondary).
+- [ ] Unified Engine/Model/Thinking selector + context-ceiling relabel/hide when external engine
+      owns context; tests and export metadata.
+- [ ] Full gates, commit Layer 6 green, push, surfaces rebuild/verify.
 
 ## Verification commands
 - Store: `cargo test -p fnscope-store engine_session`

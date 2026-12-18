@@ -6,6 +6,7 @@
 //! and exports keep working unchanged.
 
 use crate::agent::permission::{self, ServerPermission};
+use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
 use crate::agent::stream;
 use crate::agent::trace::Tracer;
@@ -215,12 +216,14 @@ pub struct OpencodeProvider {
 fn kill_process_tree(child: &mut Child) {
     if cfg!(windows) {
         let pid = child.id().to_string();
-        let _ = Command::new("taskkill")
+        let mut taskkill = Command::new("taskkill");
+        taskkill
             .args(["/PID", &pid, "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        hide_console(&mut taskkill);
+        let _ = taskkill.status();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -892,6 +895,7 @@ fn sidecar_command(bin: &Path, port: u16) -> Command {
         "--port",
         &port.to_string(),
     ]);
+    hide_console(&mut command);
     command
 }
 
@@ -1815,7 +1819,34 @@ impl TurnState {
         }
     }
 
-    fn observe_tool_part(&mut self, part: &Value, emitter: &mut Emitter) {
+    /// Emits the step's accumulated prose once, before its first tool or at a
+    /// non-final step finish, so milestones appear as soon as text completes.
+    fn flush_interim_text(&mut self, message_id: &str, emitter: &mut Emitter) {
+        let Some(step) = self.steps.get_mut(message_id) else {
+            return;
+        };
+        if step.interim_emitted {
+            return;
+        }
+        let content = step
+            .text_parts
+            .values()
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if content.is_empty() {
+            return;
+        }
+        step.interim_emitted = true;
+        let step_number = step.step;
+        emitter.emit(AgentEvent::InterimMessage {
+            step: step_number,
+            content,
+        });
+    }
+
+    fn observe_tool_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let tool = part
             .get("tool")
             .and_then(Value::as_str)
@@ -1835,27 +1866,49 @@ impl TurnState {
             .to_owned();
         let input = state.get("input").cloned().unwrap_or_else(|| json!({}));
         let input_is_empty = input.as_object().is_some_and(|object| object.is_empty());
-        let track = self.tools.entry(call_id.clone()).or_default();
-        track.last_status = Some(status.clone());
-        if !track.proposed && (status != "pending" || !input_is_empty) {
-            track.proposed = true;
-            track.started = true;
-            let preview = args_preview(&input, 600);
+        let (propose, start, completed, failed) = {
+            let track = self.tools.entry(call_id.clone()).or_default();
+            track.last_status = Some(status.clone());
+            let propose = !track.proposed && (status != "pending" || !input_is_empty);
+            if propose {
+                track.proposed = true;
+            }
+            // A tool is only "started" once OpenCode reports it running (or has
+            // already advanced past pending in a coalesced snapshot).
+            let start = track.proposed
+                && !track.started
+                && matches!(status.as_str(), "running" | "completed" | "error");
+            if start {
+                track.started = true;
+            }
+            let completed = !track.observed && status == "completed";
+            if completed {
+                track.observed = true;
+            }
+            let failed = !track.observed && status == "error";
+            if failed {
+                track.observed = true;
+            }
+            (propose, start, completed, failed)
+        };
+        if propose {
+            self.flush_interim_text(message_id, emitter);
             emitter.emit(AgentEvent::ActionProposed {
                 call_id: call_id.clone(),
                 tool: canonical_tool_name(&tool),
-                args_preview: preview,
+                args_preview: args_preview(&input, 600),
                 args: Some(input.clone()),
                 risk: "unknown".to_owned(),
                 reason: None,
             });
+        }
+        if start {
             emitter.emit(AgentEvent::ActionStarted {
                 call_id: call_id.clone(),
                 label: tool_action_label(&tool, &input),
             });
         }
-        if !track.observed && status == "completed" {
-            track.observed = true;
+        if completed {
             let parsed = parsed_tool_output(&state);
             let duration = match (
                 state.pointer("/time/start").and_then(Value::as_u64),
@@ -1892,8 +1945,7 @@ impl TurnState {
                 emitter.emit(AgentEvent::WorkspaceInvalidated { paths });
             }
         }
-        if !track.observed && status == "error" {
-            track.observed = true;
+        if failed {
             emitter.emit(AgentEvent::ActionFailed {
                 call_id: call_id.clone(),
                 error: tool_error_text(&tool, &state),
@@ -1909,39 +1961,14 @@ impl TurnState {
             .unwrap_or("stop")
             .to_owned();
         self.complete_thought(emitter, message_id, None);
-        let step_number = self
-            .steps
-            .get(message_id)
-            .map(|step| step.step)
-            .unwrap_or(1);
-        let text = self
-            .steps
-            .get(message_id)
-            .map(|step| {
-                step.text_parts
-                    .values()
-                    .filter(|text| !text.trim().is_empty())
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            })
-            .unwrap_or_default();
-        let mut emit_interim = false;
         if let Some(step) = self.steps.get_mut(message_id) {
             if !step.finished {
                 step.finished = true;
                 step.finish_reason = Some(reason.clone());
-                if !text.trim().is_empty() && reason != "stop" && !step.interim_emitted {
-                    step.interim_emitted = true;
-                    emit_interim = true;
-                }
             }
         }
-        if emit_interim {
-            emitter.emit(AgentEvent::InterimMessage {
-                step: step_number,
-                content: text.trim().to_owned(),
-            });
+        if reason != "stop" {
+            self.flush_interim_text(message_id, emitter);
         }
     }
 
@@ -1966,7 +1993,7 @@ impl TurnState {
                     }
                 }
             }
-            "tool" => self.observe_tool_part(part, emitter),
+            "tool" => self.observe_tool_part(message_id, part, emitter),
             "step-finish" => self.observe_step_finish(message_id, part, emitter),
             _ => {}
         }
@@ -2416,6 +2443,11 @@ fn trace_record(
     }
 }
 
+fn is_benign_permission_reply_status(status: u16) -> bool {
+    // OpenCode answers 404 when an "always" reply already resolved a queued ask.
+    status == 404
+}
+
 /// Sends one permission decision back to OpenCode.
 fn reply_opencode_permission(
     client: &OpenCodeClient,
@@ -2434,10 +2466,55 @@ fn reply_opencode_permission(
         }
     };
     let (status, response) = client.post_json(&format!("/permission/{request_id}/reply"), &body)?;
-    if status >= 400 {
+    if status >= 400 && !is_benign_permission_reply_status(status) {
         anyhow::bail!("OpenCode permission reply failed (HTTP {status}): {response}");
     }
     Ok(())
+}
+
+/// Human preview for an approval card; OpenCode's raw `*` pattern is not useful.
+fn permission_preview(policy_name: &str, patterns: &[String], args: &Value) -> String {
+    match policy_name {
+        "terminal.run" | "terminal.send" => {
+            let command = args
+                .get("command")
+                .and_then(Value::as_str)
+                .map(|command| clip_text(command, 160))
+                .unwrap_or_default();
+            if command.is_empty() {
+                format!("OpenCode requests {policy_name}")
+            } else {
+                format!("OpenCode requests {policy_name}: {command}")
+            }
+        }
+        "workspace.write_file" | "workspace.patch_file" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|path| !path.is_empty() && *path != "*");
+            match path {
+                Some(path) => format!("OpenCode requests {policy_name}: {path}"),
+                None => format!("OpenCode requests {policy_name}: a project file"),
+            }
+        }
+        "workspace.generateCode" => {
+            "OpenCode requests workspace.generateCode: generate project code".to_owned()
+        }
+        _ => {
+            let detail = patterns
+                .iter()
+                .map(|pattern| pattern.trim())
+                .filter(|pattern| !pattern.is_empty() && *pattern != "*")
+                .collect::<Vec<_>>()
+                .join(", ");
+            if detail.is_empty() {
+                format!("OpenCode requests {policy_name}")
+            } else {
+                format!("OpenCode requests {policy_name}: {detail}")
+            }
+        }
+    }
 }
 
 /// Routes one OpenCode permission request through fnscope's policy and UI reply route.
@@ -2534,19 +2611,16 @@ fn handle_permission_event(
             }
         }
         Effect::Ask => {
-            let resources = if patterns.is_empty() {
-                vec![permission.clone()]
-            } else {
-                patterns.clone()
-            };
-            let preview = if patterns.is_empty() {
-                format!("OpenCode requests `{permission}`")
-            } else {
-                format!("OpenCode requests `{permission}`: {}", patterns.join(", "))
-            };
+            let resources = patterns
+                .iter()
+                .map(|pattern| pattern.trim())
+                .filter(|pattern| !pattern.is_empty() && *pattern != "*")
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let preview = permission_preview(&policy_name, &patterns, &args);
             emitter.emit(AgentEvent::PermissionAsked {
                 call_id: request_id.clone(),
-                action: permission.clone(),
+                action: policy_name.clone(),
                 resources,
                 preview,
             });
@@ -2975,38 +3049,55 @@ fn run_sidecar_turn(
         })),
     );
 
-    let final_messages = match client.messages(&session_id) {
-        Ok(messages) => messages,
-        Err(error) => {
-            trace(
-                "messages.final_failed",
+    let (reason, answer) = finalize_turn_outcome(end_reason, || {
+        let final_messages = match client.messages(&session_id) {
+            Ok(messages) => messages,
+            Err(error) => {
+                trace(
+                    "messages.final_failed",
+                    clip_text(&error.to_string(), 400),
+                    Some(json!({ "error": error.to_string() })),
+                );
+                Vec::new()
+            }
+        };
+        state.observe_messages(&final_messages, emitter);
+        match client.todos(&session_id) {
+            Ok(todos) => state.observe_todos(&todos, emitter),
+            Err(error) => trace(
+                "todos.final_failed",
                 clip_text(&error.to_string(), 400),
-                Some(json!({ "error": error.to_string() })),
-            );
-            Vec::new()
+                None,
+            ),
         }
-    };
-    state.observe_messages(&final_messages, emitter);
-    match client.todos(&session_id) {
-        Ok(todos) => state.observe_todos(&todos, emitter),
-        Err(error) => trace(
-            "todos.final_failed",
-            clip_text(&error.to_string(), 400),
+        let answer = state.finish(emitter);
+        trace(
+            "turn.finalize",
+            format!(
+                "messages={} tasks={} answerChars={}",
+                final_messages.len(),
+                state.tasks.len(),
+                answer.chars().count()
+            ),
             None,
-        ),
+        );
+        answer
+    });
+    Ok((reason, answer))
+}
+
+/// Maps the loop's terminal state to the sealed scope reason.
+///
+/// A cancelled turn never runs final reconciliation or emits a final reply.
+fn finalize_turn_outcome<F>(end_reason: &'static str, finalize: F) -> (&'static str, String)
+where
+    F: FnOnce() -> String,
+{
+    if end_reason == "cancelled" {
+        ("cancelled", String::new())
+    } else {
+        ("final", finalize())
     }
-    let answer = state.finish(emitter);
-    trace(
-        "turn.finalize",
-        format!(
-            "messages={} tasks={} answerChars={}",
-            final_messages.len(),
-            state.tasks.len(),
-            answer.chars().count()
-        ),
-        None,
-    );
-    Ok(("final", answer))
 }
 
 /// Builds the prompt sent to OpenCode with project context and fnscope guidance.
@@ -3186,6 +3277,171 @@ mod tests {
         assert!(!kinds.iter().any(|kind| kind == "ThoughtCompleted"));
         assert!(kinds.iter().any(|kind| kind == "StepStarted"));
         assert!(kinds.iter().any(|kind| kind == "Observation"));
+    }
+
+    #[test]
+    fn cancelled_turn_skips_finalization_and_final_reply() {
+        let mut finalized = false;
+        let (reason, answer) = finalize_turn_outcome("cancelled", || {
+            finalized = true;
+            "unexpected".to_owned()
+        });
+        assert_eq!(reason, "cancelled");
+        assert!(answer.is_empty());
+        assert!(!finalized);
+        let (reason, answer) = finalize_turn_outcome("session_idle", || "done".to_owned());
+        assert_eq!(reason, "final");
+        assert_eq!(answer, "done");
+    }
+
+    #[test]
+    fn permission_helpers_canonicalize_preview_and_tolerate_404() {
+        assert!(is_benign_permission_reply_status(404));
+        assert!(!is_benign_permission_reply_status(500));
+        let generate = permission_preview(
+            "workspace.generateCode",
+            &["*".to_owned()],
+            &json!({ "dryRun": false }),
+        );
+        assert!(generate.contains("workspace.generateCode"), "{generate}");
+        assert!(!generate.contains("fnscope_"), "{generate}");
+        let shell = permission_preview("terminal.run", &[], &json!({ "command": "python -c 1" }));
+        assert!(shell.contains("python -c 1"), "{shell}");
+    }
+
+    #[test]
+    fn pending_tool_is_queued_then_started_when_running() {
+        let (root, store) = temp_store("tool-lifecycle");
+        let store = Arc::new(store);
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut state = TurnState::new(HashSet::new());
+        let tool = |status: &str, output: Option<&str>| {
+            let mut tool_state = json!({
+                "status": status,
+                "input": { "path": "app/main.py", "content": "print(1)\n" }
+            });
+            if let Some(output) = output {
+                tool_state["output"] = json!(output);
+                tool_state["time"] = json!({ "start": 1000, "end": 1042 });
+            }
+            json!({
+                "id": "p_tool", "type": "tool", "tool": "fnscope_workspace_write_file",
+                "callID": "call_tool", "state": tool_state
+            })
+        };
+        state.observe_messages(
+            &[assistant_message("msg_tool", vec![tool("pending", None)])],
+            &mut emitter,
+        );
+        let kinds = |store: &Store| -> Vec<String> {
+            store
+                .list_agent_events("s1", 0)
+                .expect("events")
+                .into_iter()
+                .map(|event| event.kind)
+                .collect()
+        };
+        let pending = kinds(&store);
+        assert_eq!(
+            pending
+                .iter()
+                .filter(|kind| *kind == "ActionProposed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            pending
+                .iter()
+                .filter(|kind| *kind == "ActionStarted")
+                .count(),
+            0
+        );
+
+        state.observe_messages(
+            &[assistant_message("msg_tool", vec![tool("running", None)])],
+            &mut emitter,
+        );
+        let running = kinds(&store);
+        assert_eq!(
+            running
+                .iter()
+                .filter(|kind| *kind == "ActionProposed")
+                .count(),
+            1
+        );
+        assert_eq!(
+            running
+                .iter()
+                .filter(|kind| *kind == "ActionStarted")
+                .count(),
+            1
+        );
+
+        state.observe_messages(
+            &[assistant_message(
+                "msg_tool",
+                vec![
+                    tool("completed", Some("{\"summary\":\"wrote app/main.py\",\"data\":{\"path\":\"app/main.py\"}}")),
+                    json!({ "id": "p_finish", "type": "step-finish", "reason": "tool-calls" }),
+                ],
+            )],
+            &mut emitter,
+        );
+        let done = kinds(&store);
+        assert_eq!(
+            done.iter().filter(|kind| *kind == "ActionStarted").count(),
+            1
+        );
+        assert_eq!(done.iter().filter(|kind| *kind == "Observation").count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn completed_text_flushes_interim_before_tool_work() {
+        let (root, store) = temp_store("interim");
+        let store = Arc::new(store);
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut state = TurnState::new(HashSet::new());
+        let message = assistant_message(
+            "msg_interim",
+            vec![
+                json!({ "id": "p_text", "type": "text", "text": "Writing the file now." }),
+                json!({
+                    "id": "p_tool", "type": "tool", "tool": "fnscope_workspace_write_file",
+                    "callID": "call_tool",
+                    "state": { "status": "pending", "input": { "path": "app/main.py" } }
+                }),
+                json!({ "id": "p_finish", "type": "step-finish", "reason": "tool-calls" }),
+            ],
+        );
+        state.observe_messages(&[message], &mut emitter);
+        let events = store.list_agent_events("s1", 0).expect("events");
+        let interim: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == "InterimMessage")
+            .collect();
+        assert_eq!(interim.len(), 1);
+        let payload: Value = serde_json::from_str(&interim[0].payload_json).expect("payload");
+        assert_eq!(payload["content"], "Writing the file now.");
+        let interim_seq = interim[0].seq;
+        let proposed = events
+            .iter()
+            .find(|event| event.kind == "ActionProposed")
+            .expect("proposal");
+        assert!(interim_seq < proposed.seq);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! module so removing one never breaks fnscope.
 
 use crate::agent::opencode::OpencodeManager;
+use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
 use crate::agent::trace::Tracer;
 use fnscope_agent::AgentEvent;
@@ -818,6 +819,7 @@ fn drive_external_adapter(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    hide_console(&mut command);
     let mut child = command.spawn().map_err(|error| {
         anyhow::anyhow!("could not start adapter `{}`: {error}", program.display())
     })?;

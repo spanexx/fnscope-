@@ -73,6 +73,8 @@ export function hasScopeWork(events: readonly AgentEventView[] | undefined): boo
         'ActionFailed',
         'PermissionAsked',
         'Diagnostics',
+        'ThoughtStarted',
+        'ThoughtDelta',
         'ThoughtCompleted',
         'TasksUpdated',
       ].includes(event.kind)

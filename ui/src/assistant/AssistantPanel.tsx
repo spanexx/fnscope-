@@ -152,6 +152,7 @@ export default function AssistantPanel({
   } = useAssistant();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const wasListening = useRef(false);
   const highlightedRef = useRef<number | null>(null);
   const stickToBottom = useRef(true);
@@ -275,6 +276,31 @@ export default function AssistantPanel({
     },
     []
   );
+
+  // Streaming text and markdown reflow grow the inner thread without changing
+  // the scroll container's own box; follow content growth while pinned to bottom.
+  useEffect(() => {
+    if (!open) return undefined;
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottom.current) scrollToBottom();
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [open, scope?.id, scrollToBottom]);
+
+  // A live thought has its own max-height scroller; keep its newest line visible.
+  useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    if (!list) return;
+    list
+      .querySelectorAll<HTMLElement>('[data-thought-scroll="working"]')
+      .forEach((node) => {
+        node.scrollTop = node.scrollHeight;
+      });
+  }, [open, turns, busy]);
 
   // Opening the drawer, refreshing or switching projects always starts at the
   // newest turn, including when hydration lands after the first paint.
@@ -748,7 +774,10 @@ export default function AssistantPanel({
                           </span>
                         </summary>
                         {step.detail ? (
-                          <div className="mt-0.5 max-h-80 overflow-y-auto overscroll-contain">
+                          <div
+                            data-thought-scroll={step.state === 'working' ? 'working' : undefined}
+                            className="mt-0.5 max-h-80 overflow-y-auto overscroll-contain"
+                          >
                             <p
                               data-thought-text={step.state === 'working' ? 'streaming' : 'frozen'}
                               className="min-w-0 whitespace-pre-wrap break-words text-[13px] leading-[1.5] text-muted"
@@ -1355,9 +1384,10 @@ export default function AssistantPanel({
             stickToBottom.current = isNearBottom(list);
           }}
           data-thread-scroll
-          className="min-h-[170px] flex-1 space-y-3 overflow-y-auto px-3 py-3 pb-16"
+          className="min-h-[170px] flex-1 overflow-y-auto px-3 py-3 pb-16"
           aria-live="polite"
         >
+          <div ref={contentRef} className="space-y-3">
           {configured === false ? (
             <div className="rounded-md border border-warn/35 bg-warn/10 p-2.5 text-[13.5px] leading-[1.55] text-ink">
               <div className="mb-1 flex items-center gap-1.5 font-medium">
@@ -1518,6 +1548,7 @@ export default function AssistantPanel({
               ) : null}
             </div>
           ) : null}
+          </div>
         </div>
 
         {neighbours.length > 0 && configured !== false && turns.length > 0 ? (

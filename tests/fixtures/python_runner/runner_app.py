@@ -64,3 +64,29 @@ class Beta:
 
     def run(self):
         return "beta"
+
+
+from dataclasses import dataclass
+
+
+@dataclass
+class Box:
+    value: int
+
+
+def make_box(value):
+    return Box(value)
+
+
+class Counter:
+    """Stateful fixture for workspace.invokeFn method sequences."""
+
+    def __init__(self, start=0):
+        self.value = start
+
+    def add(self, amount):
+        self.value += amount
+        return self.value
+
+    def read(self):
+        return self.value

@@ -109,6 +109,58 @@ export async function fetchChildScopes(
   return out;
 }
 
+/** One hydrated session together with the durable events of its scopes. */
+interface HydratedScopeSession {
+  sessionId: string;
+  turns: Turn[];
+  nextId: number;
+}
+
+/**
+ * Loads the durable conversation archive plus every archived scope's events.
+ * Shared by initial hydration, missed-SSE discovery and post-cancel recovery.
+ */
+async function fetchHydratedSession(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<HydratedScopeSession> {
+  const session = await fetchAssistantSession(scope, signal);
+  const hydrated = hydrateConversation(session);
+  const archived = hydrated.turns.filter(
+    (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
+  );
+  const entries = await Promise.all(
+    archived.map(async (turn) => {
+      const seq = turn.seq as number;
+      try {
+        const events = await fetchScopeEvents(scope, `s${seq}`, signal);
+        const childScopes = await fetchChildScopes(scope, events.events, signal);
+        return [seq, events.events, childScopes] as const;
+      } catch {
+        return null;
+      }
+    })
+  );
+  const bySeq = new Map<
+    number,
+    readonly [number, AgentEventView[], Record<string, AgentEventView[]>]
+  >();
+  for (const entry of entries) {
+    if (entry) bySeq.set(entry[0], entry);
+  }
+  const turns = hydrated.turns.map((turn) => {
+    if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+    const entry = bySeq.get(turn.seq);
+    if (!entry) return turn;
+    return {
+      ...turn,
+      events: Array.isArray(entry[1]) ? entry[1] : [],
+      ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
+    };
+  });
+  return { sessionId: session.session.id, turns, nextId: hydrated.nextId };
+}
+
 /** Merges live and persisted event rows by seq without dropping either stream. */
 function mergeEventLists(
   current: readonly AgentEventView[],
@@ -335,18 +387,99 @@ export function AssistantProvider({
     [scope]
   );
 
+  /** Refetches known scopes, and optionally discovers a new assistant scope. */
+  const refreshKnownScopes = useCallback(
+    async (discover = false) => {
+      if (!scope || scope.compatibility) return;
+      const ids = new Set<string>();
+      for (const id of liveEvents.current.keys()) {
+        if (/^s\d+$/.test(id)) ids.add(id);
+      }
+      for (const turn of turnsRef.current) {
+        if (turn.role === 'assistant' && typeof turn.seq === 'number') ids.add(`s${turn.seq}`);
+      }
+      if (discover) {
+        try {
+          const session = await fetchAssistantSession(scope);
+          const hydrated = hydrateConversation(session);
+          const missing = hydrated.turns.filter(
+            (turn) =>
+              turn.role === 'assistant' &&
+              typeof turn.seq === 'number' &&
+              !ids.has(`s${turn.seq}`)
+          );
+          if (missing.length) {
+            for (const turn of missing) ids.add(`s${turn.seq}`);
+            setTurns((previous) => {
+              const existing = new Set(
+                previous
+                  .filter((turn) => turn.role === 'assistant' && typeof turn.seq === 'number')
+                  .map((turn) => turn.seq)
+              );
+              const additions: Turn[] = [];
+              for (const turn of missing) {
+                if (existing.has(turn.seq)) continue;
+                const scopeKey = `s${turn.seq}`;
+                const id = ++turnSeq.current;
+                liveTurnIds.current.set(scopeKey, id);
+                additions.push({
+                  ...turn,
+                  id,
+                  status: turn.status ?? 'streaming',
+                  events: [],
+                });
+              }
+              return additions.length ? [...previous, ...additions] : previous;
+            });
+          }
+        } catch {
+          // An older server has no session route; SSE and the post-ask fetch remain.
+        }
+      }
+      await Promise.all([...ids].map((id) => refreshScopeEvents(id)));
+    },
+    [scope, refreshScopeEvents]
+  );
+  const refreshKnownScopesRef = useRef(refreshKnownScopes);
+  useEffect(() => {
+    refreshKnownScopesRef.current = refreshKnownScopes;
+  }, [refreshKnownScopes]);
+
+  /** Replaces local/streaming placeholders with the durable archive after Stop/error. */
+  const rehydrateSession = useCallback(async (target: ScopeDescriptor, generation: number) => {
+    if (target.compatibility) return;
+    let hydrated: HydratedScopeSession | null = null;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      try {
+        hydrated = await fetchHydratedSession(target);
+      } catch {
+        return;
+      }
+      if (askGeneration.current !== generation) return;
+      const stillStreaming = hydrated.turns.some(
+        (turn) => turn.role === 'assistant' && turn.status === 'streaming'
+      );
+      if (!stillStreaming) break;
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 150);
+      });
+      if (askGeneration.current !== generation) return;
+    }
+    if (!hydrated || askGeneration.current !== generation) return;
+    if (projectKeyRef.current !== (target.rootDir || target.id)) return;
+    setSessionId(hydrated.sessionId);
+    setTurns(hydrated.turns);
+    let hydratedFocus: AgentFocus | null = null;
+    for (const turn of hydrated.turns) {
+      for (const event of turn.events ?? []) {
+        if (event.kind === 'FocusChanged') hydratedFocus = scopeFocus([event]);
+      }
+    }
+    setAgentFocus(hydratedFocus);
+    turnSeq.current = Math.max(turnSeq.current, hydrated.nextId);
+  }, []);
+
   /** Refetches every primary scope the drawer knows about. */
-  const refreshKnownScopes = useCallback(async () => {
-    if (!scope || scope.compatibility) return;
-    const ids = new Set<string>();
-    for (const id of liveEvents.current.keys()) {
-      if (/^s\d+$/.test(id)) ids.add(id);
-    }
-    for (const turn of turnsRef.current) {
-      if (turn.role === 'assistant' && typeof turn.seq === 'number') ids.add(`s${turn.seq}`);
-    }
-    await Promise.all([...ids].map((id) => refreshScopeEvents(id)));
-  }, [scope, refreshScopeEvents]);
 
   // Access level is per project session; full is the documented default.
   useEffect(() => {
@@ -371,14 +504,20 @@ export function AssistantProvider({
     requestRef.current = null;
     askScopeRef.current = null;
     controller?.abort();
-    if (active) {
-      void cancelAssistantTurn(active).catch(() => {
-        // A failed cancel leaves the turn running; the next stop or delete retries.
-      });
-    }
     askGeneration.current += 1;
+    const generation = askGeneration.current;
+    if (active) {
+      void cancelAssistantTurn(active)
+        .catch(() => {
+          // A failed cancel leaves the turn running; the next stop or delete retries.
+        })
+        .finally(() => {
+          // Replace local `local-*`/streaming placeholders with the durable archive.
+          void rehydrateSession(active, generation);
+        });
+    }
     setBusy(false);
-  }, []);
+  }, [rehydrateSession]);
 
   // A different project is a different conversation. A selection change caused
   // by an executed action must not erase the chips that reported it.
@@ -408,50 +547,15 @@ export function AssistantProvider({
     if (!scope || scope.compatibility) return;
     const controller = new AbortController();
     const generation = askGeneration.current;
-    fetchAssistantSession(scope, controller.signal)
-      .then(async (session) => {
+    fetchHydratedSession(scope, controller.signal)
+      .then((hydrated) => {
         if (controller.signal.aborted || askGeneration.current !== generation) return;
-        setSessionId(session.session.id);
-        const hydrated = hydrateConversation(session);
-        // A sealed scope is hydrated from its durable event rows before the first
-        // paint: the panel must never depend on the live stream for its history.
-        const archived = hydrated.turns.filter(
-          (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
-        );
-        const entries = await Promise.all(
-          archived.map(async (turn) => {
-            try {
-              const events = await fetchScopeEvents(scope, `s${turn.seq}`, controller.signal);
-              const childScopes = await fetchChildScopes(scope, events.events, controller.signal);
-              return [turn.seq as number, events.events, childScopes] as const;
-            } catch {
-              return null;
-            }
-          })
-        );
-        if (controller.signal.aborted || askGeneration.current !== generation) return;
-        const bySeq = new Map<
-          number,
-          readonly [number, AgentEventView[], Record<string, AgentEventView[]>]
-        >();
-        for (const entry of entries) {
-          if (entry) bySeq.set(entry[0], entry);
-        }
-        const turns = hydrated.turns.map((turn) => {
-          if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
-          const entry = bySeq.get(turn.seq);
-          if (!entry) return turn;
-          return {
-            ...turn,
-            events: Array.isArray(entry[1]) ? entry[1] : [],
-            ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
-          };
-        });
-        setTurns(turns);
+        setSessionId(hydrated.sessionId);
+        setTurns(hydrated.turns);
         // Focus is part of the trace: replay the last FocusChanged so a reload
         // keeps the composer chip on the target the agent isolated.
         let hydratedFocus: AgentFocus | null = null;
-        for (const turn of turns) {
+        for (const turn of hydrated.turns) {
           for (const event of turn.events ?? []) {
             if (event.kind === 'FocusChanged') hydratedFocus = scopeFocus([event]);
           }
@@ -554,12 +658,11 @@ export function AssistantProvider({
     };
     const onGap = () => {
       // The broadcast channel lagged and dropped frames; durable rows fill the gap.
-      void refreshKnownScopes();
+      void refreshKnownScopesRef.current(true);
     };
-    let hasOpened = false;
     const onOpen = () => {
-      if (hasOpened) void refreshKnownScopes();
-      hasOpened = true;
+      // Replay any events emitted before this connection existed or while it reconnected.
+      void refreshKnownScopesRef.current(true);
     };
     source.addEventListener('agent', onEvent as EventListener);
     source.addEventListener('gap', onGap as EventListener);
@@ -570,17 +673,19 @@ export function AssistantProvider({
       source.removeEventListener('open', onOpen as EventListener);
       source.close();
     };
-  }, [scope?.id, scope?.compatibility, refreshKnownScopes]);
+    // The feed is keyed only by the scope id; refetches never tear down EventSource.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope?.id, scope?.compatibility]);
 
   // While a turn is in flight keep syncing durable rows, so an SSE lag or a
   // stalled HTTP response still surfaces every persisted thought and tool call.
   useEffect(() => {
     if (!busy || !scope || scope.compatibility) return undefined;
     const timer = window.setInterval(() => {
-      void refreshKnownScopes();
+      void refreshKnownScopesRef.current(true);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [busy, scope, refreshKnownScopes]);
+  }, [busy, scope]);
 
   // Capability is probed even while both assistant surfaces are closed: the HUD
   // must know whether it can show a setup message or a composer before it opens.
@@ -732,6 +837,7 @@ export function AssistantProvider({
       requestRef.current = controller;
       askScopeRef.current = scope;
       askGeneration.current += 1;
+      const generation = askGeneration.current;
 
       const userTurnId = ++turnSeq.current;
       const reply = replyTo;
@@ -755,6 +861,7 @@ export function AssistantProvider({
       setError(null);
       const knownScopesBefore = new Set(liveEvents.current.keys());
       let assistantSeq: number | undefined;
+      let failedResponse = false;
       try {
         const terminalDigest = await activeTerminalDigest();
         if (controller.signal.aborted) return;
@@ -827,6 +934,7 @@ export function AssistantProvider({
           );
         }
         const message = response.error || 'The assistant returned no answer.';
+        failedResponse = true;
         if (/not configured/i.test(message)) {
           setConfigured(false);
           setError(null);
@@ -835,20 +943,26 @@ export function AssistantProvider({
         }
       } catch (caught) {
         if (controller.signal.aborted) return;
+        failedResponse = true;
         setError(caught instanceof Error ? caught.message : String(caught));
       } finally {
         // Even a stalled, failed or aborted ask must surface every persisted event.
-        const targetScopeId =
-          assistantSeq !== undefined
-            ? `s${assistantSeq}`
-            : [...liveEvents.current.keys()]
-                .filter((id) => /^s\d+$/.test(id) && !knownScopesBefore.has(id))
-                .pop();
-        if (targetScopeId && projectKeyRef.current === projectKey) {
-          void refreshScopeEvents(
-            targetScopeId,
-            controller.signal.aborted ? undefined : controller.signal
-          );
+        if (failedResponse && !controller.signal.aborted) {
+          // The server may have archived a failed turn; replace local placeholders.
+          void rehydrateSession(scope, generation);
+        } else {
+          const targetScopeId =
+            assistantSeq !== undefined
+              ? `s${assistantSeq}`
+              : [...liveEvents.current.keys()]
+                  .filter((id) => /^s\d+$/.test(id) && !knownScopesBefore.has(id))
+                  .pop();
+          if (targetScopeId && projectKeyRef.current === projectKey) {
+            void refreshScopeEvents(
+              targetScopeId,
+              controller.signal.aborted ? undefined : controller.signal
+            );
+          }
         }
         if (!controller.signal.aborted) {
           if (requestRef.current === controller) requestRef.current = null;
@@ -878,6 +992,7 @@ export function AssistantProvider({
       screenSnapshot,
       projectKey,
       refreshScopeEvents,
+      rehydrateSession,
     ]
   );
 

@@ -133,6 +133,7 @@ impl Runner for PythonRunner {
         let args_path = scratch.join("args.json");
         let params_path = scratch.join("params.json");
         let receiver_path = scratch.join("receiver.json");
+        let calls_path = scratch.join("calls.json");
         let args_bytes =
             serde_json::to_vec(&target.args).map_err(|err| format!("cannot encode args: {err}"))?;
         let params_bytes = serde_json::to_vec(&target.param_names)
@@ -149,6 +150,12 @@ impl Runner for PythonRunner {
             std::fs::write(&receiver_path, receiver_bytes)
                 .map_err(|err| format!("cannot write receiver.json: {err}"))?;
             has_receiver = true;
+        }
+        if let Some(calls) = &target.calls {
+            let calls_bytes =
+                serde_json::to_vec(calls).map_err(|err| format!("cannot encode calls: {err}"))?;
+            std::fs::write(&calls_path, calls_bytes)
+                .map_err(|err| format!("cannot write calls.json: {err}"))?;
         }
 
         let timeout_ms = limits.timeout.as_millis().min(u128::from(u64::MAX)) as u64;
@@ -184,6 +191,9 @@ impl Runner for PythonRunner {
         }
         if has_receiver {
             command.arg("--receiver").arg(&receiver_path);
+        }
+        if target.calls.is_some() {
+            command.arg("--calls").arg(&calls_path);
         }
         apply_clean_env(&mut command, scratch);
 
@@ -623,6 +633,52 @@ mod tests {
         .expect("an explicit class must resolve");
         assert!(chosen.ok, "error: {:?}", chosen.error);
         assert_eq!(chosen.data, Some(json!("beta")));
+    }
+
+    #[test]
+    fn stateful_class_sequence_reuses_one_instance() {
+        if require_python().is_none() {
+            return;
+        }
+        use fnscope_model::InvokeCall;
+        let mut sequence = target("runner_app.py", "add", &["amount"], json!({ "amount": 5 }));
+        sequence.class_name = Some("Counter".to_owned());
+        sequence.receiver_args = Some(json!({ "start": 10 }));
+        sequence.calls = Some(vec![
+            InvokeCall {
+                method: "add".to_owned(),
+                args: json!({ "amount": 5 }),
+            },
+            InvokeCall {
+                method: "read".to_owned(),
+                args: json!({}),
+            },
+        ]);
+        let envelope = invoke(&sequence, RunLimits::default()).expect("stateful sequence must run");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        let data = envelope.data.expect("sequence data");
+        assert_eq!(data["steps"][0]["data"], 15);
+        assert_eq!(data["steps"][1]["data"], 15);
+        assert_eq!(data["finalState"]["value"], 15);
+    }
+
+    #[test]
+    fn dataclass_return_serializes_for_tool_sequences() {
+        if require_python().is_none() {
+            return;
+        }
+        let envelope = invoke(
+            &target(
+                "runner_app.py",
+                "make_box",
+                &["value"],
+                json!({ "value": 7 }),
+            ),
+            RunLimits::default(),
+        )
+        .expect("dataclass result must serialize");
+        assert!(envelope.ok, "error: {:?}", envelope.error);
+        assert_eq!(envelope.data, Some(json!({ "value": 7 })));
     }
 
     #[test]

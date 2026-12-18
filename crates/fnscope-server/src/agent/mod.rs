@@ -12,6 +12,7 @@ pub mod mcp_bridge;
 pub mod model;
 pub mod opencode;
 pub mod permission;
+pub mod process;
 pub mod run;
 pub mod runs;
 pub mod store;

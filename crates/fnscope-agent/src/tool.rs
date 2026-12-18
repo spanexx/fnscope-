@@ -810,8 +810,8 @@ struct BlueprintDraftInput {
     #[serde(default)]
     id: Option<String>,
     name: String,
-    #[serde(default)]
-    kind: Option<String>,
+    /// Freeform role such as `function`, `controller`, `service` or `handler`.
+    kind: String,
     #[serde(default)]
     module: Option<String>,
     #[serde(default)]
@@ -971,7 +971,7 @@ pub fn upsert_schema_spec() -> ToolSpec {
 pub fn upsert_draft_spec() -> ToolSpec {
     typed_schema::<UpsertDraftArgs>(
         "blueprint.upsertDraft",
-        "Create or update a function draft. Inputs, steps and edges are typed; edges target schemas or peer drafts.",
+        "Create or update a function draft. Required: name and kind (function, controller, service or handler). Inputs, steps and edges are typed; edges target schemas or peer drafts.",
     )
 }
 
