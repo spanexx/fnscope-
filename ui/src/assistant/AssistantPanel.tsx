@@ -45,6 +45,7 @@ import {
   type ScopeEventStep,
 } from './agentEvents';
 import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import { replyMetaItems, replyMetaTitle } from './replyMeta';
 import ModelBrowser from '../ai/ModelBrowser';
 import {
   activeVariantLabel,
@@ -568,6 +569,7 @@ export default function AssistantPanel({
 
   const renderMessageActions = (turn: Turn) => {
     const ref = typeof turn.seq === 'number' ? `#m${turn.seq}` : 'this message';
+    const metaItems = turn.role === 'assistant' ? replyMetaItems(turn) : [];
     return (
       <div className="mt-1 flex items-center gap-1">
         <button
@@ -595,6 +597,15 @@ export default function AssistantPanel({
             <Reply className="h-2.5 w-2.5" aria-hidden="true" />
             Reply
           </button>
+        ) : null}
+        {metaItems.length ? (
+          <span
+            data-reply-meta
+            title={replyMetaTitle(turn)}
+            className="ml-1 hidden min-w-0 items-center truncate font-mono text-[10.5px] text-faint group-hover:inline-flex group-focus-within:inline-flex"
+          >
+            {metaItems.join(' \u00b7 ')}
+          </span>
         ) : null}
       </div>
     );
@@ -1540,7 +1551,7 @@ export default function AssistantPanel({
                     {hasReply ? (
                       <div
                         data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                        className={`mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+                        className={`group mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
                       >
                         <div className="mb-1 flex min-w-0 items-center gap-1.5">
                           <OperatorMark size={12} className="shrink-0 text-accent" />

@@ -226,6 +226,12 @@ const {
   stripActiveContext,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
 const {
+  formatReplyDuration,
+  formatReplyTokens,
+  replyMetaItems,
+  replyMetaTitle,
+} = await bundle('src/assistant/replyMeta.ts', 'assistant-reply-meta');
+const {
   showsReplyBubble,
   executionScopeEventMeta,
   executionScopeMeta,
@@ -898,6 +904,84 @@ test('legacy hidden context is stripped before a user turn is shown or replayed'
     ],
   });
   assert.equal(hydrated.turns[0].content, 'Lets start a new project');
+});
+
+test('reply metadata hydrates and formats only what the engine reported', () => {
+  const view = {
+    id: 'as_meta',
+    scopeId: 'project',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 200000,
+    focusSeq: 0,
+    cultureNotes: '',
+  };
+  const hydrated = hydrateConversation({
+    session: view,
+    messages: [
+      {
+        id: 'am1',
+        seq: 1,
+        ref: 'm1',
+        role: 'assistant',
+        content: 'answer',
+        status: 'complete',
+        model: 'fnscope/deepseek-v4.1-flash',
+        durationMs: 32000,
+        usage: {
+          inputTokens: 469,
+          outputTokens: 150,
+          reasoningTokens: 496,
+          cachedTokens: 23808,
+          totalTokens: 24923,
+        },
+        createdAt: '',
+      },
+      {
+        id: 'am2',
+        seq: 2,
+        ref: 'm2',
+        role: 'assistant',
+        content: 'plain',
+        status: 'complete',
+        createdAt: '',
+      },
+    ],
+  });
+  assert.equal(hydrated.turns[0].model, 'fnscope/deepseek-v4.1-flash');
+  assert.equal(hydrated.turns[0].durationMs, 32000);
+  assert.equal(hydrated.turns[0].usage.totalTokens, 24923);
+  assert.equal(hydrated.turns[1].model, undefined);
+  assert.equal(hydrated.turns[1].usage, undefined);
+
+  assert.equal(formatReplyDuration(850), '850ms');
+  assert.equal(formatReplyDuration(32000), '32s');
+  assert.equal(formatReplyDuration(65000), '1m 05s');
+  assert.equal(formatReplyDuration(3_720_000), '1h 02m');
+  assert.equal(formatReplyDuration(undefined), '');
+
+  assert.equal(formatReplyTokens(980), '980');
+  assert.equal(formatReplyTokens(24_923), '24.9k');
+  assert.equal(formatReplyTokens(123_400), '123k');
+  assert.equal(formatReplyTokens(1_234_567), '1.2M');
+  assert.equal(formatReplyTokens(0), '');
+
+  assert.deepEqual(
+    replyMetaItems({ model: 'fnscope/deepseek-v4.1-flash', durationMs: 32000, usage: { totalTokens: 24923 } }),
+    ['fnscope/deepseek-v4.1-flash', '32s', '24.9k tokens']
+  );
+  assert.deepEqual(replyMetaItems({}), []);
+  assert.deepEqual(replyMetaItems({ durationMs: 1500 }), ['2s']);
+  assert.equal(
+    replyMetaTitle({
+      model: 'm',
+      durationMs: 1000,
+      usage: { inputTokens: 1200, outputTokens: 340, reasoningTokens: 0, cachedTokens: 800, totalTokens: 1540 },
+    }),
+    'm · 1s · 1.5k tokens\ninput 1,200 · output 340 · cached 800'
+  );
+  assert.equal(replyMetaTitle({}), '');
 });
 
 test('execution scopes number each tool batch and seal only when every step settles', () => {

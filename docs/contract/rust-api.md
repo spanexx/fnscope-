@@ -2806,3 +2806,49 @@ Change Blueprint (schema 23):
   one-patch preview, old/new hunk snippets, base hash, and Apply / Reject / Promote
   actions; verified apply refreshes annotations and picker metadata.
 
+## 50. Assistant reply metadata: model, duration and token usage (2026-12-18, additive)
+
+Store schema 24 adds three nullable columns to `assistant_messages`: `model TEXT`,
+`usage_json TEXT`, `duration_ms INTEGER`. Existing rows and databases migrate by the
+idempotent ALTER loop and read `None`; nothing else in the table changes.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct AssistantUsage {
+    pub input_tokens: u64,     // prompt tokens billed for the call
+    pub output_tokens: u64,    // completion tokens
+    pub reasoning_tokens: u64, // provider subset detail
+    pub cached_tokens: u64,    // prompt tokens served from cache
+    pub total_tokens: u64,     // provider total; subset rules differ per provider
+}
+
+pub struct BackendUsage { pub model: Option<String>, pub usage: AssistantUsage }
+pub struct TurnUsage { pub model: Option<String>, pub usage: AssistantUsage }
+
+pub trait AssistantBackend {
+    /// Model and token usage of the most recent call, when the backend reports it.
+    fn last_usage(&self) -> Option<BackendUsage> { None }
+}
+
+pub fn set_assistant_message_meta(
+    &self, session_id: &str, seq: i64,
+    model: Option<&str>, usage_json: Option<&str>, duration_ms: Option<i64>,
+) -> Result<()>;
+```
+
+- `OpenAiAssistant` records its model plus the `usage` object of each response
+  (`prompt_tokens`, `completion_tokens`, cached/reasoning details, `total_tokens`);
+  streamed usage is read best-effort from frames that carry it.
+- `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
+  gains `model`, `usage` and `duration_ms` and each engine writes the message meta
+  after its status/content update.
+- OpenCode sums `tokens` from assistant message info (falling back to `step-finish`
+  parts), takes `providerID/modelID`, and times the sidecar turn. External NDJSON
+  engines store the engine id as `model`, no usage, and their adapter-drive time.
+- `AssistantResponse` and `AssistantMessageView` add optional `model`, `usage` and
+  `durationMs` (omitted when absent). The session payload exposes them per message so
+  the drawer shows the same values live and after reload.
+- UI: the assistant actions row next to Copy/Reply shows `model · duration · tokens`
+  on hover or focus of the reply, with the input/output/reasoning/cached breakdown in
+  the native title. User turns render no metadata; missing values render nothing.
+

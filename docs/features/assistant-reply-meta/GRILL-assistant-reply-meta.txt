@@ -1,0 +1,74 @@
+GRILL — assistant reply metadata (model, duration, tokens)
+Pack: assistant-reply-meta
+Route: feature-pipeline
+Date: 2026-12-18
+Status: Locked
+
+Q: What should the user see for an assistant reply?
+A: A hover/focus meta row beside the existing Copy and Reply actions showing the
+   model that produced the reply, how long the turn took and how many tokens it
+   used. Only values that actually exist are shown; a missing engine value renders
+   nothing rather than a zero or a guess. The full breakdown (input, output,
+   reasoning, cached tokens) is in the row's title tooltip.
+WHY: The user asked for the same metadata they see on Atlassian replies: the
+   agent/model, the duration and the token count, on hover over the reply where
+   Copy and Reply already live.
+SOURCE: user request with screenshot (2026-12-18): "I want to see the LLM, the
+   model that worked on it, how long it worked on it ... and how many tokens it
+   took to work on that task".
+
+Q: Where does the metadata come from and where is it stored?
+A: Each engine captures it during the turn and the server persists it on the
+   assistant message row: additive store schema 24 columns `model`,
+   `usage_json` and `duration_ms` on `assistant_messages`. The session route and
+   the ask response expose the same fields so the drawer shows them live and
+   after reload.
+WHY: The archive is the only durable turn record; the UI already hydrates turns
+   from it, and the ask response covers the just-finished turn without a second
+   fetch.
+SOURCE: audit finding that `assistant_messages` holds the turn archive and the
+   UI normalizer whitelists fields.
+
+[agent decision] Usage belongs to the reply, so `BackendReply` stays unchanged
+WHY: Adding a `usage` field to both `BackendReply` variants would touch ~24
+   construction sites across server and tests; a default trait method
+   `AssistantBackend::last_usage()` lets only the real OpenAI-compatible
+   backend report it while fakes keep compiling unchanged.
+SOURCE: codebase shape (`AssistantBackend` trait, `BackendReply` enum).
+
+[agent decision] Per-engine capture rules
+WHY: The engines report different things. OpenCode's message info carries
+   `modelID`, `providerID`, `tokens{input,output,reasoning,cache{read,write}}`
+   and the `step-finish` part repeats tokens; the built-in OpenAI-compatible
+   backend returns a `usage` object on non-streaming bodies and some streams;
+   the external NDJSON protocol has no usage message at all. So OpenCode sums
+   per-message snapshots (falling back to step-finish parts), built-in records
+   whatever the provider reports, and external engines store no tokens.
+SOURCE: audit + local OpenCode database inspection (message info and
+   step-finish parts carry the token fields).
+
+[agent decision] Model string is the engine-reported identifier
+WHY: fnscope has ids, not marketing names. The stored value is
+   `<providerID>/<modelID>` when a provider is known, else `<modelID>`, else the
+   engine id for external adapters. The UI renders it monospace and truncates,
+   with the full value in the tooltip.
+SOURCE: `modelID`/`providerID` in OpenCode message info; `OpenAiAssistant.model`
+   for the built-in backend.
+
+[agent decision] Duration is measured by each engine around its turn
+WHY: Wall-clock at the message row would include queueing and archive writes;
+   the engine's own `Instant` covers the work the user cares about. Built-in
+   wraps the controller run, OpenCode wraps the sidecar turn, external wraps the
+   adapter drive.
+SOURCE: existing `Instant` timing in `opencode.rs` traces and `ab.rs`.
+
+[agent decision] Cost and token-per-second are out of scope
+WHY: The user asked for model, duration and tokens. OpenCode reports a cost
+   field but free/local models report 0, and tokens/second invites misleading
+   numbers when cached tokens dominate. They can be added later from the same
+   stored usage JSON.
+SOURCE: user request; OpenCode `cost` observed as 0 locally.
+
+Non-goals: no per-step token attribution, no graph/blueprint changes, no Git
+snapshots, no changes to prompt budgeting (`assistant_memory` estimates stay
+estimates and are never displayed as usage).

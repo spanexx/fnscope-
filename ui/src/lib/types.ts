@@ -585,6 +585,12 @@ export interface AssistantArchiveMessage {
   replyToSeq?: number;
   /** Frozen excerpt of the replied-to message. */
   replySnippet?: string;
+  /** Engine-reported model for this turn, when captured. */
+  model?: string;
+  /** Token usage for this turn, when the engine reported it. */
+  usage?: AssistantUsage;
+  /** Wall time the engine spent on this turn in milliseconds. */
+  durationMs?: number;
   createdAt: string;
 }
 
@@ -592,6 +598,16 @@ export interface AssistantArchiveMessage {
 export interface AssistantSessionResponse {
   session: AssistantSessionView;
   messages: AssistantArchiveMessage[];
+}
+
+/** Provider-reported token counts for one assistant turn. */
+export interface AssistantUsage {
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  /** Provider total; adapters set it because subset rules differ per provider. */
+  totalTokens: number;
 }
 
 /** What context the server actually sent to the model, disclosed with each answer. */
@@ -630,6 +646,12 @@ export interface AssistantResponse {
   assistantStatus?: AssistantMessageStatus;
   /** True when a server-owned tool changed files on disk. */
   wrote?: boolean;
+  /** Engine-reported model for this turn, when captured. */
+  model?: string;
+  /** Token usage for this turn, when the engine reported it. */
+  usage?: AssistantUsage;
+  /** Wall time the engine spent on this turn in milliseconds. */
+  durationMs?: number;
 }
 
 /** Who opened a PTY session; agent sessions are background by default. */

@@ -880,6 +880,9 @@ mod tests {
             created_at: "2026-12-10T00:00:00Z".to_owned(),
             reply_to_seq: None,
             reply_snippet: None,
+            model: None,
+            usage_json: None,
+            duration_ms: None,
         }
     }
 

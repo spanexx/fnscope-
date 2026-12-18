@@ -55,6 +55,7 @@ import type {
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
+  AssistantUsage,
   ContextCandidate,
   ContextRef,
   DraftFnRecord,
@@ -99,6 +100,12 @@ export interface Turn {
   context?: AssistantContextSummary;
   mentions?: AssistantMention[];
   actions?: ActionChip[];
+  /** Engine-reported model for this turn, when captured. */
+  model?: string;
+  /** Token usage for this turn, when the engine reported it. */
+  usage?: AssistantUsage;
+  /** Wall time the engine spent on this turn in milliseconds. */
+  durationMs?: number;
   /** Durable or projected agent events for this turn's Execution Scope. */
   events?: AgentEventView[];
   /** Events of child scopes, keyed by `s<parent>.<k>`. */
@@ -1499,6 +1506,11 @@ export function AssistantProvider({
               ...(assistantSeq ? { seq: assistantSeq } : {}),
               ...(assistantStatus ? { status: assistantStatus } : {}),
               ...(chips.length ? { actions: chips } : {}),
+              ...(response.model ? { model: response.model } : {}),
+              ...(response.usage ? { usage: response.usage } : {}),
+              ...(typeof response.durationMs === 'number' && response.durationMs > 0
+                ? { durationMs: response.durationMs }
+                : {}),
               ...(buffered?.length ? { events: buffered } : {}),
             };
             if (liveId && withUser.some((turn) => turn.id === liveId)) {
