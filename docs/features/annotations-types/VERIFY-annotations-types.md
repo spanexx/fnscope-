@@ -3,7 +3,7 @@
 Pack: `annotations-types` (Phases 1-3)
 Date: 2026-12-18
 Worktree branch: `feature/goal-concepts`
-Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), final Phase 2/3 commit (recorded in ledger)
+Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), `2aa4a1f` (Phase 2 Annotations schema 22 + Phase 3 Change Blueprint schema 23)
 
 ## Gates
 
@@ -13,9 +13,9 @@ Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), final Phase 2/3 com
 | `cargo test --workspace` | pass (store 71 passed incl. types/annotations/change tests; server 331 passed incl. context_refs, changes locate_hunk, annotation tools, golden manifest + annotation-turn registry guard; all suites green) |
 | `npm --prefix ui test` | pass (182 tests; new typeDefs, annotations, changeBlueprints helper tests) |
 | `npm --prefix ui run check` | `UI_CHECK_OK (171 source files)` |
-| `bash ui/build.sh` | rebuilt `ui/dist`; stamp filled after final surface install |
+| `bash ui/build.sh` | rebuilt `ui/dist`; final stamp `cf1bf274b63d899b` |
 | `bash scripts/check-culture.sh` | `CULTURE_OK` |
-| `bash scripts/check-surfaces.sh` | `SURFACES_OK` after final workflow/install (fill stamp) |
+| `bash scripts/check-surfaces.sh` | `SURFACES_OK`: browser, WSL CLI, Windows CLI, Tauri desktop all at `cf1bf274b63d899b` |
 
 ## Phase 1 — Types / Models (schema 21)
 
@@ -131,6 +131,20 @@ Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), final Phase 2/3 com
 
 ## Surface delivery
 
-FILLED AFTER FINAL WORKFLOW/INSTALL: workflow run id, WSL CLI install, Windows CLI
-install, Tauri desktop NSIS install, desktop health `ui_hash`, and
-`check-surfaces.sh` result.
+- Final UI source stamp: `cf1bf274b63d899b`; live WSL browser server on port 4310
+  restarted from the final binary and `/api/health` reports `ok: true`,
+  `version: 0.19.0`, `ui_hash: cf1bf274b63d899b`, `configured: true`,
+  `opencodeAvailable: true`.
+- WSL CLI reinstalled from the tree (`cargo install --path crates/fnscope-cli --locked
+  --force --root ~/.local`); CLI `type`, `annotation`, `change` commands verified live.
+- Desktop workflow run `50376127773` (commit `2aa4a1f`): `Package Windows CLI`,
+  `Package Windows x64` and `Package macOS Apple Silicon` succeeded; `Package Linux x64`
+  failed in CI (not a code gate; Windows/user surfaces built and installed) and
+  `Package macOS Intel` was still in progress at recording time.
+- Windows CLI refreshed from `cli-windows-x64` artifact (`fnscope 0.19.0`, ui stamp
+  `cf1bf274b63d899b`).
+- Tauri desktop NSIS `fnscope_0.19.0_x64-setup.exe` from `desktop-windows-x64` installed
+  silently (exit 0) and reopened; desktop loopback health on port 49677 reports
+  `ui_hash: cf1bf274b63d899b`, `version: 0.19.0`, `ok: true`.
+- `bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and
+  Tauri desktop all carry UI sources cf1bf274b63d899b`.
