@@ -276,6 +276,14 @@ const {
   viewContextLabel,
 } = await bundle('src/lib/contextRefs.ts', 'context-refs');
 const {
+  matchingSchemaForType,
+  normalizeTypeDefinition,
+  normalizeTypeList,
+  parseTypeFields,
+  typeFieldsText,
+  typeSummary,
+} = await bundle('src/lib/typeDefs.ts', 'type-defs');
+const {
   buildSessionExport,
   collectThinking,
   collectToolCalls,
@@ -1477,6 +1485,7 @@ test('composer context refs dedupe, cap at four and resolve triggers', () => {
 
   assert.equal(contextKindLabel('schema'), 'Schema');
   assert.equal(contextKindLabel('skill'), 'Skill');
+  assert.equal(contextKindLabel('type'), 'Type / Model');
   assert.equal(skillCommandSlug('Teach'), 'teach');
   assert.equal(skillCommandSlug('Domain first'), 'domain-first');
   assert.equal(skillCommandSlug('  '), 'skill');
@@ -1487,6 +1496,39 @@ test('composer context refs dedupe, cap at four and resolve triggers', () => {
   assert.equal(QUESTION_CHAR_COUNTER_THRESHOLD, 40_000);
   assert.equal(questionCounterLabel(120), null);
   assert.equal(questionCounterLabel(40_000), '40,000 / 50,000');
+});
+
+test('type definitions normalize, parse fields and cross-link schemas by name', () => {
+  const fields = parseTypeFields('id: string\nbalance?: money\nnotes\n# ignored\nid: number');
+  assert.deepEqual(
+    fields.map((field) => [field.name, field.fieldType, field.required]),
+    [
+      ['id', 'string', true],
+      ['balance', 'money', false],
+      ['notes', 'any', true],
+    ]
+  );
+  assert.equal(typeFieldsText(fields), 'id: string\nbalance?: money\nnotes: any');
+  const definition = normalizeTypeDefinition({
+    id: 'type_wallet',
+    name: 'Wallet',
+    kind: 'model',
+    description: 'Guest credit',
+    fields: [{ name: 'balance', fieldType: 'money', required: true }],
+    definition: 'type Wallet = { balance: money }',
+  });
+  assert.ok(definition);
+  assert.equal(definition.kind, 'model');
+  assert.equal(definition.fields[0].name, 'balance');
+  assert.equal(definition.fields[0].required, true);
+  assert.equal(normalizeTypeDefinition({ name: '  ' }), null);
+  assert.equal(normalizeTypeList({ types: [definition, { name: '' }] }).length, 1);
+  assert.equal(typeSummary(definition).includes('1 field'), true);
+  assert.equal(
+    matchingSchemaForType(definition, [{ id: 'sch_1', name: 'wallet' }])?.id,
+    'sch_1'
+  );
+  assert.equal(matchingSchemaForType(definition, [{ id: 'sch_2', name: 'Room' }]), null);
 });
 
 test('the composer pill names only the selected context and tracks the newest archive turn', () => {

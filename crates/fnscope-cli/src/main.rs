@@ -27,7 +27,7 @@ use fnscope_store::{
 use crate::active_server::ActiveServer;
 use crate::cli::{
     Cli, Commands, DraftCommands, GoalCommands, InvokeKind, PlanCommands, SchemaCommands,
-    SkillCommands,
+    SkillCommands, TypeCommands,
 };
 use crate::workspace::WorkspaceSelection;
 
@@ -951,6 +951,66 @@ fn parse_skill_text(text: &str) -> (String, String, String) {
         rest
     };
     (name, String::new(), instructions)
+}
+
+/// Runs one `fnscope type` read-only subcommand.
+pub fn run_type(command: TypeCommands) -> Result<()> {
+    match command {
+        TypeCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let types = store.list_types(Path::new(&root))?;
+            let body = serde_json::json!({ "types": types });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if types.is_empty() {
+                println!("no types");
+            } else {
+                for definition in &types {
+                    println!(
+                        "{}  {}  {}",
+                        definition.id, definition.kind, definition.name
+                    );
+                }
+            }
+            Ok(())
+        }
+        TypeCommands::Show {
+            path,
+            type_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let definition = store
+                .get_type(Path::new(&root), &type_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown type: {type_id}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&definition)?);
+            } else {
+                println!(
+                    "{}  {}  {}",
+                    definition.id, definition.kind, definition.name
+                );
+                if let Some(description) = &definition.description {
+                    println!("  description: {description}");
+                }
+                for field in &definition.fields {
+                    let flag = if field.required {
+                        "required"
+                    } else {
+                        "optional"
+                    };
+                    println!("  {}: {} ({flag})", field.name, field.field_type);
+                }
+                if !definition.definition.trim().is_empty() {
+                    println!("  definition: {}", definition.definition.trim());
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Runs one `fnscope plan` subcommand.
@@ -2062,6 +2122,7 @@ async fn main() -> Result<()> {
         Commands::Goal { command } => run_goal(command),
         Commands::Skill { command } => run_skill(command),
         Commands::Plan { command } => run_plan(command),
+        Commands::Type { command } => run_type(command),
     }
 }
 

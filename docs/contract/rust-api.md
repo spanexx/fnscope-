@@ -2658,3 +2658,33 @@ Additive request/model contract (no store schema change):
   `liveOperatorSize` (300..760 x 180..720, fitted to the viewport). `format` of
   `GET /api/health` is unchanged; `ui_hash` carries the UI source stamp.
 
+## 48. Types / Models layer (Phase 1, schema 21)
+
+Additive store schema 21 keeps types separate from Blueprint schemas:
+
+- `TypeDefinition { id, name, kind, description?, fields: SchemaField[], definition?,
+  sourceFile?, origin, createdAt, updatedAt }`; `type_name_key(&str) -> String`
+  lowercases ASCII alphanumerics for cross-link name matching (`Guest Profile` ->
+  `guestprofile`). `skill_folder_slug(&SkillRecord)` is unchanged from §46.
+- `Step` gains optional `line`, `endLine`, `codeHash` fields (camelCase JSON; omitted
+  when absent), persisted in `steps` columns `line`, `end_line`, `code_hash`. The
+  TypeScript body adapter fills 1-based start/end lines and `fnv1a:<hex>` hash of the
+  step code; other adapters leave them absent.
+- Store table `type_definitions(project_id, id, name, kind, description, fields_json,
+  definition, source_file, origin, created_at, updated_at)`, removed with the project.
+  `create_type`/`update_type` require a non-empty name unique by `type_name_key`,
+  generate ids `type_<hex>`, default kind `model`, trim fields and generate empty
+  field ids `field-<n>`.
+- HTTP: `GET|POST /api/scopes/{id}/types`, `GET|PUT|DELETE /api/scopes/{id}/types/{type_id}`.
+- CLI (read-only parity): `fnscope type list --path DIR [--db FILE] [--json]` and
+  `fnscope type show --path DIR --id TYPE_ID [--db FILE] [--json]`.
+- Context refs: `kind: "type"` (input alias `"model"`) resolves a `TypeDefinition`
+  block with kind, name, description, fields, definition (clipped 2,000 chars),
+  source file and `Matching Blueprint schema` when `type_name_key` matches a schema.
+  Schema blocks include `Matching type/model` when a type matches.
+- UI: `@` picker group `Types / Models`; selecting a type inserts `@Name`, attaches a
+  `Type / Model · Name` chip and opens the Goal workspace `Types / Models` tab. That
+  tab lists folded rows (name, kind, summary, `links Schema <name>` badge), expands to
+  fields/definition, supports Add/Edit/Delete, and dispatches
+  `fnscope:context-library-changed` so the assistant picker refreshes without reload.
+

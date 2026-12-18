@@ -23,12 +23,12 @@ use fnscope_model::{
     FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter,
     PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge,
     SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
-    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
+    TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 20;
+pub const STORE_SCHEMA_VERSION: i64 = 21;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -405,6 +405,9 @@ impl Store {
                 input_ids_json TEXT NOT NULL DEFAULT '[]',
                 output TEXT NOT NULL,
                 detail TEXT NOT NULL,
+                line INTEGER,
+                end_line INTEGER,
+                code_hash TEXT,
                 PRIMARY KEY (project_id, function_id, position)
             );
             CREATE TABLE IF NOT EXISTS callers (
@@ -722,6 +725,20 @@ impl Store {
                 active_skill_id TEXT NOT NULL DEFAULT 'builtin-default',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS type_definitions (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'model',
+                description TEXT NOT NULL DEFAULT '',
+                fields_json TEXT NOT NULL DEFAULT '[]',
+                definition TEXT NOT NULL DEFAULT '',
+                source_file TEXT,
+                origin TEXT NOT NULL DEFAULT 'authored',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
             "#,
         )?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
@@ -809,6 +826,17 @@ impl Store {
                 "fn_schema_edges",
                 "target_id",
                 "ALTER TABLE fn_schema_edges ADD COLUMN target_id TEXT NOT NULL DEFAULT ''",
+            ),
+            ("steps", "line", "ALTER TABLE steps ADD COLUMN line INTEGER"),
+            (
+                "steps",
+                "end_line",
+                "ALTER TABLE steps ADD COLUMN end_line INTEGER",
+            ),
+            (
+                "steps",
+                "code_hash",
+                "ALTER TABLE steps ADD COLUMN code_hash TEXT",
             ),
             (
                 "assistant_messages",
@@ -1090,8 +1118,8 @@ impl Store {
                 transaction.execute(
                     "INSERT INTO steps
                      (project_id, function_id, position, id, kind, calls_fn_id, title, code,
-                      inputs_json, input_ids_json, output, detail)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                      inputs_json, input_ids_json, output, detail, line, end_line, code_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         project_id,
                         function.id,
@@ -1105,6 +1133,9 @@ impl Store {
                         serde_json::to_string(&step.input_ids)?,
                         step.output,
                         step.detail,
+                        step.line.map(i64::from),
+                        step.end_line.map(i64::from),
+                        step.code_hash,
                     ],
                 )?;
             }
@@ -2208,7 +2239,8 @@ impl Store {
         function_id: &str,
     ) -> Result<Vec<Step>> {
         let mut statement = connection.prepare(
-            "SELECT id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail
+            "SELECT id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail,
+                    line, end_line, code_hash
              FROM steps
              WHERE project_id = (SELECT id FROM projects WHERE root = ?1)
                AND function_id = ?2 ORDER BY position",
@@ -2224,12 +2256,27 @@ impl Store {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         })?;
         let mut steps = Vec::new();
         for row in rows {
-            let (id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail) =
-                row?;
+            let (
+                id,
+                kind,
+                calls_fn_id,
+                title,
+                code,
+                inputs_json,
+                input_ids_json,
+                output,
+                detail,
+                line,
+                end_line,
+                code_hash,
+            ) = row?;
             steps.push(Step {
                 id,
                 kind: parse_step_kind(&kind)?,
@@ -2240,6 +2287,9 @@ impl Store {
                 input_ids: serde_json::from_str(&input_ids_json).unwrap_or_default(),
                 output,
                 detail,
+                line: line.and_then(|value| u32::try_from(value).ok()),
+                end_line: end_line.and_then(|value| u32::try_from(value).ok()),
+                code_hash,
             });
         }
         Ok(steps)
@@ -3305,6 +3355,7 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "type_definitions",
             "plan_patches",
             "plans",
             "goal_revisions",
@@ -4360,6 +4411,347 @@ impl Store {
             }
             remove_skill_folder(root_path, &skill_slug(skill_id));
         }
+        Ok(deleted > 0)
+    }
+
+    /// Creates a project type/model definition; names are unique case-insensitively.
+    pub fn create_type(&self, root: &Path, input: &TypeDefinition) -> Result<TypeDefinition> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            bail!("type name is required");
+        }
+        let id = if input.id.trim().is_empty() {
+            new_assistant_id("type")
+        } else {
+            let id = input.id.trim().to_owned();
+            if id.len() > 128
+                || !id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
+                })
+            {
+                bail!("invalid type id: {id}");
+            }
+            id
+        };
+        let kind = if input.kind.trim().is_empty() {
+            "model".to_owned()
+        } else {
+            input.kind.trim().to_ascii_lowercase()
+        };
+        let description = input
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let fields: Vec<SchemaField> = input
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let field_name = field.name.trim().to_owned();
+                if field_name.is_empty() {
+                    return Err(anyhow!("type field name is required"));
+                }
+                let field_id = if field.id.trim().is_empty() {
+                    format!("field-{}", index + 1)
+                } else {
+                    field.id.trim().to_owned()
+                };
+                Ok(SchemaField {
+                    id: field_id,
+                    name: field_name,
+                    field_type: field.field_type.trim().to_owned(),
+                    required: field.required,
+                    constraints: field.constraints.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let source_file = input
+            .source_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let existing = {
+            let mut statement = connection
+                .prepare("SELECT id, name FROM type_definitions WHERE project_id = ?1")?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let key = fnscope_model::type_name_key(name);
+        for (existing_id, existing_name) in existing {
+            if existing_id == id {
+                bail!("type id already exists: {id}");
+            }
+            if fnscope_model::type_name_key(&existing_name) == key {
+                bail!("a type or model named `{name}` already exists");
+            }
+        }
+        let fields_json = serde_json::to_string(&fields)?;
+        connection.execute(
+            "INSERT INTO type_definitions
+             (project_id, id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                project_id,
+                id,
+                name,
+                kind,
+                description.clone().unwrap_or_default(),
+                fields_json,
+                input.definition.trim(),
+                source_file.clone(),
+                if input.origin.trim().is_empty() {
+                    "authored"
+                } else {
+                    input.origin.trim()
+                },
+                now,
+            ],
+        )?;
+        Ok(TypeDefinition {
+            id,
+            name: name.to_owned(),
+            kind,
+            description,
+            fields,
+            definition: input.definition.trim().to_owned(),
+            source_file,
+            origin: if input.origin.trim().is_empty() {
+                "authored".to_owned()
+            } else {
+                input.origin.trim().to_owned()
+            },
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Lists project type/model definitions in creation order.
+    pub fn list_types(&self, root: &Path) -> Result<Vec<TypeDefinition>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at
+             FROM type_definitions WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                name,
+                kind,
+                description,
+                fields_json,
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            ) = row?;
+            out.push(TypeDefinition {
+                id,
+                name,
+                kind,
+                description: Some(description).filter(|text| !text.is_empty()),
+                fields: serde_json::from_str(&fields_json).unwrap_or_default(),
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Reads one type/model definition by id.
+    pub fn get_type(&self, root: &Path, id: &str) -> Result<Option<TypeDefinition>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let row = connection
+            .query_row(
+                "SELECT id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at
+                 FROM type_definitions WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(
+                id,
+                name,
+                kind,
+                description,
+                fields_json,
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            )| TypeDefinition {
+                id,
+                name,
+                kind,
+                description: Some(description).filter(|text| !text.is_empty()),
+                fields: serde_json::from_str(&fields_json).unwrap_or_default(),
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            },
+        ))
+    }
+
+    /// Updates one type/model definition while keeping its creation timestamp.
+    pub fn update_type(
+        &self,
+        root: &Path,
+        id: &str,
+        input: &TypeDefinition,
+    ) -> Result<Option<TypeDefinition>> {
+        let existing = self.get_type(root, id)?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        let name = input.name.trim();
+        if name.is_empty() {
+            bail!("type name is required");
+        }
+        let key = fnscope_model::type_name_key(name);
+        let kind = if input.kind.trim().is_empty() {
+            existing.kind.clone()
+        } else {
+            input.kind.trim().to_ascii_lowercase()
+        };
+        let description = input
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let fields: Vec<SchemaField> = input
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let field_name = field.name.trim().to_owned();
+                if field_name.is_empty() {
+                    return Err(anyhow!("type field name is required"));
+                }
+                let field_id = if field.id.trim().is_empty() {
+                    format!("field-{}", index + 1)
+                } else {
+                    field.id.trim().to_owned()
+                };
+                Ok(SchemaField {
+                    id: field_id,
+                    name: field_name,
+                    field_type: field.field_type.trim().to_owned(),
+                    required: field.required,
+                    constraints: field.constraints.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let others = {
+            let mut statement = connection.prepare(
+                "SELECT id, name FROM type_definitions WHERE project_id = ?1 AND id <> ?2",
+            )?;
+            let rows = statement.query_map(params![project_id, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (other_id, other_name) in others {
+            if fnscope_model::type_name_key(&other_name) == key {
+                bail!("a type or model named `{name}` already exists");
+            }
+            let _ = other_id;
+        }
+        connection.execute(
+            "UPDATE type_definitions SET name = ?1, kind = ?2, description = ?3, fields_json = ?4,
+                definition = ?5, source_file = ?6, updated_at = ?7
+             WHERE project_id = ?8 AND id = ?9",
+            params![
+                name,
+                kind,
+                description.clone().unwrap_or_default(),
+                serde_json::to_string(&fields)?,
+                input.definition.trim(),
+                input
+                    .source_file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty()),
+                now,
+                project_id,
+                id,
+            ],
+        )?;
+        Ok(Some(TypeDefinition {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+            description,
+            fields,
+            definition: input.definition.trim().to_owned(),
+            source_file: input
+                .source_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            origin: existing.origin,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Deletes one type/model definition; returns false when it did not exist.
+    pub fn delete_type(&self, root: &Path, id: &str) -> Result<bool> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let deleted = connection.execute(
+            "DELETE FROM type_definitions WHERE project_id = ?1 AND id = ?2",
+            params![project_id, id],
+        )?;
         Ok(deleted > 0)
     }
 
@@ -5785,6 +6177,9 @@ mod tests {
                         input_ids: vec!["demo-parse:input:input".to_owned()],
                         output: "raw".to_owned(),
                         detail: "Reads the input.".to_owned(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                     Step {
                         id: "step-2".to_owned(),
@@ -5796,6 +6191,9 @@ mod tests {
                         input_ids: Vec::new(),
                         output: "parsed".to_owned(),
                         detail: "Returns the value.".to_owned(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                 ],
                 returns: ReturnShape {
@@ -9542,5 +9940,119 @@ mod tests {
         assert!(fallback.starts_with("# Staff tools"));
         store.delete_goal(&root, &second.id).expect("delete second");
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn type_definitions_crud_validate_names_and_are_forgotten_with_the_project() {
+        let (_dir, store, root) = project_with_store("types-crud");
+        let created = store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Wallet".to_owned(),
+                    kind: "model".to_owned(),
+                    description: Some(" Guest credit ".to_owned()),
+                    fields: vec![SchemaField {
+                        id: String::new(),
+                        name: "balance".to_owned(),
+                        field_type: "money".to_owned(),
+                        required: true,
+                        constraints: Default::default(),
+                    }],
+                    definition: "type Wallet = { balance: money }".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("create type");
+        assert!(created.id.starts_with("type_"));
+        assert_eq!(created.kind, "model");
+        assert_eq!(created.description.as_deref(), Some("Guest credit"));
+        assert_eq!(created.fields[0].id, "field-1");
+        assert!(store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "wallet".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .is_err());
+        assert!(store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Builtin Default".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .is_ok());
+        let listed = store.list_types(&root).expect("list");
+        assert_eq!(listed.len(), 2);
+        let loaded = store
+            .get_type(&root, &created.id)
+            .expect("get")
+            .expect("found");
+        assert_eq!(loaded.name, "Wallet");
+        let updated = store
+            .update_type(
+                &root,
+                &created.id,
+                &TypeDefinition {
+                    name: "WalletModel".to_owned(),
+                    kind: "type".to_owned(),
+                    fields: Vec::new(),
+                    definition: "export type WalletModel = string".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("update")
+            .expect("updated");
+        assert_eq!(updated.name, "WalletModel");
+        assert_eq!(updated.kind, "type");
+        assert_eq!(updated.created_at, created.created_at);
+        assert!(store
+            .update_type(
+                &root,
+                "missing",
+                &TypeDefinition {
+                    name: "X".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .expect("missing update")
+            .is_none());
+        assert!(store.delete_type(&root, &created.id).expect("delete"));
+        assert!(!store
+            .delete_type(&root, &created.id)
+            .expect("second delete"));
+        assert!(store
+            .get_type(&root, &created.id)
+            .expect("get missing")
+            .is_none());
+
+        // A schema and type cross-link only by normalized name; storage stays separate.
+        store
+            .create_schema(&root, &sample_schema())
+            .expect("schema");
+        store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Room".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("type same name");
+        assert_eq!(store.list_schemas(&root).expect("schemas").len(), 1);
+        assert_eq!(store.list_types(&root).expect("types").len(), 2);
+
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM type_definitions", [], |row| {
+                row.get(0)
+            })
+            .expect("count type rows");
+        assert_eq!(remaining, 0);
     }
 }

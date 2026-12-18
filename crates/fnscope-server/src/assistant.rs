@@ -1773,6 +1773,9 @@ mod tests {
                 inputs: vec!["1".to_owned()],
                 output: "result".to_owned(),
                 detail: String::new(),
+                line: None,
+                end_line: None,
+                code_hash: None,
             }],
             ..Default::default()
         };
@@ -1813,6 +1816,9 @@ mod tests {
                 inputs: vec!["x".to_owned()],
                 output: "number".to_owned(),
                 detail: String::new(),
+                line: None,
+                end_line: None,
+                code_hash: None,
             }],
             ..Default::default()
         };

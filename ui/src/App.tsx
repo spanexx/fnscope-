@@ -246,6 +246,7 @@ function WorkspaceApp() {
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
+  const [goalInitialTab, setGoalInitialTab] = useState<'goal' | 'types' | 'skill' | 'plan'>('goal');
   /** Optional stack prefill from the assistant's ui.newProject action. */
   const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -1741,8 +1742,16 @@ function WorkspaceApp() {
         case 'project':
           clearSelection();
           break;
+        case 'type':
+          setGoalInitialTab('types');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
         case 'goal':
+          setGoalInitialTab('goal');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
         case 'skill':
+          setGoalInitialTab('skill');
           if (scope && !scope.compatibility) setGoalOpen(true);
           break;
         default:
@@ -2671,7 +2680,14 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
-          onOpenGoal={scope && !scope.compatibility ? () => setGoalOpen(true) : undefined}
+          onOpenGoal={
+            scope && !scope.compatibility
+              ? () => {
+                  setGoalInitialTab('goal');
+                  setGoalOpen(true);
+                }
+              : undefined
+          }
         />
       }
       sidebar={
@@ -2956,6 +2972,7 @@ function WorkspaceApp() {
         <GoalDialog
           open={goalOpen}
           scope={scope}
+          initialTab={goalInitialTab}
           onClose={() => setGoalOpen(false)}
           onOpenSchema={openSchemaEditor}
           onOpenDraft={openDraftEditor}

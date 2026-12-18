@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import {
   AlertCircle,
   BookOpen,
+  Boxes,
   Check,
   Folder,
   Layers,
@@ -51,6 +52,7 @@ import {
   type PlanRecord,
 } from '../lib/goals';
 import type { ScopeDescriptor } from '../lib/types';
+import TypesPanel from '../types/TypesPanel';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 interface GoalDialogProps {
@@ -61,9 +63,11 @@ interface GoalDialogProps {
   onOpenSchema: (schemaId: string) => void;
   onOpenDraft: (draftId: string) => void;
   onAskAssistant?: () => void;
+  /** Optional tab requested by the opener (e.g. a Type mention focuses Types). */
+  initialTab?: Tab;
 }
 
-type Tab = 'goal' | 'skill' | 'plan';
+type Tab = 'goal' | 'skill' | 'plan' | 'types';
 type GoalFormMode = 'view' | 'edit' | 'create';
 
 const EMPTY_STATE: GoalState = { activeGoalId: null, activeSkillId: 'builtin-default' };
@@ -102,6 +106,7 @@ export default function GoalDialog({
   onOpenSchema,
   onOpenDraft,
   onAskAssistant,
+  initialTab = 'goal',
 }: GoalDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>('goal');
@@ -172,6 +177,7 @@ export default function GoalDialog({
         setError(errorMessage(caught));
       } finally {
         setLoading(false);
+        window.dispatchEvent(new CustomEvent('fnscope:context-library-changed'));
       }
     },
     [scope]
@@ -179,7 +185,7 @@ export default function GoalDialog({
 
   useEffect(() => {
     if (!openDialog || !scope) return;
-    setTab('goal');
+    setTab(initialTab);
     setFormMode('view');
     setPreviewGoal(null);
     setPreviewSkill(null);
@@ -470,6 +476,7 @@ export default function GoalDialog({
           {(
             [
               ['goal', 'Goal', Target],
+              ['types', 'Types / Models', Boxes],
               ['skill', 'Skills', BookOpen],
               ['plan', 'Plan by patch', Layers],
             ] as const
@@ -768,6 +775,7 @@ export default function GoalDialog({
             </div>
           ) : null}
 
+          {tab === 'types' ? <TypesPanel scope={scope} onOpenSchema={onOpenSchema} /> : null}
           {tab === 'plan' ? (
             <div
               role="tabpanel"

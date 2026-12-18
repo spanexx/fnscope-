@@ -69,6 +69,8 @@ export function contextKindLabel(kind: ContextTargetKind): string {
       return 'Schema';
     case 'draft':
       return 'Draft';
+    case 'type':
+      return 'Type / Model';
     case 'function':
       return 'Function';
     case 'file':

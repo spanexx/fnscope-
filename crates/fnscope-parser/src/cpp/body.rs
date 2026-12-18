@@ -308,6 +308,7 @@ fn build_step(
         inputs: collect_inputs(statement, source),
         output,
         detail,
+        ..Default::default()
     };
     (step, callee_names)
 }

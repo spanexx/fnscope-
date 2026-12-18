@@ -484,6 +484,7 @@ export type ContextTargetKind =
   | 'view'
   | 'schema'
   | 'draft'
+  | 'type'
   | 'function'
   | 'file'
   | 'goal'

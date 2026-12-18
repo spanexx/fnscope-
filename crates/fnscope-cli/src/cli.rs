@@ -300,6 +300,13 @@ pub enum Commands {
         #[command(subcommand)]
         command: PlanCommands,
     },
+
+    /// List and show project types/models (read-only in CLI v1).
+    Type {
+        /// One type operation (`list`, `show`).
+        #[command(subcommand)]
+        command: TypeCommands,
+    },
 }
 
 /// Goal subcommands; import accepts JSON (`title`, `intent`, `constraints`) or plain text.
@@ -428,6 +435,38 @@ pub enum PlanCommands {
         /// Filter plans by goal id; defaults to every plan.
         #[arg(long, value_name = "ID")]
         goal_id: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Type/model subcommands (read-only parity v1).
+#[derive(Debug, Subcommand)]
+pub enum TypeCommands {
+    /// List every type/model definition in a project.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one type/model definition by id.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Type/model id.
+        #[arg(long = "id", value_name = "ID")]
+        type_id: String,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
@@ -1334,6 +1373,23 @@ mod tests {
                 command: SkillCommands::Import { .. }
             }
         ));
+
+        let type_show =
+            Cli::try_parse_from(["fnscope", "type", "show", "--path", "app", "--id", "type_1"])
+                .expect("type show parses");
+        match type_show.command.expect("type is a subcommand") {
+            Commands::Type {
+                command:
+                    TypeCommands::Show {
+                        path, type_id, db, ..
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(type_id, "type_1");
+                assert!(db.is_none());
+            }
+            other => panic!("expected type show, got {other:?}"),
+        }
 
         let plans = Cli::try_parse_from([
             "fnscope",

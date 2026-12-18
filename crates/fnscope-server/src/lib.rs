@@ -49,6 +49,7 @@ mod goals;
 mod runner;
 mod symbols;
 mod terminal;
+mod types;
 mod voice;
 mod workspace;
 
@@ -290,6 +291,16 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/goal-state",
             get(goals::get_goal_state).put(goals::put_goal_state),
+        )
+        .route(
+            "/api/scopes/{id}/types",
+            get(types::list_types).post(types::create_type),
+        )
+        .route(
+            "/api/scopes/{id}/types/{type_id}",
+            get(types::type_detail)
+                .put(types::update_type)
+                .delete(types::delete_type),
         )
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
         .route("/api/scopes/{id}/file", get(scoped_file))

@@ -4,8 +4,8 @@
 //! Explicit targets cap at four and share a 12,000-character budget.
 
 use fnscope_model::{
-    skill_folder_slug, ContextRef, DraftFnRecord, FnGraph, SchemaRecord, SkillRecord,
-    GOAL_FILE_PATH,
+    skill_folder_slug, type_name_key, ContextRef, DraftFnRecord, FnGraph, SchemaRecord,
+    SkillRecord, GOAL_FILE_PATH,
 };
 use fnscope_store::Store;
 use std::path::{Component, Path};
@@ -62,6 +62,18 @@ fn schema_block(store: &Store, root: &Path, schema: &SchemaRecord) -> String {
                 } else {
                     "optional"
                 }
+            ));
+        }
+    }
+    if let Ok(types) = store.list_types(root) {
+        let schema_key = type_name_key(&schema.name);
+        if let Some(linked) = types
+            .iter()
+            .find(|entry| type_name_key(&entry.name) == schema_key)
+        {
+            out.push_str(&format!(
+                "Matching type/model: \"{}\" (id {})\n",
+                linked.name, linked.id
             ));
         }
     }
@@ -155,6 +167,55 @@ fn draft_block(draft: &DraftFnRecord) -> String {
     out
 }
 
+fn type_block(store: &Store, root: &Path, definition: &fnscope_model::TypeDefinition) -> String {
+    let mut out = format!(
+        "Context target: {} \"{}\" (id {})\n",
+        definition.kind, definition.name, definition.id
+    );
+    if let Some(description) = &definition.description {
+        if !description.trim().is_empty() {
+            out.push_str(&format!("Description: {}\n", description.trim()));
+        }
+    }
+    if !definition.fields.is_empty() {
+        out.push_str("Fields:\n");
+        for field in &definition.fields {
+            out.push_str(&format!(
+                "- {}: {} ({})\n",
+                field.name,
+                field.field_type,
+                if field.required {
+                    "required"
+                } else {
+                    "optional"
+                }
+            ));
+        }
+    }
+    if !definition.definition.trim().is_empty() {
+        out.push_str(&format!(
+            "Definition:\n{}\n",
+            clip_chars(definition.definition.trim(), 2_000)
+        ));
+    }
+    if let Some(source) = &definition.source_file {
+        out.push_str(&format!("Source file: `{source}`\n"));
+    }
+    if let Ok(schemas) = store.list_schemas(root) {
+        let type_key = type_name_key(&definition.name);
+        if let Some(schema) = schemas
+            .iter()
+            .find(|entry| type_name_key(&entry.name) == type_key)
+        {
+            out.push_str(&format!(
+                "Matching Blueprint schema: \"{}\" (id {})\n",
+                schema.name, schema.id
+            ));
+        }
+    }
+    out
+}
+
 fn goal_block(store: &Store, root: &Path, id: &str) -> Result<String, String> {
     let goal = if id.trim().is_empty() {
         let state = store.goal_state(root).map_err(|error| error.to_string())?;
@@ -229,11 +290,6 @@ pub fn resolve_context_refs(
         if kind.is_empty() {
             return Err("context target kind is required".to_owned());
         }
-        if kind == "type" {
-            return Err(
-                "type context targets are not available until the Types / Models phase".to_owned(),
-            );
-        }
         if kind != "project" && kind != "goal" && kind != "skill" && id.is_empty() {
             return Err(format!("context target id is required for {kind}"));
         }
@@ -271,6 +327,13 @@ pub fn resolve_context_refs(
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("unknown context target: schema:{id}"))?;
                 schema_block(store, root, &schema)
+            }
+            "type" => {
+                let definition = store
+                    .get_type(root, &id)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("unknown context target: type:{id}"))?;
+                type_block(store, root, &definition)
             }
             "draft" => {
                 let draft = store
@@ -368,7 +431,7 @@ mod tests {
     use super::*;
     use fnscope_model::{
         DraftFnInput, DraftFnStep, FnRecord, ProjectBlueprint, ReturnShape, SchemaField, Step,
-        StepKind,
+        StepKind, TypeDefinition,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -513,6 +576,25 @@ mod tests {
             .expect("custom skill");
         let schema_id = store.list_schemas(&root).expect("schemas")[0].id.clone();
         let draft_id = store.list_drafts(&root).expect("drafts")[0].id.clone();
+        let definition = store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Wallet".to_owned(),
+                    kind: "model".to_owned(),
+                    description: Some("Wallet domain model".to_owned()),
+                    fields: vec![SchemaField {
+                        id: String::new(),
+                        name: "balance".to_owned(),
+                        field_type: "money".to_owned(),
+                        required: true,
+                        constraints: Default::default(),
+                    }],
+                    definition: "type Wallet = { id: string; balance: money }".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("type");
 
         let missing =
             resolve_context_refs(&store, &root, &graph, "Demo", &[r("schema", "sch_missing")])
@@ -535,6 +617,7 @@ mod tests {
         assert!(block.contains("Mentioned context targets"));
         assert!(block.contains("schema \"Wallet\""));
         assert!(block.contains("Fields:\n- id: uuid (required)"));
+        assert!(block.contains("Matching type/model: \"Wallet\""));
         assert!(block.contains("draft \"topUp\""));
         assert!(block.contains("Load wallet"));
         assert!(block.contains("goal \"Wallet goal\""));
@@ -558,6 +641,14 @@ mod tests {
         assert!(function_block.contains("view `node`"));
         assert!(function_block.contains("file `src/wallet.ts`"));
         assert!(function_block.contains("Context target: project \"Demo\""));
+        let type_block =
+            resolve_context_refs(&store, &root, &graph, "Demo", &[r("model", &definition.id)])
+                .expect("model alias resolves type");
+        assert!(type_block.contains("Context target: model \"Wallet\""));
+        assert!(type_block.contains("Wallet domain model"));
+        assert!(type_block.contains("- balance: money (required)"));
+        assert!(type_block.contains("type Wallet = { id: string; balance: money }"));
+        assert!(type_block.contains("Matching Blueprint schema: \"Wallet\""));
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -606,9 +697,13 @@ mod tests {
             resolve_context_refs(&store, &root, &graph, "Demo", &[r("file", "../secret")])
                 .expect_err("traversal must fail");
         assert!(traversal.contains("invalid file context target"));
-        let model = resolve_context_refs(&store, &root, &graph, "Demo", &[r("model", "Wallet")])
-            .expect_err("model alias reserves type phase");
-        assert!(model.contains("Types / Models phase"));
+        let unknown_type =
+            resolve_context_refs(&store, &root, &graph, "Demo", &[r("type", "missing")])
+                .expect_err("unknown type must fail");
+        assert!(unknown_type.contains("unknown context target: type:missing"));
+        let model = resolve_context_refs(&store, &root, &graph, "Demo", &[r("model", "missing")])
+            .expect_err("unknown model alias must report type");
+        assert!(model.contains("unknown context target: type:missing"));
         let _ = std::fs::remove_dir_all(base);
     }
 

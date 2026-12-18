@@ -426,6 +426,15 @@ pub struct Step {
     pub output: String,
     /// Longer explanation added by enrichment or deterministic fallbacks.
     pub detail: String,
+    /// Optional 1-based source line where this step begins (populated where an adapter knows it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Optional 1-based source line where this step ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Optional content hash of the step's source snippet for safe targeted patches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_hash: Option<String>,
 }
 
 /// Shape of the value a function returns, including object fields when known.
@@ -1507,6 +1516,63 @@ changing the goal yourself."
     }
 }
 
+/// One project-owned type or model definition, separate from Blueprint schemas.
+///
+/// Types and schemas cross-link by normalized name (`type_name_key`) without
+/// sharing storage, so a domain type can exist before or without a schema block.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeDefinition {
+    /// Stable id (`type_<hex>`); optional on create.
+    #[serde(default)]
+    pub id: String,
+    /// Human display name; unique case-insensitively within one project.
+    #[serde(default)]
+    pub name: String,
+    /// `model`, `type`, `interface` or `enum`; defaults to `model`.
+    #[serde(default)]
+    pub kind: String,
+    /// Short purpose note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Typed fields; freeform type text like SchemaField.
+    #[serde(default)]
+    pub fields: Vec<SchemaField>,
+    /// Optional raw definition text/code when the type is not a field list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub definition: String,
+    /// Optional project-relative source path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    /// `authored` by default.
+    #[serde(default)]
+    pub origin: String,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Normalizes a schema or type name for cross-link matching (`Guest Profile` -> `guestprofile`).
+pub fn type_name_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// FNV-1a content hash used for step source spans (`fnv1a:...`).
+pub fn step_code_hash(code: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in code.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a:{hash:016x}")
+}
+
 /// One explicit context target attached to an assistant turn.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1838,6 +1904,9 @@ mod tests {
                     inputs: vec!["input".to_owned()],
                     output: "tokens".to_owned(),
                     detail: "Splits text into tokens.".to_owned(),
+                    line: None,
+                    end_line: None,
+                    code_hash: None,
                 },
                 Step {
                     input_ids: Vec::new(),
@@ -1849,6 +1918,9 @@ mod tests {
                     inputs: vec!["tokens".to_owned()],
                     output: "verdict".to_owned(),
                     detail: "Returns the selected role.".to_owned(),
+                    line: None,
+                    end_line: None,
+                    code_hash: None,
                 },
             ],
             returns: ReturnShape {

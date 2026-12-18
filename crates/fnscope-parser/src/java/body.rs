@@ -330,6 +330,7 @@ fn build_step(
         inputs: facts.inputs,
         output,
         detail,
+        ..Default::default()
     };
     (step, callee_names)
 }

@@ -66,6 +66,11 @@ import {
   type GoalState,
   type PlanRecord,
 } from './lib/goals';
+import {
+  normalizeTypeDefinition,
+  normalizeTypeList,
+  type TypeDefinition,
+} from './lib/typeDefs';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -1746,6 +1751,66 @@ export async function deleteSkill(
 ): Promise<void> {
   await requestJsonDetailed(
     `${goalScopeUrl(scope)}/skills/${encodeURIComponent(skillId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** List project type/model definitions (schema 21). */
+export async function fetchTypes(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<TypeDefinition[]> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/types`, { signal });
+  return normalizeTypeList(raw);
+}
+
+function typeFrom(raw: unknown, label: string): TypeDefinition {
+  const definition = normalizeTypeDefinition(raw);
+  if (!definition) throw new SyntaxError(`${label} did not return a type definition`);
+  return definition;
+}
+
+/** Create one project type/model definition. */
+export async function createType(
+  scope: ScopeDescriptor,
+  payload: Partial<TypeDefinition>,
+  signal?: AbortSignal
+): Promise<TypeDefinition> {
+  const url = `${goalScopeUrl(scope)}/types`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return typeFrom(raw, url);
+}
+
+/** Update one type/model definition. */
+export async function updateType(
+  scope: ScopeDescriptor,
+  typeId: string,
+  payload: Partial<TypeDefinition>,
+  signal?: AbortSignal
+): Promise<TypeDefinition> {
+  const url = `${goalScopeUrl(scope)}/types/${encodeURIComponent(typeId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return typeFrom(raw, url);
+}
+
+/** Delete one type/model definition. */
+export async function deleteType(
+  scope: ScopeDescriptor,
+  typeId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/types/${encodeURIComponent(typeId)}`,
     { method: 'DELETE', signal }
   );
 }

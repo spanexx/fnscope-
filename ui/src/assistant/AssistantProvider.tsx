@@ -21,6 +21,7 @@ import {
   fetchScopeEvents,
   fetchSkills,
   fetchTerminalOutput,
+  fetchTypes,
   fetchAgentCatalog,
   replyScopePermission,
   resetAssistantSession,
@@ -63,6 +64,8 @@ import type {
   ViewId,
 } from '../lib/types';
 import type { GoalRecord, SkillRecord } from '../lib/goals';
+import type { TypeDefinition } from '../lib/typeDefs';
+import { typeKey } from '../lib/typeLinks';
 import type { CanvasSelection } from '../lib/selection';
 import {
   contextRefKey,
@@ -378,6 +381,8 @@ export function AssistantProvider({
   const [contextActiveGoalId, setContextActiveGoalId] = useState<string | null>(null);
   const [contextSkills, setContextSkills] = useState<SkillRecord[]>([]);
   const [contextActiveSkillId, setContextActiveSkillId] = useState('builtin-default');
+  const [contextTypes, setContextTypes] = useState<TypeDefinition[]>([]);
+  const [contextLibraryRevision, setContextLibraryRevision] = useState(0);
   const [dismissedAutoKey, setDismissedAutoKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -912,25 +917,38 @@ export function AssistantProvider({
     [onAutoSpeakChange]
   );
 
-  // Goal and skill names are small picker metadata; failures never block asking.
+  // Goal, skill, plan, type and annotation names are small picker metadata;
+  // failures never block asking. Workspace dialogs announce edits so the picker
+  // does not show stale options until reload.
+  useEffect(() => {
+    const refresh = () => setContextLibraryRevision((value) => value + 1);
+    window.addEventListener('fnscope:context-library-changed', refresh);
+    return () => window.removeEventListener('fnscope:context-library-changed', refresh);
+  }, []);
+
   useEffect(() => {
     setContextRefs([]);
     setDismissedAutoKey(null);
+  }, [scope?.id, scope?.compatibility]);
+
+  useEffect(() => {
     if (!scope || scope.compatibility) {
       setContextGoals([]);
       setContextActiveGoalId(null);
       setContextSkills([]);
       setContextActiveSkillId('builtin-default');
+      setContextTypes([]);
       return;
     }
     let cancelled = false;
-    void Promise.all([fetchGoals(scope), fetchSkills(scope)])
-      .then(([goalsResult, skillsResult]) => {
+    void Promise.all([fetchGoals(scope), fetchSkills(scope), fetchTypes(scope)])
+      .then(([goalsResult, skillsResult, typesResult]) => {
         if (cancelled) return;
         setContextGoals(goalsResult.goals);
         setContextActiveGoalId(goalsResult.state.activeGoalId);
         setContextSkills(skillsResult.skills);
         setContextActiveSkillId(skillsResult.activeSkillId);
+        setContextTypes(typesResult);
       })
       .catch(() => {
         // Picker metadata is optional; the assistant still works without it.
@@ -938,7 +956,7 @@ export function AssistantProvider({
     return () => {
       cancelled = true;
     };
-  }, [scope?.id, scope?.compatibility]);
+  }, [scope?.id, scope?.compatibility, contextLibraryRevision]);
 
   const autoContextRef = useMemo<ContextRef | null>(() => {
     if (selection?.kind === 'schema') return { kind: 'schema', id: selection.id };
@@ -982,6 +1000,18 @@ export function AssistantProvider({
         label: schema.name,
         detail: `Schema · ${schema.fields.length} field${schema.fields.length === 1 ? '' : 's'}`,
         group: 'Schemas',
+      });
+    }
+    for (const definition of contextTypes) {
+      const linkedSchema = schemas.find(
+        (schema) => typeKey(schema.name) === typeKey(definition.name)
+      );
+      out.push({
+        kind: 'type',
+        id: definition.id,
+        label: definition.name,
+        detail: `Type / Model · ${definition.kind}${linkedSchema ? ` · links Schema ${linkedSchema.name}` : ''}`,
+        group: 'Types / Models',
       });
     }
     for (const draft of drafts) {
@@ -1041,6 +1071,7 @@ export function AssistantProvider({
     contextGoals,
     contextActiveGoalId,
     contextSkills,
+    contextTypes,
   ]);
 
   const focusCandidates = useMemo<ContextCandidate[]>(() => {
@@ -1068,6 +1099,10 @@ export function AssistantProvider({
       const schema = schemas.find((entry) => entry.id === selection.id);
       add('schema', selection.id);
       if (schema) {
+        const linkedType = contextTypes.find(
+          (entry) => typeKey(entry.name) === typeKey(schema.name)
+        );
+        if (linkedType) add('type', linkedType.id);
         for (const relation of schema.relations ?? []) add('schema', relation.targetSchemaId);
         for (const other of schemas) {
           if ((other.relations ?? []).some((relation) => relation.targetSchemaId === schema.id)) {
@@ -1106,6 +1141,7 @@ export function AssistantProvider({
       }
     } else if (view === 'node') {
       for (const schema of schemas) add('schema', schema.id);
+      for (const definition of contextTypes) add('type', definition.id);
       for (const draft of drafts) add('draft', draft.id);
     } else if (view === 'map') {
       for (const entry of graph?.functions ?? []) add('function', entry.id);
@@ -1114,7 +1150,7 @@ export function AssistantProvider({
     if (view) add('view', view);
     if (scope) add('project', scope.id);
     return picked;
-  }, [contextCandidates, selection, schemas, drafts, graph, view, scope]);
+  }, [contextCandidates, contextTypes, selection, schemas, drafts, graph, view, scope]);
 
   const addContextRef = useCallback(
     (ref: ContextRef): boolean => {
