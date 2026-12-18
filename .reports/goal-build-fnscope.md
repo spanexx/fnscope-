@@ -1322,3 +1322,43 @@ rebuilt dist; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash
 docs/features/goal-concepts/simulate-post.sh` -> `POST_SIM_OK`. Feature commit `3a51cf0` pushed
 on `feature/goal-concepts`; Desktop workflow run `50284476236` started for Windows CLI + Tauri
 artifacts.
+
+### 120 — 2026-12-18 (Goal workspace follow-up: project-scoped Goal UI, Markdown editor, concepts become skills in `.agents/skills`)
+
+User corrections after the first browser review, recorded in updated
+`docs/features/goal-concepts/GRILL-goal-concepts.txt` with `[agent decision]`/WHY/SOURCE:
+
+1. "See that the goals are not scoped to project... when there are no projects, there are no
+   goals... existing projects that we scanned should also be able to have a goal." Decision: keep
+   the Goal button and Goal workspace absent when no stored project is active; close the dialog
+   when the last project is removed; show the active project label and project-scoped wording in
+   the Goal workspace; every stored/scanned project has a `project_root` so it can set its own
+   goal while the assistant/operator stay global.
+2. "I don't like the way the modal... it should have this sort of MD viewer... compacted...
+   user-friendly." Decision: rewrote the Goal workspace modal (`GoalDialog.tsx`) with roomy
+   spacing, project badge, larger tabs, Markdown Write/Preview editor (`MarkdownEditor.tsx`) for
+   goal title/intent/constraints, Markdown viewer for the active goal and history, and clearer
+   skill/plan cards. `plainSummary` strips Markdown for goal list previews.
+3. "change the concept to skills... position these skills inside `.agents/skills`... agents will
+   discover the skills auto." Decision: renamed concepts to skills across model/store/API/CLI/UI
+   (store schema 20 with in-place v19 concept table/column migration); skills are materialized as
+   `.agents/skills/<slug>/SKILL.md` with YAML frontmatter `name`/`description` + instructions on
+   project create, skill create/update/list, and removed on delete; default planning skill has an
+   explicit workflow (schema-by-schema, function-by-function, draft-by-draft, `plan.upsert`,
+   gradual code generation); agent tools are `skill.list`/`skill.get` and guidance/context say so.
+4. "make input/return types clickable": extended clickable type labels from function Story
+   Inputs/Return fields to draft Story input/return tables via `resolveTypeLink`.
+
+Verification: `cargo fmt --all -- --check`; `cargo test --workspace` green (store 67 passed);
+`npm --prefix ui test` 177 passed; `npm --prefix ui run check` -> `UI_CHECK_OK (161 source
+files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash
+docs/features/goal-concepts/simulate-post.sh` -> `POST_SIM_OK`; `bash scripts/check-surfaces.sh`
+-> `SURFACES_OK` with UI stamp `895f1973a61162d2`; workflow run `50305663407` succeeded.
+Browser walkthrough on rebuilt WSL server: empty store shows no Goal button; created `Goal
+Walkthrough`; wrote Markdown goal via Write/Preview and saved revision 1; custom skill imported
+and deleted; asked OpenCode assistant to follow goal + active skill, which created Room and
+Reservation schemas, createReservation and checkAvailability drafts, and saved `Reservations
+plan` with three linked patches; Plan by patch showed schema/draft links (schema click opened
+Room inspector); Draft Story `Room` input label was a button that opened the Room schema
+inspector; `.agents/skills/builtin-default/SKILL.md` was present after v19→v20 migration on the
+real store. Desktop installed and health reports `ui_hash: 895f1973a61162d2`, `version: 0.19.0`.

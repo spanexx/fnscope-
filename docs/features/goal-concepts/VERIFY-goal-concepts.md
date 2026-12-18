@@ -3,48 +3,70 @@
 Pack: `goal-concepts`
 Date: 2026-12-18
 Worktree branch: `feature/goal-concepts`
+Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (skills in
+`.agents/skills`, project-scoped Goal UI, Markdown editor)
 
 ## Gates
 
 | Gate | Result |
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
-| `cargo test --workspace` | pass (all workspace suites; store 65, server 323, UI 177) |
-| `npm --prefix ui test` | pass (177 tests; +3 new tests for goal parsing/normalization and type links) |
-| `npm --prefix ui run check` | `UI_CHECK_OK (160 source files)` |
-| `bash ui/build.sh` | rebuilt `ui/dist` (stamp embedded in `index.html`) |
+| `cargo test --workspace` | pass (store 67 passed; server and all other workspace suites green) |
+| `npm --prefix ui test` | pass (177 tests) |
+| `npm --prefix ui run check` | `UI_CHECK_OK (161 source files)` |
+| `bash ui/build.sh` | rebuilt `ui/dist` (stamp `895f1973a61162d2`) |
 | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | `bash docs/features/goal-concepts/simulate-post.sh` | `POST_SIM_OK` |
-| `bash scripts/check-surfaces.sh` | pending surface install |
+| `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all at UI sources `895f1973a61162d2`) |
 
 ## Scenario evidence
 
-1. **Store schema 19 + migration + forget.** `docs/features/goal-concepts/simulate-post.sh` runs
-   `cargo test -p fnscope-store goal` and `skills_include_builtin`: `schema_nineteen_migrates_goal_tables_from_a_v18_store`,
-   `goal_revisions_stay_user_owned_and_require_approval`, `skills_include_builtin_and_support_custom_swap_and_delete`,
-   `plans_validate_patch_references_and_feed_goal_context`, `forget_removes_goal_skill_and_plan_rows`.
-2. **HTTP routes.** `cargo test -p fnscope-server goal_skill_plan_routes`: round-trips goals,
-   user edits, proposal approve/reject, skills (builtin protected), goal-state, plans with
-   schema validation, 400/404 mapping.
-3. **Agent tools + prompts.** `agent::tools::goal` tests prove `goal.proposeEdit` never changes the
-   live goal before approval, builtin skill is listed, and `plan.upsert` validates references.
-   `agent::goal_context` test proves the rendered prompt block includes skill instructions,
-   approved goal, constraints, latest plan patches (schema/draft/dependency links) and pending
-   proposals. `wave1_golden_tool_manifest_and_typed_specs` proves the tools are registered and
-   plan mode advertises only read tools; `fnscope-agent` plan policy test proves read tools are
-   allowed and mutations denied.
-4. **CLI.** `cargo test -p fnscope goal_skill_and_plan_subcommands` proves `goal import/approve`,
-   `skill import`, and `plan list` parse.
-5. **UI.** `npm --prefix ui test` covers `parseGoalText`, `parseSkillText`, goal/revision/skill/
-   plan normalization, `planProgress`, `latestPlan`, and `resolveTypeLink` (exact ids, names,
-   arrays, wrappers, unions, inline-object non-match, schema-over-draft tie-break).
-
-## Surface delivery
-
-(pending) Rebuild/reinstall WSL CLI, Windows CLI, Tauri desktop and browser server; record
-`check-surfaces.sh` output and live walkthrough evidence here.
-
-## Browser walkthrough
-
-(pending) Create a project in browser, import a goal, open the in-browser assistant, ask it to
-plan from the goal, and confirm per-patch plan, active skill instructions and clickable types.
+1. **Store schema 20 + migrations + forget.** `simulate-post.sh` runs store goal, skill and
+   `schema_twenty_*` tests: `schema_twenty_migrates_goal_tables_from_a_v18_store`,
+   `schema_twenty_migrates_concept_rows_columns_and_plan_skill_ids`,
+   `goal_revisions_stay_user_owned_and_require_approval`,
+   `skills_include_builtin_and_support_custom_swap_and_delete`,
+   `plans_validate_patch_references_and_feed_goal_context`,
+   `forget_removes_goal_skill_and_plan_rows`.
+2. **Skills materialized for agent discovery.**
+   `skills_are_materialized_under_agent_skills_folder_and_cleaned_up` proves project creation
+   writes `.agents/skills/builtin-default/SKILL.md` with frontmatter, custom skill import writes
+   the custom folder, listing repairs a missing builtin file, update rewrites it, and delete
+   removes the managed folder. Live check after v19→v20 migration:
+   `.agents/skills/builtin-default/SKILL.md` exists with `name: builtin-default`, description and
+   the goal-planning workflow; `/api/scopes/{id}/skills` returns `activeSkillId: builtin-default`
+   and the existing plan kept its `skillId`.
+3. **HTTP routes.** `goal_skill_plan_routes_round_trip_and_map_errors` round-trips goals, user
+   edits, proposal approve/reject, skills (builtin protected), goal-state, plans with schema
+   validation and 400/404 mapping.
+4. **Agent tools + prompts.** `agent::tools::goal` tests prove `goal.proposeEdit` never changes
+   the live goal before approval, builtin skill is listed, and `plan.upsert` validates references.
+   `agent::goal_context` test proves the rendered prompt block includes active skill
+   instructions, approved goal, constraints, latest plan patches and pending proposals.
+   `wave1_golden_tool_manifest_and_typed_specs` proves `goal.*`, `skill.*`, `plan.*` are
+   registered and plan mode advertises only read tools; `fnscope-agent` plan policy test proves
+   reads allowed and mutations denied. Guidance names `.agents/skills/<name>/SKILL.md`.
+5. **CLI.** `goal_skill_and_plan_subcommands_parse_imports_and_revisions` proves `goal import`/
+   `approve`, `skill import` and `plan list` parse.
+6. **UI.** `npm --prefix ui test` covers `parseGoalText`, `parseSkillText`, goal/revision/skill/
+   plan normalization, `planProgress`, `latestPlan`, `plainSummary`, and `resolveTypeLink`
+   (exact ids, names, wrappers, unions, inline-object non-match, schema-over-draft tie-break).
+7. **Project scoping of Goal UI.** With no projects, the header has no Goal button and the
+   welcome screen offers only New project; removing the last project closes the dialog. A created
+   project shows the Goal button; the Goal workspace header names the project and states that
+   goals/skills/plans live inside it while the assistant and operator stay global.
+8. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
+   server: empty store shows no Goal button; created project `Goal Walkthrough`; opened Goal
+   workspace; wrote title + Markdown goal with Write/Preview, saved revision 1, saw Markdown
+   viewer and constraints; imported a custom skill (then deleted it, back to builtin active);
+   asked the OpenCode assistant to follow goal + active skill — it created Room and Reservation
+   schemas, createReservation and checkAvailability drafts, and saved `Reservations plan` with
+   three ordered patches linking real schemaIds/draftIds; Plan by patch showed all patches and
+   clicking a schema link opened the Room inspector; in Draft Story `Room` input and
+   `Reservation` return labels were buttons and clicking `Room` opened the Room schema
+   inspector.
+9. **Surface delivery.** Workflow run `50305663407` succeeded; artifacts installed to WSL CLI
+   (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
+   desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
+   `version: 0.19.0`, `ui_hash: 895f1973a61162d2`, `configured: true`,
+   `opencodeAvailable: true`; `check-surfaces.sh` reports `SURFACES_OK`.
