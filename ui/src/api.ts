@@ -47,6 +47,25 @@ import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
+import {
+  normalizeConcept,
+  normalizeConceptList,
+  normalizeGoalDetail,
+  normalizeGoalList,
+  normalizeGoalRecord,
+  normalizeGoalRevision,
+  normalizeGoalState,
+  normalizePlanList,
+  normalizePlanRecord,
+  type ConceptListResult,
+  type ConceptRecord,
+  type GoalDetailResult,
+  type GoalListResult,
+  type GoalRecord,
+  type GoalRevision,
+  type GoalState,
+  type PlanRecord,
+} from './lib/goals';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -1565,4 +1584,247 @@ function buildObjectArg(
     built[name] = Object.prototype.hasOwnProperty.call(flatArgs, name) ? flatArgs[name] : value;
   }
   return built;
+}
+
+function goalScopeUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) throw new Error('goals are unavailable in compatibility mode');
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}`;
+}
+
+function goalRecordFrom(raw: unknown, label: string): GoalRecord {
+  const goal = normalizeGoalRecord(isRecord(raw) && 'goal' in raw ? raw.goal : raw);
+  if (!goal) throw new SyntaxError(`${label} did not return a goal`);
+  return goal;
+}
+
+/** Load every goal in the scope plus the active goal/concept pointers. */
+export async function fetchGoals(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<GoalListResult> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goals`, { signal });
+  return normalizeGoalList(raw);
+}
+
+/** Import a goal from `{ title, intent, constraints? }` or `{ text }`. */
+export async function createGoal(
+  scope: ScopeDescriptor,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return goalRecordFrom(raw, url);
+}
+
+/** Read one goal with its revisions and plans. */
+export async function fetchGoalDetail(
+  scope: ScopeDescriptor,
+  goalId: string,
+  signal?: AbortSignal
+): Promise<GoalDetailResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`,
+    { signal }
+  );
+  return normalizeGoalDetail(raw);
+}
+
+/** Apply a user edit as a new approved goal revision. */
+export async function updateGoal(
+  scope: ScopeDescriptor,
+  goalId: string,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return goalRecordFrom(raw, url);
+}
+
+/** Delete one goal with its revisions and plans. */
+export async function deleteGoal(
+  scope: ScopeDescriptor,
+  goalId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** Approve a proposed goal revision; it becomes the live goal. */
+export async function approveGoalRevision(
+  scope: ScopeDescriptor,
+  goalId: string,
+  revision: number,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}/revisions/${revision}/approve`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return goalRecordFrom(raw, url);
+}
+
+/** Reject a proposed goal revision; the live goal stays unchanged. */
+export async function rejectGoalRevision(
+  scope: ScopeDescriptor,
+  goalId: string,
+  revision: number,
+  signal?: AbortSignal
+): Promise<GoalRevision> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}/revisions/${revision}/reject`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  const parsed = normalizeGoalRevision(raw);
+  if (!parsed) throw new SyntaxError(`${url} did not return a goal revision`);
+  return parsed;
+}
+
+/** List the builtin and custom concepts with the active concept id. */
+export async function fetchConcepts(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<ConceptListResult> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/concepts`, { signal });
+  return normalizeConceptList(raw);
+}
+
+function conceptFrom(raw: unknown, label: string): ConceptRecord {
+  const concept = normalizeConcept(isRecord(raw) && 'concept' in raw ? raw.concept : raw);
+  if (!concept) throw new SyntaxError(`${label} did not return a concept`);
+  return concept;
+}
+
+/** Import a custom concept. */
+export async function createConcept(
+  scope: ScopeDescriptor,
+  payload: { name: string; description?: string; instructions: string },
+  signal?: AbortSignal
+): Promise<ConceptRecord> {
+  const url = `${goalScopeUrl(scope)}/concepts`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return conceptFrom(raw, url);
+}
+
+/** Update a custom concept (the builtin concept is immutable). */
+export async function updateConcept(
+  scope: ScopeDescriptor,
+  conceptId: string,
+  payload: { name: string; description?: string; instructions: string },
+  signal?: AbortSignal
+): Promise<ConceptRecord> {
+  const url = `${goalScopeUrl(scope)}/concepts/${encodeURIComponent(conceptId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return conceptFrom(raw, url);
+}
+
+/** Delete a custom concept. */
+export async function deleteConcept(
+  scope: ScopeDescriptor,
+  conceptId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/concepts/${encodeURIComponent(conceptId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** List saved plans, optionally for one goal. */
+export async function fetchPlans(
+  scope: ScopeDescriptor,
+  goalId?: string,
+  signal?: AbortSignal
+): Promise<PlanRecord[]> {
+  const base = `${goalScopeUrl(scope)}/plans`;
+  const url = goalId ? `${base}?goalId=${encodeURIComponent(goalId)}` : base;
+  const raw = await requestJsonDetailed(url, { signal });
+  return normalizePlanList(raw);
+}
+
+/** Read one plan with its ordered patches. */
+export async function fetchPlan(
+  scope: ScopeDescriptor,
+  planId: string,
+  signal?: AbortSignal
+): Promise<PlanRecord> {
+  const url = `${goalScopeUrl(scope)}/plans/${encodeURIComponent(planId)}`;
+  const raw = await requestJsonDetailed(url, { signal });
+  const plan = normalizePlanRecord(isRecord(raw) && 'plan' in raw ? raw.plan : raw);
+  if (!plan) throw new SyntaxError(`${url} did not return a plan`);
+  return plan;
+}
+
+/** Create or replace one plan; the server validates referenced blocks. */
+export async function savePlan(
+  scope: ScopeDescriptor,
+  plan: unknown,
+  signal?: AbortSignal
+): Promise<PlanRecord> {
+  const url = `${goalScopeUrl(scope)}/plans`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(plan),
+    signal,
+  });
+  const saved = normalizePlanRecord(isRecord(raw) && 'plan' in raw ? raw.plan : raw);
+  if (!saved) throw new SyntaxError(`${url} did not return a plan`);
+  return saved;
+}
+
+/** Delete one saved plan. */
+export async function deletePlan(
+  scope: ScopeDescriptor,
+  planId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/plans/${encodeURIComponent(planId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** Read the active goal/concept pointers. */
+export async function fetchGoalState(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<GoalState> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goal-state`, { signal });
+  return normalizeGoalState(raw);
+}
+
+/** Select the active goal and/or concept. */
+export async function updateGoalState(
+  scope: ScopeDescriptor,
+  patch: { activeGoalId?: string | null; activeConceptId?: string | null },
+  signal?: AbortSignal
+): Promise<GoalState> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goal-state`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+    signal,
+  });
+  return normalizeGoalState(raw);
 }

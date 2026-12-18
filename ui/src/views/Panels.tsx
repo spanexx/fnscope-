@@ -12,8 +12,16 @@ import {
 } from 'lucide-react';
 import Badge from '../components/Badge';
 import { useAssistantActions } from '../assistant';
-import type { CallerRef, FnRecord } from '../lib/types';
+import type { DraftFnRecord, CallerRef, FnRecord, SchemaRecord } from '../lib/types';
+import { resolveTypeLink, type TypeLinkTarget } from '../lib/typeLinks';
 import { callerTarget, paramLabel } from './helpers';
+
+/** Optional blueprint navigation for input and return type labels. */
+interface TypeNavProps {
+  schemas?: SchemaRecord[];
+  drafts?: DraftFnRecord[];
+  onOpenType?: (target: TypeLinkTarget) => void;
+}
 
 /** Small inline empty note; it states the absence instead of inventing sample data. */
 export function InlineEmpty({ title, detail }: { title: string; detail: string }) {
@@ -137,7 +145,12 @@ export function TriggeredBySection({
 }
 
 /** Inputs: real parameters with defaults, required flag and description. */
-export function InputsSection({ fn }: { fn: FnRecord }) {
+export function InputsSection({
+  fn,
+  schemas = [],
+  drafts = [],
+  onOpenType,
+}: { fn: FnRecord } & TypeNavProps) {
   const params = fn.parameters || [];
   const assistant = useAssistantActions();
   return (
@@ -156,12 +169,25 @@ export function InputsSection({ fn }: { fn: FnRecord }) {
         <div className="grid gap-1.5 sm:grid-cols-2">
           {params.map((param, i) => {
             const hasDefault = param.defaultValue !== null && param.defaultValue !== undefined;
+            const link = resolveTypeLink(param.type, schemas, drafts);
             return (
               <div key={`${param.name}-${i}`} className="group rounded-md bg-surface px-2.5 py-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-[13.5px] text-ink">{paramLabel(param)}</span>
                   <div className="flex shrink-0 items-center gap-1">
-                    <Badge tone="info">{param.type}</Badge>
+                    {link && onOpenType ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenType(link)}
+                        aria-label={`View ${link.kind} ${link.label} referenced by input ${param.name}`}
+                        title={`View ${link.kind} ${link.label} (${param.type})`}
+                        className="inline-flex items-center rounded border border-info/30 bg-info/10 px-1.5 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-info underline decoration-dotted underline-offset-2 transition-colors hover:bg-info/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        {param.type}
+                      </button>
+                    ) : (
+                      <Badge tone="info">{param.type}</Badge>
+                    )}
                     {assistant ? (
                       <button
                         type="button"
@@ -205,10 +231,16 @@ export function InputsSection({ fn }: { fn: FnRecord }) {
 }
 
 /** Returns and declared errors, both straight from the record. */
-export function OutputsSection({ fn }: { fn: FnRecord }) {
+export function OutputsSection({
+  fn,
+  schemas = [],
+  drafts = [],
+  onOpenType,
+}: { fn: FnRecord } & TypeNavProps) {
   const ret = fn.returns || { type: 'unknown', fields: [] };
   const fields = ret.fields || [];
   const errors = fn.errors || [];
+  const returnLink = ret.type ? resolveTypeLink(ret.type, schemas, drafts) : null;
   return (
     <div className="grid md:grid-cols-2 md:divide-x md:divide-line">
       <section className="p-3">
@@ -217,19 +249,46 @@ export function OutputsSection({ fn }: { fn: FnRecord }) {
           <span className="text-[14px] font-medium text-ink">Returns</span>
         </div>
         <div className="rounded border border-ok/20 bg-ok/[0.06] px-2 py-1.5 font-mono text-[12.5px] text-ok">
-          {ret.type || 'unknown'}
+          {returnLink && onOpenType ? (
+            <button
+              type="button"
+              onClick={() => onOpenType(returnLink)}
+              aria-label={`View ${returnLink.kind} ${returnLink.label} returned by ${fn.name}`}
+              title={`View ${returnLink.kind} ${returnLink.label} (${ret.type})`}
+              className="text-left underline decoration-dotted underline-offset-2 hover:text-ok/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              {ret.type || 'unknown'}
+            </button>
+          ) : (
+            ret.type || 'unknown'
+          )}
         </div>
         {fields.length ? (
           <div className="mt-2 space-y-1">
-            {fields.map((field, i) => (
-              <div
-                key={`${field.name}-${i}`}
-                className="flex items-center justify-between gap-2 rounded border border-line bg-surface px-2 py-1"
-              >
-                <span className="font-mono text-[12px] text-ink">{field.name}</span>
-                <span className="font-mono text-[11px] text-info">{field.type}</span>
-              </div>
-            ))}
+            {fields.map((field, i) => {
+              const fieldLink = resolveTypeLink(field.type, schemas, drafts);
+              return (
+                <div
+                  key={`${field.name}-${i}`}
+                  className="flex items-center justify-between gap-2 rounded border border-line bg-surface px-2 py-1"
+                >
+                  <span className="font-mono text-[12px] text-ink">{field.name}</span>
+                  {fieldLink && onOpenType ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenType(fieldLink)}
+                      aria-label={`View ${fieldLink.kind} ${fieldLink.label} referenced by return field ${field.name}`}
+                      title={`View ${fieldLink.kind} ${fieldLink.label} (${field.type})`}
+                      className="font-mono text-[11px] text-info underline decoration-dotted underline-offset-2 hover:text-info/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      {field.type}
+                    </button>
+                  ) : (
+                    <span className="font-mono text-[11px] text-info">{field.type}</span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </section>

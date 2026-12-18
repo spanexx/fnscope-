@@ -1,0 +1,89 @@
+# GRILL — Goal, detachable Concept and per-patch Plan
+
+Status: Locked
+Date: 2026-12-18
+Owner: orchestrator + goal-concepts
+Route: feature-pipeline (new feature pack `goal-concepts`)
+
+## User request
+
+> I want the user to be able to set up their goal for the project. The goal should be persistent
+> and user-owned. The agent should build plans from the goal, and it may only propose edits to a
+> goal for the user to approve. Also I want concepts to be detachable/pluggable: the user can swap
+> in their own concept. Ship an original default concept that guides planning schema-by-schema,
+> function-by-function, draft-by-draft, then gradual code generation. I want the plans shown per
+> patch of the goal and to see how the AI plans from a goal. Also make the input parameter types
+> like `create reservation` clickable to view the referenced model/type. Install locally and let
+> me walk through it in the browser: create a project, import a goal, and prompt the in-browser AI
+> to produce schema/function/draft plans.
+
+## Decisions
+
+[agent decision] Goal ownership and persistence
+WHY: A goal must survive reloads, be project-scoped, and stay user-owned while the agent can only
+propose changes for explicit approval. A goal row holds the current approved intent; every change
+and proposal is an immutable revision row with status (`approved`, `proposed`, `rejected`).
+SOURCE: user request; AGENTS.md locked-contract rule (additive schema 19).
+
+[agent decision] Concept plug-in model
+WHY: The planning guide must be replaceable without touching code. The built-in `builtin-default`
+concept is shipped in code and always available; users import custom concepts into a project,
+select the active concept, and the active concept's instructions are injected into every engine
+turn (built-in, OpenCode, external) as guidance for planning from the goal. Plans record the
+concept id they were created with, so switching concepts is visible and reversible.
+SOURCE: user request; agent-os detachable-engine precedent.
+
+[agent decision] Plan shape and patch granularity
+WHY: Users need to see how the AI plans from a goal, one patch at a time. A plan stores a title,
+summary, goal revision, concept id and an ordered list of patches; each patch has a title,
+summary, status and explicit `schemaIds`, `draftIds` and `dependsOn` references so every patch can
+be traced back to blueprints and walked in order. `plan.upsert` validates those references against
+the project store. Plans are persisted in SQLite, not chat-only.
+SOURCE: user request; blueprint workspace patterns.
+
+[agent decision] Tool surface for all engines
+WHY: The same native registry is used by the built-in loop and the MCP bridge consumed by
+OpenCode/external engines. Adding `goal.list`, `goal.get`, `goal.proposeEdit`, `concept.list`,
+`concept.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete` there makes planning work in
+every engine. `goal.proposeEdit` only creates a proposed revision; `PUT /goals/{id}` and revision
+approve/reject are user actions. Current goal, active concept instructions, pending proposals and
+the latest plan are injected into the shared turn context.
+SOURCE: user request; existing unified tool registry (drift D-36/D-38).
+
+[agent decision] Local API, CLI and browser UI
+WHY: The walkthrough happens in the browser, with CLI parity for scripted use and surfaces. Add
+`/api/scopes/{id}/goals`, `/goals/{id}`, `/goals/{id}/revisions/{n}/approve|reject`,
+`/concepts`, `/plans`, `/goal-state` routes; CLI `goal`/`concept`/`plan` commands; and a Goal
+dialog opened from the top bar with import (JSON or plain text), edit, proposal approval, concept
+selection/import and per-patch plan display. Type badges in Inputs/Returns resolve to schema
+blocks and open the schema inspector.
+SOURCE: user request; AGENTS.md three-surface rule.
+
+[agent decision] Clickable input/return types
+WHY: Type badges currently render as inert text; resolving a type name (including arrays,
+generics and unions such as `Foo[]`, `Array<Foo>`, `Promise<Foo>`) to a project schema name and
+calling the existing schema selection callback opens the referenced model without changing the
+locked canvas view contract.
+SOURCE: user request; existing App `selectSchema`/`openSchemaEditor` callbacks.
+
+## Acceptance
+
+1. Store schema 19 adds goals, goal revisions, concepts, plans, plan patches and goal state;
+   migrations run on existing databases and `forget` removes all child rows.
+2. Goal edits by the agent always create `proposed` revisions until the user approves; approval
+   updates the current goal revision; rejection leaves the goal unchanged.
+3. Built-in concept exists with instructions for schema-by-schema, function-by-function,
+   draft-by-draft planning and gradual code generation; custom concepts can be imported, selected
+   and deleted; active concept turns inject their instructions into agent context.
+4. `plan.upsert` stores ordered patches with schema/draft references validated against the store;
+   the UI shows plans per goal with each patch's status, summary and referenced blocks.
+5. Input parameter and return-field type badges that match a schema are buttons that open that
+   schema; non-matching types stay plain text.
+6. Built-in, OpenCode and external engines all receive the same goal/concept/plan context and
+   tools; MCP lists the new tools under the same scope.
+7. CLI `finscope goal import --path <project> --file <file>` (plus list/show/approve/reject,
+   concept list/import, plan list) works and the browser dialog imports a goal and shows the plan
+   after an AI turn.
+8. Gates: `cargo fmt --all -- --check`, `cargo test --workspace`, `npm --prefix ui test`,
+   `npm --prefix ui run check`, `bash ui/build.sh`, `bash scripts/check-culture.sh`, and rebuilt
+   surfaces verified with `bash scripts/check-surfaces.sh`.

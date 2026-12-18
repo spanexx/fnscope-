@@ -878,7 +878,10 @@ fn opencode_permission_config() -> Value {
         "fnscope_blueprint_upsertEdge": "ask",
         "fnscope_blueprint_wireEdge": "ask",
         "fnscope_blueprint_deleteSchema": "ask",
-        "fnscope_blueprint_deleteDraft": "ask"
+        "fnscope_blueprint_deleteDraft": "ask",
+        "fnscope_goal_proposeEdit": "ask",
+        "fnscope_plan_upsert": "ask",
+        "fnscope_plan_delete": "ask"
     })
 }
 
@@ -1419,6 +1422,9 @@ fn canonical_tool_name(tool: &str) -> String {
         ("tools_", "tools"),
         ("ui_", "ui"),
         ("app_", "app"),
+        ("goal_", "goal"),
+        ("concept_", "concept"),
+        ("plan_", "plan"),
     ] {
         if let Some(tail) = rest.strip_prefix(prefix) {
             return format!("{namespace}.{tail}");
@@ -1440,6 +1446,9 @@ fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         | "blueprint_wireEdge"
         | "blueprint_deleteSchema"
         | "blueprint_deleteDraft"
+        | "goal_proposeEdit"
+        | "plan_upsert"
+        | "plan_delete"
         | "bash"
         | "write"
         | "edit"

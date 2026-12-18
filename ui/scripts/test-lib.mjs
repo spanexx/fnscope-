@@ -23,6 +23,22 @@ async function bundle(entry, name) {
 }
 
 const { shortPath, formatCount } = await bundle('src/lib/format.ts', 'format');
+const {
+  parseGoalText,
+  parseConceptText,
+  normalizeGoalList,
+  normalizeGoalDetail,
+  normalizeConceptList,
+  normalizePlanList,
+  planProgress,
+  patchStatusLabel,
+  latestPlan,
+  conceptName,
+} = await bundle('src/lib/goals.ts', 'goals');
+const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
+  'src/lib/typeLinks.ts',
+  'type-links'
+);
 const { entryPointCandidates } = await bundle('src/lib/graph.ts', 'graph');
 const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
   'src/explorer/entryPoints.ts',
@@ -5111,5 +5127,126 @@ test('canvas gestures never start from a portal dialog or an interactive card', 
   assert.equal(
     canvasGestureFor({ insideCanvas: true, interactive: false, button: 2, space: false }),
     'none'
+  );
+});
+
+test('goal and concept text import accepts JSON and plain text', () => {
+  assert.deepEqual(
+    parseGoalText(
+      '{"title":"Book rooms","intent":"Let guests reserve rooms","constraints":["no overbooking"]}'
+    ),
+    {
+      title: 'Book rooms',
+      intent: 'Let guests reserve rooms',
+      constraints: ['no overbooking'],
+    }
+  );
+  assert.deepEqual(parseGoalText('Book rooms\nLet guests reserve rooms\nKeep it local'), {
+    title: 'Book rooms',
+    intent: 'Let guests reserve rooms\nKeep it local',
+    constraints: [],
+  });
+  assert.equal(parseGoalText('Single line goal').title, 'Single line goal');
+  assert.deepEqual(
+    parseConceptText(
+      '{"name":"Layers","description":"bottom up","instructions":"Plan data first then drafts"}'
+    ),
+    { name: 'Layers', description: 'bottom up', instructions: 'Plan data first then drafts' }
+  );
+  assert.deepEqual(parseConceptText('Layers\nSchema first\nThen drafts'), {
+    name: 'Layers',
+    description: '',
+    instructions: 'Schema first\nThen drafts',
+  });
+});
+
+test('goal, concept and plan payloads normalize plan-by-patch data', () => {
+  const list = normalizeGoalList({
+    goals: [
+      {
+        id: 'goal_1',
+        title: 'Book rooms',
+        intent: 'Reserve rooms for guests',
+        constraints: ['no double booking'],
+        revision: 3,
+      },
+    ],
+    state: { activeGoalId: 'goal_1', activeConceptId: 'concept_x' },
+  });
+  assert.equal(list.goals.length, 1);
+  assert.equal(list.goals[0].revision, 3);
+  assert.deepEqual(list.goals[0].constraints, ['no double booking']);
+  assert.equal(list.state.activeConceptId, 'concept_x');
+
+  const detail = normalizeGoalDetail({
+    goal: list.goals[0],
+    revisions: [
+      { id: 'rev_2', revision: 2, title: 'Book rooms', intent: 'Wider', status: 'proposed', author: 'agent' },
+    ],
+    plans: [
+      {
+        id: 'plan_1',
+        goalId: 'goal_1',
+        goalRevision: 1,
+        conceptId: 'builtin-default',
+        title: 'Reservations',
+        patches: [
+          { id: 'p1', title: 'Schema', schemaIds: ['schema_1'], status: 'done' },
+          { id: 'p2', title: 'Draft', draftIds: ['draft_1'], dependsOn: ['p1'] },
+        ],
+      },
+    ],
+  });
+  assert.equal(detail.revisions[0].status, 'proposed');
+  const plan = detail.plans[0];
+  assert.equal(plan.patches.length, 2);
+  assert.equal(plan.patches[1].status, 'planned');
+  assert.deepEqual(planProgress(plan), { done: 1, total: 2 });
+  assert.equal(patchStatusLabel('in_progress'), 'in progress');
+
+  const concepts = normalizeConceptList({
+    concepts: [
+      { id: 'builtin-default', name: 'fnscope default concept', instructions: 'Schema-by-schema', builtin: true },
+      { id: 'concept_x', name: 'Custom', instructions: 'My method' },
+    ],
+    activeConceptId: 'concept_x',
+  });
+  assert.equal(concepts.concepts[0].builtin, true);
+  assert.equal(concepts.concepts[1].builtin, false);
+  assert.equal(conceptName(concepts.concepts, 'concept_x'), 'Custom');
+  assert.equal(concepts.activeConceptId, 'concept_x');
+
+  const older = { ...plan, id: 'plan_old', updatedAt: '2026-01-01T00:00:00Z' };
+  const newer = { ...plan, id: 'plan_new', updatedAt: '2026-02-01T00:00:00Z' };
+  assert.equal(latestPlan([newer, older])?.id, 'plan_new');
+  assert.equal(normalizePlanList({ plans: [newer] }).length, 1);
+});
+
+test('type labels resolve to schemas or drafts through wrappers and unions', () => {
+  const schemas = [
+    { id: 'schema_reservation', name: 'reservation' },
+    { id: 'schema_guest', name: 'GuestProfile' },
+    { id: 'schema_room', name: 'room' },
+  ];
+  const drafts = [{ id: 'draft_check', name: 'checkAvailability' }];
+  assert.equal(typeKey('create reservation'), 'createreservation');
+  assert.deepEqual(typeCandidates('Promise<reservation[] | null>'), ['reservation', 'null']);
+  assert.deepEqual(resolveTypeLink('reservation', schemas, drafts), {
+    kind: 'schema',
+    id: 'schema_reservation',
+    label: 'reservation',
+  });
+  assert.equal(resolveTypeLink('reservation[]', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('Array<Promise<reservation>>', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('reservation | null', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('guest profile', schemas)?.id, 'schema_guest');
+  assert.equal(resolveTypeLink('check availability', schemas, drafts)?.kind, 'draft');
+  assert.equal(resolveTypeLink('checkAvailability[]', [], drafts)?.id, 'draft_check');
+  assert.equal(resolveTypeLink('string', schemas, drafts), null);
+  assert.equal(resolveTypeLink('{ roomId: string }', schemas, drafts), null);
+  // Exact id match beats fuzzy name matching.
+  assert.equal(
+    resolveTypeLink('schema_room', [{ id: 'schema_room', name: 'Other' }, { id: 'x', name: 'schema_room' }])?.id,
+    'schema_room'
   );
 });

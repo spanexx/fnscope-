@@ -15,18 +15,19 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache,
-    EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink, Parameter,
-    ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
-    SchemaRelation, Step, StepKind, SymbolBreadcrumb,
+    default_concept, BlueprintSnapshot, CallerRef, ConceptRecord, DraftFnInput, DraftFnRecord,
+    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
+    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
+    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
+    SchemaRecord, SchemaRelation, Step, StepKind, SymbolBreadcrumb, DEFAULT_CONCEPT_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 18;
+pub const STORE_SCHEMA_VERSION: i64 = 19;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -653,6 +654,73 @@ impl Store {
                 ON symbol_breadcrumbs(def_file);
             CREATE INDEX IF NOT EXISTS symbol_breadcrumbs_caller_file
                 ON symbol_breadcrumbs(caller_file);
+            CREATE TABLE IF NOT EXISTS goals (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                constraints_json TEXT NOT NULL DEFAULT '[]',
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS goal_revisions (
+                project_id INTEGER NOT NULL,
+                id TEXT NOT NULL,
+                goal_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                constraints_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL,
+                author TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id),
+                UNIQUE(project_id, goal_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS concepts (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                instructions TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS plans (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                goal_id TEXT NOT NULL,
+                goal_revision INTEGER NOT NULL,
+                concept_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS plan_patches (
+                project_id INTEGER NOT NULL,
+                plan_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'planned',
+                schema_ids_json TEXT NOT NULL DEFAULT '[]',
+                draft_ids_json TEXT NOT NULL DEFAULT '[]',
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (project_id, plan_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS project_goal_state (
+                project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                active_goal_id TEXT,
+                active_concept_id TEXT NOT NULL DEFAULT 'builtin-default',
+                updated_at TEXT NOT NULL
+            );
             "#,
         )?;
         // Add the ID columns in place so existing project history survives the upgrade.
@@ -3201,6 +3269,12 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "plan_patches",
+            "plans",
+            "goal_revisions",
+            "goals",
+            "concepts",
+            "project_goal_state",
             "function_schema_links",
             "fn_schema_edges",
             "draft_fn_steps",
@@ -3318,11 +3392,1206 @@ impl Store {
         Ok(())
     }
 
+    /// Resolves a canonical project root to its numeric store key inside a transaction.
+    fn project_id_in(connection: &Connection, root: &Path) -> Result<i64> {
+        let key = canonical_root(root)?;
+        let id: Option<i64> = connection
+            .query_row("SELECT id FROM projects WHERE root = ?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        id.ok_or_else(|| anyhow!("unknown project: {key}"))
+    }
+
+    /// Reads one goal row with its normalized constraint list.
+    fn load_goal(
+        connection: &Connection,
+        project_id: i64,
+        goal_id: &str,
+    ) -> Result<Option<GoalRecord>> {
+        let row: Option<(String, String, String, String, i64, String, String)> = connection
+            .query_row(
+                "SELECT id, title, intent, constraints_json, revision, created_at, updated_at
+                 FROM goals WHERE project_id = ?1 AND id = ?2",
+                params![project_id, goal_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(id, title, intent, constraints, revision, created_at, updated_at)| GoalRecord {
+                id,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                revision,
+                created_at,
+                updated_at,
+            },
+        ))
+    }
+
+    /// Reads the active goal/concept row or the builtin defaults.
+    fn load_goal_state(connection: &Connection, project_id: i64) -> Result<GoalState> {
+        let row: Option<(Option<String>, String)> = connection
+            .query_row(
+                "SELECT active_goal_id, active_concept_id FROM project_goal_state WHERE project_id = ?1",
+                [project_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((active_goal_id, active_concept_id)) => GoalState {
+                active_goal_id,
+                active_concept_id,
+            },
+            None => GoalState::default(),
+        })
+    }
+
+    /// Upserts the project's active goal/concept pointers.
+    fn write_goal_state(
+        connection: &Connection,
+        project_id: i64,
+        state: &GoalState,
+        now: &str,
+    ) -> Result<()> {
+        connection.execute(
+            "INSERT INTO project_goal_state
+             (project_id, active_goal_id, active_concept_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(project_id) DO UPDATE SET
+                active_goal_id = excluded.active_goal_id,
+                active_concept_id = excluded.active_concept_id,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                state.active_goal_id,
+                state.active_concept_id,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Loads one plan and its ordered patches.
+    fn load_plan(
+        connection: &Connection,
+        project_id: i64,
+        plan_id: &str,
+    ) -> Result<Option<PlanRecord>> {
+        let row: Option<(String, String, String, String, i64, String, String, String)> = connection
+            .query_row(
+                "SELECT id, goal_id, concept_id, title, goal_revision, summary, created_at,
+                            updated_at
+                     FROM plans WHERE project_id = ?1 AND id = ?2",
+                params![project_id, plan_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, goal_id, concept_id, title, goal_revision, summary, created_at, updated_at)) =
+            row
+        else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, title, summary, status, schema_ids_json, draft_ids_json, depends_on_json
+             FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2 ORDER BY position ASC",
+        )?;
+        let rows = statement.query_map(params![project_id, plan_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut patches = Vec::new();
+        for row in rows {
+            let (id, title, summary, status, schema_ids, draft_ids, depends_on) = row?;
+            patches.push(PlanPatch {
+                id,
+                title,
+                summary,
+                status,
+                schema_ids: parse_string_list(&schema_ids),
+                draft_ids: parse_string_list(&draft_ids),
+                depends_on: parse_string_list(&depends_on),
+            });
+        }
+        Ok(Some(PlanRecord {
+            id,
+            goal_id,
+            goal_revision,
+            concept_id,
+            title,
+            summary,
+            patches,
+            created_at,
+            updated_at,
+        }))
+    }
+
+    /// Lists every goal in creation order.
+    pub fn list_goals(&self, root: &Path) -> Result<Vec<GoalRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, title, intent, constraints_json, revision, created_at, updated_at
+             FROM goals WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut goals = Vec::new();
+        for row in rows {
+            let (id, title, intent, constraints, revision, created_at, updated_at) = row?;
+            goals.push(GoalRecord {
+                id,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                revision,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(goals)
+    }
+
+    /// Reads one goal by id.
+    pub fn get_goal(&self, root: &Path, goal_id: &str) -> Result<Option<GoalRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_goal(&connection, project_id, goal_id)
+    }
+
+    /// Imports a user-owned goal, records revision 1 and activates it when none is active.
+    pub fn create_goal(
+        &self,
+        root: &Path,
+        title: &str,
+        intent: &str,
+        constraints: Vec<String>,
+        note: &str,
+    ) -> Result<GoalRecord> {
+        let title = title.trim();
+        let intent = intent.trim();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = normalize_string_list(constraints);
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let now = Utc::now().to_rfc3339();
+        let id = new_assistant_id("goal");
+        tx.execute(
+            "INSERT INTO goals
+             (project_id, id, title, intent, constraints_json, revision, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
+            params![project_id, id, title, intent, constraints_json, now],
+        )?;
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, 'approved', 'user', ?7, ?8)",
+            params![
+                project_id,
+                new_assistant_id("rev"),
+                id,
+                title,
+                intent,
+                constraints_json,
+                note.trim(),
+                now,
+            ],
+        )?;
+        let mut state = Self::load_goal_state(&tx, project_id)?;
+        if state.active_goal_id.is_none() {
+            state.active_goal_id = Some(id.clone());
+        }
+        Self::write_goal_state(&tx, project_id, &state, &now)?;
+        tx.commit()?;
+        Ok(GoalRecord {
+            id,
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints,
+            revision: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Applies a user edit as a new approved revision.
+    pub fn update_goal(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        title: &str,
+        intent: &str,
+        constraints: Vec<String>,
+        author: &str,
+        note: &str,
+    ) -> Result<Option<GoalRecord>> {
+        let title = title.trim();
+        let intent = intent.trim();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = normalize_string_list(constraints);
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        let next_revision: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE goals SET title = ?1, intent = ?2, constraints_json = ?3, revision = ?4,
+                              updated_at = ?5
+             WHERE project_id = ?6 AND id = ?7",
+            params![
+                title,
+                intent,
+                constraints_json,
+                next_revision,
+                now,
+                project_id,
+                goal_id
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'approved', ?8, ?9, ?10)",
+            params![
+                project_id,
+                new_assistant_id("rev"),
+                goal_id,
+                next_revision,
+                title,
+                intent,
+                constraints_json,
+                author.trim(),
+                note.trim(),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRecord {
+            id: existing.id,
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints,
+            revision: next_revision,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Appends an agent-proposed edit; the live goal stays unchanged until approved.
+    pub fn propose_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        title: Option<&str>,
+        intent: Option<&str>,
+        constraints: Option<Vec<String>>,
+        note: &str,
+    ) -> Result<Option<GoalRevision>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let title = title.unwrap_or(&existing.title).trim().to_owned();
+        let intent = intent.unwrap_or(&existing.intent).trim().to_owned();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = constraints
+            .map(normalize_string_list)
+            .unwrap_or_else(|| existing.constraints.clone());
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let now = Utc::now().to_rfc3339();
+        let revision: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+            |row| row.get(0),
+        )?;
+        let id = new_assistant_id("rev");
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'proposed', 'agent', ?8, ?9)",
+            params![
+                project_id,
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints_json,
+                note.trim(),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRevision {
+            id,
+            goal_id: goal_id.to_owned(),
+            revision,
+            title,
+            intent,
+            constraints,
+            status: "proposed".to_owned(),
+            author: "agent".to_owned(),
+            note: note.trim().to_owned(),
+            created_at: now,
+        }))
+    }
+
+    /// Approves a proposed revision and makes it the current goal.
+    pub fn approve_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        revision: i64,
+    ) -> Result<Option<GoalRecord>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let proposal: Option<(String, String, String, String)> = tx
+            .query_row(
+                "SELECT title, intent, constraints_json, status FROM goal_revisions
+                 WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3 AND status = 'proposed'",
+                params![project_id, goal_id, revision],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((title, intent, constraints_json, _)) = proposal else {
+            return Ok(None);
+        };
+        let constraints = parse_string_list(&constraints_json);
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "UPDATE goal_revisions SET status = 'approved'
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+        )?;
+        tx.execute(
+            "UPDATE goals SET title = ?1, intent = ?2, constraints_json = ?3, revision = ?4,
+                              updated_at = ?5
+             WHERE project_id = ?6 AND id = ?7",
+            params![
+                title,
+                intent,
+                constraints_json,
+                revision,
+                now,
+                project_id,
+                goal_id
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRecord {
+            id: existing.id,
+            title,
+            intent,
+            constraints,
+            revision,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Rejects a proposed revision; the goal stays unchanged.
+    pub fn reject_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        revision: i64,
+    ) -> Result<Option<GoalRevision>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let row: Option<(String, i64, String, String, String, String, String, String)> = tx
+            .query_row(
+                "SELECT id, revision, title, intent, constraints_json, status, author, created_at
+                 FROM goal_revisions
+                 WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3 AND status = 'proposed'",
+                params![project_id, goal_id, revision],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, rev, title, intent, constraints_json, _, author, created_at)) = row else {
+            return Ok(None);
+        };
+        let note: String = tx.query_row(
+            "SELECT note FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE goal_revisions SET status = 'rejected'
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRevision {
+            id,
+            goal_id: goal_id.to_owned(),
+            revision: rev,
+            title,
+            intent,
+            constraints: parse_string_list(&constraints_json),
+            status: "rejected".to_owned(),
+            author,
+            note,
+            created_at,
+        }))
+    }
+
+    /// Returns every revision of one goal in ascending revision order.
+    pub fn goal_revisions(&self, root: &Path, goal_id: &str) -> Result<Vec<GoalRevision>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, goal_id, revision, title, intent, constraints_json, status, author,
+                    note, created_at
+             FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2
+             ORDER BY revision ASC",
+        )?;
+        let rows = statement.query_map(params![project_id, goal_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        let mut revisions = Vec::new();
+        for row in rows {
+            let (
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints,
+                status,
+                author,
+                note,
+                created_at,
+            ) = row?;
+            revisions.push(GoalRevision {
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                status,
+                author,
+                note,
+                created_at,
+            });
+        }
+        Ok(revisions)
+    }
+
+    /// Deletes one goal with its revisions, plans and patches.
+    pub fn delete_goal(&self, root: &Path, goal_id: &str) -> Result<bool> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM goals WHERE project_id = ?1 AND id = ?2",
+                params![project_id, goal_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1
+             AND plan_id IN (SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2)",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM plans WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM goals WHERE project_id = ?1 AND id = ?2",
+            params![project_id, goal_id],
+        )?;
+        let state = Self::load_goal_state(&tx, project_id)?;
+        if state.active_goal_id.as_deref() == Some(goal_id) {
+            let next: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM goals WHERE project_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let next_state = GoalState {
+                active_goal_id: next,
+                active_concept_id: state.active_concept_id,
+            };
+            let now = Utc::now().to_rfc3339();
+            Self::write_goal_state(&tx, project_id, &next_state, &now)?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Lists the builtin concept followed by project custom concepts.
+    pub fn list_concepts(&self, root: &Path) -> Result<Vec<ConceptRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut concepts = vec![default_concept()];
+        let mut statement = connection.prepare(
+            "SELECT id, name, description, instructions, created_at, updated_at
+             FROM concepts WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, name, description, instructions, created_at, updated_at) = row?;
+            concepts.push(ConceptRecord {
+                id,
+                name,
+                description,
+                instructions,
+                builtin: false,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(concepts)
+    }
+
+    /// Reads one concept by id, including the builtin default.
+    pub fn get_concept(&self, root: &Path, concept_id: &str) -> Result<Option<ConceptRecord>> {
+        if concept_id == DEFAULT_CONCEPT_ID || concept_id.trim().is_empty() {
+            return Ok(Some(default_concept()));
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let row: Option<(String, String, String, String, String, String)> = connection
+            .query_row(
+                "SELECT id, name, description, instructions, created_at, updated_at
+                 FROM concepts WHERE project_id = ?1 AND id = ?2",
+                params![project_id, concept_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(id, name, description, instructions, created_at, updated_at)| ConceptRecord {
+                id,
+                name,
+                description,
+                instructions,
+                builtin: false,
+                created_at,
+                updated_at,
+            },
+        ))
+    }
+
+    /// Imports a custom planning concept for one project.
+    pub fn create_concept(
+        &self,
+        root: &Path,
+        name: &str,
+        description: &str,
+        instructions: &str,
+    ) -> Result<ConceptRecord> {
+        let name = name.trim();
+        let instructions = instructions.trim();
+        if name.is_empty() || instructions.is_empty() {
+            bail!("concept name and instructions are required");
+        }
+        let id = new_assistant_id("concept");
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        connection.execute(
+            "INSERT INTO concepts
+             (project_id, id, name, description, instructions, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![project_id, id, name, description.trim(), instructions, now],
+        )?;
+        Ok(ConceptRecord {
+            id,
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Updates a custom concept; the builtin concept is immutable.
+    pub fn update_concept(
+        &self,
+        root: &Path,
+        concept_id: &str,
+        name: &str,
+        description: &str,
+        instructions: &str,
+    ) -> Result<Option<ConceptRecord>> {
+        if concept_id == DEFAULT_CONCEPT_ID {
+            bail!("the builtin concept cannot be edited");
+        }
+        let name = name.trim();
+        let instructions = instructions.trim();
+        if name.is_empty() || instructions.is_empty() {
+            bail!("concept name and instructions are required");
+        }
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let changed = connection.execute(
+            "UPDATE concepts SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
+             WHERE project_id = ?5 AND id = ?6",
+            params![
+                name,
+                description.trim(),
+                instructions,
+                now,
+                project_id,
+                concept_id
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let created_at: String = connection.query_row(
+            "SELECT created_at FROM concepts WHERE project_id = ?1 AND id = ?2",
+            params![project_id, concept_id],
+            |row| row.get(0),
+        )?;
+        Ok(Some(ConceptRecord {
+            id: concept_id.to_owned(),
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Deletes a custom concept; the builtin concept can never be deleted.
+    pub fn delete_concept(&self, root: &Path, concept_id: &str) -> Result<bool> {
+        if concept_id == DEFAULT_CONCEPT_ID {
+            bail!("the builtin concept cannot be deleted");
+        }
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let deleted = tx.execute(
+            "DELETE FROM concepts WHERE project_id = ?1 AND id = ?2",
+            params![project_id, concept_id],
+        )?;
+        if deleted > 0 {
+            let mut state = Self::load_goal_state(&tx, project_id)?;
+            if state.active_concept_id == concept_id {
+                state.active_concept_id = DEFAULT_CONCEPT_ID.to_owned();
+                let now = Utc::now().to_rfc3339();
+                Self::write_goal_state(&tx, project_id, &state, &now)?;
+            }
+        }
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
+    /// Returns the project's active goal and concept pointers.
+    pub fn goal_state(&self, root: &Path) -> Result<GoalState> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_goal_state(&connection, project_id)
+    }
+
+    /// Updates active goal/concept pointers; `Some("")` clears the active goal.
+    pub fn set_goal_state(
+        &self,
+        root: &Path,
+        active_goal_id: Option<&str>,
+        active_concept_id: Option<&str>,
+    ) -> Result<GoalState> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let mut state = Self::load_goal_state(&tx, project_id)?;
+        if let Some(goal_id) = active_goal_id {
+            let goal_id = goal_id.trim();
+            if goal_id.is_empty() {
+                state.active_goal_id = None;
+            } else {
+                if Self::load_goal(&tx, project_id, goal_id)?.is_none() {
+                    bail!("unknown goal: {goal_id}");
+                }
+                state.active_goal_id = Some(goal_id.to_owned());
+            }
+        }
+        if let Some(concept_id) = active_concept_id {
+            let concept_id = concept_id.trim();
+            let concept_id = if concept_id.is_empty() {
+                DEFAULT_CONCEPT_ID
+            } else {
+                concept_id
+            };
+            let exists = if concept_id == DEFAULT_CONCEPT_ID {
+                true
+            } else {
+                tx.query_row(
+                    "SELECT 1 FROM concepts WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, concept_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some()
+            };
+            if !exists {
+                bail!("unknown concept: {concept_id}");
+            }
+            state.active_concept_id = concept_id.to_owned();
+        }
+        let now = Utc::now().to_rfc3339();
+        Self::write_goal_state(&tx, project_id, &state, &now)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    /// Assembles the active goal, concept, latest plan and proposals for prompt injection.
+    pub fn goal_context(&self, root: &Path) -> Result<GoalContext> {
+        let state = self.goal_state(root)?;
+        let goals = self.list_goals(root)?;
+        let concepts = self.list_concepts(root)?;
+        let goal = match &state.active_goal_id {
+            Some(id) => self.get_goal(root, id)?,
+            None => None,
+        };
+        let concept = concepts
+            .iter()
+            .find(|concept| concept.id == state.active_concept_id)
+            .cloned()
+            .unwrap_or_else(default_concept);
+        let mut goal_context = GoalContext {
+            state,
+            goal,
+            concept,
+            plan: None,
+            proposals: Vec::new(),
+            goals,
+            concepts,
+        };
+        if let Some(goal) = &goal_context.goal {
+            goal_context.proposals = self
+                .goal_revisions(root, &goal.id)?
+                .into_iter()
+                .filter(|revision| revision.status == "proposed")
+                .collect();
+            goal_context.plan = self.plans_for_goal(root, &goal.id)?.pop();
+        }
+        Ok(goal_context)
+    }
+
+    /// Lists every plan in the project.
+    pub fn list_plans(&self, root: &Path) -> Result<Vec<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id FROM plans WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let ids = statement
+            .query_map([project_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = Vec::new();
+        for id in ids {
+            if let Some(plan) = Self::load_plan(&connection, project_id, &id)? {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Lists plans for one goal, oldest update first so the last item is the latest plan.
+    pub fn plans_for_goal(&self, root: &Path, goal_id: &str) -> Result<Vec<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2
+             ORDER BY updated_at ASC, id ASC",
+        )?;
+        let ids = statement
+            .query_map(params![project_id, goal_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = Vec::new();
+        for id in ids {
+            if let Some(plan) = Self::load_plan(&connection, project_id, &id)? {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Reads one plan by id.
+    pub fn get_plan(&self, root: &Path, plan_id: &str) -> Result<Option<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_plan(&connection, project_id, plan_id)
+    }
+
+    /// Creates or replaces a plan after validating goal, concept and patch references.
+    pub fn save_plan(&self, root: &Path, plan: &PlanRecord) -> Result<PlanRecord> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let state = Self::load_goal_state(&tx, project_id)?;
+        let goal_id = if plan.goal_id.trim().is_empty() {
+            state
+                .active_goal_id
+                .clone()
+                .ok_or_else(|| anyhow!("goalId is required; import a goal first"))?
+        } else {
+            plan.goal_id.trim().to_owned()
+        };
+        let goal = Self::load_goal(&tx, project_id, &goal_id)?
+            .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
+        let concept_id = if plan.concept_id.trim().is_empty() {
+            state.active_concept_id.clone()
+        } else {
+            plan.concept_id.trim().to_owned()
+        };
+        let concept_ok = if concept_id == DEFAULT_CONCEPT_ID {
+            true
+        } else {
+            tx.query_row(
+                "SELECT 1 FROM concepts WHERE project_id = ?1 AND id = ?2",
+                params![project_id, concept_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some()
+        };
+        if !concept_ok {
+            bail!("unknown concept: {concept_id}");
+        }
+        let plan_id = if plan.id.trim().is_empty() {
+            new_assistant_id("plan")
+        } else {
+            plan.id.trim().to_owned()
+        };
+        if !plan_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            bail!("plan id {plan_id:?} is not URL-safe");
+        }
+        let mut known_schemas = BTreeSet::new();
+        {
+            let mut statement = tx.prepare("SELECT id FROM schemas WHERE project_id = ?1")?;
+            for id in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+                known_schemas.insert(id?);
+            }
+        }
+        let mut known_drafts = BTreeSet::new();
+        {
+            let mut statement =
+                tx.prepare("SELECT id FROM draft_functions WHERE project_id = ?1")?;
+            for id in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+                known_drafts.insert(id?);
+            }
+        }
+        let mut patches = Vec::new();
+        let mut patch_ids = BTreeSet::new();
+        for (index, raw) in plan.patches.iter().enumerate() {
+            let title = raw.title.trim();
+            if title.is_empty() {
+                bail!("patch {} needs a title", index + 1);
+            }
+            let id = if raw.id.trim().is_empty() {
+                new_assistant_id("patch")
+            } else {
+                raw.id.trim().to_owned()
+            };
+            if !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            {
+                bail!("patch id {id:?} is not URL-safe");
+            }
+            if !patch_ids.insert(id.clone()) {
+                bail!("duplicate patch id: {id}");
+            }
+            let status = if raw.status.trim().is_empty() {
+                "planned"
+            } else {
+                raw.status.trim()
+            };
+            if !matches!(status, "planned" | "in_progress" | "done") {
+                bail!("patch {id} has unknown status: {status}");
+            }
+            let mut schema_ids = Vec::new();
+            for schema_id in &raw.schema_ids {
+                let schema_id = schema_id.trim();
+                if schema_id.is_empty() {
+                    continue;
+                }
+                if !known_schemas.contains(schema_id) {
+                    bail!("patch {id} references unknown schema: {schema_id}");
+                }
+                schema_ids.push(schema_id.to_owned());
+            }
+            let mut draft_ids = Vec::new();
+            for draft_id in &raw.draft_ids {
+                let draft_id = draft_id.trim();
+                if draft_id.is_empty() {
+                    continue;
+                }
+                if !known_drafts.contains(draft_id) {
+                    bail!("patch {id} references unknown draft: {draft_id}");
+                }
+                draft_ids.push(draft_id.to_owned());
+            }
+            let depends_on = normalize_string_list(raw.depends_on.clone());
+            patches.push(PlanPatch {
+                id,
+                title: title.to_owned(),
+                summary: raw.summary.trim().to_owned(),
+                status: status.to_owned(),
+                schema_ids,
+                draft_ids,
+                depends_on,
+            });
+        }
+        for patch in &patches {
+            for dependency in &patch.depends_on {
+                if dependency == &patch.id {
+                    bail!("patch {} cannot depend on itself", patch.id);
+                }
+                if !patch_ids.contains(dependency) {
+                    bail!("patch {} depends on unknown patch: {dependency}", patch.id);
+                }
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let existing_created_at: Option<String> = tx
+            .query_row(
+                "SELECT created_at FROM plans WHERE project_id = ?1 AND id = ?2",
+                params![project_id, plan_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let created_at = existing_created_at.unwrap_or_else(|| now.clone());
+        let title = if plan.title.trim().is_empty() {
+            format!("Plan for {}", goal.title)
+        } else {
+            plan.title.trim().to_owned()
+        };
+        let summary = plan.summary.trim().to_owned();
+        let goal_revision = if plan.goal_revision > 0 {
+            plan.goal_revision
+        } else {
+            goal.revision
+        };
+        tx.execute(
+            "INSERT INTO plans
+             (project_id, id, goal_id, goal_revision, concept_id, title, summary, created_at,
+              updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(project_id, id) DO UPDATE SET
+                goal_id = excluded.goal_id,
+                goal_revision = excluded.goal_revision,
+                concept_id = excluded.concept_id,
+                title = excluded.title,
+                summary = excluded.summary,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                plan_id,
+                goal_id,
+                goal_revision,
+                concept_id,
+                title,
+                summary,
+                created_at,
+                now,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2",
+            params![project_id, plan_id],
+        )?;
+        for (position, patch) in patches.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO plan_patches
+                 (project_id, plan_id, id, position, title, summary, status, schema_ids_json,
+                  draft_ids_json, depends_on_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    project_id,
+                    plan_id,
+                    patch.id,
+                    position as i64,
+                    patch.title,
+                    patch.summary,
+                    patch.status,
+                    serde_json::to_string(&patch.schema_ids)?,
+                    serde_json::to_string(&patch.draft_ids)?,
+                    serde_json::to_string(&patch.depends_on)?,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(PlanRecord {
+            id: plan_id,
+            goal_id,
+            goal_revision,
+            concept_id,
+            title,
+            summary,
+            patches,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    /// Deletes one plan and its patches.
+    pub fn delete_plan(&self, root: &Path, plan_id: &str) -> Result<bool> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2",
+            params![project_id, plan_id],
+        )?;
+        let deleted = tx.execute(
+            "DELETE FROM plans WHERE project_id = ?1 AND id = ?2",
+            params![project_id, plan_id],
+        )?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Parses a JSON string-array column, falling back to an empty list for legacy rows.
+fn parse_string_list(text: &str) -> Vec<String> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// Trims, drops empty and deduplicates string lists while preserving order.
+fn normalize_string_list(items: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let item = item.trim().to_owned();
+        if !item.is_empty() && seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 /// Canonical project key: absolute, symlink-free, forward slashes.
@@ -7331,5 +8600,396 @@ mod tests {
             .symbol_breadcrumbs("validate", None)
             .expect("empty")
             .is_empty());
+    }
+
+    #[test]
+    fn schema_nineteen_migrates_goal_tables_from_a_v18_store() {
+        let dir = TestDir::new("goal-migrate");
+        let db = dir.path().join("fnscope.db");
+        {
+            let store = Store::open(&db).expect("open store");
+            let connection = store.lock();
+            for table in [
+                "plan_patches",
+                "plans",
+                "goal_revisions",
+                "goals",
+                "concepts",
+                "project_goal_state",
+            ] {
+                connection
+                    .execute(&format!("DROP TABLE IF EXISTS {table}"), [])
+                    .expect("drop new table");
+            }
+            connection
+                .execute(
+                    "UPDATE meta SET value = '18' WHERE key = 'schema_version'",
+                    [],
+                )
+                .expect("rewind to 18");
+        }
+        let store = Store::open(&db).expect("reopen migrates");
+        let connection = store.lock();
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("version");
+        assert_eq!(version, STORE_SCHEMA_VERSION.to_string());
+        for table in [
+            "goals",
+            "goal_revisions",
+            "concepts",
+            "plans",
+            "plan_patches",
+            "project_goal_state",
+        ] {
+            let exists: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(exists, 1, "{table} must exist after migration");
+        }
+    }
+
+    #[test]
+    fn goal_revisions_stay_user_owned_and_require_approval() {
+        let (_dir, store, root) = project_with_store("goal-lifecycle");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                vec!["No overbooking".to_owned(), " ".to_owned()],
+                "imported",
+            )
+            .expect("create goal");
+        assert_eq!(goal.revision, 1);
+        assert_eq!(goal.constraints, vec!["No overbooking".to_owned()]);
+        assert_eq!(
+            store.goal_state(&root).unwrap().active_goal_id.as_deref(),
+            Some(goal.id.as_str())
+        );
+
+        let proposal = store
+            .propose_goal_edit(
+                &root,
+                &goal.id,
+                None,
+                Some("Let guests see availability before reserving"),
+                None,
+                "adds availability",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(proposal.revision, 2);
+        assert_eq!(proposal.status, "proposed");
+        assert_eq!(proposal.author, "agent");
+        assert_eq!(
+            store.get_goal(&root, &goal.id).unwrap().unwrap().intent,
+            "Let guests reserve rooms",
+            "a proposal must not change the live goal"
+        );
+
+        let edited = store
+            .update_goal(
+                &root,
+                &goal.id,
+                "Book rooms",
+                "Guests reserve rooms and see confirmation",
+                vec!["No overbooking".to_owned()],
+                "user",
+                "user edit",
+            )
+            .expect("update")
+            .expect("goal");
+        assert_eq!(edited.revision, 3);
+        assert_eq!(edited.intent, "Guests reserve rooms and see confirmation");
+        let revisions = store.goal_revisions(&root, &goal.id).expect("history");
+        assert_eq!(revisions.len(), 3);
+        assert_eq!(revisions[2].author, "user");
+        assert_eq!(revisions[2].status, "approved");
+
+        let rejected = store
+            .propose_goal_edit(&root, &goal.id, Some("Rewritten"), None, None, "try")
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(rejected.revision, 4);
+        let rejected_row = store
+            .reject_goal_edit(&root, &goal.id, rejected.revision)
+            .expect("reject")
+            .expect("row");
+        assert_eq!(rejected_row.status, "rejected");
+        assert_eq!(
+            store.get_goal(&root, &goal.id).unwrap().unwrap().intent,
+            "Guests reserve rooms and see confirmation"
+        );
+
+        let approved_proposal = store
+            .propose_goal_edit(
+                &root,
+                &goal.id,
+                None,
+                Some("Guests reserve rooms, see availability and pay"),
+                None,
+                "approved later",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(approved_proposal.revision, 5);
+        let approved = store
+            .approve_goal_edit(&root, &goal.id, approved_proposal.revision)
+            .expect("approve")
+            .expect("goal");
+        assert_eq!(
+            approved.intent,
+            "Guests reserve rooms, see availability and pay"
+        );
+        assert_eq!(approved.revision, 5);
+        assert!(store
+            .approve_goal_edit(&root, &goal.id, 1)
+            .expect("old revision")
+            .is_none());
+    }
+
+    #[test]
+    fn concepts_include_builtin_and_support_custom_swap_and_delete() {
+        let (_dir, store, root) = project_with_store("concept-crud");
+        let concepts = store.list_concepts(&root).expect("list");
+        assert_eq!(concepts[0].id, DEFAULT_CONCEPT_ID);
+        assert!(concepts[0].builtin);
+        assert!(concepts[0].instructions.contains("Schema-by-schema"));
+        assert!(store
+            .update_concept(&root, DEFAULT_CONCEPT_ID, "Builtin", "", "changed")
+            .is_err());
+        assert!(store.delete_concept(&root, DEFAULT_CONCEPT_ID).is_err());
+
+        let custom = store
+            .create_concept(
+                &root,
+                "Domain first",
+                "entities first",
+                "Start with entities\nThen drafts",
+            )
+            .expect("create concept");
+        assert!(!custom.builtin);
+        let state = store
+            .set_goal_state(&root, None, Some(&custom.id))
+            .expect("select custom");
+        assert_eq!(state.active_concept_id, custom.id);
+        let context = store.goal_context(&root).expect("context");
+        assert_eq!(context.concept.name, "Domain first");
+        assert!(context.concept.instructions.contains("Then drafts"));
+
+        let updated = store
+            .update_concept(
+                &root,
+                &custom.id,
+                "Domain first v2",
+                "better",
+                "Entities, then patches",
+            )
+            .expect("update")
+            .expect("concept");
+        assert_eq!(updated.name, "Domain first v2");
+        assert!(store
+            .get_concept(&root, &custom.id)
+            .unwrap()
+            .unwrap()
+            .instructions
+            .contains("patches"));
+
+        assert!(store.delete_concept(&root, &custom.id).expect("delete"));
+        let state = store.goal_state(&root).expect("state");
+        assert_eq!(state.active_concept_id, DEFAULT_CONCEPT_ID);
+        assert_eq!(store.list_concepts(&root).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn plans_validate_patch_references_and_feed_goal_context() {
+        let (_dir, store, root) = project_with_store("goal-plan");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                Vec::new(),
+                "import",
+            )
+            .expect("goal");
+        let schema = match store
+            .create_schema(&root, &sample_schema())
+            .expect("schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("duplicate schema"),
+        };
+
+        let bad = store.save_plan(
+            &root,
+            &PlanRecord {
+                title: "Broken".to_owned(),
+                patches: vec![PlanPatch {
+                    title: "Ghost".to_owned(),
+                    schema_ids: vec!["schema_missing".to_owned()],
+                    ..PlanPatch::default()
+                }],
+                ..PlanRecord::default()
+            },
+        );
+        assert!(bad.is_err(), "unknown schemas must be rejected");
+
+        let bad_dependency = store.save_plan(
+            &root,
+            &PlanRecord {
+                title: "Broken dependency".to_owned(),
+                patches: vec![PlanPatch {
+                    id: "patch_first".to_owned(),
+                    title: "First".to_owned(),
+                    depends_on: vec!["patch_missing".to_owned()],
+                    ..PlanPatch::default()
+                }],
+                ..PlanRecord::default()
+            },
+        );
+        assert!(bad_dependency.is_err());
+
+        let saved = store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    title: "Reservations plan".to_owned(),
+                    summary: "Schema first, then flow".to_owned(),
+                    patches: vec![
+                        PlanPatch {
+                            id: "patch_schema".to_owned(),
+                            title: "Add reservation schema".to_owned(),
+                            summary: "dates, guest and room".to_owned(),
+                            schema_ids: vec![schema.id.clone()],
+                            ..PlanPatch::default()
+                        },
+                        PlanPatch {
+                            id: "patch_flow".to_owned(),
+                            title: "Draft create reservation".to_owned(),
+                            summary: "validate then insert".to_owned(),
+                            depends_on: vec!["patch_schema".to_owned()],
+                            ..PlanPatch::default()
+                        },
+                    ],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("save plan");
+        assert_eq!(saved.goal_id, goal.id);
+        assert_eq!(saved.goal_revision, 1);
+        assert_eq!(saved.concept_id, DEFAULT_CONCEPT_ID);
+        assert_eq!(saved.patches.len(), 2);
+        assert_eq!(saved.patches[0].status, "planned");
+        assert_eq!(store.list_plans(&root).expect("list").len(), 1);
+        assert_eq!(
+            store
+                .plans_for_goal(&root, &goal.id)
+                .expect("goal plans")
+                .len(),
+            1
+        );
+
+        let context = store.goal_context(&root).expect("context");
+        assert_eq!(
+            context.goal.as_ref().map(|g| g.id.as_str()),
+            Some(goal.id.as_str())
+        );
+        assert_eq!(
+            context.plan.as_ref().map(|plan| plan.id.as_str()),
+            Some(saved.id.as_str())
+        );
+        assert_eq!(
+            context.plan.as_ref().unwrap().patches[1].depends_on,
+            vec!["patch_schema"]
+        );
+
+        // Replacing keeps one plan id but swaps the patch list.
+        let replaced = store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    id: saved.id.clone(),
+                    title: "Reservations plan".to_owned(),
+                    patches: vec![PlanPatch {
+                        id: "patch_only".to_owned(),
+                        title: "Only patch".to_owned(),
+                        ..PlanPatch::default()
+                    }],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("replace");
+        assert_eq!(replaced.id, saved.id);
+        assert_eq!(replaced.patches.len(), 1);
+
+        // Deleting the goal removes its plans and clears the active pointer.
+        assert!(store.delete_goal(&root, &goal.id).expect("delete goal"));
+        assert!(store.list_plans(&root).expect("plans").is_empty());
+        assert!(store
+            .goal_state(&root)
+            .expect("state")
+            .active_goal_id
+            .is_none());
+        assert!(store.get_goal(&root, &goal.id).expect("get").is_none());
+    }
+
+    #[test]
+    fn forget_removes_goal_concept_and_plan_rows() {
+        let (_dir, store, root) = project_with_store("goal-forget");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                Vec::new(),
+                "import",
+            )
+            .expect("goal");
+        let concept = store
+            .create_concept(&root, "Mine", "", "My planning method")
+            .expect("concept");
+        store
+            .set_goal_state(&root, Some(&goal.id), Some(&concept.id))
+            .expect("state");
+        store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    title: "Plan".to_owned(),
+                    patches: vec![PlanPatch {
+                        title: "First patch".to_owned(),
+                        ..PlanPatch::default()
+                    }],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("plan");
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        for table in [
+            "goals",
+            "goal_revisions",
+            "concepts",
+            "plans",
+            "plan_patches",
+            "project_goal_state",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count rows");
+            assert_eq!(count, 0, "{table} must be empty after forget");
+        }
     }
 }

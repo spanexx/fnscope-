@@ -42,6 +42,7 @@ import {
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
+import { GoalDialog } from './goals';
 import type { BlueprintDraft } from './lib/blueprint';
 import {
   applyBlueprintPatch,
@@ -243,6 +244,7 @@ function WorkspaceApp() {
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
   /** Optional stack prefill from the assistant's ui.newProject action. */
   const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -2627,6 +2629,7 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
+          onOpenGoal={() => setGoalOpen(true)}
         />
       }
       sidebar={
@@ -2906,6 +2909,14 @@ function WorkspaceApp() {
         }}
         onCreated={newProjectCreated}
         initialDraft={newProjectDraft}
+      />
+      <GoalDialog
+        open={goalOpen}
+        scope={scope}
+        onClose={() => setGoalOpen(false)}
+        onOpenSchema={openSchemaEditor}
+        onOpenDraft={openDraftEditor}
+        onAskAssistant={openAssistant}
       />
       <GenerateDialog
         plan={generatePlan}

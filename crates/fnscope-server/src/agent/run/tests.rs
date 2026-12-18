@@ -861,7 +861,16 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "blueprint.upsertEdge",
         "blueprint.upsertSchema",
         "blueprint.wireEdge",
+        "concept.get",
+        "concept.list",
         "flow.run",
+        "goal.get",
+        "goal.list",
+        "goal.proposeEdit",
+        "plan.delete",
+        "plan.get",
+        "plan.list",
+        "plan.upsert",
         "terminal.open",
         "terminal.read",
         "terminal.run",
@@ -922,6 +931,30 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(registry.is_executable("blueprint.listDrafts"));
     assert!(registry.is_executable("blueprint.getDraft"));
     assert!(registry.is_executable("blueprint.getSchema"));
+    assert!(registry.is_executable("goal.proposeEdit"));
+    assert!(registry.is_executable("concept.get"));
+    assert!(registry.is_executable("plan.upsert"));
+    assert!(registry.is_executable("plan.delete"));
+    let plan_tools: Vec<String> = crate::agent::catalog::tools_for_mode("plan")
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    for read_tool in [
+        "goal.list",
+        "goal.get",
+        "concept.list",
+        "concept.get",
+        "plan.list",
+        "plan.get",
+    ] {
+        assert!(
+            plan_tools.iter().any(|name| name == read_tool),
+            "plan mode advertises {read_tool}"
+        );
+    }
+    assert!(!plan_tools.iter().any(|name| name == "goal.proposeEdit"));
+    assert!(!plan_tools.iter().any(|name| name == "plan.upsert"));
+    assert!(!plan_tools.iter().any(|name| name == "plan.delete"));
     assert!(registry.is_executable("terminal.run"));
     assert!(registry.is_executable("workspace.search_file"));
     assert!(registry.is_executable("workspace.delete_temp_file"));

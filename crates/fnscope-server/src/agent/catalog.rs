@@ -77,6 +77,12 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "todo_write"
                     | "terminal.read"
                     | "terminal.open"
+                    | "goal.list"
+                    | "goal.get"
+                    | "concept.list"
+                    | "concept.get"
+                    | "plan.list"
+                    | "plan.get"
             ) || spec.name.starts_with("ui.")
                 || spec.name.starts_with("app.")
         })
@@ -352,6 +358,115 @@ fn all_tools() -> Vec<ToolSpec> {
             "blueprint.getSchema",
             "Read one schema by schemaId.",
             object(json!({ "schemaId": { "type": "string" } }), &["schemaId"]),
+        ),
+        def(
+            "goal.list",
+            "List every project goal and the active goal/concept pointers.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "goal.get",
+            "Read one goal (default: the active goal) with its revisions and plans.",
+            object(
+                json!({
+                    "goalId": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "goal.proposeEdit",
+            "Propose an edit to the user-owned goal. Only records a proposed revision awaiting user approval.",
+            object(
+                json!({
+                    "goalId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "intent": { "type": "string" },
+                    "constraints": {
+                        "anyOf": [
+                            { "type": "array", "items": { "type": "string" } },
+                            { "type": "string" }
+                        ]
+                    },
+                    "note": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "concept.list",
+            "List the builtin and custom planning concepts and the active concept.",
+            object(json!({}), &[]),
+        ),
+        def(
+            "concept.get",
+            "Read one planning concept (default: the active concept) with its instructions.",
+            object(
+                json!({
+                    "conceptId": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "plan.list",
+            "List saved plans, optionally filtered by goalId.",
+            object(
+                json!({
+                    "goalId": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "plan.get",
+            "Read one plan with its ordered patches.",
+            object(
+                json!({
+                    "planId": { "type": "string" }
+                }),
+                &["planId"],
+            ),
+        ),
+        def(
+            "plan.upsert",
+            "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids.",
+            object(
+                json!({
+                    "id": { "type": "string" },
+                    "goalId": { "type": "string" },
+                    "conceptId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "goalRevision": { "type": "integer" },
+                    "patches": {
+                        "type": "array",
+                        "items": object(
+                            json!({
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "summary": { "type": "string" },
+                                "status": { "type": "string", "enum": ["planned", "in_progress", "done"] },
+                                "schemaIds": { "type": "array", "items": { "type": "string" } },
+                                "draftIds": { "type": "array", "items": { "type": "string" } },
+                                "dependsOn": { "type": "array", "items": { "type": "string" } }
+                            }),
+                            &["title"],
+                        )
+                    }
+                }),
+                &["title", "patches"],
+            ),
+        ),
+        def(
+            "plan.delete",
+            "Delete one saved plan.",
+            object(
+                json!({
+                    "planId": { "type": "string" }
+                }),
+                &["planId"],
+            ),
         ),
         def(
             "workspace.read_file",

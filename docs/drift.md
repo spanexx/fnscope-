@@ -327,3 +327,7 @@ the promise.
   `workspace.invoke`; the locked 0.16.4 catalog and UI already use `workspace.scanProject` and
   `workspace.invokeFn`. Decision: keep the contract names and make them real, rather than rename the
   public tool surface. No behavior gap.
+
+    D-50 | 2026-12-18 | docs/contract/rust-api.md and docs/features/goal-concepts/PRD-TRD-goal-concepts.md promise project-scoped goals with user-owned revisions, detachable concepts and per-patch plans, plus clickable input/return type navigation | The store schema (18) has no goals, concepts, plans or goal state; the agent catalog has only blueprint tools and no goal/concept context; input/return type badges in ui/src/views/Panels.tsx render as inert text | Resolved | goal-concepts
+
+**D-50 -> Resolved 2026-12-18.** The goal-concepts pack adds additive contract section 46, store schema 19 (goals, goal_revisions, concepts, plans, plan_patches, project_goal_state), goal/concept/plan HTTP routes, CLI commands, the unified registry tools (goal.list/get/proposeEdit, concept.list/get, plan.list/get/upsert/delete), shared Goal workspace prompt context for every engine, the top-bar Goal dialog, and clickable type badges resolved to schema blocks. Verified by the goal-concepts store/server/agent/CLI/UI tests and the post-impl simulation.

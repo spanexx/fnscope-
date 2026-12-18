@@ -342,6 +342,9 @@ pub(crate) fn build_registry(
         root.to_path_buf(),
         Arc::clone(store),
     )));
+    for tool in crate::agent::tools::goal::goal_tools(root.to_path_buf(), Arc::clone(store)) {
+        registry.register(tool);
+    }
     registry.register(Box::new(SearchFunctionsTool::new(
         root.to_path_buf(),
         Arc::clone(store),

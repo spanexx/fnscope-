@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod curated;
 pub mod diagnostics;
 pub mod engine;
+pub mod goal_context;
 pub mod guidance;
 pub mod mcp;
 pub mod mcp_bridge;

@@ -1429,6 +1429,308 @@ pub struct GeneratePlan {
     pub applied: bool,
 }
 
+/// Built-in concept that guides goal-driven planning when the user has not swapped concepts.
+pub const DEFAULT_CONCEPT_ID: &str = "builtin-default";
+
+/// The original fnscope planning concept, always present and never stored per project.
+///
+/// It walks planning schema-by-schema, then function-by-function, then draft-by-draft,
+/// before gradual code generation so any engine following it produces reviewable plans.
+pub fn default_concept() -> ConceptRecord {
+    ConceptRecord {
+        id: DEFAULT_CONCEPT_ID.to_owned(),
+        name: "fnscope default concept".to_owned(),
+        description: "Goal-driven planning from data model to gradual code generation.".to_owned(),
+        instructions: "Plan from the user's goal, one patch at a time.\n\
+1. Schema-by-schema: name the persistent entities, fields, relations and constraints needed by \
+each goal patch. Create real schemas before drafting behaviour.\n\
+2. Function-by-function: for each goal patch list the draft functions (kind, name, inputs, \
+outputs, errors and which schemas they read or mutate). Wire each draft to those schemas.\n\
+3. Draft-by-draft: detail ordered steps, validation, branch cases and error paths inside each \
+draft so the behaviour is complete before code exists.\n\
+4. Gradual code generation: order patches so foundational schemas and drafts land first; only \
+then generate code for one coherent patch at a time, verify it, and move to the next.\n\
+Base every patch on the current approved goal; propose goal edits for approval instead of \
+changing the goal yourself."
+            .to_owned(),
+        builtin: true,
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// Persistent user-owned project goal; `revision` points at the current approved revision.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRecord {
+    /// Stable `goal_<hex>` id.
+    #[serde(default)]
+    pub id: String,
+    /// Short goal title.
+    #[serde(default)]
+    pub title: String,
+    /// Full intent describing the outcome the user wants.
+    #[serde(default)]
+    pub intent: String,
+    /// User constraints and non-goals kept with the goal.
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    /// Current approved revision number.
+    #[serde(default)]
+    pub revision: i64,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// One immutable goal revision; proposals stay `proposed` until the user decides.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRevision {
+    /// Stable `rev_<hex>` id.
+    #[serde(default)]
+    pub id: String,
+    /// Owning goal id.
+    #[serde(default)]
+    pub goal_id: String,
+    /// Monotonic revision number within one goal.
+    #[serde(default)]
+    pub revision: i64,
+    /// Proposed or approved title.
+    #[serde(default)]
+    pub title: String,
+    /// Proposed or approved intent.
+    #[serde(default)]
+    pub intent: String,
+    /// Proposed or approved constraints.
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    /// `approved`, `proposed` or `rejected`.
+    #[serde(default)]
+    pub status: String,
+    /// `user` or `agent`.
+    #[serde(default)]
+    pub author: String,
+    /// Optional edit note.
+    #[serde(default)]
+    pub note: String,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// Detachable planning concept; `builtin-default` is provided by code, others are per project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConceptRecord {
+    /// Stable id; `builtin-default` for the shipped concept.
+    #[serde(default)]
+    pub id: String,
+    /// Display name.
+    #[serde(default)]
+    pub name: String,
+    /// Short description of the planning method.
+    #[serde(default)]
+    pub description: String,
+    /// Full instructions injected into every agent turn when this concept is active.
+    #[serde(default)]
+    pub instructions: String,
+    /// True only for the code-owned default concept.
+    #[serde(default)]
+    pub builtin: bool,
+    /// Creation instant; empty for the builtin concept.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant; empty for the builtin concept.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Project-level active goal and concept pointers.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalState {
+    /// Currently active goal id, when the project has one.
+    #[serde(default)]
+    pub active_goal_id: Option<String>,
+    /// Currently active concept id.
+    #[serde(default = "default_concept_id")]
+    pub active_concept_id: String,
+}
+
+impl Default for GoalState {
+    fn default() -> Self {
+        Self {
+            active_goal_id: None,
+            active_concept_id: default_concept_id(),
+        }
+    }
+}
+
+/// Supplies the builtin concept id when older payloads omit it.
+fn default_concept_id() -> String {
+    DEFAULT_CONCEPT_ID.to_owned()
+}
+
+/// One ordered planning patch inside a plan; references real blueprint records.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPatch {
+    /// Stable `patch_<hex>` id; generated when omitted.
+    #[serde(default)]
+    pub id: String,
+    /// One-line patch title.
+    #[serde(default)]
+    pub title: String,
+    /// What this patch changes and why it follows from the goal.
+    #[serde(default)]
+    pub summary: String,
+    /// `planned`, `in_progress` or `done`.
+    #[serde(default = "default_patch_status")]
+    pub status: String,
+    /// Schemas this patch creates or changes.
+    #[serde(default)]
+    pub schema_ids: Vec<String>,
+    /// Draft functions this patch creates or changes.
+    #[serde(default)]
+    pub draft_ids: Vec<String>,
+    /// Patch ids that must land before this one.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
+/// Default patch status for inputs that omit it.
+fn default_patch_status() -> String {
+    "planned".to_owned()
+}
+
+/// A goal-driven plan made of ordered patches; stored per goal and concept.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRecord {
+    /// Stable `plan_<hex>` id; generated when omitted.
+    #[serde(default)]
+    pub id: String,
+    /// Goal this plan was built from.
+    #[serde(default)]
+    pub goal_id: String,
+    /// Goal revision the plan targets.
+    #[serde(default)]
+    pub goal_revision: i64,
+    /// Concept used to produce the plan.
+    #[serde(default)]
+    pub concept_id: String,
+    /// Plan title.
+    #[serde(default)]
+    pub title: String,
+    /// Short summary of the route through the patches.
+    #[serde(default)]
+    pub summary: String,
+    /// Ordered plan patches.
+    #[serde(default)]
+    pub patches: Vec<PlanPatch>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Everything the store knows about the active goal, concept and latest plan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalContext {
+    /// Active goal/concept pointers.
+    #[serde(default)]
+    pub state: GoalState,
+    /// Active approved goal, when any.
+    #[serde(default)]
+    pub goal: Option<GoalRecord>,
+    /// Active concept record (falls back to the builtin default).
+    #[serde(default)]
+    pub concept: ConceptRecord,
+    /// Latest plan for the active goal, when any.
+    #[serde(default)]
+    pub plan: Option<PlanRecord>,
+    /// Pending agent edit proposals for the active goal.
+    #[serde(default)]
+    pub proposals: Vec<GoalRevision>,
+    /// Every goal in the project.
+    #[serde(default)]
+    pub goals: Vec<GoalRecord>,
+    /// Builtin plus custom concepts.
+    #[serde(default)]
+    pub concepts: Vec<ConceptRecord>,
+}
+
+/// Parses goal import text: JSON goal (`title`, `intent`, `constraints`) or plain text
+/// where the first non-empty line is the title and the remaining lines are the intent.
+pub fn parse_goal_text(text: &str) -> (String, String, Vec<String>) {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let title = value
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let intent = value
+                .get("intent")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let constraints = value
+                .get("constraints")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(|item| item.trim().to_owned())
+                        .filter(|item| !item.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !title.is_empty() || !intent.is_empty() {
+                let title = if title.is_empty() {
+                    intent.lines().next().unwrap_or("Goal").trim().to_owned()
+                } else {
+                    title
+                };
+                let intent = if intent.is_empty() {
+                    title.clone()
+                } else {
+                    intent
+                };
+                return (title, intent, constraints);
+            }
+        }
+    }
+    let mut lines = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let title = lines
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('#')
+        .trim()
+        .to_owned();
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let intent = if rest.trim().is_empty() {
+        title.clone()
+    } else {
+        rest.trim().to_owned()
+    };
+    (title, intent, Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

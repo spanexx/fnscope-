@@ -2509,3 +2509,80 @@ the generated sidecar config omits the `fnscope` provider/model override and the
 `model: { providerID, modelID }` with `variant` from `thinking`. The `FNSCOPE_OPENCODE_MODEL`
 environment override still wins.
 
+## 46. Goal, detachable Concept and per-patch Plan (2026-12-18, additive)
+
+Store schema 19 adds project-scoped tables with foreign keys to `projects(id)`:
+`goals`, `goal_revisions`, `concepts`, `plans`, `plan_patches` and `project_goal_state`.
+`forget` deletes every row in these tables for the project. Existing v18 databases migrate by
+creating the missing tables and stamping `schema_version = 19`.
+
+Model types (`fnscope-model`) and constants:
+
+- `DEFAULT_CONCEPT_ID = "builtin-default"`; `default_concept() -> ConceptRecord` is the
+  code-owned planning concept that always exists and is immutable to users (schema-by-schema,
+  function-by-function, draft-by-draft, then gradual code generation).
+- `GoalRecord { id, title, intent, constraints: Vec<String>, revision, created_at, updated_at }`.
+- `GoalRevision { id, goal_id, revision, title, intent, constraints, status, author, note, created_at }`
+  where `status` is `approved | proposed | rejected` and `author` is `user | agent`.
+- `ConceptRecord { id, name, description, instructions, builtin, created_at, updated_at }`.
+- `GoalState { active_goal_id: Option<String>, active_concept_id }`.
+- `PlanPatch { id, title, summary, status, schema_ids, draft_ids, depends_on }` with status
+  `planned | in_progress | done`.
+- `PlanRecord { id, goal_id, goal_revision, concept_id, title, summary, patches, created_at, updated_at }`.
+- `GoalContext { state, goal, concept, plan, proposals, goals, concepts }`.
+- `parse_goal_text(&str) -> (String, String, Vec<String>)` accepts JSON `{title,intent,constraints}`
+  or plain text where the first non-empty line is the title and the rest is the intent.
+
+Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
+`propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
+`list_concepts`, `get_concept`, `create_concept`, `update_concept`, `delete_concept`,
+`goal_state`, `set_goal_state`, `goal_context`, `list_plans`, `plans_for_goal`, `get_plan`,
+`save_plan`, `delete_plan`. `update_goal` appends an `approved` revision authored by the caller;
+`propose_goal_edit` appends a `proposed` revision authored by `agent` and never changes the live
+goal; approval copies that revision onto the goal, rejection leaves the goal unchanged. The
+builtin concept cannot be updated or deleted; deleting the active custom concept resets the
+active concept to builtin. `save_plan` fills omitted `goal_id`/`concept_id` from active state,
+validates schema/draft references against stored blueprint records and `depends_on` against
+patch ids.
+
+HTTP routes (same scope resolution as schemas; JSON error `{ error }`, 400 invalid, 404 unknown):
+
+- `GET /api/scopes/{id}/goals` -> `{ goals, state }`
+- `POST /api/scopes/{id}/goals` body goal fields or `{ text }` -> `{ goal, state }` (activates it)
+- `GET /api/scopes/{id}/goals/{goal_id}` -> `{ goal, revisions, plans }`
+- `PUT /api/scopes/{id}/goals/{goal_id}` -> updated goal (new approved user revision)
+- `DELETE /api/scopes/{id}/goals/{goal_id}` -> `{ ok, deleted }`
+- `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/approve` -> updated goal
+- `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/reject` -> rejected revision
+- `GET /api/scopes/{id}/concepts` -> `{ concepts, activeConceptId }`
+- `POST /api/scopes/{id}/concepts` body `{ name, description?, instructions }` -> concept
+- `PUT /api/scopes/{id}/concepts/{concept_id}` -> updated custom concept
+- `DELETE /api/scopes/{id}/concepts/{concept_id}` -> `{ ok, deleted }`
+- `GET /api/scopes/{id}/plans?goalId=` -> `{ plans }`
+- `GET /api/scopes/{id}/plans/{plan_id}` -> plan
+- `POST /api/scopes/{id}/plans` body plan -> saved plan
+- `DELETE /api/scopes/{id}/plans/{plan_id}` -> `{ ok, deleted }`
+- `GET|PUT /api/scopes/{id}/goal-state` body `{ activeGoalId?, activeConceptId? }` -> state
+
+Agent tools (catalog + unified registry for builtin, OpenCode and external engines; read tools
+allowed in `plan` mode, mutations denied): `goal.list`, `goal.get`, `goal.proposeEdit`,
+`concept.list`, `concept.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
+`goal.proposeEdit` is the only agent write to goals and always produces a proposed revision.
+`answer_in_scope` appends a `Goal workspace:` block to the shared turn context containing the
+active concept instructions, active goal/runtime constraints, the latest plan with every patch
+and its schema/draft/dependency references, pending proposals and the rule that the agent plans
+from the goal and may only propose edits. `runtime_rules` carries the same rules for every engine.
+
+CLI: `fnscope goal list|import|show|approve|reject`, `fnscope concept list|import`, and
+`fnscope plan list` accept `--path` and optional `--db`/`--json`; `--file` on imports accepts JSON
+or plain text.
+
+UI: top-bar Goal button opens the Goal workspace dialog (Goal, Concept, Plan by patch tabs).
+The dialog imports/edits goals, lists revisions with Approve/Reject for proposals, lists builtin
+and custom concepts with active selection/import/delete, and shows plans with ordered patches
+whose schema and draft ids open the corresponding block. Type labels in Inputs, Return type and
+Return fields that resolve to a project schema or draft (case/separator-insensitive, unwrapping
+arrays, `<...>` wrappers, generics and unions via `ui/src/lib/typeLinks.ts`) render as buttons
+that call the existing schema/draft inspector navigation; non-matching labels stay plain text.
+The locked five `ViewId` canvas views are unchanged.
+

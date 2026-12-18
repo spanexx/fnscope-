@@ -25,7 +25,10 @@ use fnscope_store::{
 };
 
 use crate::active_server::ActiveServer;
-use crate::cli::{Cli, Commands, DraftCommands, InvokeKind, SchemaCommands};
+use crate::cli::{
+    Cli, Commands, ConceptCommands, DraftCommands, GoalCommands, InvokeKind, PlanCommands,
+    SchemaCommands,
+};
 use crate::workspace::WorkspaceSelection;
 
 /// Scans a tree into the store, or into `--out` when a file was requested.
@@ -722,6 +725,278 @@ pub fn run_draft(command: DraftCommands) -> Result<()> {
             db,
             json,
         } => run_draft_delete(&path, &fn_id, db, json),
+    }
+}
+
+/// Runs one `fnscope goal` subcommand.
+pub fn run_goal(command: GoalCommands) -> Result<()> {
+    match command {
+        GoalCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let goals = store.list_goals(Path::new(&root))?;
+            let state = store.goal_state(Path::new(&root))?;
+            let body = serde_json::json!({ "goals": goals, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if goals.is_empty() {
+                println!("no goals");
+            } else {
+                for goal in &goals {
+                    let active = if state.active_goal_id.as_deref() == Some(goal.id.as_str()) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "{}  revision {}  {}{}",
+                        goal.id, goal.revision, goal.title, active
+                    );
+                }
+            }
+            Ok(())
+        }
+        GoalCommands::Import {
+            path,
+            file,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading goal file {}", file.display()))?;
+            let (title, intent, constraints) = fnscope_model::parse_goal_text(&text);
+            let store = open_store(db)?;
+            let goal =
+                store.create_goal(Path::new(&root), &title, &intent, constraints, "imported")?;
+            let state = store.set_goal_state(Path::new(&root), Some(&goal.id), None)?;
+            let body = serde_json::json!({ "goal": goal, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("imported goal {}: {}", goal.title, goal.id);
+            }
+            Ok(())
+        }
+        GoalCommands::Show {
+            path,
+            goal_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let goal_id = match goal_id {
+                Some(id) => id,
+                None => store
+                    .goal_state(root)?
+                    .active_goal_id
+                    .ok_or_else(|| anyhow::anyhow!("no active goal; import one first"))?,
+            };
+            let goal = store
+                .get_goal(root, &goal_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown goal: {goal_id}"))?;
+            let revisions = store.goal_revisions(root, &goal_id)?;
+            let plans = store.plans_for_goal(root, &goal_id)?;
+            let body = serde_json::json!({
+                "goal": goal,
+                "revisions": revisions,
+                "plans": plans,
+            });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("{}  revision {}  {}", goal.id, goal.revision, goal.title);
+                println!("  intent: {}", goal.intent);
+                for revision in &revisions {
+                    println!(
+                        "  revision {}  {}  by {}",
+                        revision.revision, revision.status, revision.author
+                    );
+                }
+                for plan in &plans {
+                    println!("  plan {}  {} patch(es)", plan.title, plan.patches.len());
+                }
+            }
+            Ok(())
+        }
+        GoalCommands::Approve {
+            path,
+            goal_id,
+            revision,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let goal = store
+                .approve_goal_edit(Path::new(&root), &goal_id, revision)?
+                .ok_or_else(|| anyhow::anyhow!("proposed goal revision not found"))?;
+            if json {
+                println!("{}", serde_json::to_string(&goal)?);
+            } else {
+                println!("approved goal revision {revision}: {}", goal.title);
+            }
+            Ok(())
+        }
+        GoalCommands::Reject {
+            path,
+            goal_id,
+            revision,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let revision_row = store
+                .reject_goal_edit(Path::new(&root), &goal_id, revision)?
+                .ok_or_else(|| anyhow::anyhow!("proposed goal revision not found"))?;
+            if json {
+                println!("{}", serde_json::to_string(&revision_row)?);
+            } else {
+                println!("rejected goal revision {revision}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope concept` subcommand.
+pub fn run_concept(command: ConceptCommands) -> Result<()> {
+    match command {
+        ConceptCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let concepts = store.list_concepts(Path::new(&root))?;
+            let state = store.goal_state(Path::new(&root))?;
+            let body = serde_json::json!({
+                "concepts": concepts,
+                "activeConceptId": state.active_concept_id,
+            });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                for concept in &concepts {
+                    let active = if concept.id == state.active_concept_id {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let kind = if concept.builtin { "builtin" } else { "custom" };
+                    println!("{}  {}  {}{}", concept.id, kind, concept.name, active);
+                }
+            }
+            Ok(())
+        }
+        ConceptCommands::Import {
+            path,
+            file,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading concept file {}", file.display()))?;
+            let (name, description, instructions) = parse_concept_text(&text);
+            let store = open_store(db)?;
+            let concept =
+                store.create_concept(Path::new(&root), &name, &description, &instructions)?;
+            let state = store.set_goal_state(Path::new(&root), None, Some(&concept.id))?;
+            let body = serde_json::json!({ "concept": concept, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("imported concept {}: {}", concept.name, concept.id);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Parses concept import text: JSON `{name,description,instructions}` or plain text
+/// whose first non-empty line is the name and the rest is the instructions.
+fn parse_concept_text(text: &str) -> (String, String, String) {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let name = value
+                .get("name")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let description = value
+                .get("description")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let instructions = value
+                .get("instructions")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            if !name.trim().is_empty() && !instructions.trim().is_empty() {
+                return (name, description, instructions);
+            }
+        }
+    }
+    let mut lines = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let name = lines.next().unwrap_or("").to_owned();
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let instructions = if rest.trim().is_empty() {
+        name.clone()
+    } else {
+        rest
+    };
+    (name, String::new(), instructions)
+}
+
+/// Runs one `fnscope plan` subcommand.
+pub fn run_plan(command: PlanCommands) -> Result<()> {
+    match command {
+        PlanCommands::List {
+            path,
+            goal_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let plans = match goal_id {
+                Some(goal_id) => store.plans_for_goal(root, &goal_id)?,
+                None => store.list_plans(root)?,
+            };
+            let body = serde_json::json!({ "plans": plans });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if plans.is_empty() {
+                println!("no plans");
+            } else {
+                for plan in &plans {
+                    println!(
+                        "{}  {} ({} patch(es), concept {})",
+                        plan.id,
+                        plan.title,
+                        plan.patches.len(),
+                        plan.concept_id
+                    );
+                    for (index, patch) in plan.patches.iter().enumerate() {
+                        println!(
+                            "  {}. [{}] {} — {}",
+                            index + 1,
+                            patch.status,
+                            patch.title,
+                            patch.summary
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1785,6 +2060,9 @@ async fn main() -> Result<()> {
         } => run_mcp(db, scope, port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
+        Commands::Goal { command } => run_goal(command),
+        Commands::Concept { command } => run_concept(command),
+        Commands::Plan { command } => run_plan(command),
     }
 }
 
