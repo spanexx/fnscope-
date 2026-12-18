@@ -1372,9 +1372,9 @@ header and show the project goals list only when more than one goal exists; Goal
 filters out the current approved revision already shown above and lists only previous revisions
 and pending proposals (with duplicate title heading stripped there too), keeping Approve/Reject
 for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_CHECK_OK (161
-source files)`; rebuilt `ui/dist` (stamp `3e7cef957c5a956d`). Surface delivery: workflow run
-`50325776667` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
-`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: 3e7cef957c5a956d`.
+source files)`; rebuilt `ui/dist` (stamp `d750d2996255e650`). Surface delivery: workflow run
+`50332750421` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
+`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: d750d2996255e650`.
 
 ### 122 — 2026-12-18 (Shared Markdown preview modal; folded goal and skill lists; Add Skill modal)
 
@@ -1395,7 +1395,7 @@ Goals/skills history no longer duplicates the current preview; goal body strips 
 heading. Browser-verified folded Goal list -> preview modal, folded Skills list -> preview modal,
 Add Skill modal creates a skill file under `.agents/skills/<slug>/SKILL.md` and closes, and
 deleting the custom skill via preview restores builtin active.
-\nVerification: UI 177 tests passed; UI_CHECK_OK (163 source files); ash ui/build.sh stamp 3e7cef957c5a956d; workflow run 50325776667 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: 3e7cef957c5a956d.\n
+\nVerification: UI 177 tests passed; UI_CHECK_OK (163 source files); ash ui/build.sh stamp d750d2996255e650; workflow run 50332750421 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: d750d2996255e650.\n
 ### 123 — 2026-12-18 (Goal context tokens: materialize `.agents/goals/GOAL.md`, compact prompt pointer)
 
 User directive after reviewing OpenCode session prompts: the goal was injected with every user
@@ -1414,3 +1414,5 @@ file path. Decision recorded in GRILL; drift D-52 added; contract §46/PRD/VERIF
 `active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one`,
 `renders_compact_goal_file_pointer_not_full_goal_text`,
 `renders_no_goal_and_no_plan_guidance`; full workspace and UI gates run before commit.
+
+Surface verification: UI stamp d750d2996255e650; workflow run 50332750421 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: d750d2996255e650. Live check on Goal Walkthrough: requesting goals wrote .agents/goals/GOAL.md with heading, Markdown intent and ## Constraints bullets; goal context prompt tests prove only the compact pointer is injected.
