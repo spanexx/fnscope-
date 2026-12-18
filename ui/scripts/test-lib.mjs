@@ -189,6 +189,7 @@ const {
   DEFAULT_COMPACTION_MODE,
   DEFAULT_TOKEN_CEILING,
   TOKEN_CEILINGS,
+  engineDisplayName,
   hydrateConversation,
   insertMessageRef,
   normalizeCompactionMode,
@@ -196,6 +197,7 @@ const {
   restoreActionChips,
   sessionSettingsFromAi,
   sessionSettingsPayload,
+  shortenSessionId,
   stripActiveContext,
 } = await bundle('src/assistant/session.ts', 'assistant-session');
 const {
@@ -1656,12 +1658,20 @@ test('session export keeps message ids and resolves tool calls', () => {
     access: 'full',
     focus: { id: 'validate-arguments', name: 'validate_arguments', filePath: 'src/lib.rs' },
     traces: { s2: trace },
-    runtime: { agent: 'opencode' },
+    runtime: {
+      agent: 'opencode',
+      engineName: 'OpenCode',
+      engineSessionId: 'ses_d7f6bd820ffe02XCuXISg5qwh3',
+    },
     now: new Date('2026-12-13T10:20:30Z'),
   });
   assert.equal(exported.schema, 'fnscope.session.v1');
   assert.equal(exported.sessionId, 'session-1');
-  assert.deepEqual(exported.runtime, { agent: 'opencode' });
+  assert.deepEqual(exported.runtime, {
+    agent: 'opencode',
+    engineName: 'OpenCode',
+    engineSessionId: 'ses_d7f6bd820ffe02XCuXISg5qwh3',
+  });
   assert.deepEqual(exported.messages[1].trace, trace);
   assert.equal(exported.messages[0].trace, undefined);
   assert.equal(exported.messages[0].ref, 'm1');
@@ -1730,7 +1740,8 @@ test('session export keeps message ids and resolves tool calls', () => {
   assert.match(markdown, /"symbol": "validate_arguments"/);
   assert.match(markdown, /"truncated": true/);
   assert.match(markdown, /"spillPath": "\/tmp\/fnscope-spill\/s2\/call-1\.json"/);
-  assert.match(markdown, /- Runtime: opencode/);
+  assert.match(markdown, /- Runtime: OpenCode/);
+  assert.match(markdown, /- Engine session: ses_d7f6bd820ffe02XCuXISg5qwh3/);
   assert.match(markdown, /### Trace/);
   assert.match(markdown, /`turn\.start` — runtime=opencode/);
   assert.match(markdown, /`mcp\.call` — tools\/call fnscope_workspace_write_file ok=true 3ms/);
@@ -1889,6 +1900,17 @@ test('multi-step export keeps every message, thought and tool call whole in Mark
   assert.ok(markdown.includes('  - output:\n    ```json\n    {\n'));
   assert.ok(markdown.includes('"spillPath": "/tmp/fnscope-spill/s2/call-2.json"'));
   assert.ok(!markdown.split('\n').some((line) => line.includes('{"ok":true,"status":"completed"')));
+});
+
+test('engine session ids are shortened while the full id stays copyable', () => {
+  assert.equal(shortenSessionId('ses_d7f6bd820ffe02XCuXISg5qwh3'), 'ses_d7f6bd\u2026qwh3');
+  assert.equal(shortenSessionId('  short-id  '), 'short-id');
+  assert.equal(shortenSessionId(''), '');
+  assert.equal(shortenSessionId('a'.repeat(17)), `${'a'.repeat(10)}\u2026aaaa`);
+  assert.equal(engineDisplayName('opencode'), 'OpenCode');
+  assert.equal(engineDisplayName('builtin'), 'Built-in');
+  assert.equal(engineDisplayName('codex'), 'codex');
+  assert.equal(engineDisplayName(null), 'Auto');
 });
 
 test('thread scroll follows only near the bottom', () => {  assert.equal(isNearBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 }), true);

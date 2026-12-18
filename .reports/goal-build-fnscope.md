@@ -1039,3 +1039,46 @@ active execution scope id and the live runtime UI bridge or `SseUiBridge`; test 
 tests + mcp_bridge 3 tests (including `ui_switch_view_dispatches_through_the_live_bridge`) + server
 tests; OpenCode `/event` event shapes captured live from 1.19.5 (`sse-events-sample.txt`).
 Next: layer 3 `feature/agent-os-lifecycle`.
+
+**Layer 3 (`feature/agent-os-lifecycle`) — delivered 2026-12-16.** Discovery adds bundled
+sibling binary and per-user `engines/opencode/1.19.5` installs; `POST
+/api/agent/engines/opencode/install` downloads the pinned npm platform tarball, extracts
+`bin/opencode(.exe)` with `flate2` and registers it live. Cleanup kills the whole sidecar
+process tree (`taskkill /T /F` on Windows), removes temp dirs on `cleanup_project` / scope
+DELETE / `shutdown_all` / server shutdown, and prunes stale temp dirs for OpenCode plus external
+engines at startup. `GET /api/scopes/{id}/assistant/engine` exposes active engine + mapped
+engine session ids. UI AI Settings loads engines dynamically, offers a one-click Install
+OpenCode action, and the assistant header shows the engine + a middle-truncated copyable session
+id opening a session-log drawer with the latest trace; export includes engine name/session id.
+Evidence: `cargo fmt --all -- --check`, `cargo test --workspace` (all green; one intermittent
+pre-existing Node 20/WSL runner test `class_name_disambiguates_a_shared_method` passed on
+immediate rerun and is unrelated), `bash ui/build.sh`, `npm --prefix ui test` (166 passed),
+`npm --prefix ui run check` (`UI_CHECK_OK`), `bash scripts/check-culture.sh` (`CULTURE_OK`),
+`bash docs/features/agent-os/simulate.sh` (`AGENT_OS_SIM_OK`). Decision log: D-40 added to
+`docs/drift.md`; pre/post simulations reconciled into canonical `simulate.sh` (pre-impl removed).
+Stack: PR #54 `feat/opencode-sidecar` → PR #55 `feature/agent-os-kernel` → PR #57
+`feature/opencode-driver-native` → layer 3 PR registered next. Open risks: surface rebuilds and
+desktop smoke still pending; external NDJSON adapters declare permissions capability but do not
+route approvals through fnscope yet; OpenCode `always` rules persist per session via shared gate.
+Next: rebuild/reinstall surfaces, run `check-surfaces.sh`, live smoke, and stop at human review.
+
+**Layer 3 final delivery evidence — 2026-12-16.** Desktop workflow run `49925037737` green
+(all platform packages). Installed all four surfaces from the workflow (`cargo install` WSL CLI,
+Windows CLI installer, NSIS desktop installer silent, relaunch). `bash scripts/check-surfaces.sh`
+→ `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop at UI stamp
+`ba5d8a9608566ef9`. Live desktop smoke on installed app (pid 12380, port 64118): health reported
+`agentRuntime=opencode`, `opencodeAvailable=true`; a turn wrote `hello.txt` (`hello from desktop
+opencode trace smoke`); events included live `ThoughtDelta` x13, `ThoughtStarted`,
+`ThoughtCompleted`, `ActionProposed/Started`, `Observation`, `WorkspaceInvalidated` with paths,
+`FinalReply`, `ScopeSealed`; zero fake `Thinking` rows, zero prefixed tool names, zero raw MCP
+summaries; trace had 53 entries including `sse.connected`, `sse.status` x6, `sse.idle`,
+`mcp.call`, `permission.check`, `turn.idle_event`; `GET /api/agent/engines` returned
+`active=opencode` with builtin/opencode available and all core capabilities true; `GET
+/api/scopes/{id}/assistant/engine` returned external session `ses_d7ee7b956ffet9wWPLYBxP3yx9`.
+Cleanup verification: a second scope with a completed OpenCode turn deleted with HTTP 200, its
+`fnscope-opencode/<scope>` temp dir gone, no matching sidecar process left; old orphan sidecar
+from the previous build (pids 17988/10492 port 54174) was killed during cleanup. Npm registry
+download URLs for `opencode-windows-x64`/`opencode-linux-x64` 1.19.5 answered HTTP 200. Open
+risks: one transient 500 observed on the first smoke delete while the scope was still removed
+(second controlled turn+delete returned 200 cleanly); external NDJSON permissions remain
+declared-only; stack is open at PRs #54/#55/#57/#58 and stops at the human merge gate.

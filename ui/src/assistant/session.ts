@@ -15,6 +15,31 @@ import type { Turn } from './AssistantProvider';
 
 /** Ceilings the server accepts; a stale value falls back to 200K. */
 export const TOKEN_CEILINGS: AssistantTokenCeiling[] = [16000, 50000, 200000];
+
+/**
+ * Shortens a long external engine session id for compact display.
+ * Full ids remain available via copy/title so nothing is lost.
+ */
+export function shortenSessionId(value: string): string {
+  const id = value.trim();
+  if (!id) return '';
+  if (id.length <= 16) return id;
+  return `${id.slice(0, 10)}\u2026${id.slice(-4)}`;
+}
+
+/** Human-readable engine name for runtime pills and session logs. */
+export function engineDisplayName(id: string | null | undefined): string {
+  switch ((id ?? '').trim()) {
+    case '':
+      return 'Auto';
+    case 'opencode':
+      return 'OpenCode';
+    case 'builtin':
+      return 'Built-in';
+    default:
+      return id ?? 'Auto';
+  }
+}
 /** Compaction modes the server accepts; a stale value falls back to deterministic. */
 export const COMPACTION_MODES: AssistantCompactionMode[] = ['deterministic', 'llm'];
 export const DEFAULT_TOKEN_CEILING: AssistantTokenCeiling = 200000;

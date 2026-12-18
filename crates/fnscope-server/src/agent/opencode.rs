@@ -35,6 +35,10 @@ pub const OPENCODE_BIN_ENV: &str = "FNSCOPE_OPENCODE_BIN";
 pub const OPENCODE_MODEL_ENV: &str = "FNSCOPE_OPENCODE_MODEL";
 /// Optional agent name (`build`, `plan`, ...) passed to OpenCode prompts.
 pub const OPENCODE_AGENT_ENV: &str = "FNSCOPE_OPENCODE_AGENT";
+/// Pinned OpenCode release provisioned by one-click install and bundled discovery.
+pub const OPENCODE_PINNED_VERSION: &str = "1.19.5";
+/// Temp root holding per-scope OpenCode sidecar configs, logs and traces.
+const SIDECAR_TEMP_DIR: &str = "fnscope-opencode";
 /// Upper bound for one OpenCode turn.
 const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Poll interval while watching one OpenCode session when the SSE stream is unavailable.
@@ -116,10 +120,21 @@ impl OpencodeSettings {
 
 /// Finds an OpenCode binary suitable for the current host.
 ///
-/// On WSL/Linux the Windows npm shim is intentionally skipped: it binds a Windows
-/// loopback listener that a Linux server cannot reach. The native `~/.opencode/bin`
-/// install is preferred, then PATH.
+/// Order: a previously installed/registered binary; a sibling binary bundled
+/// next to the fnscope executable; `FNSCOPE_OPENCODE_BIN`; the user's native
+/// `~/.opencode/bin`; then PATH (Windows npm shim skipped on Unix).
 fn resolve_opencode_binary() -> Option<PathBuf> {
+    let explicit = env::var(OPENCODE_BIN_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if explicit.is_some() {
+        return explicit;
+    }
+    if let Some(sibling) = bundled_sibling_binary() {
+        return Some(sibling);
+    }
     if cfg!(unix) {
         if let Ok(home) = env::var("HOME") {
             let native = PathBuf::from(home).join(".opencode/bin/opencode");
@@ -146,6 +161,33 @@ fn resolve_opencode_binary() -> Option<PathBuf> {
     None
 }
 
+/// Executable name for an OpenCode binary on this platform.
+fn opencode_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "opencode.exe"
+    } else {
+        "opencode"
+    }
+}
+
+/// Finds an OpenCode binary shipped next to the running fnscope executable.
+fn bundled_sibling_binary() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let candidate = dir.join(opencode_exe_name());
+    candidate.is_file().then_some(candidate)
+}
+
+/// Per-user engine install directory for the pinned OpenCode version.
+pub fn opencode_install_dir(engines_dir: &Path) -> PathBuf {
+    engines_dir.join("opencode").join(OPENCODE_PINNED_VERSION)
+}
+
+/// Path of the one-click-installed OpenCode executable inside `engines_dir`.
+pub fn installed_opencode_path(engines_dir: &Path) -> PathBuf {
+    opencode_install_dir(engines_dir).join(opencode_exe_name())
+}
+
 /// Searches PATH for one executable file.
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
@@ -169,12 +211,28 @@ pub struct OpencodeProvider {
     pub api_key: Option<String>,
 }
 
+/// Kills a child process and its whole tree (Windows cmd shims spawn grandchildren).
+fn kill_process_tree(child: &mut Child) {
+    if cfg!(windows) {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// One running OpenCode headless server bound to a project scope.
 struct Sidecar {
     base_url: String,
     child: Mutex<Child>,
     log_path: PathBuf,
-    config_path: PathBuf,
+    /// Per-scope temp directory holding config, logs and trace files.
+    directory: PathBuf,
     /// Generated config snapshot; a settings change respawns the sidecar.
     config_json: String,
 }
@@ -186,6 +244,13 @@ impl Sidecar {
             .lock()
             .map(|mut child| matches!(child.try_wait(), Ok(None)))
             .unwrap_or(false)
+    }
+
+    /// Stops the sidecar process tree without touching its temp directory.
+    fn terminate(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            kill_process_tree(&mut child);
+        }
     }
 
     /// Reads the tail of the sidecar's stderr log for diagnostics.
@@ -202,12 +267,126 @@ impl Sidecar {
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = fs::remove_file(&self.config_path);
+        self.terminate();
+        let _ = fs::remove_dir_all(&self.directory);
     }
+}
+
+/// Returns the npm platform package name for the running host.
+fn opencode_npm_package() -> Option<String> {
+    let package = match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => "opencode-windows-x64",
+        ("windows", "aarch64") => "opencode-windows-arm64",
+        ("linux", "x86_64") => "opencode-linux-x64",
+        ("linux", "aarch64") => "opencode-linux-arm64",
+        ("macos", "aarch64") => "opencode-darwin-arm64",
+        ("macos", "x86_64") => "opencode-darwin-x64",
+        _ => return None,
+    };
+    Some(package.to_owned())
+}
+
+/// One-click provisioning source: pinned npm tarball, or `FNSCOPE_OPENCODE_TARBALL` override.
+fn opencode_tarball_source(version: &str) -> anyhow::Result<String> {
+    if let Ok(override_source) = env::var("FNSCOPE_OPENCODE_TARBALL") {
+        let trimmed = override_source.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_owned());
+        }
+    }
+    let package = opencode_npm_package()
+        .ok_or_else(|| anyhow::anyhow!("no pinned OpenCode package for this platform"))?;
+    Ok(format!(
+        "https://registry.npmjs.org/{package}/-/{package}-{version}.tgz"
+    ))
+}
+
+/// Extracts the OpenCode executable bytes from a gzipped npm tarball.
+fn extract_opencode_from_tar_gz(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use flate2::read::GzDecoder;
+    let mut tar = Vec::new();
+    GzDecoder::new(bytes).read_to_end(&mut tar)?;
+    let mut offset = 0usize;
+    while offset + 512 <= tar.len() {
+        let header = &tar[offset..offset + 512];
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let name = String::from_utf8_lossy(&header[..100])
+            .trim_matches(|ch| ch == '\0' || ch == ' ')
+            .to_owned();
+        let prefix = String::from_utf8_lossy(&header[345..500])
+            .trim_matches(|ch| ch == '\0' || ch == ' ')
+            .to_owned();
+        let full_name = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let size_text = String::from_utf8_lossy(&header[124..136])
+            .trim_matches(|ch| ch == '\0' || ch == ' ')
+            .to_owned();
+        let size = usize::from_str_radix(size_text.trim_start_matches('0'), 8).unwrap_or(0);
+        let type_flag = header[156];
+        let data_start = offset + 512;
+        let data_end = data_start.saturating_add(size).min(tar.len());
+        let is_binary =
+            full_name.ends_with("bin/opencode") || full_name.ends_with("bin/opencode.exe");
+        if (type_flag == b'0' || type_flag == 0) && is_binary && data_end > data_start {
+            return Ok(tar[data_start..data_end].to_vec());
+        }
+        offset = data_start + size.div_ceil(512) * 512;
+    }
+    anyhow::bail!("OpenCode executable was not found inside the downloaded archive")
+}
+
+/// Downloads and installs a pinned OpenCode binary into `engines_dir`.
+pub fn install_opencode_into(engines_dir: &Path, version: &str) -> anyhow::Result<PathBuf> {
+    let source = opencode_tarball_source(version)?;
+    let archive = if source.starts_with("http://") || source.starts_with("https://") {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(180)))
+            .http_status_as_error(false)
+            .build();
+        let agent = ureq::Agent::new_with_config(agent);
+        let mut response = agent.get(&source).call().map_err(|error| {
+            anyhow::anyhow!("could not download OpenCode from {source}: {error}")
+        })?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            anyhow::bail!("OpenCode download failed (HTTP {status}) from {source}");
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .read_to_end(&mut bytes)
+            .map_err(|error| anyhow::anyhow!("could not read OpenCode download: {error}"))?;
+        bytes
+    } else {
+        fs::read(&source)
+            .map_err(|error| anyhow::anyhow!("could not read OpenCode archive {source}: {error}"))?
+    };
+    let binary = extract_opencode_from_tar_gz(&archive)?;
+    let directory = opencode_install_dir(engines_dir);
+    fs::create_dir_all(&directory)?;
+    let target = directory.join(opencode_exe_name());
+    let partial = directory.join(".opencode.part");
+    fs::write(&partial, &binary)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&partial)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&partial, permissions)?;
+    }
+    fs::rename(&partial, &target)?;
+    Ok(target)
+}
+
+/// One-click installer entry point for the pinned OpenCode release.
+pub fn install_opencode(engines_dir: &Path) -> anyhow::Result<PathBuf> {
+    install_opencode_into(engines_dir, OPENCODE_PINNED_VERSION)
 }
 
 /// Runtime snapshot exposed to health and AI settings so the UI can show the truth.
@@ -233,6 +412,10 @@ pub struct OpencodeManager {
     preference: Mutex<String>,
     sidecars: Mutex<HashMap<String, Arc<Sidecar>>>,
     active_traces: Mutex<HashMap<String, Arc<Tracer>>>,
+    /// Binary installed by the one-click installer or loaded from the engines dir.
+    installed_binary: Mutex<Option<PathBuf>>,
+    /// Per-user engines directory scanned for an installed OpenCode binary.
+    engine_dir: Mutex<Option<PathBuf>>,
 }
 
 impl OpencodeManager {
@@ -243,7 +426,68 @@ impl OpencodeManager {
             preference: Mutex::new("auto".to_owned()),
             sidecars: Mutex::new(HashMap::new()),
             active_traces: Mutex::new(HashMap::new()),
+            installed_binary: Mutex::new(None),
+            engine_dir: Mutex::new(None),
         }
+    }
+
+    /// Registers the per-user engines directory and adopts an installed binary there.
+    pub fn set_engine_dir(&self, engines_dir: &Path) {
+        *self
+            .engine_dir
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engines_dir.to_path_buf());
+        let installed = installed_opencode_path(engines_dir);
+        if installed.is_file() {
+            self.register_binary(installed);
+        }
+    }
+
+    /// Registers an installed/bundled binary so status and turns use it immediately.
+    pub fn register_binary(&self, path: PathBuf) {
+        *self
+            .installed_binary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+    }
+
+    /// True when some usable OpenCode binary (registered or discovered) exists.
+    pub fn binary_available(&self) -> bool {
+        self.installed_binary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+            || self.settings.available
+    }
+
+    /// Display path of the active OpenCode binary.
+    pub fn binary_display(&self) -> String {
+        if let Some(path) = self
+            .installed_binary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            return path.to_string_lossy().into_owned();
+        }
+        self.settings.opencode_bin.to_string_lossy().into_owned()
+    }
+
+    /// Resolved binary path for spawning a sidecar.
+    fn binary_path(&self) -> anyhow::Result<PathBuf> {
+        if let Some(path) = self
+            .installed_binary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            return Ok(path);
+        }
+        if self.settings.available {
+            return Ok(self.settings.opencode_bin.clone());
+        }
+        anyhow::bail!("OpenCode binary was not found; install OpenCode or set {OPENCODE_BIN_ENV}")
     }
 
     /// Returns the tracer of the live OpenCode turn for one project scope, if any.
@@ -295,7 +539,7 @@ impl OpencodeManager {
             None => {
                 if self.preference_value() == "builtin" {
                     "builtin"
-                } else if self.settings.available {
+                } else if self.binary_available() {
                     "opencode"
                 } else {
                     "builtin"
@@ -313,7 +557,8 @@ impl OpencodeManager {
     pub fn status(&self) -> OpencodeStatus {
         let preference = self.preference_value();
         let runtime = self.effective_runtime().to_owned();
-        let reason = if !self.settings.available {
+        let available = self.binary_available();
+        let reason = if !available {
             Some(
                 "OpenCode binary was not found; install OpenCode or set FNSCOPE_OPENCODE_BIN"
                     .to_owned(),
@@ -326,9 +571,9 @@ impl OpencodeManager {
         OpencodeStatus {
             runtime,
             preference,
-            available: self.settings.available,
+            available,
             env_forced: self.settings.env_override.is_some(),
-            binary: self.settings.opencode_bin.to_string_lossy().into_owned(),
+            binary: self.binary_display(),
             reason,
         }
     }
@@ -341,11 +586,7 @@ impl OpencodeManager {
         mcp_base_url: &str,
         provider: Option<&OpencodeProvider>,
     ) -> anyhow::Result<Arc<Sidecar>> {
-        if !self.settings.available {
-            anyhow::bail!(
-                "OpenCode binary was not found; install OpenCode or set {OPENCODE_BIN_ENV}"
-            );
-        }
+        let binary = self.binary_path()?;
         let config_json = opencode_config_json(project_scope_id, mcp_base_url, provider);
         let mut sidecars = self
             .sidecars
@@ -381,7 +622,7 @@ impl OpencodeManager {
             sidecars.remove(project_scope_id);
         }
         let spawned = spawn_sidecar(
-            &self.settings,
+            &binary,
             project_scope_id,
             root,
             mcp_base_url,
@@ -393,6 +634,80 @@ impl OpencodeManager {
         sidecars.insert(project_scope_id.to_owned(), Arc::clone(&sidecar));
         Ok(sidecar)
     }
+
+    /// Kills one project's sidecar, removes its temp directory and clears active turn state.
+    pub fn cleanup_project(&self, project_scope_id: &str) -> bool {
+        let removed = self
+            .sidecars
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(project_scope_id);
+        let had_sidecar = removed.is_some();
+        if let Some(sidecar) = removed {
+            sidecar.terminate();
+        }
+        self.clear_active_tracer(project_scope_id);
+        let directory = env::temp_dir()
+            .join(SIDECAR_TEMP_DIR)
+            .join(sanitize_component(project_scope_id));
+        let _ = fs::remove_dir_all(directory);
+        had_sidecar
+    }
+
+    /// Stops every sidecar process and removes their temp directories (server shutdown).
+    pub fn shutdown_all(&self) {
+        let sidecars: Vec<Arc<Sidecar>> = {
+            let mut map = self
+                .sidecars
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            map.drain().map(|(_, sidecar)| sidecar).collect()
+        };
+        for sidecar in &sidecars {
+            sidecar.terminate();
+        }
+        self.active_traces
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        // Drop closes processes and removes each sidecar's directory.
+        drop(sidecars);
+        let root = env::temp_dir().join(SIDECAR_TEMP_DIR);
+        if let Ok(entries) = fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Removes stale per-scope OpenCode temp directories older than `max_age`.
+pub fn prune_stale(max_age: Duration) -> usize {
+    prune_stale_in(&env::temp_dir().join(SIDECAR_TEMP_DIR), max_age)
+}
+
+/// Testable variant of [`prune_stale`] rooted at an explicit temp directory.
+pub fn prune_stale_in(root: &Path, max_age: Duration) -> usize {
+    let mut removed = 0usize;
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(now);
+        let age = now.duration_since(modified).unwrap_or_default();
+        if age >= max_age && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Inputs for one assistant turn handled by OpenCode.
@@ -557,8 +872,7 @@ fn opencode_config_json(
 }
 
 /// Builds the command line for one sidecar process, handling `.cmd` shims on Windows.
-fn sidecar_command(settings: &OpencodeSettings, port: u16) -> Command {
-    let bin = &settings.opencode_bin;
+fn sidecar_command(bin: &Path, port: u16) -> Command {
     let mut command = if cfg!(windows)
         && bin
             .extension()
@@ -582,8 +896,9 @@ fn sidecar_command(settings: &OpencodeSettings, port: u16) -> Command {
 }
 
 /// Spawns one OpenCode server and waits until its health endpoint answers.
+#[allow(clippy::too_many_arguments)]
 fn spawn_sidecar(
-    settings: &OpencodeSettings,
+    binary: &Path,
     project_scope_id: &str,
     root: &Path,
     mcp_base_url: &str,
@@ -593,7 +908,7 @@ fn spawn_sidecar(
 ) -> anyhow::Result<Sidecar> {
     let port = free_port()?;
     let directory = env::temp_dir()
-        .join("fnscope-opencode")
+        .join(SIDECAR_TEMP_DIR)
         .join(sanitize_component(project_scope_id));
     fs::create_dir_all(&directory)?;
     let config_path = directory.join("opencode.json");
@@ -602,7 +917,7 @@ fn spawn_sidecar(
     let base_url = format!("http://127.0.0.1:{port}");
     let log = File::create(&log_path)?;
     let spawn_started = Instant::now();
-    let mut command = sidecar_command(settings, port);
+    let mut command = sidecar_command(binary, port);
     command
         .current_dir(root)
         .env("OPENCODE_CONFIG", &config_path)
@@ -626,16 +941,13 @@ fn spawn_sidecar(
             if let Some(tracer) = tracer {
                 tracer.record(
                     "sidecar.spawn_failed",
-                    format!(
-                        "could not start `{}`: {error}",
-                        settings.opencode_bin.display()
-                    ),
-                    Some(json!({ "bin": settings.opencode_bin.display().to_string() })),
+                    format!("could not start `{}`: {error}", binary.display()),
+                    Some(json!({ "bin": binary.display().to_string() })),
                 );
             }
             anyhow::anyhow!(
                 "could not start OpenCode sidecar `{}`: {error}",
-                settings.opencode_bin.display()
+                binary.display()
             )
         })?;
     let mut child = child;
@@ -644,7 +956,7 @@ fn spawn_sidecar(
             "sidecar.spawn",
             format!("spawned pid {} on {base_url}", child.id()),
             Some(json!({
-                "bin": settings.opencode_bin.display().to_string(),
+                "bin": binary.display().to_string(),
                 "root": root.to_string_lossy(),
                 "configPath": config_path.to_string_lossy(),
                 "logPath": log_path.to_string_lossy(),
@@ -734,7 +1046,7 @@ fn spawn_sidecar(
         base_url,
         child: Mutex::new(child),
         log_path,
-        config_path,
+        directory,
         config_json: config_json.to_owned(),
     })
 }
@@ -1822,8 +2134,8 @@ pub fn run_turn(
         ),
         Some(json!({
             "runtime": manager.effective_runtime(),
-            "binary": manager.settings.opencode_bin.display().to_string(),
-            "available": manager.settings.available,
+            "binary": manager.binary_display(),
+            "available": manager.binary_available(),
             "model": manager.settings.model,
             "agent": manager.settings.agent,
             "assistantSessionId": input.session_id,
@@ -3257,5 +3569,90 @@ mod tests {
             1
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn tar_header(name: &str, size: usize, typeflag: u8) -> [u8; 512] {
+        let mut header = [0u8; 512];
+        let name_bytes = name.as_bytes();
+        header[..name_bytes.len().min(100)]
+            .copy_from_slice(&name_bytes[..name_bytes.len().min(100)]);
+        let size_text = format!("{size:011o}\0");
+        header[124..136].copy_from_slice(size_text.as_bytes());
+        header[156] = typeflag;
+        header
+    }
+
+    #[test]
+    fn install_extracts_binary_from_npm_tar_gz() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let mut tar = Vec::new();
+        for (name, data) in [
+            (
+                "package/package.json",
+                br#"{"name":"opencode-linux-x64"}"#.as_slice(),
+            ),
+            ("package/bin/opencode", b"FAKE-OPENCODE-BINARY".as_slice()),
+        ] {
+            tar.extend_from_slice(&tar_header(name, data.len(), b'0'));
+            tar.extend_from_slice(data);
+            let padding = (512 - (data.len() % 512)) % 512;
+            tar.extend(std::iter::repeat_n(0u8, padding));
+        }
+        tar.extend_from_slice(&[0u8; 1024]);
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&tar).expect("write tar");
+        let archive = encoder.finish().expect("gzip");
+        let extracted = extract_opencode_from_tar_gz(&archive).expect("extract");
+        assert_eq!(extracted, b"FAKE-OPENCODE-BINARY");
+        assert!(extract_opencode_from_tar_gz(b"not a tarball").is_err());
+    }
+
+    #[test]
+    fn prune_stale_removes_old_engine_temp_dirs_and_keeps_fresh() {
+        let root = env::temp_dir().join(format!(
+            "fnscope-opencode-prune-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let stale = root.join("old-scope");
+        let fresh = root.join("new-scope");
+        fs::create_dir_all(&stale).expect("stale dir");
+        fs::create_dir_all(&fresh).expect("fresh dir");
+        fs::write(stale.join("opencode.log"), "old").expect("file");
+        assert_eq!(prune_stale_in(&root, Duration::from_secs(3600)), 0);
+        assert!(stale.exists() && fresh.exists());
+        assert_eq!(prune_stale_in(&root, Duration::ZERO), 2);
+        assert!(!stale.exists() && !fresh.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_project_removes_scope_temp_dir_and_registered_binary_is_used() {
+        let (root, store) = temp_store("cleanup");
+        store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        let manager = OpencodeManager::from_env();
+        let project_scope = format!("cleanup-{}-{}", std::process::id(), 7);
+        let dir = env::temp_dir()
+            .join(SIDECAR_TEMP_DIR)
+            .join(sanitize_component(&project_scope));
+        fs::create_dir_all(&dir).expect("temp dir");
+        fs::write(dir.join("opencode.log"), "log").expect("log");
+        manager.cleanup_project(&project_scope);
+        assert!(!dir.exists());
+
+        let installed = installed_opencode_path(&root.join("engines"));
+        manager.register_binary(installed.clone());
+        assert!(manager.binary_available());
+        assert_eq!(
+            manager.status().binary,
+            installed.to_string_lossy().into_owned()
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

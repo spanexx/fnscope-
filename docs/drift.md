@@ -259,6 +259,9 @@ D-39 is Wave 4 Step 13. `TauriIpcBridge` implements `UiBridgeTransport` over a `
 
 **D-39 -> Resolved 2026-12-14.** Verified by: `tauri_ipc_bridge_emits_command_events_and_resolves_native_acks`, `tauri_ipc_bridge_times_out_and_reports_transport_errors`, `workspace_server_accepts_a_runtime_ui_bridge`, `mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final`, the `UiBridgeClient` desktop/browser UI tests, and the rebuilt desktop surface gate (`SURFACES_OK`).
 
+    D-40 | 2026-12-16 | docs/features/opencode-sidecar/PRD-TRD-opencode-sidecar.md:12-14 and docs/features/ai-settings record `agentRuntime` as `auto|opencode|builtin`, a sidecar with `permission: allow` and no UI tools | Agent OS extends the preference to any safe external engine id (`engine_sessions` table, schema 17), derives OpenCode provider config from fnscope AI settings, routes approvals through `ServerPermission`, and exposes `ui.*` tools through the live MCP bridge | Resolved | agent-os stack
+
+**D-40 -> Resolved 2026-12-16.** The Agent OS pack (`docs/features/agent-os/GRILL-agent-os.txt`, `PRD-TRD-agent-os.md`, `IMPL-agent-os.md`) locks the detachable engine contract and the OpenCode driver upgrades; verified by the layer gates (`cargo fmt --all -- --check`, `cargo test --workspace`, UI 166 tests + `UI_CHECK_OK`, `CULTURE_OK`), including store engine-session tests, external NDJSON adapter test, SSE translator tests, permission policy mapping tests and UI-tool MCP dispatch test. Older `ai-settings` pack wording remains historical; the effective contract is the Agent OS pack.
 
 ## Review rule (non-negotiable)
 
