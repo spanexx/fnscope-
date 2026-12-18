@@ -1276,3 +1276,8 @@ imported helper and creating a TDZ error. esbuild does not type-check, so the bu
 the runtime crashed before React mounted. Renamed the local to `selectedModelOption`; rebuilt UI
 (174 tests, `UI_CHECK_OK`), and verified the fixed bundle inside the WebView2 page (`errs: []`,
 UI text mounted). Global self-shadowing scan over `ui/src` found no other occurrences.
+After rebuilding all four surfaces from `0a92100` (stamp `8908aa915fb8e8a4`) and reinstalling the
+NSIS desktop bundle, `check-surfaces.sh` returned `SURFACES_OK` and the installed Tauri window
+was verified through WebView2 devtools: UI mounted with no console errors, the composer model pill
+opened the shared picker (OpenCode group, Free badges, Default/None/High variant panel), and
+`/api/health` reported `ui_hash: 8908aa915fb8e8a4`.
