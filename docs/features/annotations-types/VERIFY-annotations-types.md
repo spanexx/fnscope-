@@ -244,8 +244,8 @@ Browser verification on rebuilt WSL server (health `ui_hash: 60ba7d2b4a67bf58`):
   markInProgress), golden tool manifest (annotation.markInProgress) all passed.
 
 Surface delivery for this follow-up: workflow run `50387448524` (commit `9f4bc8c`)
-`Package Windows CLI`, `Package Windows x64` and `Package Linux x64` succeeded
-(macOS jobs still in progress at recording time). Windows CLI from `cli-windows-x64`
+completed `success` (Windows CLI, Windows x64, Linux x64, macOS Intel and macOS Apple
+Silicon all succeeded; publish skipped). Windows CLI from `cli-windows-x64`
 installed at `%USERPROFILE%\.local\bin\fnscope.exe` (`fnscope 0.19.0`, ui stamp
 `60ba7d2b4a67bf58`); Tauri NSIS `fnscope_0.19.0_x64-setup.exe` installed silently
 (exit 0), app reopened and loopback health on port 49672 reports
