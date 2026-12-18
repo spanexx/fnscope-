@@ -45,4 +45,4 @@ Worktree: `feature/goal-concepts`
 - [x] Install browser server, WSL CLI, Windows CLI and Tauri desktop;
       `bash scripts/check-surfaces.sh` -> `SURFACES_OK`.
 - [x] VERIFY-composer-context.md and goal ledger entry.
-- [ ] Commit and push to `feature/goal-concepts` (PR #62); stop before Phase 1.
+- [x] Commit and push to `feature/goal-concepts` (PR #62); stop before Phase 1.

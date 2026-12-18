@@ -1,0 +1,105 @@
+# VERIFY — Clean shared composer and explicit context targets
+
+Pack: `composer-context` (Phase 0)
+Date: 2026-12-18
+Worktree branch: `feature/goal-concepts`
+Feature commit: `f914ec2` (code + GRILL/PRD/IMPL/PLAN + drift D-53 + contract §47)
+
+## Gates
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | pass |
+| `cargo test --workspace` | pass (store 68, server 328 including 4 new `context_refs` tests; all other workspace suites green) |
+| `npm --prefix ui test` | pass (179 tests, 2 new) |
+| `npm --prefix ui run check` | `UI_CHECK_OK (165 source files)` |
+| `bash ui/build.sh` | rebuilt `ui/dist` (stamp `cd5ecd768c924ca9`) |
+| `bash scripts/check-culture.sh` | `CULTURE_OK` |
+| `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all at UI sources `cd5ecd768c924ca9`) |
+
+## Server and API evidence
+
+1. **50,000-character bound, explicit error (not clipped).**
+   `assistant::tests::normalize_question_*` (in the workspace suite) proves the
+   50,000 limit is accepted and 50,001 is rejected with
+   `question is too long (...; limit 50000)`. Live `POST /api/scopes/project-.../assistant`
+   with a 50,001-character question returned HTTP 400
+   `{"ok":false,"error":"question is too long (50001 characters; limit 50000)"}`.
+   No archive/model call happened because normalization runs first.
+2. **Context refs contract.** Unit tests in `context_refs::tests`:
+   - `resolves_schema_draft_goal_skill_function_and_file_targets` proves schema fields,
+     draft steps/edges, goal, skill path, function, view, file and project resolve and
+     include the `Mentioned context targets` block; unknown schema is a 400 error.
+   - `dedupes_duplicate_targets_before_applying_the_four_target_limit` proves duplicate
+     targets collapse before the cap and five unique targets fail with `at most 4`.
+   - `rejects_traversal_and_deferred_type_targets` proves `../secret` is rejected and
+     `type`/`model` return the Types / Models phase message.
+   - `clips_resolved_context_to_the_shared_budget` proves a 12,000-character combined cap
+     with the explicit `[context truncated at 12000 chars...]` marker.
+   Live API checks: five refs -> HTTP 400 `at most 4 context targets are allowed per
+   prompt`; unknown schema -> 400 `unknown context target: schema:sch_nope`; bad view ->
+   400 `unknown context target: view:bogus`; type -> 400 `type context targets are not
+   available until the Types / Models phase`.
+3. **Request wiring.** `AssistantProvider` sends `contextRefs` camelCase, prefers explicit
+   chips over automatic context, clears `fnId` when scope context plus targets are used,
+   and restores a too-long prompt plus its explicit chips in the composer when the server
+   rejects it. `ContextRef` is additive in `fnscope-model`; no store schema changes.
+
+## Browser evidence (new WSL server, health `ui_hash: cd5ecd768c924ca9`)
+
+The server runs on port 4310 with the demo project `Goal Walkthrough` (2 schemas: Room,
+Reservation; 2 drafts; Node view). Facts were read live from the page.
+
+1. **Shared clean composer / no 2,000-character cap.** Both `form[aria-label="Assistant
+   composer"]` and `form[aria-label="Live Operator composer"]` contain a textarea with
+   `maxlength = null`. Pasting 2,500 characters into the docked composer grew it from 44 px
+   to 240 px with no counter; 42,000 characters showed `42,000 / 50,000`, height stayed
+   capped at 240 px with `scrollHeight = 27775` and `overflow-y: auto`, and Send stayed
+   enabled. Clearing returned the textarea to 44 px. The floating composer likewise grew
+   from 44 px to 320 px and at 42,000 characters showed `42,000 / 50,000`,
+   `scrollHeight = 18413`, `overflow-y: auto`.
+2. **Docked composer resize persistence.** Dragging the `Resize assistant composer`
+   separator up 90 px changed the textarea from 44 px to 134 px and wrote
+   `assistantComposerHeight: 134`; after a full page reload the textarea opened at 134 px;
+   double-click reset it to 44 px and stored `0` (automatic grow).
+3. **`@` picker groups and focus.** In Node view, typing `@Ro` in the docked composer
+   opened a picker containing the `In this view`, `Schemas` and `Goal & skills` groups
+   with rows Project · Goal Walkthrough, Room (Schema · 3 fields), Book rooms for guests
+   (Goal · revision 1 · active) and fnscope default planning skill. Selecting Room
+   inserted `@Room `, attached the `Remove context Room` chip, and selected the Room
+   schema card (`data-schema-id=sch_18f25750caf475400000` gained `border-accent`; the
+   Reservation card was dimmed). In the Live Operator card the same `@Ro` picker opened
+   through the body portal at `(599, 525)` size `398x210`, fully inside the 1072x886
+   viewport, and selecting Room attached the chip and selected the same schema card.
+4. **Slash commands.** In the docked composer: `/plan` showed `/plan` in the picker and
+   Enter switched the Agent mode button to `Plan` (`aria-pressed="true"`) with the text
+   cleared; `/goal` attached `Remove context Book rooms for guests`; `/clear` removed the
+   explicit goal chip while the automatic `Focus Room` chip remained; `/build` returned
+   Build mode; `/clear-focus` removed all chips including the automatic Focus chip.
+5. **Live Operator card drag/resize + persistence.** On a 1072x886 viewport the expanded
+   card first opened at 420x320 at `(588, 554)`. Dragging its header by `(-120, -70)`
+   moved it to `(468, 484)` and persisted `liveOperatorCardPos: {x:468,y:484}`. The first
+   synthetic resize probe failed because `setPointerCapture` was called on a non-active
+   synthetic pointer; removed the unnecessary capture call (window listeners already
+   handle outside moves), rebuilt/reinstalled/restarted, and retested. Dragging the corner
+   separator by `(+100, +70)` grew the card from 420x320 to 520x390 and persisted
+   `liveOperatorSize: {width:520,height:390}`; after a full page reload and reopening the
+   card it was still 520x390 at `(468, 484)`.
+
+## Surface delivery (browser, WSL CLI, Windows CLI, Tauri desktop)
+
+- Desktop workflow run `50356620402` on `feature/goal-concepts` completed `success`
+  (`cli-windows-x64`, `desktop-linux-x64`, `desktop-windows-x64`, macOS artifacts).
+- WSL CLI reinstalled from the tree with `cargo install --path crates/fnscope-cli
+  --locked --force --root ~/.local`; live browser server restarted from it on port 4310 and
+  `/api/health` reports `ok: true`, `version: 0.19.0`, `ui_hash: cd5ecd768c924ca9`,
+  `configured: true`, `opencodeAvailable: true`. The browser tab was verified against this
+  server above.
+- Windows CLI refreshed via `scripts/install-windows-cli.sh` from artifact
+  `cli-windows-x64` (`fnscope 0.19.0`, ui stamp `cd5ecd768c924ca9`).
+- Tauri desktop NSIS bundle `fnscope_0.19.0_x64-setup.exe` from artifact
+  `desktop-windows-x64` installed silently over the per-user install (exit 0) and the app
+  reopened; its loopback health on port 62354 reports `ui_hash: cd5ecd768c924ca9`,
+  `version: 0.19.0`, `ok: true`.
+- `bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri
+  desktop all carry UI sources cd5ecd768c924ca9`.
