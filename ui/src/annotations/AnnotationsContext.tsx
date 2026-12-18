@@ -16,6 +16,8 @@ import {
   resolveAnnotation,
 } from '../api';
 import {
+  annotationContextRef,
+  annotationReviewPrompt,
   annotationStatusLabel,
   isActiveAnnotation,
   type Annotation,
@@ -51,7 +53,14 @@ interface AnnotationsRuntime {
   closeComposer(): void;
 }
 
-const EMPTY_COUNTS: AnnotationCounts = { open: 0, stale: 0, resolved: 0, dismissed: 0, active: 0 };
+const EMPTY_COUNTS: AnnotationCounts = {
+  open: 0,
+  stale: 0,
+  inProgress: 0,
+  resolved: 0,
+  dismissed: 0,
+  active: 0,
+};
 const AnnotationsContext = createContext<AnnotationsRuntime | null>(null);
 
 /** Access the shared in-view annotation state; throws only outside the provider. */
@@ -219,6 +228,20 @@ export function AnnotationsProvider({
     }
   };
 
+  /** Attach the annotation chip + prompt and open the assistant drawer. */
+  const sendToAssistant = (annotation: Annotation) => {
+    setComposer(null);
+    setError(null);
+    window.dispatchEvent(
+      new CustomEvent('fnscope:annotation-to-assistant', {
+        detail: {
+          ref: annotationContextRef(annotation),
+          prompt: annotationReviewPrompt(annotation),
+        },
+      })
+    );
+  };
+
   const changeStatus = async (annotation: Annotation, action: 'resolve' | 'dismiss') => {
     if (!scope || busy) return;
     setBusy(true);
@@ -338,15 +361,29 @@ export function AnnotationsProvider({
                     </span>
                     <span
                       className={`shrink-0 rounded border px-1 py-0.5 text-[9px] uppercase tracking-[0.04em] ${
-                        annotation.status === 'stale'
-                          ? 'border-warn/35 bg-warn/10 text-warn'
-                          : 'border-accent/30 bg-accent/10 text-accent'
+                        annotation.status === 'in_progress'
+                          ? 'border-accent/50 bg-accent/15 text-accent'
+                          : annotation.status === 'stale'
+                            ? 'border-warn/35 bg-warn/10 text-warn'
+                            : 'border-accent/30 bg-accent/10 text-accent'
                       }`}
                     >
                       {annotationStatusLabel(annotation.status)}
                     </span>
                   </div>
-                  <div className="mt-1.5 flex items-center gap-1.5">
+                  <span className="mt-0.5 block truncate font-mono text-[9.5px] text-faint" title={annotation.id}>
+                    {annotation.id}
+                  </span>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => sendToAssistant(annotation)}
+                      className="inline-flex items-center gap-1 rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-[10.5px] font-medium text-accent hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
+                    >
+                      <Send className="h-3 w-3" aria-hidden="true" />
+                      Send to assistant
+                    </button>
                     <button
                       type="button"
                       disabled={busy}

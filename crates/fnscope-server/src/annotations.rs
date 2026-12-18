@@ -11,7 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use fnscope_model::Annotation;
+use fnscope_model::{Annotation, ContextRef};
+use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path as FsPath;
@@ -232,4 +233,54 @@ pub(crate) async fn reopen_annotation(
     Path((id, annotation_id)): Path<(String, String)>,
 ) -> Response {
     set_status(state, id, annotation_id, "open", None).await
+}
+
+/// POST /api/scopes/{id}/annotations/{annotation_id}/in-progress
+///
+/// Explicit user/UI signal that the annotation was sent to the assistant and is
+/// being worked on; the server also stamps this automatically when an assistant
+/// turn is accepted with annotation context.
+pub(crate) async fn in_progress_annotation(
+    State(state): State<Arc<AppState>>,
+    Path((id, annotation_id)): Path<(String, String)>,
+) -> Response {
+    set_status(state, id, annotation_id, "in_progress", None).await
+}
+
+/// Marks annotation targets referenced by a sent assistant turn as in progress.
+///
+/// Only items still `open` or `stale` move; resolved/dismissed history is never
+/// overwritten and an id `all` marks every active open/stale annotation.
+pub(crate) fn mark_sent_in_progress(store: &Store, root: &FsPath, refs: &[ContextRef]) {
+    let mut ids: Vec<String> = Vec::new();
+    for reference in refs {
+        if !reference.kind.trim().eq_ignore_ascii_case("annotation") {
+            continue;
+        }
+        let id = reference.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if id.eq_ignore_ascii_case("all") {
+            if let Ok(active) = store.list_annotations(root, Some("active")) {
+                for annotation in active {
+                    if annotation.status == "open" || annotation.status == "stale" {
+                        ids.push(annotation.id);
+                    }
+                }
+            }
+        } else {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    for id in ids {
+        let Ok(Some(annotation)) = store.get_annotation(root, &id) else {
+            continue;
+        };
+        if annotation.status == "open" || annotation.status == "stale" {
+            let _ = store.set_annotation_status(root, &id, "in_progress", None);
+        }
+    }
 }

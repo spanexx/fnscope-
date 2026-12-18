@@ -841,6 +841,9 @@ function WorkspaceApp() {
     setDraftEditor(null);
     setAssistantHighlightSeq(seq);
     setAssistantOpen(true);
+    // Sending from the Goal workspace modal must reveal the assistant, not leave
+    // it behind the dialog.
+    setGoalOpen(false);
   }, [schemaEditor, draftEditor]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
   const toggleAssistant = useCallback(() => {
@@ -2665,6 +2668,7 @@ function WorkspaceApp() {
         aiRevision={aiRevision}
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
+        onOpenAssistant={openAssistant}
         screenSnapshot={screenSnapshot}
         contextHeader={contextHeader}
         view={view}
@@ -2708,10 +2712,10 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
-          onOpenGoal={
+          onOpenWorkspace={
             scope && !scope.compatibility
-              ? () => {
-                  setGoalInitialTab('goal');
+              ? (tab) => {
+                  setGoalInitialTab(tab);
                   setGoalOpen(true);
                 }
               : undefined

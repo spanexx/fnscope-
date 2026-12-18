@@ -1922,6 +1922,17 @@ export async function reopenAnnotation(
   return annotationFrom(raw, url);
 }
 
+/** Mark one annotation in progress when its prompt is actually sent to the assistant. */
+export async function markAnnotationInProgress(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/in-progress`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
 /** List change blueprint previews/apply history with status counts. */
 export async function fetchChangeBlueprints(
   scope: ScopeDescriptor,

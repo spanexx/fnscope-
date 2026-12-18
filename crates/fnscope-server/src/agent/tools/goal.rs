@@ -45,6 +45,7 @@ pub fn goal_tools(root: impl Into<PathBuf>, store: Arc<Store>) -> Vec<Box<dyn To
         "annotation.list",
         "annotation.get",
         "annotation.reply",
+        "annotation.markInProgress",
     ]
     .into_iter()
     .map(|name| Box::new(GoalTool::new(name, root.clone(), Arc::clone(&store))) as Box<dyn Tool>)
@@ -108,6 +109,9 @@ impl Tool for GoalTool {
             "annotation.get" => "Read one annotation with its replies and planned proposals.",
             "annotation.reply" => {
                 "Add a planned proposal reply to an active annotation. Agents can never resolve, dismiss or edit annotations."
+            }
+            "annotation.markInProgress" => {
+                "Mark an active annotation as being worked on by the assistant (status in_progress). Agents can never resolve or dismiss it."
             }
             _ => "Goal workspace tool.",
         };
@@ -195,6 +199,12 @@ impl Tool for GoalTool {
                     "changeId": { "type": "string" }
                 },
                 "required": ["annotationId", "body"],
+                "additionalProperties": false
+            }),
+            "annotation.markInProgress" => json!({
+                "type": "object",
+                "properties": { "annotationId": { "type": "string" } },
+                "required": ["annotationId"],
                 "additionalProperties": false
             }),
             _ => json!({
@@ -455,6 +465,39 @@ impl Tool for GoalTool {
                     }
                 }
             }
+            "annotation.markInProgress" => {
+                let Some(annotation_id) = text_arg(call, "annotationId") else {
+                    return ToolResult::failed("annotationId is required");
+                };
+                match self.store.get_annotation(root, &annotation_id) {
+                    Ok(Some(annotation)) => {
+                        if matches!(annotation.status.as_str(), "resolved" | "dismissed") {
+                            return ToolResult::failed(format!(
+                                "annotation is not active: {annotation_id}"
+                            ));
+                        }
+                        match self.store.set_annotation_status(
+                            root,
+                            &annotation_id,
+                            "in_progress",
+                            None,
+                        ) {
+                            Ok(Some(updated)) => ToolResult::done(
+                                format!("annotation {annotation_id} is in progress"),
+                                json!({ "annotation": updated }),
+                            ),
+                            Ok(None) => {
+                                ToolResult::failed(format!("unknown annotation: {annotation_id}"))
+                            }
+                            Err(error) => ToolResult::failed(format!(
+                                "could not mark annotation in progress: {error}"
+                            )),
+                        }
+                    }
+                    Ok(None) => ToolResult::failed(format!("unknown annotation: {annotation_id}")),
+                    Err(error) => ToolResult::failed(format!("could not read annotation: {error}")),
+                }
+            }
             other => ToolResult::failed(format!("unknown goal tool: {other}")),
         }
     }
@@ -671,5 +714,18 @@ mod tests {
         assert!(listed.ok);
         assert_eq!(listed.data["counts"]["open"], 1);
         assert_eq!(listed.data["annotations"][0]["status"], "open");
+        let mark = GoalTool::new("annotation.markInProgress", &root, Arc::clone(&store));
+        let marked = mark.execute(&call(
+            "annotation.markInProgress",
+            json!({ "annotationId": annotation.id }),
+        ));
+        assert!(marked.ok, "{}", marked.summary);
+        assert_eq!(marked.data["annotation"]["status"], "in_progress");
+        let after = store
+            .annotation_detail(&root, &annotation.id)
+            .expect("detail")
+            .expect("found");
+        assert_eq!(after.annotation.status, "in_progress");
+        assert_eq!(after.annotation.resolved_by, None);
     }
 }

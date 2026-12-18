@@ -126,6 +126,7 @@ pub fn tools_for_annotation_turn() -> Vec<ToolSpec> {
                     | "plan.get"
                     | "annotation.list"
                     | "annotation.get"
+                    | "annotation.markInProgress"
                     | "annotation.reply"
             ) || spec.name.starts_with("ui.")
                 || spec.name.starts_with("app.")
@@ -542,6 +543,16 @@ fn all_tools() -> Vec<ToolSpec> {
                     "changeId": { "type": "string" }
                 }),
                 &["annotationId", "body"],
+            ),
+        ),
+        def(
+            "annotation.markInProgress",
+            "Mark an active annotation as being worked on by the assistant (status in_progress). Agents cannot resolve or dismiss it.",
+            object(
+                json!({
+                    "annotationId": { "type": "string" }
+                }),
+                &["annotationId"],
             ),
         ),
         def(

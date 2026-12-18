@@ -35,6 +35,7 @@ export interface AnnotationReply {
 export interface AnnotationCounts {
   open: number;
   stale: number;
+  inProgress: number;
   resolved: number;
   dismissed: number;
   active: number;
@@ -46,7 +47,7 @@ export interface AnnotationListResult {
   counts: AnnotationCounts;
 }
 
-export const ANNOTATION_STATUSES = ['open', 'stale', 'resolved', 'dismissed'] as const;
+export const ANNOTATION_STATUSES = ['open', 'stale', 'in_progress', 'resolved', 'dismissed'] as const;
 export const ANNOTATION_TARGET_KINDS = ['schema', 'draft', 'function', 'type'] as const;
 /** Maximum annotations shown in one `@annotation` context block. */
 export const ANNOTATION_CONTEXT_LIMIT = 25;
@@ -109,12 +110,17 @@ export function normalizeAnnotationCounts(value: unknown): AnnotationCounts {
   };
   const open = count('open');
   const stale = count('stale');
+  const inProgress = count('inProgress');
   return {
     open,
     stale,
+    inProgress,
     resolved: count('resolved'),
     dismissed: count('dismissed'),
-    active: typeof raw.active === 'number' && Number.isFinite(raw.active) ? Math.max(0, Math.floor(raw.active)) : open + stale,
+    active:
+      typeof raw.active === 'number' && Number.isFinite(raw.active)
+        ? Math.max(0, Math.floor(raw.active))
+        : open + stale + inProgress,
   };
 }
 
@@ -128,9 +134,13 @@ export function normalizeAnnotationList(value: unknown): AnnotationListResult {
   return { annotations, counts: normalizeAnnotationCounts(raw.counts) };
 }
 
-/** True when the annotation is still active (`open` or `stale`). */
+/** True when the annotation is still active (`open`, `stale` or in progress). */
 export function isActiveAnnotation(annotation: Pick<Annotation, 'status'>): boolean {
-  return annotation.status === 'open' || annotation.status === 'stale';
+  return (
+    annotation.status === 'open' ||
+    annotation.status === 'stale' ||
+    annotation.status === 'in_progress'
+  );
 }
 
 /** Human label for annotation status. */
@@ -140,6 +150,8 @@ export function annotationStatusLabel(status: string): string {
       return 'Open';
     case 'stale':
       return 'Stale';
+    case 'in_progress':
+      return 'In progress';
     case 'resolved':
       return 'Resolved';
     case 'dismissed':
@@ -150,8 +162,15 @@ export function annotationStatusLabel(status: string): string {
 }
 
 /** Exact all-open count sentence shared by UI and context tests. */
-export function annotationCountsLine(shown: number, counts: Pick<AnnotationCounts, 'open' | 'stale'>): string {
-  return `showing ${shown} of ${counts.open + counts.stale} open, ${counts.stale} stale`;
+export function annotationCountsLine(
+  shown: number,
+  counts: { open: number; stale: number; inProgress?: number }
+): string {
+  const inProgress = counts.inProgress ?? 0;
+  const total = counts.open + counts.stale + inProgress;
+  return `showing ${shown} of ${total} open, ${counts.stale} stale${
+    inProgress > 0 ? `, ${inProgress} in progress` : ''
+  }`;
 }
 
 /** Target reference summary like `schema:sch_123`. */
@@ -178,8 +197,10 @@ export function annotationReviewPrompt(annotation: Annotation): string {
 }
 
 /** Prompt inserted (never auto-sent) by "Send all open to assistant". */
-export function allAnnotationsReviewPrompt(counts: Pick<AnnotationCounts, 'open' | 'stale'>): string {
-  return `Review the open annotations (${counts.open} open, ${counts.stale} stale) and tell me which to handle first with planned proposals only; do not edit files directly.`;
+export function allAnnotationsReviewPrompt(
+  counts: Pick<AnnotationCounts, 'open' | 'stale' | 'inProgress'>
+): string {
+  return `Review the open annotations (${counts.open} open, ${counts.stale} stale, ${counts.inProgress ?? 0} in progress) and tell me which to handle first with planned proposals only; do not edit files directly.`;
 }
 
 /** Relative filter for the annotations list route. */

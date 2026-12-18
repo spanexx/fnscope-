@@ -48,7 +48,14 @@ interface AnnotationsPanelProps {
 
 type Filter = 'active' | 'resolved' | 'dismissed' | 'all';
 
-const EMPTY_COUNTS: AnnotationCounts = { open: 0, stale: 0, resolved: 0, dismissed: 0, active: 0 };
+const EMPTY_COUNTS: AnnotationCounts = {
+  open: 0,
+  stale: 0,
+  inProgress: 0,
+  resolved: 0,
+  dismissed: 0,
+  active: 0,
+};
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'active', label: 'Open & stale' },
@@ -232,7 +239,7 @@ export default function AnnotationsPanel({
     );
   };
 
-  const activeTotal = counts.open + counts.stale;
+  const activeTotal = counts.open + counts.stale + counts.inProgress;
 
   return (
     <div
@@ -250,8 +257,8 @@ export default function AnnotationsPanel({
             explicit click can resolve one. Resolved annotations stay as filterable history.
           </p>
           <p className="mt-1 font-mono text-[11px] text-faint">
-            Open {counts.open} · Stale {counts.stale} · Resolved {counts.resolved} · Dismissed{' '}
-            {counts.dismissed}
+            Open {counts.open} · In progress {counts.inProgress} · Stale {counts.stale} · Resolved{' '}
+            {counts.resolved} · Dismissed {counts.dismissed}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -453,11 +460,13 @@ export default function AnnotationsPanel({
                           className={`rounded border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.04em] ${
                             annotation.status === 'open'
                               ? 'border-accent/30 bg-accent/10 text-accent'
-                              : annotation.status === 'stale'
-                                ? 'border-warn/35 bg-warn/10 text-warn'
-                                : annotation.status === 'resolved'
-                                  ? 'border-ok/35 bg-ok/10 text-ok'
-                                  : 'border-line bg-surface text-muted'
+                              : annotation.status === 'in_progress'
+                                ? 'border-accent/50 bg-accent/15 text-accent'
+                                : annotation.status === 'stale'
+                                  ? 'border-warn/35 bg-warn/10 text-warn'
+                                  : annotation.status === 'resolved'
+                                    ? 'border-ok/35 bg-ok/10 text-ok'
+                                    : 'border-line bg-surface text-muted'
                           }`}
                         >
                           {annotationStatusLabel(annotation.status)}
@@ -465,6 +474,9 @@ export default function AnnotationsPanel({
                         <span className="font-mono text-[10.5px] text-faint">
                           {annotation.targetKind} · {annotation.targetName || annotation.targetId}
                         </span>
+                      </span>
+                      <span className="mt-0.5 block truncate font-mono text-[9.5px] text-faint">
+                        {annotation.id}
                       </span>
                       <span className="mt-1 block truncate text-[12px] text-muted">
                         {annotation.body}

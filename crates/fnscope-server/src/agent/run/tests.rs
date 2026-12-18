@@ -849,6 +849,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let expected = [
         "annotation.get",
         "annotation.list",
+        "annotation.markInProgress",
         "annotation.reply",
         "app.focus",
         "app.highlight",
@@ -960,6 +961,9 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         );
     }
     assert!(!plan_tools.iter().any(|name| name == "annotation.reply"));
+    assert!(!plan_tools
+        .iter()
+        .any(|name| name == "annotation.markInProgress"));
 
     let ui_guard = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel_guard = fnscope_agent::CancelToken::new();
@@ -999,6 +1003,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.list_dir",
         "annotation.list",
         "annotation.get",
+        "annotation.markInProgress",
         "annotation.reply",
         "goal.get",
     ] {

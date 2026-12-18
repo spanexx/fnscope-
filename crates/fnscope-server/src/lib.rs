@@ -325,6 +325,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             post(annotations::dismiss_annotation),
         )
         .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/in-progress",
+            post(annotations::in_progress_annotation),
+        )
+        .route(
             "/api/scopes/{id}/annotations/{annotation_id}/reopen",
             post(annotations::reopen_annotation),
         )
@@ -3045,8 +3049,21 @@ async fn answer_in_scope(
             Ok(block) if !block.is_empty() => {
                 context.push_str("\n\n");
                 context.push_str(&block);
+                // A turn actually accepted with annotation context moves those
+                // annotations to in-progress; resolved/dismissed history stays intact.
+                annotations::mark_sent_in_progress(
+                    store_ref,
+                    Path::new(root),
+                    &request.context_refs,
+                );
             }
-            Ok(_) => {}
+            Ok(_) => {
+                annotations::mark_sent_in_progress(
+                    store_ref,
+                    Path::new(root),
+                    &request.context_refs,
+                );
+            }
             Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
         }
     }

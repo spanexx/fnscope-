@@ -53,16 +53,25 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
   explicit Resolve/Dismiss/Reopen user actions, and "Send to assistant" which attaches a chip and
   fills a review prompt without sending. Resolved/dismissed stay collapsed/filterable history
   and are never auto-deleted.
+- Dispatch lifecycle + IDs (follow-up): annotations show their monospace id in the
+  popover and overview rows; statuses gain `in_progress` ("In progress") set when an
+  annotation context is actually sent with an assistant turn (UI marks on send;
+  server auto-marks accepted turns; only open/stale move). Agents can call
+  `annotation.markInProgress` but still cannot resolve/dismiss. Counts include
+  `inProgress`, active filters include it, and inline/overview Send to assistant
+  reveals the assistant drawer (closing Goal workspace if open). Top bar exposes a
+  `Workspace` dropdown with Goal, Annotations, Skills, Types / Models and Plan by
+  patch so sections are no longer nested under a Goal button.
 - CLI parity v1: `fnscope annotation list [--status ...]` and `fnscope annotation show --id <id>`.
 - In-view annotation UX (follow-up): `AnnotationsProvider` + `AnnotateTargetButton`
   (active count badge, drag-safe) + anchored `AnnotationPopover` (active annotations
-  with Resolve/Dismiss + quick note create + overview link). Buttons are placed on
-  elements in every view: Node function/schema/draft cards and `ModelsStrip` model
-  chips, Story HeaderCard/SchemaStory/ScopeStory/DraftStory, 1-Hop current
-  function/schema plus caller/callee/neighbour rows, Split/Raw via InspectSwitcher and
-  Raw target, inspector headers and Types rows. Composer picker z-index is 70 (below
-  Goal workspace 75 / AppModal 90) and closes on outside pointerdown so its empty
-  state never appears above modals.
+  with Send to assistant / Resolve / Dismiss + quick note create + overview link).
+  Buttons are placed on elements in every view: Node function/schema/draft cards and
+  `ModelsStrip` model chips, Story HeaderCard/SchemaStory/ScopeStory/DraftStory,
+  1-Hop current function/schema plus caller/callee/neighbour rows, Split/Raw via
+  InspectSwitcher and Raw target, inspector headers and Types rows. Composer picker
+  z-index is 70 (below Goal workspace 75 / AppModal 90) and closes on outside
+  pointerdown so its empty state never appears above modals.
 
 ## Phase 3 — Change Blueprint (schema 23)
 

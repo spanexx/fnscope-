@@ -2693,12 +2693,19 @@ Additive store schema 21 keeps types separate from Blueprint schemas:
 Annotations (schema 22):
 
 - `Annotation { id, targetKind, targetId, targetName?, title, body, status, author,
-  changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | resolved |
-  dismissed` (`open` + `stale` are active). `resolvedBy` is only `user` or `apply`;
-  agents can never resolve, dismiss or edit annotations. `AnnotationReply { id,
-  annotationId, author, body, status, changeId?, createdAt }`; agent replies must be
-  `status: "planned"` proposals, user replies are `note`. `AnnotationCounts { open,
-  stale, resolved, dismissed, active }`.
+  changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | in_progress |
+  resolved | dismissed` (`open` + `stale` + `in_progress` are active). `resolvedBy` is
+  only `user` or `apply`; agents can never resolve, dismiss or edit annotations.
+  `AnnotationReply { id, annotationId, author, body, status, changeId?, createdAt }`;
+  agent replies must be `status: "planned"` proposals, user replies are `note`.
+  `AnnotationCounts { open, stale, inProgress, resolved, dismissed, active }`
+  (`active = open + stale + inProgress`). Every annotation ID is shown in popover and
+  overview rows. When an annotation context is actually sent with an assistant turn,
+  open/stale targets move to `in_progress` (UI marks on send, server auto-marks after
+  accepting a turn; resolved/dismissed history is never overwritten). Route
+  `POST /api/scopes/{id}/annotations/{annotation_id}/in-progress` exists for the UI
+  send path and agent tool `annotation.markInProgress` lets the assistant mark active
+  annotations working; no agent resolve/dismiss tool exists.
 - Store schema 22 adds `annotations` and `annotation_replies` (cascade/forget cleanup),
   `create_annotation`, `list_annotations(root, Option<filter>)` (`active` includes
   open+stale), `get_annotation`, `annotation_replies`, `annotation_detail`,
@@ -2730,6 +2737,12 @@ Annotations (schema 22):
   assistant"/"Send all open to assistant" dispatching
   `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
   never auto-sends). Focused target annotations join `In this view` focus candidates.
+- Top-bar `Workspace` dropdown (follow-up): the former Goal trigger is replaced by a
+  `Workspace` menu (`aria-label="Workspace menu"`) with items Goal, Annotations,
+  Skills, Types / Models and Plan by patch; each opens the project workspace directly
+  on that section so Annotations/Types are not hidden under Goal. The Goal workspace
+  modal remains the shell with tabs Goal, Types / Models, Annotations, Skills, Plan by
+  patch.
 - In-view annotation UX (follow-up): a shared `AnnotationsProvider` +
   `AnnotateTargetButton` + anchored `AnnotationPopover` let users annotate directly on
   elements in every view. Annotate buttons and active counts appear on:
@@ -2743,9 +2756,12 @@ Annotations (schema 22):
   - Split: every pane header via shared `InspectSwitcher` annotation button
   - Raw: selected target button in the header + `InspectSwitcher`
   - Inspectors and Types tab: schema/draft inspector headers and every type/model row
-  The popover shows active annotations for that exact target (quick Resolve/Dismiss),
-  creates a new open annotation with a short note (title derived from first line),
-  and links to the Annotations overview (`fnscope:open-annotations`). Buttons stop
+  The popover shows active annotations for that exact target with quick
+  Send to assistant / Resolve / Dismiss actions, creates a new open annotation from a
+  short note (title derived from first line), and links to the Annotations overview
+  (`fnscope:open-annotations`). Send to assistant attaches the annotation context chip,
+  fills the review prompt, closes the popover, and opens the full assistant drawer
+  (closing Goal workspace first so the drawer is visible). Buttons stop
   pointer/drag propagation so dragging/selecting cards is unaffected. Composer picker
   portal z-index is 70 (below Goal workspace 75 / AppModal 90) and closes on outside
   pointerdown, fixing the picker empty-state banner appearing above modals.

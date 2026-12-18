@@ -228,14 +228,21 @@ fn annotation_block(store: &Store, root: &Path, id: &str) -> Result<String, Stri
         let mut active = store
             .list_annotations(root, Some("active"))
             .map_err(|error| error.to_string())?;
-        let total = counts.open + counts.stale;
+        let total = counts.open + counts.stale + counts.in_progress;
         let shown = active.len().min(ANNOTATION_CONTEXT_LIMIT);
         let mut out = String::from(policy);
         out.push('\n');
-        out.push_str(&format!(
-            "All open annotations — showing {shown} of {total} open, {} stale.\n",
-            counts.stale
-        ));
+        if counts.in_progress > 0 {
+            out.push_str(&format!(
+                "All open annotations — showing {shown} of {total} open, {} stale, {} in progress.\n",
+                counts.stale, counts.in_progress
+            ));
+        } else {
+            out.push_str(&format!(
+                "All open annotations — showing {shown} of {total} open, {} stale.\n",
+                counts.stale
+            ));
+        }
         if total == 0 {
             return Ok(out.trim_end().to_owned());
         }
@@ -271,8 +278,8 @@ fn annotation_block(store: &Store, root: &Path, id: &str) -> Result<String, Stri
         }
         if shown < total {
             out.push_str(&format!(
-                "\n[annotation list truncated; showing {shown} of {total} open, {} stale]\n",
-                counts.stale
+                "\n[annotation list truncated; showing {shown} of {total} open, {} stale, {} in progress]\n",
+                counts.stale, counts.in_progress
             ));
         }
         Ok(out.trim_end().to_owned())
@@ -876,6 +883,14 @@ mod tests {
         assert!(!block.contains("Body 0"));
         assert!(!block.contains("Resolved by"));
         assert!(block.contains("Annotation 29"));
+
+        store
+            .set_annotation_status(&root, &created[5].id, "in_progress", None)
+            .expect("in progress");
+        let working =
+            resolve_context_refs(&store, &root, &graph, "Demo", &[r("annotation", "all")])
+                .expect("all open with working");
+        assert!(working.contains("showing 25 of 30 open, 5 stale, 1 in progress"));
 
         let specific = created[2].clone();
         store

@@ -44,3 +44,6 @@ Depends on: Phase 0 `composer-context` (shared composer, context refs, picker, f
 - [x] Add shared `AnnotationsProvider` + `AnnotateTargetButton` + anchored `AnnotationPopover` with quick create/Resolve/Dismiss and overview link.
 - [x] Place inline annotate buttons on Node function/schema/draft cards + ModelsStrip type chips, Story HeaderCard/SchemaStory/ScopeStory/DraftStory, 1-Hop function/schema/draft panes + caller/callee cards, Split/Raw via InspectSwitcher + Raw target, Schema/Draft inspector headers and Types rows.
 - [x] Update GRILL/contract/drift D-58; rebuild UI, reinstall surfaces, browser-verify in-view annotation and modal overlay fix.
+- [x] Send to assistant button on every in-view popover annotation row; sending opens the assistant drawer automatically and closes Goal workspace first (D-59).
+- [x] Visible annotation IDs in popover + overview; `in_progress` status/counts, send marking (UI + server auto-mark), `POST .../in-progress`, agent tool `annotation.markInProgress` (D-60).
+- [x] Top-bar `Workspace` dropdown with Goal, Annotations, Skills, Types / Models, Plan by patch opening the workspace on that section (D-61).

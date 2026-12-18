@@ -23,6 +23,7 @@ import {
   fetchSkills,
   fetchTerminalOutput,
   fetchTypes,
+  markAnnotationInProgress,
   fetchAgentCatalog,
   replyScopePermission,
   resetAssistantSession,
@@ -305,6 +306,8 @@ export interface AssistantProviderProps {
   onFindingsChange?: (findings: BlueprintFinding[]) => void;
   /** Opens the terminal panel on one session; explicit user click only. */
   onShowTerminal?: (sessionId: string) => void;
+  /** Reveals the full assistant drawer when an annotation is sent to it. */
+  onOpenAssistant?: () => void;
   /** Compact description of the active screen attached to every ask. */
   screenSnapshot?: ScreenSnapshot | null;
   /** Compact surface header describing scope, view, selection and open drawer. */
@@ -360,6 +363,7 @@ export function AssistantProvider({
   aiRevision = 0,
   onFindingsChange,
   onShowTerminal,
+  onOpenAssistant,
   screenSnapshot,
   contextHeader,
   view,
@@ -392,6 +396,7 @@ export function AssistantProvider({
   const [contextAnnotationCounts, setContextAnnotationCounts] = useState<AnnotationCounts>({
     open: 0,
     stale: 0,
+    inProgress: 0,
     resolved: 0,
     dismissed: 0,
     active: 0,
@@ -953,7 +958,14 @@ export function AssistantProvider({
       setContextActiveSkillId('builtin-default');
       setContextTypes([]);
       setContextAnnotations([]);
-      setContextAnnotationCounts({ open: 0, stale: 0, resolved: 0, dismissed: 0, active: 0 });
+      setContextAnnotationCounts({
+        open: 0,
+        stale: 0,
+        inProgress: 0,
+        resolved: 0,
+        dismissed: 0,
+        active: 0,
+      });
       return;
     }
     let cancelled = false;
@@ -1072,7 +1084,7 @@ export function AssistantProvider({
         kind: 'annotation',
         id: 'all',
         label: 'annotation',
-        detail: `All open annotations · ${contextAnnotationCounts.open} open, ${contextAnnotationCounts.stale} stale`,
+        detail: `All open annotations · ${contextAnnotationCounts.open} open, ${contextAnnotationCounts.stale} stale${contextAnnotationCounts.inProgress > 0 ? `, ${contextAnnotationCounts.inProgress} in progress` : ''}`,
         group: 'Annotations',
       });
       for (const annotation of activeAnnotations) {
@@ -1239,10 +1251,11 @@ export function AssistantProvider({
       if (!detail?.ref) return;
       addContextRef(detail.ref);
       if (detail.prompt) setQuestion(detail.prompt);
+      onOpenAssistant?.();
     };
     window.addEventListener('fnscope:annotation-to-assistant', onSend);
     return () => window.removeEventListener('fnscope:annotation-to-assistant', onSend);
-  }, [addContextRef]);
+  }, [addContextRef, onOpenAssistant]);
 
   const removeContextRefByKey = useCallback((key: string) => {
     setContextRefs((previous) => removeContextRef(previous, key));
@@ -1403,6 +1416,37 @@ export function AssistantProvider({
       setReplyToState(null);
       setBusy(true);
       setError(null);
+      // Sending a turn with annotation context marks those annotations as being
+      // worked on immediately (the server repeats this guard when the turn is
+      // accepted, and only open/stale items move).
+      const annotationRefs = requestContextRefs.filter((ref) => ref.kind === 'annotation');
+      if (annotationRefs.length) {
+        void (async () => {
+          const ids = new Set<string>();
+          try {
+            for (const ref of annotationRefs) {
+              if (ref.id === 'all') {
+                const active = await fetchAnnotations(scope, 'active');
+                for (const item of active.annotations) {
+                  if (item.status === 'open' || item.status === 'stale') ids.add(item.id);
+                }
+              } else if (ref.id) {
+                ids.add(ref.id);
+              }
+            }
+            await Promise.all(
+              [...ids].map((id) =>
+                markAnnotationInProgress(scope, id).catch(() => undefined)
+              )
+            );
+            if (ids.size) {
+              window.dispatchEvent(new CustomEvent('fnscope:context-library-changed'));
+            }
+          } catch {
+            // Status metadata is best-effort; the turn itself must continue.
+          }
+        })();
+      }
       const knownScopesBefore = new Set(liveEvents.current.keys());
       let assistantSeq: number | undefined;
       let failedResponse = false;

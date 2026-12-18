@@ -140,3 +140,37 @@ backdrops (z-70), and an outside pointerdown dismisses it, so a stale "No matchi
 command." banner cannot sit on top of an opened modal.
 WHY: Portal z-index 120 put picker empty states above modal overlays.
 SOURCE: user screenshot review.
+
+[agent decision] In-view annotations offer Send to assistant and reveal the drawer
+A: Every annotation row in the in-view popover has Send to assistant beside Resolve
+and Dismiss; clicking it attaches the annotation chip, fills the review prompt, closes
+the popover, and opens the full assistant drawer (closing Goal workspace if it was the
+modal in front) so the filled prompt is immediately visible. The overview's Send to
+assistant uses the same flow.
+WHY: Sending should not require opening the overview first, and the user must see the
+assistant panel open with the prepared prompt instead of it staying hidden behind a
+modal or closed drawer.
+SOURCE: user feedback after in-view annotation testing.
+
+[agent decision] Annotation dispatch lifecycle (`in_progress`) and visible IDs
+A: Annotations carry a visible monospace ID everywhere (popover rows, overview rows).
+Sending an annotation context through an assistant turn marks the referenced
+annotation(s) `in_progress` (displayed as "In progress"/"Assistant working") — the UI
+marks on actual send and the server re-validates/auto-marks after accepting the turn,
+only moving open/stale annotations (never touching resolved/dismissed history).
+Agents can mark an active annotation in progress via `annotation.markInProgress` but
+still cannot resolve or dismiss it. `in_progress` counts as active in filters/counts
+and joins the `@annotation` context; exact count text keeps
+`showing X of Y open, Z stale` and appends `, W in progress` only when W > 0.
+WHY: Users need to know an annotation has actually been sent and is being worked on,
+not just that it is open; agents need an explicit, bounded status power.
+SOURCE: user feedback: IDs, sent/working status, assistant power to mark in progress.
+
+[agent decision] Workspace sections live in a top-bar dropdown, not nested under Goal
+A: Replace the single top-bar Goal trigger with a `Workspace` menu whose items are
+Goal, Annotations, Skills, Types / Models and Plan by patch; each opens the project
+workspace directly on that section. Annotations and Types are therefore first-class
+menu entries instead of hidden tabs under a "Goal" button.
+WHY: "Annotation inside goals" and "go through goals to see the type" was confusing;
+a flat menu makes each section explicit while keeping one project workspace shell.
+SOURCE: user feedback after annotation testing.

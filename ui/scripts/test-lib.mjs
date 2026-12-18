@@ -1571,9 +1571,15 @@ test('annotation helpers keep exact counts and never auto-send prompts', () => {
   assert.equal(result.counts.open, 2);
   assert.equal(result.counts.active, 3);
   assert.equal(isActiveAnnotation(result.annotations[0]), true);
+  assert.equal(isActiveAnnotation({ status: 'in_progress' }), true);
   assert.equal(isActiveAnnotation({ status: 'resolved' }), false);
   assert.equal(annotationCountsLine(25, { open: 25, stale: 5 }), 'showing 25 of 30 open, 5 stale');
+  assert.equal(
+    annotationCountsLine(25, { open: 24, stale: 5, inProgress: 1 }),
+    'showing 25 of 30 open, 5 stale, 1 in progress'
+  );
   assert.equal(annotationStatusLabel('stale'), 'Stale');
+  assert.equal(annotationStatusLabel('in_progress'), 'In progress');
   assert.deepEqual(annotationContextRef(result.annotations[0]), {
     kind: 'annotation',
     id: 'annotation_1',

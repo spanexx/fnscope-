@@ -4882,8 +4882,8 @@ impl Store {
         let filter = filter.map(str::trim).filter(|value| !value.is_empty());
         let (clause, exact) = match filter {
             None | Some("all") => ("", None),
-            Some("active") => (" AND status IN ('open', 'stale')", None),
-            Some(status @ ("open" | "stale" | "resolved" | "dismissed")) => {
+            Some("active") => (" AND status IN ('open', 'stale', 'in_progress')", None),
+            Some(status @ ("open" | "stale" | "in_progress" | "resolved" | "dismissed")) => {
                 (" AND status = ?2", Some(status))
             }
             Some(other) => bail!("unknown annotation status filter: {other}"),
@@ -4977,12 +4977,13 @@ impl Store {
             match status.as_str() {
                 "open" => counts.open = count,
                 "stale" => counts.stale = count,
+                "in_progress" => counts.in_progress = count,
                 "resolved" => counts.resolved = count,
                 "dismissed" => counts.dismissed = count,
                 _ => {}
             }
         }
-        counts.active = counts.open + counts.stale;
+        counts.active = counts.open + counts.stale + counts.in_progress;
         Ok(counts)
     }
 
@@ -5022,7 +5023,10 @@ impl Store {
         resolved_by: Option<&str>,
     ) -> Result<Option<Annotation>> {
         let status = status.trim().to_ascii_lowercase();
-        if !matches!(status.as_str(), "open" | "stale" | "resolved" | "dismissed") {
+        if !matches!(
+            status.as_str(),
+            "open" | "stale" | "in_progress" | "resolved" | "dismissed"
+        ) {
             bail!("unknown annotation status: {status}");
         }
         let resolved = if status == "resolved" {
@@ -5089,7 +5093,7 @@ impl Store {
         let Some(existing_status) = existing else {
             bail!("unknown annotation: {annotation_id}");
         };
-        if existing_status != "open" && existing_status != "stale" {
+        if !matches!(existing_status.as_str(), "open" | "stale" | "in_progress") {
             bail!("annotation is not active: {annotation_id}");
         }
         let id = new_assistant_id("reply");
@@ -10877,6 +10881,12 @@ mod tests {
             .expect("reopen")
             .expect("reopened");
         assert_eq!(reopened.resolved_by, None);
+        let working = store
+            .set_annotation_status(&root, &annotation.id, "in_progress", None)
+            .expect("in progress")
+            .expect("working");
+        assert_eq!(working.status, "in_progress");
+        assert_eq!(store.annotation_counts(&root).unwrap().active, 1);
         let dismissed = store
             .set_annotation_status(&root, &annotation.id, "dismissed", None)
             .expect("dismiss")

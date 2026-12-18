@@ -192,5 +192,56 @@ reload):
 - UI tests 182 passed; `UI_CHECK_OK (173 source files)`; build stamp
   `7777a31950067daa`. Sample inline annotation kept on the Room schema for review.
 
+Surface delivery for this follow-up: final workflow/install and `check-surfaces.sh` recorded in the ledger; final stamp `7777a31950067daa`.
+
+## Follow-up after send/in-progress/workspace-menu review (2026-12-18)
+
+User feedback:
+1. In-view annotation rows had Resolve/Dismiss but no Send to assistant; sending did
+   not open the assistant drawer automatically and stayed behind the modal when sent
+   from the overview.
+2. Annotations need visible IDs and a sent/in-progress state; the assistant needs the
+   power to mark an annotation in progress, not just view Resolve/Dismiss.
+3. Annotations/Types hidden inside Goal was confusing; the top bar should expose a
+   Workspace dropdown (Goal, Annotations, Skills, Types / Models, Plan by patch).
+
+Changes:
+- `AnnotationsContext` popover rows now render the monospace annotation ID and have
+  Send to assistant beside Resolve/Dismiss; clicking Send closes the popover,
+  dispatches the chip + review prompt, and triggers `onOpenAssistant` in
+  `AssistantProvider`; `App` passes `openAssistant`, and `openAssistantAt` closes Goal
+  workspace before opening the drawer. Overview Send to assistant uses the same event.
+- Annotation status `in_progress` (“In progress”) added to model/store/UI counts and
+  filters (`active = open + stale + inProgress`); `POST /annotations/{id}/in-progress`
+  and server auto-marking in `answer_in_scope` move only open/stale annotations on an
+  actual sent turn; UI marks open/stale annotations when the turn is sent; agent tool
+  `annotation.markInProgress` lets the assistant mark active annotations working (still
+  no resolve/dismiss tool); `@annotation` exact count line keeps
+  `showing X of Y open, Z stale` and appends `, W in progress` only when W > 0.
+- TopBar replaces the single Goal button with a `Workspace` dropdown
+  (`aria-label="Workspace menu"`, role menu) containing Goal, Annotations, Skills,
+  Types / Models, Plan by patch; each opens the workspace directly on that section.
+
+Browser verification on rebuilt WSL server (health `ui_hash: 60ba7d2b4a67bf58`):
+- `Workspace menu` exists, old `Goal workspace` button absent; menu items were
+  `Goal`, `Annotations`, `Skills`, `Types / Models`, `Plan by patch`; choosing
+  Annotations opened the workspace directly on the Annotations tab (`Open 1 · In
+  progress 0 ...`).
+- Overview row showed its monospace annotation ID (`annotation_000...`) and buttons
+  `Send to assistant`, `Resolve`, `Dismiss`; clicking Send closed Goal dialog
+  (`dialogOpen: false`), opened the assistant drawer (`assistantOpen: true`), attached
+  chip `Annotation · Inline note...` and filled the review prompt.
+- Inline popover row on Room schema showed the annotation ID and `Send to assistant`,
+  `Resolve`, `Dismiss`; clicking Send closed the popover and opened the assistant with
+  chip + prompt.
+- Sending a stub-captured assistant turn with that annotation context sent
+  `contextRefs: [{kind:"annotation", id:"annotation_...0000"}]`; annotation status
+  became `in_progress` (`counts.inProgress: 1`), and the popover rendered `IN PROGRESS`
+  with its ID and Send/Resolve/Dismiss buttons. Sample annotation was reset to `open`
+  after evidence.
+- UI tests 182 passed; `UI_CHECK_OK (173 source files)`; build stamp
+  `60ba7d2b4a67bf58`. Rust tests: store, context_refs 5, annotation tools 1 (including
+  markInProgress), golden tool manifest (annotation.markInProgress) all passed.
+
 Surface delivery for this follow-up: final workflow/install and `check-surfaces.sh`
-recorded in the ledger; final stamp `7777a31950067daa`.
+recorded in the ledger; final stamp `60ba7d2b4a67bf58`.

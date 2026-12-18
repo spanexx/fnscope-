@@ -1,8 +1,13 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
+  Boxes,
+  ChevronDown,
   FolderOpen,
   FolderPlus,
+  Layers,
+  MessageSquare,
   Moon,
   PanelLeft,
   Sun,
@@ -47,10 +52,11 @@ interface TopBarProps {
   onOpenFolder: () => void;
   onNewProject: () => void;
   /**
-   * Open the goal workspace dialog for the active project. Absent when no
-   * project is selected, because goals only exist inside projects.
+   * Open one project workspace section from the top-bar dropdown. Absent when
+   * no project is selected, because goals, annotations and skills live inside
+   * projects.
    */
-  onOpenGoal?: () => void;
+  onOpenWorkspace?: (tab: 'goal' | 'annotations' | 'skill' | 'types' | 'plan') => void;
 }
 
 /** Single workspace header: brand, scopes, call path, views, palette and window buttons. */
@@ -79,11 +85,42 @@ export default function TopBar({
   openingFolder,
   onOpenFolder,
   onNewProject,
-  onOpenGoal,
+  onOpenWorkspace,
 }: TopBarProps) {
   const { theme, toggleTheme } = useTheme();
   const nextTheme = theme === 'paper' ? 'Graphite' : 'Paper';
   const mac = isMacDesktop();
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
+  const workspaceItems: Array<{
+    id: 'goal' | 'annotations' | 'skill' | 'types' | 'plan';
+    label: string;
+    hint: string;
+    Icon: typeof Target;
+  }> = [
+    { id: 'goal', label: 'Goal', hint: 'Project goal and revisions', Icon: Target },
+    { id: 'annotations', label: 'Annotations', hint: 'Open, working and history', Icon: MessageSquare },
+    { id: 'skill', label: 'Skills', hint: 'Project planning skills', Icon: BookOpen },
+    { id: 'types', label: 'Types / Models', hint: 'Project type definitions', Icon: Boxes },
+    { id: 'plan', label: 'Plan by patch', hint: 'Goal-driven patches', Icon: Layers },
+  ];
+
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (workspaceMenuRef.current?.contains(event.target as Node)) return;
+      setWorkspaceMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setWorkspaceMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [workspaceMenuOpen]);
 
   const toggleExplorer = () => {
     onToggleSidebar();
@@ -154,17 +191,48 @@ export default function TopBar({
         <span className="hidden lg:inline">New project</span>
       </button>
 
-      {onOpenGoal ? (
-        <button
-          type="button"
-          aria-label="Goal workspace"
-          title="Set this project's goal, swap planning skills and read plans by patch"
-          onClick={onOpenGoal}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-        >
-          <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-          <span className="hidden lg:inline">Goal</span>
-        </button>
+      {onOpenWorkspace ? (
+        <div ref={workspaceMenuRef} className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Workspace menu"
+            aria-haspopup="menu"
+            aria-expanded={workspaceMenuOpen}
+            title="Open Goal, Annotations, Skills, Types / Models or Plans"
+            onClick={() => setWorkspaceMenuOpen((open) => !open)}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 text-[13px] font-medium text-ink transition-colors hover:border-line-strong hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <Target className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span className="hidden lg:inline">Workspace</span>
+            <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
+          </button>
+          {workspaceMenuOpen ? (
+            <div
+              role="menu"
+              aria-label="Workspace sections"
+              className="absolute right-0 top-full z-[95] mt-1.5 w-[240px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl"
+            >
+              {workspaceItems.map(({ id, label, hint, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    onOpenWorkspace(id);
+                  }}
+                  className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="min-w-0">
+                    <span className="block text-[12.5px] font-medium text-ink">{label}</span>
+                    <span className="block text-[11px] leading-4 text-faint">{hint}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       {desktop ? (

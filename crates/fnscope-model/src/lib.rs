@@ -1595,7 +1595,7 @@ pub struct Annotation {
     /// Full markdown/plain detail written by the user.
     #[serde(default)]
     pub body: String,
-    /// `open`, `stale`, `resolved` or `dismissed`.
+    /// `open`, `stale`, `in_progress`, `resolved` or `dismissed`.
     #[serde(default)]
     pub status: String,
     /// `user` for user-created annotations.
@@ -1616,9 +1616,9 @@ pub struct Annotation {
 }
 
 impl Annotation {
-    /// True while the annotation is actionable (`open` or `stale`).
+    /// True while the annotation is actionable (`open`, `stale` or assistant working).
     pub fn is_active(&self) -> bool {
-        self.status == "open" || self.status == "stale"
+        matches!(self.status.as_str(), "open" | "stale" | "in_progress")
     }
 }
 
@@ -1659,13 +1659,16 @@ pub struct AnnotationCounts {
     /// Stale annotations (still actionable).
     #[serde(default)]
     pub stale: usize,
+    /// Annotations sent to the assistant and currently being worked on.
+    #[serde(default)]
+    pub in_progress: usize,
     /// Resolved annotations (history).
     #[serde(default)]
     pub resolved: usize,
     /// Dismissed annotations (history).
     #[serde(default)]
     pub dismissed: usize,
-    /// Open plus stale.
+    /// Open plus stale plus in-progress annotations.
     #[serde(default)]
     pub active: usize,
 }
