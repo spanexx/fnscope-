@@ -1023,3 +1023,19 @@ preference on reload; `ai_settings` accepts safe external engine ids. Evidence:
 `cargo fmt --all -- --check`, `cargo test --workspace` (all green), `bash scripts/check-culture.sh`
 (`CULTURE_OK`), `simulate-pre.sh` (`DESIGN_OK`). Next: layer 2
 `feature/opencode-driver-native`.
+
+**Layer 2 (`feature/opencode-driver-native`) — delivered 2026-12-16.** OpenCode config now
+consumes fnscope AI settings as a custom `fnscope` OpenAI-compatible provider (`{env:...}` key,
+never written to temp config), sidecar config hash respawns on settings change, and permission
+config asks for mutating/risky tools. Turn loop subscribes to `/event` SSE (raw TCP reader with
+200ms stop timeout); `TurnState::observe_event` streams `ThoughtDelta`, thought completion, tool
+transitions and todos with polling throttled to reconciliation/fallback. Permission events are
+evaluated through `ServerPermission` (full/limited/plan), emit `PermissionAsked`/`PermissionReplied`,
+wait on the shared scope reply route (`permission::wait_until`) and reply to OpenCode including
+`always` persistence. MCP bridge exposes `ui.*`/`app.*` tools, builds the real registry with the
+active execution scope id and the live runtime UI bridge or `SseUiBridge`; test dispatches
+`ui.switchView` through a recording bridge. Evidence: `cargo fmt --all -- --check`,
+`cargo test --workspace`, `bash scripts/check-culture.sh` (`CULTURE_OK`), targeted opencode 13
+tests + mcp_bridge 3 tests (including `ui_switch_view_dispatches_through_the_live_bridge`) + server
+tests; OpenCode `/event` event shapes captured live from 1.19.5 (`sse-events-sample.txt`).
+Next: layer 3 `feature/agent-os-lifecycle`.

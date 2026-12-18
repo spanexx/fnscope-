@@ -55,7 +55,7 @@ impl Default for EngineCapabilities {
             streaming: true,
             thoughts: true,
             permissions: false,
-            ui_tools: false,
+            ui_tools: true,
             images: false,
             resume: true,
         }
@@ -435,10 +435,10 @@ impl EngineRegistry {
                     .filter(|binary| !binary.trim().is_empty()),
                 reason: opencode.reason.clone(),
                 capabilities: EngineCapabilities {
-                    streaming: false,
+                    streaming: true,
                     thoughts: true,
-                    permissions: false,
-                    ui_tools: false,
+                    permissions: true,
+                    ui_tools: true,
                     images: false,
                     resume: true,
                 },
