@@ -1266,4 +1266,4 @@ UI: pure `ai/models.ts` helpers (filter/group/source/variant/recent), shared `Mo
 dropdown persisting via `PUT /api/ai/settings`. Gates: UI 174 tests, `UI_CHECK_OK (156 source
 files)`, `bash ui/build.sh` rebuilt dist, `cargo fmt --all -- --check`, targeted Rust tests
 (curated 6, ai_settings 13, opencode provider config) pass. Contract §45, drift D-49, IMPL and
-pre/post sims added. Surface rebuild/reinstall tracked separately.
+pre/post sims added. All four surfaces refreshed and checked: browser bundle, WSL CLI (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`, Desktop workflow run 50251082114) and Tauri desktop NSIS install; `bash scripts/check-surfaces.sh` -> `SURFACES_OK` (stamp `537296bf916846d7`). Tauri in-process server `/api/health` + `/api/agent/catalog` returned the same stamp and 47 merged models with OpenCode-native entries, Free flags and variants.

@@ -39,9 +39,9 @@ Pack: `docs/features/agent-model-picker/`.
 - [x] `ui/scripts/test-lib.mjs`: tests for model helpers (filter/group/source/variant/recent).
 - [x] `bash ui/build.sh`; `npm --prefix ui test` (174 pass); `npm --prefix ui run check`.
 - [x] `cargo fmt --all -- --check`; targeted Rust tests pass.
-- [ ] `cargo test --workspace` (full suite).
-- [ ] `bash scripts/check-culture.sh`.
-- [ ] Live WSL server: `/api/agent/catalog` returns OpenCode models with variants/free flags.
+- [x] `cargo test --workspace` (full suite).
+- [x] `bash scripts/check-culture.sh`.
+- [x] Live WSL server: `/api/agent/catalog` returns OpenCode models with variants/free flags.
 - [x] Pre/post sim written and reconciled into canonical `simulate.sh`.
-- [ ] Docs: drift D-49, ledger entry, contract §45; commit.
-- [ ] Three surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh` passes.
+- [x] Docs: drift D-49, ledger entry, contract §45; commit.
+- [x] Three surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh` passes.
