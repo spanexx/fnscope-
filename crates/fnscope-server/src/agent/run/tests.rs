@@ -135,10 +135,15 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         .expect("row");
     assert_eq!(archived.status, "complete");
     assert_eq!(archived.content, "The file has one greeting function.");
-    let scope = store.get_agent_scope("s2").expect("scope").expect("row");
+    let scope = store
+        .get_agent_scope(&session.id, "s2")
+        .expect("scope")
+        .expect("row");
     assert_eq!(scope.status, "sealed");
     assert_eq!(scope.seal_reason.as_deref(), Some("final"));
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
     assert_eq!(
         kinds,
@@ -215,7 +220,9 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         cancel: fnscope_agent::CancelToken::new(),
     })
     .expect("turn");
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     assert!(
         events.iter().any(|event| {
             event.kind == "ActionFailed" && event.payload_json.contains("not a file")
@@ -397,7 +404,9 @@ fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() 
         "generated greet must be searchable: {}",
         search.data
     );
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     assert_eq!(
         events
             .iter()
@@ -471,7 +480,9 @@ fn plan_mode_denies_a_server_mutation() {
     })
     .expect("turn");
     assert_eq!(result.answer, "I did not delete it in plan mode.");
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     assert!(
         events.iter().any(|event| {
             event.kind == "ActionFailed" && event.payload_json.contains("permission denied")
@@ -754,7 +765,9 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
     .expect("turn");
     assert_eq!(result.status, "complete");
 
-    let parent_events = store.list_agent_events("s2", 0).expect("parent events");
+    let parent_events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("parent events");
     let observation = parent_events
         .iter()
         .find(|event| event.kind == "Observation")
@@ -775,12 +788,14 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
     );
 
     let child_scope = store
-        .get_agent_scope("s2.1")
+        .get_agent_scope(&session.id, "s2.1")
         .expect("scope lookup")
         .expect("child scope");
     assert_eq!(child_scope.parent_scope_id.as_deref(), Some("s2"));
     assert_eq!(child_scope.mode, "plan");
-    let child_events = store.list_agent_events("s2.1", 0).expect("child events");
+    let child_events = store
+        .list_agent_events(&session.id, "s2.1", 0)
+        .expect("child events");
     assert!(child_events.iter().any(|event| event.kind == "ScopeSealed"));
     assert!(
         !child_events
@@ -825,7 +840,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let root = temp_root();
     let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
     let terminal = Arc::new(crate::terminal::SessionRegistry::new());
-    let ui = Arc::new(UiBridge::new(Arc::clone(&store), "s1"));
+    let ui = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel = fnscope_agent::CancelToken::new();
     let registry = build_registry("s2", &root, &terminal, &store, "build", None, ui, &cancel);
 
@@ -1080,7 +1095,9 @@ fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() 
     assert_eq!(commands[1].params["id"], "Order");
     drop(commands);
 
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     for call_id in ["call-view", "call-select"] {
         let observations: Vec<_> = events
             .iter()
@@ -1343,7 +1360,9 @@ fn mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final() 
         "captured image must reach the next model step"
     );
 
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     let failed: Vec<&str> = events
         .iter()
         .filter(|event| event.kind == "ActionFailed")
@@ -1586,6 +1605,7 @@ fn flow_run_executes_a_four_step_dependent_chain_with_a_conditional_branch_and_l
     let mut gate = ServerPermission::new("s2", "build");
     let mut sink = super::sink::StoreSink {
         store: Arc::clone(&store),
+        session_id: session.id.clone(),
         scope_id: "s2".to_owned(),
         error: None,
         wrote: false,
@@ -1607,7 +1627,9 @@ fn flow_run_executes_a_four_step_dependent_chain_with_a_conditional_branch_and_l
     assert_eq!(outcome.answer, "Flow finished.");
     assert!(sink.error.is_none(), "{:?}", sink.error);
 
-    let events = store.list_agent_events("s2", 0).expect("events");
+    let events = store
+        .list_agent_events(&session.id, "s2", 0)
+        .expect("events");
     assert!(
         !events.iter().any(|event| event.kind == "ThoughtDelta"),
         "streaming deltas stay live-only"

@@ -98,11 +98,27 @@ Stack layers (each its own worktree/branch/PR on top of the previous):
 - [ ] Full gates, commit Layer 5 green, push, stack registration.
 
 ## Phase 7 — Catalog + unified settings (layer 6, `feature/agent-os-catalog-settings`)
-- [ ] Curated agent catalog metadata/API + one-click install actions (OpenCode, Codex, Claude
-      Code, Kimi; custom adapter secondary).
-- [ ] Unified Engine/Model/Thinking selector + context-ceiling relabel/hide when external engine
-      owns context; tests and export metadata.
+- [x] Curated agent catalog metadata/API (`GET /api/agent/catalog`) with OpenCode, Codex, Claude
+      Code, Kimi and custom external adapter entries; honest install kinds/hints (OpenCode pinned
+      one-click installer; external CLIs require a fnscope-agent-v1 adapter).
+- [x] Unified Engine/Model/Thinking selector backed by provider `/models` and cached OpenCode
+      `/provider` variants; `thinking` persists in `ai.json` and reaches OpenCode as `variant`;
+      context-budget controls relabel (`fnscope prompt budget`) and hide/replace for non-Built-in
+      engines; UI/unit tests.
 - [ ] Full gates, commit Layer 6 green, push, surfaces rebuild/verify.
+
+## Phase 8 — Project-scoped execution isolation (D-48 follow-up)
+- [x] Store schema v18: `agent_scopes` PK `(session_id, id)`, `agent_events`/`agent_traces`
+      carry `session_id`, composite foreign keys/cascades, migration from v17 preserving rows,
+      session-scoped open/append/list/seal/trace/forget methods and tests.
+- [x] Stream isolation: `StreamEvent.sessionId`, route filters by the route scope's assistant
+      session + optional `scopeId`; UI EventSource keyed by project + scope and clears live maps
+      on project switch; route test proves foreign-session `s2` frames are dropped.
+- [x] Permission isolation: pending key includes assistant session; reply route resolves the
+      project's session; unit test proves another session cannot answer a pending ask.
+- [x] Gates: `cargo test -p fnscope-store --lib` (60 passed), `cargo test -p fnscope-server
+      --lib` (312 passed), `cargo fmt --all -- --check`, UI 171 tests + `UI_CHECK_OK`,
+      `CULTURE_OK`; surfaces rebuilt/installed and `SURFACES_OK`; live Test3/new-project smoke.
 
 ## Verification commands
 - Store: `cargo test -p fnscope-store engine_session`

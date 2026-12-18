@@ -1126,3 +1126,127 @@ asserts request guidance/transport, A/B runner scripted-adapter test proves both
 and mcp winner, winner-rule unit test. Scoped verification: `cargo fmt --all -- --check`,
 `agent::guidance` (1), `agent::ab` (2), `agent::opencode` (21), `agent::engine` (4) all pass.
 Next: docs/layer commit, push, then Layer 6 (catalog + unified settings).
+
+### 116 — 2026-12-17 (Layer 6: curated catalog, unified Engine/Model/Thinking settings)
+
+Action: Added `agent/curated.rs` + `GET /api/agent/catalog`: curated engines (OpenCode, Codex,
+Claude Code, Kimi) plus custom external manifests, honest install kinds/hints (only OpenCode has
+the managed pinned one-click installer; external CLIs require a `fnscope-agent-v1` adapter per
+the locked GRILL) and model options from the configured provider `/models` with OpenCode
+`/provider` variant extraction (`high/low/max` etc.). Added `thinking` to `SavedAiSettings`,
+`AiSettings`, view/update validation and save preservation; cached OpenCode `/provider` after
+sidecar start; added optional `variant` to OpenCode prompt body; passed thinking through
+`OpencodeTurnInput`. UI: AI settings fetches catalog, renders catalog cards, model selector,
+thinking selector only for advertised variants, saves thinking, relabels Built-in budget as
+`fnscope prompt budget` and hides it with an ownership note for external engines. Tests:
+curated catalog/model/variant/normalization (4), ai_settings thinking round-trip/validation
+(18 total), OpenCode prompt variant test (21), UI `external engines own context and only
+advertised thinking levels show` + 169 UI tests; `UI_CHECK_OK (154 source files)` after UI
+build. Gate note: `cargo test --workspace` (with the three Node-20 `runner::node` tests skipped)
+passed 307 with one pre-existing environmental failure
+`agent::tools::workspace::tests::a_stateful_typescript_sequence_runs_live_when_node_supports_stripping`
+(5s timeout against `/mnt/c/Program Files/nodejs/node.exe`; same WSL Node20/interop class, not
+caused by Layer 6); `cargo fmt --all -- --check` and `CULTURE_OK` passed. Next: commit/push
+Layer 6, register stack, update final report/surfaces.
+
+**Layer 5/6 delivery evidence — 2026-12-17.** Stack PRs open on stack #56: #54
+`feat/opencode-sidecar` → #55 `feature/agent-os-kernel` → #57 `feature/opencode-driver-native` →
+#58 `feature/agent-os-lifecycle` → #59 `feature/agent-os-trust` → #60
+`feature/agent-os-native-guidance` → #61 `feature/agent-os-catalog-settings` (top). Desktop
+workflow run `50005958703` succeeded on the top branch; Windows CLI artifact installed
+(`ui stamp: e49579caab0c2fc5`), WSL CLI reinstalled via `cargo install --path crates/fnscope-cli
+--locked --force --root ~/.local`, Windows NSIS desktop installer run silently (exit 0; new
+`fnscope-desktop.exe` 55,957,504 bytes). `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for
+browser bundle, WSL CLI, Windows CLI and Tauri desktop all at UI sources `e49579caab0c2fc5`.
+Launched installed desktop app (pid 26100, port 54620): `/api/health` returned
+`ui_hash=e49579caab0c2fc5`, `version=0.18.0`, `agentRuntime=opencode`, `opencodeAvailable=true`;
+`GET /api/agent/catalog` returned the curated engines (opencode active/available; codex,
+claude-code, kimi external-adapter hints) and 36 provider `/models` options with
+`current.model=deepseek-v4.1-flash`. Human merge gate remains; no merge performed. Next:
+operator reviews stack #56 and optionally reports the limited-mode live walk on this build.
+
+### 117 — 2026-12-17 (live-run follow-up: approval visibility, hydration, dangling streaming)
+
+Run `fnscope-hospitality-2026-12-17_08-26-07.json` proved layers 4-5 working server-side:
+turn 1 and turn 2 completed with canonical permission labels, zero `ActionFailed`, drafts
+succeeded first try, 5/3 interim milestone messages and SSE live event timestamps. Turn 3
+stopped at `PermissionAsked workspace.generateCode` at 08:21:36 and never progressed because
+the approval was not answered. Root causes fixed: `hydrateConversation` dropped empty
+`streaming` assistant placeholders (so a fresh/refreshed UI and busy discovery lost the active
+turn/approval card); pending approvals could sit below the fold; dead-process streaming rows
+stayed dangling across restart; `ui_*`/`app_*` tool names were not canonicalized. Fixes:
+keep streaming turns in hydration, pinned approval strip above the composer, force-stick on
+new user/approval events, server startup marks streaming placeholders interrupted, canonical
+`app.*`/`ui.*` names/labels. Verification: UI 171 tests + `UI_CHECK_OK`; store startup test;
+opencode 21 tests; `cargo fmt --all -- --check`. Next: commit/push on top branch, rebuild/
+install surfaces, verify approval strip against live desktop/server.
+
+**Follow-up surface verification — 2026-12-17.** Commit `500bc02` pushed to PR #61; Desktop
+workflow run `50012439250` built the Windows installer/CLI; installed Windows CLI (`ui stamp
+a2ac8500559df847`), reinstalled WSL CLI, installed NSIS desktop (exit 0) and launched it
+(pid 8932, port 54992). `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for browser, WSL CLI,
+Windows CLI and Tauri desktop all at UI sources `a2ac8500559df847`. New server startup marked
+the dangling streaming m6 from the 08:26 run `interrupted` in SQLite; fresh hydration hides the
+empty interrupted placeholder while preserving live streaming turns for approval cards.
+
+### 118 — 2026-12-17 (project isolation fix: cross-project trace/SSE/approval leak)
+
+Report: user created a new project and pasted prompt 1; immediately the browser-flow project's
+trace/thoughts and `the desktop webview did not acknowledge the UI command in time` row appeared
+in the new project, then the desktop trace disappeared when the other project finished.
+Root cause (drift D-48): schema 17 keyed `agent_scopes.id` globally, so `s2` in two projects
+shared/deleted each other's events/traces; SSE broadcast did not carry a session id and the
+stream route forwarded every project's frames; UI merged live rows by `scopeId`; pending
+permission keys used only `(scope_id, call_id)`.
+Fix:
+- Store schema 18: `agent_scopes` PK `(session_id, id)`, `agent_events`/`agent_traces` carry
+  `session_id` with composite FKs/cascades; in-place v17→v18 migration preserves existing rows;
+  all scope/event/trace methods, `latest_agent_tasks`, `forget`, `agent_scope_ids_for_root` and
+  tests updated to session-scoped keys.
+- `StreamEvent` carries `sessionId`; `scoped_agent_stream` resolves the route project's assistant
+  session and drops foreign-session frames before the optional `scopeId` filter; UI EventSource
+  reconnects per project + scope and clears `liveEvents`/`liveTurnIds` on project switch.
+- Permission pending map key includes assistant session; reply route resolves the project's
+  session; `wait_until` callers pass session id.
+- Tests added: `schema_seventeen_agent_rows_migrate_into_session_scoped_keys` (migration +
+  composite cascade), `reusing_a_scope_id_in_another_session_keeps_events_isolated` (now also
+  asserts the first session keeps its rows), `forgetting_one_project_keeps_another_projects_scopes_with_the_same_id`,
+  `assistant_stream_drops_another_projects_events_that_reuse_the_same_scope_id`, and permission
+  cross-session reply rejection.
+Gate evidence: `cargo fmt --all -- --check`; `cargo test --workspace` all green (777 tests:
+69+52+49+7+12+31+185+312+60); `bash ui/build.sh`; `npm --prefix ui test` 171 passed;
+`npm --prefix ui run check` `UI_CHECK_OK (154 source files)`; `bash scripts/check-culture.sh`
+`CULTURE_OK`. Next: commit/push on PR #61, rebuild/install surfaces, verify live Test3/new
+project flow in browser without foreign trace, then `bash scripts/check-surfaces.sh`.
+
+**Live browser isolation verification — 2026-12-17.** Commit `e1aab96` pushed to PR #61;
+Desktop workflow run `50019959209` started on `feature/agent-os-catalog-settings`. Copied the
+real desktop DB (with browser-flow `as_...b9` / s4 and test3 `as_...18c` / s2) plus `ai.json`
+to a temp WSL store and started the rebuilt WSL CLI (`fnscope open --db ... --port 55050`).
+Opening that DB migrated it to schema 18 with `PRAGMA foreign_key_check` empty; all three
+projects' sessions/scopes/events survived with their own session keys (browser-flow 19 events,
+test3 307 events, isolation-check 125 events). Through the browser tab
+(`tab_b7c4e2bc-63e0-4c52-9943-cbea608028f3`) created a new project `Isolation Check` inside
+`test2/isolation-check`, opened the Assistant panel, and submitted: "Create a simple User schema
+with id and email fields and a greet draft function. Switch to the Graph view when done and
+summarize what you created." The panel streamed live immediately: thoughts (`ThoughtStarted`/
+`ThoughtDelta`/`ThoughtCompleted`), `InterimMessage`, `Blueprint upsertSchema` /
+`upsertDraft` tool rows, `Screen app.navigate` UI row acknowledged by the browser in 189ms
+(`UiCommand` + `Observation ok:true`), `FinalReply`, and `ScopeSealed final` in ~18s. DOM text
+had zero browser-flow/hospitality trace and zero "desktop webview did not acknowledge" or
+failure rows. Store rows confirm the new project's `s2` lives under its own session while
+test3's `s2` and browser-flow's `s4` are untouched (`fk check: []`). Test server stopped and
+orphan OpenCode sidecar killed.
+
+**Surface delivery + desktop verification — 2026-12-17.** Desktop workflow run `50019959209`
+completed success on `feature/agent-os-catalog-settings`. Downloaded `desktop-windows-x64` and
+`cli-windows-x64`; installed Windows CLI (`ui stamp: c75118ff0f30be37`), ran NSIS installer
+silently over the old app, and reinstalled WSL CLI. `bash scripts/check-surfaces.sh` ->
+`SURFACES_OK` for browser bundle, WSL CLI, Windows CLI and Tauri desktop all at UI sources
+`c75118ff0f30be37`. Launched installed `fnscope-desktop.exe` (pid 24812, port 54724):
+`/api/health` returned `ui_hash=c75118ff0f30be37`, `version=0.18.0`,
+`agentRuntime=opencode`, `configured=true`, `opencodeAvailable=true`. Real desktop DB was
+migrated to schema 18 with `PRAGMA foreign_key_check` empty and existing browser-flow session
+`as_...b9` / s4 preserved (user deleted test3 project from the app; that removal is expected).
+Temp stores, artifacts and scratch pages removed; browser tabs closed. Docs drift D-48 resolved,
+PRD-TRD/IMPL updated, PR #61 pushed; human merge gate remains.

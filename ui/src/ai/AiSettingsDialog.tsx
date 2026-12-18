@@ -14,6 +14,7 @@ import IconButton from '../components/IconButton';
 import OperatorMark from '../components/OperatorMark';
 import {
   engineDescriptor,
+  fetchAgentCatalog,
   fetchAgentEngines,
   fetchAiSettings,
   installOpencodeEngine,
@@ -27,11 +28,16 @@ import {
   DEFAULT_COMPACTION_MODE,
   DEFAULT_TOKEN_CEILING,
   engineDisplayName,
+  engineManagesOwnContext,
+  normalizeThinking,
+  PROMPT_BUDGET_LABEL,
   sessionSettingsFromAi,
   sessionSettingsPayload,
+  thinkingOptions,
   TOKEN_CEILINGS,
 } from '../assistant/session';
 import type {
+  AgentCatalogResponse,
   AgentEnginesResponse,
   AgentRuntimePreference,
   AiSettings,
@@ -101,6 +107,7 @@ export default function AiSettingsDialog({
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [baseUrl, setBaseUrl] = useState('');
   const [model, setModel] = useState('');
+  const [thinking, setThinking] = useState('default');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [enrichScans, setEnrichScans] = useState(false);
@@ -112,6 +119,7 @@ export default function AiSettingsDialog({
   );
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimePreference>('auto');
   const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
+  const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -134,6 +142,7 @@ export default function AiSettingsDialog({
         setSettings(loaded);
         setBaseUrl(loaded.baseUrl);
         setModel(loaded.model);
+        setThinking(loaded.thinking?.trim() ? loaded.thinking.trim().toLowerCase() : 'default');
         setEnrichScans(loaded.enrichScans);
         const budgets = sessionSettingsFromAi(loaded);
         setTokenCeiling(budgets.tokenCeiling);
@@ -164,6 +173,25 @@ export default function AiSettingsDialog({
     return () => controller.abort();
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const controller = new AbortController();
+    fetchAgentCatalog(controller.signal)
+      .then((loaded) => {
+        if (!controller.signal.aborted) setCatalog(loaded);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalog(null);
+      });
+    return () => controller.abort();
+  }, [open]);
+
+  useEffect(() => {
+    if (!catalog) return;
+    const option = catalog.models.find((entry) => entry.id === model);
+    setThinking((current) => normalizeThinking(current, thinkingOptions(option?.thinking)));
+  }, [catalog, model]);
+
   if (!open) return null;
 
   const busy = loading || saving || testing || installing;
@@ -184,6 +212,12 @@ export default function AiSettingsDialog({
   const opencodeEngine = engineDescriptor(engines?.engines, 'opencode');
   const activeEngine = engines?.engines.find((engine) => engine.active);
   const opencodeMissing = opencodeEngine !== undefined && !opencodeEngine.available;
+  const selectedModelOption = catalog?.models.find((option) => option.id === model);
+  const modelThinking = thinkingOptions(selectedModelOption?.thinking);
+  const selectedEngineId =
+    agentRuntime === 'auto' ? activeEngine?.id ?? settings?.agentRuntime : agentRuntime;
+  const selectedManagesOwnContext = engineManagesOwnContext(selectedEngineId);
+  const selectedEngineName = activeEngine?.name ?? engineDisplayName(selectedEngineId);
 
   async function handleInstallOpencode() {
     setInstalling(true);
@@ -237,6 +271,7 @@ export default function AiSettingsDialog({
       const saved = await saveAiSettings({
         baseUrl: baseUrl.trim(),
         model: model.trim(),
+        thinking: thinking === 'default' ? '' : thinking,
         apiKey: apiKey.trim() || undefined,
         enrichScans,
         ...budgets,
@@ -291,6 +326,7 @@ export default function AiSettingsDialog({
       setSettings(reset);
       setBaseUrl(reset.baseUrl);
       setModel(reset.model);
+      setThinking(reset.thinking?.trim() ? reset.thinking.trim().toLowerCase() : 'default');
       setApiKey('');
       setEnrichScans(reset.enrichScans);
       const budgets = sessionSettingsFromAi(reset);
@@ -422,6 +458,47 @@ export default function AiSettingsDialog({
                 ) : null}
               </div>
 
+              {catalog?.engines.length ? (
+                <div className="space-y-2 border-b border-line/60 pb-4">
+                  <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
+                    Agent catalog
+                  </p>
+                  <ul className="space-y-1">
+                    {catalog.engines.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="flex min-w-0 items-start gap-2 rounded border border-line bg-bg/40 px-2 py-1.5 text-[11px] leading-4"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="flex items-center gap-1.5 font-medium text-ink">
+                            {entry.name}
+                            <span className="font-mono text-[9.5px] text-faint">
+                              {entry.curated ? 'curated' : 'custom'}
+                            </span>
+                          </p>
+                          <p className="mt-0.5 break-words text-muted">
+                            {entry.available
+                              ? entry.active
+                                ? 'Active'
+                                : 'Available'
+                              : entry.id === 'opencode'
+                                ? 'Not installed yet.'
+                                : entry.installed
+                                  ? 'Adapter command not found.'
+                                  : entry.installHint}
+                          </p>
+                        </div>
+                        {entry.available ? (
+                          <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                        ) : (
+                          <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
               <div className="space-y-3">
                 <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
                   Provider
@@ -453,16 +530,34 @@ export default function AiSettingsDialog({
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block">
                     <span className="mb-1 block text-[12px] font-medium text-ink">Model</span>
-                    <input
-                      type="text"
-                      required
-                      value={model}
-                      onChange={(event) => setModel(event.target.value)}
-                      placeholder="gpt-4o-mini"
-                      spellCheck={false}
-                      autoComplete="off"
-                      className={FIELD}
-                    />
+                    {catalog?.models.length ? (
+                      <select
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        aria-label="Model"
+                        className={FIELD}
+                      >
+                        {!catalog.models.some((option) => option.id === model) ? (
+                          <option value={model}>{model}</option>
+                        ) : null}
+                        {catalog.models.map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        required
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        placeholder="gpt-4o-mini"
+                        spellCheck={false}
+                        autoComplete="off"
+                        className={FIELD}
+                      />
+                    )}
                   </label>
 
                   <label className="block">
@@ -492,6 +587,37 @@ export default function AiSettingsDialog({
                       </button>
                     </span>
                   </label>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[12px] font-medium text-ink">Thinking</span>
+                  {modelThinking.length > 1 ? (
+                    <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-bg p-0.5">
+                      {modelThinking.map((option) => (
+                        <button
+                          key={option}
+                          type="button"
+                          aria-pressed={thinking === option}
+                          disabled={busy}
+                          onClick={() => setThinking(option)}
+                          title={
+                            option === 'default'
+                              ? 'Use the model provider default reasoning effort'
+                              : `Request ${option} reasoning effort from the model`
+                          }
+                          className={`rounded-md px-2 py-0.5 text-[10.5px] capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                            thinking === option
+                              ? 'bg-accent font-medium text-accent-ink'
+                              : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {option === 'default' ? 'Default' : option}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="font-mono text-[10.5px] text-faint">Default</span>
+                  )}
                 </div>
               </div>
 
@@ -528,37 +654,48 @@ export default function AiSettingsDialog({
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-3">
-                  <span className="flex items-center gap-1 text-[12px] font-medium text-ink">
-                    Context ceiling
-                    <span
-                      className="inline-flex text-faint"
-                      title="Every message stays archived in SQLite; this only caps the working prompt budget."
-                      aria-label="About the context ceiling"
-                    >
-                      <HelpCircle className="h-3 w-3" aria-hidden="true" />
-                    </span>
-                  </span>
-                  <div className="inline-flex items-center gap-0.5 rounded-lg bg-bg p-0.5">
-                    {TOKEN_CEILINGS.map((ceiling) => (
-                      <button
-                        key={ceiling}
-                        type="button"
-                        aria-pressed={tokenCeiling === ceiling}
-                        disabled={busy}
-                        onClick={() => setTokenCeiling(ceiling)}
-                        title={`Cap the working prompt at ${ceiling.toLocaleString('en-US')} tokens`}
-                        className={`rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
-                          tokenCeiling === ceiling
-                            ? 'bg-accent font-medium text-accent-ink'
-                            : 'text-muted hover:text-ink'
-                        }`}
-                      >
-                        {CEILING_LABEL[ceiling]}
-                      </button>
-                    ))}
+                {selectedManagesOwnContext ? (
+                  <div className="rounded border border-line bg-bg/50 px-2.5 py-2 text-[11px] leading-4 text-muted">
+                    <p className="font-medium text-ink">
+                      Context window managed by {selectedEngineName}
+                    </p>
+                    <p className="mt-0.5">
+                      fnscope's prompt budget applies only to the Built-in engine.
+                    </p>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1 text-[12px] font-medium text-ink">
+                      {PROMPT_BUDGET_LABEL}
+                      <span
+                        className="inline-flex text-faint"
+                        title="Every message stays archived in SQLite; this caps the Built-in engine's working prompt budget."
+                        aria-label="About the fnscope prompt budget"
+                      >
+                        <HelpCircle className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </span>
+                    <div className="inline-flex items-center gap-0.5 rounded-lg bg-bg p-0.5">
+                      {TOKEN_CEILINGS.map((ceiling) => (
+                        <button
+                          key={ceiling}
+                          type="button"
+                          aria-pressed={tokenCeiling === ceiling}
+                          disabled={busy}
+                          onClick={() => setTokenCeiling(ceiling)}
+                          title={`Cap the Built-in engine's working prompt at ${ceiling.toLocaleString('en-US')} tokens`}
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                            tokenCeiling === ceiling
+                              ? 'bg-accent font-medium text-accent-ink'
+                              : 'text-muted hover:text-ink'
+                          }`}
+                        >
+                          {CEILING_LABEL[ceiling]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[12px] font-medium text-ink">Compaction</span>

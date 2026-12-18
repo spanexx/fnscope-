@@ -90,8 +90,8 @@ pub fn load_scope_events(
     scope_id: &str,
     after_seq: i64,
 ) -> anyhow::Result<ScopeEventsResponse> {
-    let scope = store.get_agent_scope(scope_id)?;
-    let stored = store.list_agent_events(scope_id, after_seq)?;
+    let scope = store.get_agent_scope(session_id, scope_id)?;
+    let stored = store.list_agent_events(session_id, scope_id, after_seq)?;
     if scope.is_some() || !stored.is_empty() {
         return Ok(ScopeEventsResponse {
             scope_id: scope_id.to_owned(),

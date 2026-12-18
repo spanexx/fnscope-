@@ -84,6 +84,8 @@ must leave fnscope fully usable, and multiple engines must be installable with o
 ## Technical design
 
 ### Store (`fnscope-store`)
+- Schema v17 added `engine_sessions`; schema v18 (isolation follow-up) rekeys `agent_scopes`,
+  `agent_events` and `agent_traces` by `(session_id, scope_id)` with composite cascades.
 - Schema v17: add `engine_sessions(engine_id TEXT NOT NULL, assistant_session_id TEXT NOT NULL
   REFERENCES assistant_sessions(id) ON DELETE CASCADE, external_session_id TEXT NOT NULL,
   directory TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -193,7 +195,7 @@ must leave fnscope fully usable, and multiple engines must be installable with o
   the blank terminal on first message is the npm `.cmd` shim, not an OpenCode TUI.
 - Live events render immediately: `ThoughtStarted`/`ThoughtDelta` count as scope work, a tool is
   queued from `ActionProposed` until `ActionStarted`, completed interim prose flushes before tool
-  rows, the UI EventSource is keyed only by scope id, and busy polling/reconnect discovers a new
+  rows, the UI EventSource is keyed by project + scope, and busy polling/reconnect discovers a new
   assistant scope and replays durable events.
 - Cancellation returns the loop's real reason, seals `cancelled` without `FinalReply`, and the UI
   rehydrates the durable session after Stop/error so local placeholders disappear.
@@ -214,6 +216,20 @@ must leave fnscope fully usable, and multiple engines must be installable with o
   OpenCode `/provider` variants; unsupported thinking levels are hidden, not invented.
 - Context ceiling is labelled as the fnscope prompt budget and hidden/annotated when an external
   engine owns context; external engine metadata in exports follows.
+
+### Project isolation (`feature/agent-os-catalog-settings` follow-up)
+- Execution scope ids (`s2`, `s4`) repeat in every project conversation, so every scope, event
+  and trace row is keyed by `(session_id, scope_id)` (store schema v18, migrating existing rows
+  with their owning session). Reusing an id in one project never deletes another project's rows;
+  `forget()` still removes only the forgotten project's archive.
+- Broadcast `StreamEvent` frames carry `sessionId`; `GET /api/scopes/{id}/assistant/stream`
+  resolves the route scope's assistant session and drops frames from any other session, plus the
+  optional `scopeId` filter. The UI reconnect effect depends on project + scope and clears live
+  scope maps when the project changes.
+- Pending permission keys include the assistant session, and the permission reply route resolves
+  the route project's session before replying; a same-named scope in another project cannot
+  answer or observe it.
+- No doc vs code gap remains for cross-project trace/thought/approval leakage (drift D-48).
 
 ## Trust-layer verification (Layer 4)
 - Rust: new unit tests for cancellation outcome, pending→running tool lifecycle, interim prose

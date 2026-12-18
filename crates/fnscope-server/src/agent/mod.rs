@@ -6,6 +6,7 @@
 
 pub mod ab;
 pub mod catalog;
+pub mod curated;
 pub mod diagnostics;
 pub mod engine;
 pub mod guidance;

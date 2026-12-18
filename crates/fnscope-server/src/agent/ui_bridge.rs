@@ -171,6 +171,7 @@ pub fn reply_ack(command_id: &str, ack: UiAck) -> bool {
 /// SSE + `POST ui-ack` transport for one turn/scope.
 pub struct SseUiBridge {
     store: Arc<Store>,
+    session_id: String,
     scope_id: String,
 }
 
@@ -179,9 +180,14 @@ pub type UiBridge = SseUiBridge;
 
 impl SseUiBridge {
     /// Builds the SSE bridge for one scope.
-    pub fn new(store: Arc<Store>, scope_id: impl Into<String>) -> Self {
+    pub fn new(
+        store: Arc<Store>,
+        session_id: impl Into<String>,
+        scope_id: impl Into<String>,
+    ) -> Self {
         Self {
             store,
+            session_id: session_id.into(),
             scope_id: scope_id.into(),
         }
     }
@@ -223,6 +229,7 @@ impl SseUiBridge {
         let stored = self
             .store
             .append_agent_event(
+                &self.session_id,
                 &self.scope_id,
                 event.kind(),
                 None,
@@ -231,7 +238,7 @@ impl SseUiBridge {
             .map_err(|error| {
                 BridgeError::Transport(format!("could not record the UI command: {error}"))
             })?;
-        stream::publish(&stored);
+        stream::publish(&self.session_id, &stored);
         Ok(())
     }
 }
@@ -621,7 +628,7 @@ impl UiBridgeTransport for TauriIpcBridge {
 mod tests {
     use super::*;
 
-    fn store() -> (std::path::PathBuf, Arc<Store>) {
+    fn store() -> (std::path::PathBuf, Arc<Store>, String) {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -635,18 +642,18 @@ mod tests {
         store
             .open_agent_scope("s2", &session.id, 2, None, "build", "Scope")
             .expect("scope");
-        (root, store)
+        (root, store, session.id)
     }
 
     #[test]
     fn an_acknowledgement_is_delivered_to_the_waiting_tool() {
-        let (root, store) = store();
-        let bridge = SseUiBridge::new(Arc::clone(&store), "s2");
+        let (root, store, session_id) = store();
+        let bridge = SseUiBridge::new(Arc::clone(&store), session_id.clone(), "s2");
         let handle =
             std::thread::spawn(move || bridge.command("navigate", json!({ "view": "graph" })));
         std::thread::sleep(Duration::from_millis(80));
         let command_id = store
-            .list_agent_events("s2", 0)
+            .list_agent_events(&session_id, "s2", 0)
             .expect("events")
             .into_iter()
             .find(|event| event.kind == "UiCommand")
@@ -666,8 +673,8 @@ mod tests {
 
     #[test]
     fn a_missing_acknowledgement_times_out_cleanly() {
-        let (root, store) = store();
-        let result = SseUiBridge::new(store, "s2").command("highlight", json!({}));
+        let (root, store, session_id) = store();
+        let result = SseUiBridge::new(store, session_id, "s2").command("highlight", json!({}));
         assert_eq!(result["ok"], false);
         assert_eq!(result["timedOut"], true);
         let _ = std::fs::remove_dir_all(root);
@@ -675,8 +682,8 @@ mod tests {
 
     #[test]
     fn the_async_transport_returns_a_typed_timeout() {
-        let (root, store) = store();
-        let bridge = SseUiBridge::new(store, "s2");
+        let (root, store, session_id) = store();
+        let bridge = SseUiBridge::new(store, session_id, "s2");
         let result = pollster::block_on(bridge.execute(
             UiCommand::new("ui.selectBlock", json!({})),
             Duration::from_millis(5),

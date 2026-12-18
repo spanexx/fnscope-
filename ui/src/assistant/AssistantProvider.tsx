@@ -524,6 +524,9 @@ export function AssistantProvider({
   useEffect(() => {
     cancelActiveTurn();
     checkRef.current?.abort();
+    // Scope ids (`s2`) repeat per project; never carry another project's live rows.
+    liveEvents.current.clear();
+    liveTurnIds.current.clear();
     setTurns([]);
     setSessionId(null);
     setQuestion('');
@@ -673,9 +676,9 @@ export function AssistantProvider({
       source.removeEventListener('open', onOpen as EventListener);
       source.close();
     };
-    // The feed is keyed only by the scope id; refetches never tear down EventSource.
+    // The feed is keyed by project + scope; refetches never tear down EventSource.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope?.id, scope?.compatibility]);
+  }, [projectKey, scope?.id, scope?.compatibility]);
 
   // While a turn is in flight keep syncing durable rows, so an SSE lag or a
   // stalled HTTP response still surfaces every persisted thought and tool call.

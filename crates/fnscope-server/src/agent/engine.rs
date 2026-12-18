@@ -618,6 +618,7 @@ fn external_trace_path(engine_id: &str, project_scope_id: &str) -> PathBuf {
 fn emit_raw(
     store: &Store,
     tracer: &Tracer,
+    session_id: &str,
     scope_id: &str,
     kind: &str,
     call_id: Option<&str>,
@@ -630,13 +631,14 @@ fn emit_raw(
     if kind == "WorkspaceInvalidated" {
         *wrote = true;
     }
-    let stored = store.append_agent_event(scope_id, kind, call_id, &payload.to_string())?;
+    let stored =
+        store.append_agent_event(session_id, scope_id, kind, call_id, &payload.to_string())?;
     tracer.record(
         "event",
         format!("{} seq={}", stored.kind, stored.seq),
         Some(json!({ "kind": stored.kind, "seq": stored.seq, "callId": stored.call_id })),
     );
-    crate::agent::stream::publish(&stored);
+    crate::agent::stream::publish(session_id, &stored);
     Ok(())
 }
 
@@ -671,6 +673,7 @@ pub fn run_external_turn(
     )?;
     let tracer = Arc::new(Tracer::new(
         Arc::clone(&input.store),
+        input.session_id.clone(),
         scope_id.clone(),
         Some(external_trace_path(&engine_id, &input.project_scope_id)),
     ));
@@ -698,6 +701,7 @@ pub fn run_external_turn(
     let emitted_open = emit_raw(
         &input.store,
         &tracer,
+        &input.session_id,
         &scope_id,
         "ScopeOpened",
         None,
@@ -752,13 +756,16 @@ pub fn run_external_turn(
     emit_raw(
         &input.store,
         &tracer,
+        &input.session_id,
         &scope_id,
         "ScopeSealed",
         None,
         &json!({ "reason": reason }),
         &mut wrote,
     )?;
-    input.store.seal_agent_scope(&scope_id, "sealed", reason)?;
+    input
+        .store
+        .seal_agent_scope(&input.session_id, &scope_id, "sealed", reason)?;
     tracer.record(
         "turn.seal",
         format!("status={status} reason={reason} wrote={wrote}"),
@@ -979,6 +986,7 @@ fn drive_external_adapter(
                     emit_raw(
                         &input.store,
                         tracer,
+                        &input.session_id,
                         &scope_id,
                         kind,
                         call_id,
@@ -1011,6 +1019,7 @@ fn drive_external_adapter(
                 let _ = emit_raw(
                     &input.store,
                     tracer,
+                    &input.session_id,
                     &scope_id,
                     "FinalReply",
                     None,
@@ -1030,6 +1039,7 @@ fn drive_external_adapter(
                 let _ = emit_raw(
                     &input.store,
                     tracer,
+                    &input.session_id,
                     &scope_id,
                     "ActionFailed",
                     None,
@@ -1331,7 +1341,7 @@ printf '%s\n' '{"type":"final","content":"external done"}'
             Some("thread_42".to_owned())
         );
         let events = store
-            .list_agent_events(&result.scope_id, 0)
+            .list_agent_events(&session.id, &result.scope_id, 0)
             .expect("events");
         let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
         assert!(kinds.contains(&"ScopeOpened"));
@@ -1341,7 +1351,7 @@ printf '%s\n' '{"type":"final","content":"external done"}'
         assert!(kinds.contains(&"FinalReply"));
         assert!(kinds.contains(&"ScopeSealed"));
         let traces = store
-            .list_agent_traces(&result.scope_id, 0)
+            .list_agent_traces(&session.id, &result.scope_id, 0)
             .expect("traces");
         assert!(traces.iter().any(|trace| trace.stage == "adapter.start"));
         assert!(traces.iter().any(|trace| trace.stage == "session.bind"));
@@ -1363,7 +1373,12 @@ printf '%s\n' '{"type":"final","content":"external done"}'
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let tracer = Arc::new(Tracer::new(Arc::clone(&store), "s1", None));
+        let tracer = Arc::new(Tracer::new(
+            Arc::clone(&store),
+            session.id.clone(),
+            "s1",
+            None,
+        ));
         registry.set_active_tracer("project-a", Arc::clone(&tracer));
         assert!(registry.active_tracer("project-a").is_some());
         assert!(registry.active_tracer("project-b").is_none());

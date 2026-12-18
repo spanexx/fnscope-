@@ -110,6 +110,9 @@ pub fn describe_action(call: &ToolCall) -> String {
                 }
             )
         }
+        name if name.starts_with("ui.") || name.starts_with("app.") => {
+            format!("Screen  {name}")
+        }
         other => format!("Run  {other}"),
     }
 }

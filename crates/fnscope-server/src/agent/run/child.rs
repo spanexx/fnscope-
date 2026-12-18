@@ -75,7 +75,12 @@ impl ExternalHarness for ChildHarness {
         )
         .map_err(|error| error.to_string())?;
         self.store
-            .seal_agent_scope(&scope_id, "sealed", outcome.reason.as_str())
+            .seal_agent_scope(
+                &self.session_id,
+                &scope_id,
+                "sealed",
+                outcome.reason.as_str(),
+            )
             .map_err(|error| error.to_string())?;
         Ok(TaskOutcome {
             scope_id,

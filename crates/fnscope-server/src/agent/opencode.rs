@@ -419,6 +419,8 @@ pub struct OpencodeManager {
     installed_binary: Mutex<Option<PathBuf>>,
     /// Per-user engines directory scanned for an installed OpenCode binary.
     engine_dir: Mutex<Option<PathBuf>>,
+    /// Last `/provider` catalog fetched from a live sidecar (models + variants).
+    provider_catalog: Mutex<Option<Value>>,
 }
 
 impl OpencodeManager {
@@ -431,6 +433,7 @@ impl OpencodeManager {
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
         }
     }
 
@@ -579,6 +582,22 @@ impl OpencodeManager {
             binary: self.binary_display(),
             reason,
         }
+    }
+
+    /// Returns the last cached OpenCode `/provider` catalog, when a sidecar has answered.
+    pub fn provider_catalog(&self) -> Option<Value> {
+        self.provider_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Stores the latest `/provider` catalog fetched from a live sidecar.
+    fn set_provider_catalog(&self, value: Value) {
+        *self
+            .provider_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
     }
 
     /// Returns the live sidecar for a project scope, spawning it on first use.
@@ -737,6 +756,8 @@ pub struct OpencodeTurnInput {
     pub context: String,
     /// Saved fnscope AI provider settings projected into OpenCode.
     pub provider: Option<OpencodeProvider>,
+    /// Optional reasoning/thinking variant selected in AI settings.
+    pub thinking: Option<String>,
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
 }
@@ -1235,6 +1256,7 @@ fn ensure_session(
 /// Persists then broadcasts one controller-shaped event for this scope.
 struct Emitter {
     store: Arc<Store>,
+    session_id: String,
     scope_id: String,
     tracer: Option<Arc<Tracer>>,
     error: Option<String>,
@@ -1242,13 +1264,20 @@ struct Emitter {
 }
 
 impl Emitter {
-    fn new(store: Arc<Store>, scope_id: String) -> Self {
-        Self::with_tracer(store, scope_id, None)
+    #[cfg(test)]
+    fn new(store: Arc<Store>, session_id: String, scope_id: String) -> Self {
+        Self::with_tracer(store, session_id, scope_id, None)
     }
 
-    fn with_tracer(store: Arc<Store>, scope_id: String, tracer: Option<Arc<Tracer>>) -> Self {
+    fn with_tracer(
+        store: Arc<Store>,
+        session_id: String,
+        scope_id: String,
+        tracer: Option<Arc<Tracer>>,
+    ) -> Self {
         Self {
             store,
+            session_id,
             scope_id,
             tracer,
             error: None,
@@ -1269,10 +1298,13 @@ impl Emitter {
         let kind = event.kind();
         let call_id = event.call_id().map(str::to_owned);
         let payload = event.payload().to_string();
-        match self
-            .store
-            .append_agent_event(&self.scope_id, kind, call_id.as_deref(), &payload)
-        {
+        match self.store.append_agent_event(
+            &self.session_id,
+            &self.scope_id,
+            kind,
+            call_id.as_deref(),
+            &payload,
+        ) {
             Ok(stored) => {
                 self.trace(
                     "event",
@@ -1283,7 +1315,7 @@ impl Emitter {
                         "callId": stored.call_id,
                     })),
                 );
-                stream::publish(&stored)
+                stream::publish(&self.session_id, &stored)
             }
             Err(error) => {
                 self.trace(
@@ -1326,16 +1358,16 @@ fn tool_suffix(tool: &str) -> &str {
     tool.strip_prefix("fnscope_").unwrap_or(tool)
 }
 
-/// Maps a prefixed MCP tool back to the canonical fnscope catalog name for labels.
+/// Maps a prefixed or MCP-underscored tool back to the canonical fnscope catalog name.
 fn canonical_tool_name(tool: &str) -> String {
-    let Some(rest) = tool.strip_prefix("fnscope_") else {
-        return tool.to_owned();
-    };
+    let rest = tool.strip_prefix("fnscope_").unwrap_or(tool);
     for (prefix, namespace) in [
         ("workspace_", "workspace"),
         ("blueprint_", "blueprint"),
         ("terminal_", "terminal"),
         ("tools_", "tools"),
+        ("ui_", "ui"),
+        ("app_", "app"),
     ] {
         if let Some(tail) = rest.strip_prefix(prefix) {
             return format!("{namespace}.{tail}");
@@ -2147,6 +2179,7 @@ pub fn run_turn(
     )?;
     let tracer = Arc::new(Tracer::new(
         Arc::clone(&input.store),
+        input.session_id.clone(),
         scope_id.clone(),
         Some(trace_log_path(&input.project_scope_id)),
     ));
@@ -2177,6 +2210,7 @@ pub fn run_turn(
     manager.set_active_tracer(&input.project_scope_id, Arc::clone(&tracer));
     let mut emitter = Emitter::with_tracer(
         Arc::clone(&input.store),
+        input.session_id.clone(),
         scope_id.clone(),
         Some(Arc::clone(&tracer)),
     );
@@ -2222,7 +2256,9 @@ pub fn run_turn(
     emitter.emit(AgentEvent::ScopeSealed {
         reason: reason.to_owned(),
     });
-    input.store.seal_agent_scope(&scope_id, "sealed", reason)?;
+    input
+        .store
+        .seal_agent_scope(&input.session_id, &scope_id, "sealed", reason)?;
     tracer.record(
         "turn.seal",
         format!("status={status} reason={reason} wrote={}", emitter.wrote),
@@ -2624,8 +2660,13 @@ fn handle_permission_event(
                 resources,
                 preview,
             });
-            let reply =
-                permission::wait_until(execution_scope, &request_id, deadline, &input.cancel);
+            let reply = permission::wait_until(
+                &input.session_id,
+                execution_scope,
+                &request_id,
+                deadline,
+                &input.cancel,
+            );
             let (label, feedback) = match &reply {
                 PermissionReply::Once => ("once", None),
                 PermissionReply::Always => ("always", None),
@@ -2732,6 +2773,11 @@ fn run_sidecar_turn(
         input.provider.as_ref(),
     )?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
+    if let Ok((status, catalog)) = client.get_json("/provider") {
+        if status == 200 {
+            manager.set_provider_catalog(catalog);
+        }
+    }
     let session_id = ensure_session(
         &client,
         &input.store,
@@ -2761,6 +2807,7 @@ fn run_sidecar_turn(
         prompt_model
             .as_ref()
             .map(|(provider, model)| (provider.as_str(), model.as_str())),
+        input.thinking.as_deref(),
     );
     trace(
         "prompt.send",
@@ -3107,6 +3154,7 @@ fn sidecar_prompt_body(
     mode: &str,
     agent: &str,
     model: Option<(&str, &str)>,
+    thinking: Option<&str>,
 ) -> Value {
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
@@ -3115,6 +3163,12 @@ fn sidecar_prompt_body(
     });
     if let Some((provider, model)) = model {
         body["model"] = json!({ "providerID": provider, "modelID": model });
+    }
+    if let Some(variant) = thinking
+        .map(crate::agent::curated::normalize_thinking)
+        .filter(|variant| !variant.is_empty() && variant != "default")
+    {
+        body["variant"] = json!(variant);
     }
     body
 }
@@ -3208,6 +3262,8 @@ mod tests {
             canonical_tool_name("fnscope_blueprint_upsertSchema"),
             "blueprint.upsertSchema"
         );
+        assert_eq!(canonical_tool_name("ui_switchView"), "ui.switchView");
+        assert_eq!(canonical_tool_name("app_navigate"), "app.navigate");
         assert_eq!(canonical_tool_name("bash"), "bash");
         let label = tool_action_label(
             "fnscope_workspace_write_file",
@@ -3271,7 +3327,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let message = assistant_message(
             "msg_a",
@@ -3287,7 +3343,7 @@ mod tests {
         state.observe_messages(&[message], &mut emitter);
         state.finish(&mut emitter);
         let kinds = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .map(|event| event.kind)
@@ -3305,6 +3361,7 @@ mod tests {
             "plan",
             "build",
             Some(("fnscope", "model-x")),
+            Some("high"),
         );
         let system = body["system"].as_str().expect("system guidance");
         assert!(system.contains("fnscope runtime rules"));
@@ -3313,7 +3370,10 @@ mod tests {
         assert_eq!(body["agent"], "build");
         assert_eq!(body["model"]["providerID"], "fnscope");
         assert_eq!(body["model"]["modelID"], "model-x");
+        assert_eq!(body["variant"], "high");
         assert_eq!(body["parts"][0]["text"], "User request");
+        let default = sidecar_prompt_body("x", "build", "build", None, Some("default"));
+        assert!(default.get("variant").is_none());
     }
 
     #[test]
@@ -3356,7 +3416,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let tool = |status: &str, output: Option<&str>| {
             let mut tool_state = json!({
@@ -3378,7 +3438,7 @@ mod tests {
         );
         let kinds = |store: &Store| -> Vec<String> {
             store
-                .list_agent_events("s1", 0)
+                .list_agent_events(&session.id, "s1", 0)
                 .expect("events")
                 .into_iter()
                 .map(|event| event.kind)
@@ -3449,7 +3509,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let message = assistant_message(
             "msg_interim",
@@ -3464,7 +3524,9 @@ mod tests {
             ],
         );
         state.observe_messages(&[message], &mut emitter);
-        let events = store.list_agent_events("s1", 0).expect("events");
+        let events = store
+            .list_agent_events(&session.id, "s1", 0)
+            .expect("events");
         let interim: Vec<_> = events
             .iter()
             .filter(|event| event.kind == "InterimMessage")
@@ -3525,7 +3587,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let running = assistant_message(
             "msg_a",
@@ -3569,7 +3631,7 @@ mod tests {
         let answer = state.finish(&mut emitter);
         assert_eq!(answer, "Final answer.");
         let events = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .map(|event| event.kind)
@@ -3700,7 +3762,7 @@ mod tests {
         store
             .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
             .expect("scope");
-        let mut emitter = Emitter::new(Arc::clone(&store), "s1".to_owned());
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
         let mut state = TurnState::new(HashSet::new());
         let event = |kind: &str, properties: Value| json!({ "id": "evt_test", "type": kind, "properties": properties });
 
@@ -3735,7 +3797,7 @@ mod tests {
         }
         let kinds = |store: &Store| -> Vec<String> {
             store
-                .list_agent_events("s1", 0)
+                .list_agent_events(&session.id, "s1", 0)
                 .expect("events")
                 .into_iter()
                 .map(|event| event.kind)
@@ -3757,7 +3819,7 @@ mod tests {
             1
         );
         let delta_texts: Vec<String> = store
-            .list_agent_events("s1", 0)
+            .list_agent_events(&session.id, "s1", 0)
             .expect("events")
             .into_iter()
             .filter(|event| event.kind == "ThoughtDelta")

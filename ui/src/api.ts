@@ -1025,6 +1025,16 @@ export async function fetchScopeTrace(
 }
 
 /** Lists installed agent engines and the active operating-system selection. */
+export async function fetchAgentCatalog(
+  signal?: AbortSignal
+): Promise<AgentCatalogResponse> {
+  const raw = await requestJson('/api/agent/catalog', { signal });
+  if (!isRecord(raw) || !Array.isArray(raw.engines) || !Array.isArray(raw.models)) {
+    throw new SyntaxError('agent catalog response is malformed');
+  }
+  return raw as unknown as AgentCatalogResponse;
+}
+
 export async function fetchAgentEngines(
   signal?: AbortSignal
 ): Promise<AgentEnginesResponse> {

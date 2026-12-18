@@ -221,6 +221,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/app.css", get(app_css))
         .route("/api/health", get(health))
         .route("/api/agent/engines", get(agent_engines))
+        .route("/api/agent/catalog", get(agent_catalog))
         .route("/api/agent/ab", post(agent_ab))
         .route(
             "/api/agent/engines/opencode/install",
@@ -569,6 +570,50 @@ async fn agent_engines(
 ) -> Json<agent::engine::EngineListResponse> {
     state.engines.refresh_manifests();
     Json(state.engines.list())
+}
+
+/// GET /api/agent/catalog - curated agent catalog, provider models and thinking variants.
+async fn agent_catalog(
+    State(state): State<Arc<AppState>>,
+) -> Json<agent::curated::AgentCatalogResponse> {
+    state.engines.refresh_manifests();
+    let settings = snapshot_settings(&state);
+    let api_key = settings.request_key();
+    let fallback_model = settings.model.clone();
+    let fetch_base = if settings.configured() {
+        settings.base_url.clone()
+    } else {
+        String::new()
+    };
+    let provider_catalog = state.opencode.provider_catalog();
+    let fallback_for_error = fallback_model.clone();
+    let models = tokio::task::spawn_blocking(move || {
+        agent::curated::model_options(
+            &fetch_base,
+            api_key.as_deref(),
+            &fallback_model,
+            provider_catalog.as_ref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        vec![agent::curated::ModelOption {
+            id: fallback_for_error.clone(),
+            label: fallback_for_error.clone(),
+            vision: crate::ai_settings::is_vision_model(&fallback_for_error),
+            thinking: Vec::new(),
+        }]
+    });
+    Json(agent::curated::response(&state.engines, &settings, models))
+}
+
+/// Clones the effective AI settings for catalog assembly without holding the lock.
+fn snapshot_settings(state: &AppState) -> ai_settings::AiSettings {
+    let ai = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ai.settings.clone()
 }
 
 /// Request body for the automatic MCP-vs-CLI A/B runner.
@@ -2117,9 +2162,16 @@ fn mcp_context(
         .as_ref()
         .map(|tracer| tracer.scope_id().to_owned())
         .unwrap_or_else(|| scope.id.clone());
+    let session_id = store
+        .get_assistant_session(&session_scope_key(&scope))
+        .ok()
+        .flatten()
+        .map(|session| session.id)
+        .unwrap_or_default();
     let ui: Arc<dyn agent::ui_bridge::UiBridgeTransport> = state.ui_bridge().unwrap_or_else(|| {
         Arc::new(agent::ui_bridge::SseUiBridge::new(
             Arc::clone(&store),
+            session_id.clone(),
             tool_scope_id.clone(),
         ))
     });
@@ -2731,6 +2783,7 @@ async fn answer_in_scope(
         session_compaction_mode,
         provider_base_url,
         provider_api_key,
+        thinking,
     ) = {
         let ai = state
             .ai
@@ -2744,6 +2797,7 @@ async fn answer_in_scope(
             ai.settings.compaction_mode.clone(),
             ai.settings.base_url.clone(),
             ai.settings.request_key(),
+            ai.settings.thinking.clone(),
         )
     };
     let active_engine = state.engines.active_id();
@@ -3042,6 +3096,7 @@ async fn answer_in_scope(
                         model: model.clone(),
                         api_key: provider_api_key,
                     }),
+                    thinking: (!thinking.trim().is_empty()).then_some(thinking.clone()),
                     cancel: cancel.clone(),
                 };
                 let manager = Arc::clone(&state.opencode);
@@ -3658,15 +3713,22 @@ async fn scoped_agent_scope_trace(
     if scope_id.len() > 80 || !scope_id.starts_with('s') || scope_id.contains('/') {
         return error_response(StatusCode::BAD_REQUEST, "invalid scope id".to_owned());
     }
-    if state.registry.scope(&id).is_none() {
+    let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
-    }
+    };
     let Some(store) = state.registry.store() else {
         return unknown_scope(&id);
     };
+    let key = session_scope_key(&scope);
     let after = query.after.max(0);
-    let loaded = tokio::task::spawn_blocking(move || {
-        agent::trace::load_scope_trace(&store, &scope_id, after)
+    let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let Some(session) = store.get_assistant_session(&key)? else {
+            return Ok(agent::trace::ScopeTraceResponse {
+                scope_id,
+                entries: Vec::new(),
+            });
+        };
+        agent::trace::load_scope_trace(&store, &session.id, &scope_id, after)
     })
     .await;
     match loaded {
@@ -3698,13 +3760,30 @@ async fn scoped_agent_stream(
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
     }
-    if state.registry.scope(&id).is_none() {
+    let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
-    }
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let session_id = match store.get_or_create_assistant_session(&session_scope_key(&scope)) {
+        Ok(session) => session.id,
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not resolve the stream session: {error}"),
+            )
+        }
+    };
     let filter = query.scope_id.map(|value| value.trim().to_owned());
     let receiver = agent::stream::subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
         Ok(event) => {
+            // Frames are namespaced by assistant session: two projects reusing `s2`
+            // must never see each other's scopes or approvals.
+            if event.session_id != session_id {
+                return None;
+            }
             if let Some(filter) = filter.as_deref() {
                 if event.scope_id != filter {
                     return None;
@@ -3743,16 +3822,34 @@ async fn scoped_agent_permission_reply(
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
     }
-    if state.registry.scope(&id).is_none() {
+    let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
-    }
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
     let Some(reply) = agent::permission::parse_reply(&body.reply, body.feedback) else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "reply must be once, always or reject".to_owned(),
         );
     };
-    if agent::permission::reply(scope_id.trim(), call_id.trim(), reply) {
+    let session_id = match store.get_assistant_session(&session_scope_key(&scope)) {
+        Ok(Some(session)) => session.id,
+        Ok(None) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "no pending permission request for this call".to_owned(),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not resolve the permission session: {error}"),
+            )
+        }
+    };
+    if agent::permission::reply(&session_id, scope_id.trim(), call_id.trim(), reply) {
         Json(json!({ "ok": true, "replied": true })).into_response()
     } else {
         error_response(
@@ -8059,6 +8156,7 @@ mod tests {
             .expect("open scope");
         store
             .append_agent_event(
+                &session.id,
                 &scope_id,
                 "ScopeOpened",
                 None,
@@ -8085,6 +8183,62 @@ mod tests {
         assert_eq!(live["scope"]["status"], "open");
         assert_eq!(live["events"].as_array().map(Vec::len), Some(1));
         assert_eq!(live["events"][0]["kind"], "ScopeOpened");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn assistant_stream_drops_another_projects_events_that_reuse_the_same_scope_id() {
+        let (state, root, dir) = assistant_store_state(None);
+        let app = build_router(Arc::clone(&state));
+        let store = state.registry.store().expect("store");
+        let own = store
+            .get_or_create_assistant_session(&root)
+            .expect("own session");
+        let foreign = store
+            .get_or_create_assistant_session("/projects/some-other-project")
+            .expect("foreign session");
+        let response = call(
+            app,
+            Request::builder()
+                .uri("/api/scopes/default/assistant/stream")
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut events = response.into_body().into_data_stream();
+        let foreign_event = fnscope_store::AgentEvent {
+            id: "ae_foreign".to_owned(),
+            scope_id: "s2".to_owned(),
+            seq: 1,
+            kind: "Observation".to_owned(),
+            call_id: None,
+            payload_json: r#"{"from":"foreign"}"#.to_owned(),
+            created_at: "now".to_owned(),
+        };
+        let own_event = fnscope_store::AgentEvent {
+            id: "ae_own".to_owned(),
+            scope_id: "s2".to_owned(),
+            seq: 1,
+            kind: "ScopeOpened".to_owned(),
+            call_id: None,
+            payload_json: r#"{"from":"own"}"#.to_owned(),
+            created_at: "now".to_owned(),
+        };
+        agent::stream::publish(&foreign.id, &foreign_event);
+        agent::stream::publish(&own.id, &own_event);
+        let chunk = next_sse_chunk(&mut events, Duration::from_secs(5)).await;
+        assert!(chunk.contains(&own.id), "own frame missing: {chunk}");
+        assert!(chunk.contains("ScopeOpened"), "own frame missing: {chunk}");
+        assert!(
+            chunk.contains("\"sessionId\""),
+            "session id missing: {chunk}"
+        );
+        assert!(
+            !chunk.contains(&foreign.id) && !chunk.contains("Observation"),
+            "foreign project frame leaked into this stream: {chunk}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

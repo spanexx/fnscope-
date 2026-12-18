@@ -12,6 +12,8 @@ const STORE_RETRY_DELAYS_MS: [u64; 4] = [10, 25, 50, 100];
 pub(super) struct StoreSink {
     /// Shared store that owns the scope rows.
     pub(super) store: Arc<Store>,
+    /// Owning assistant session for session-scoped scope/event keys.
+    pub(super) session_id: String,
     /// Scope whose events this sink appends.
     pub(super) scope_id: String,
     /// First persistence error, surfaced after the controller run.
@@ -25,7 +27,7 @@ impl EventSink for StoreSink {
     /// only the completed thought is persisted when the step finishes.
     fn emit_live(&mut self, event: AgentEvent) {
         if matches!(event, AgentEvent::ThoughtDelta { .. }) {
-            stream::publish_transient(&self.scope_id, &event);
+            stream::publish_transient(&self.session_id, &self.scope_id, &event);
             return;
         }
         self.emit(event);
@@ -39,12 +41,13 @@ impl EventSink for StoreSink {
         let call_id = event.call_id().map(str::to_owned);
         let payload = event.payload().to_string();
         let store = Arc::clone(&self.store);
+        let session_id = self.session_id.clone();
         let scope_id = self.scope_id.clone();
         let result = with_transient_retry(|| {
-            store.append_agent_event(&scope_id, kind, call_id.as_deref(), &payload)
+            store.append_agent_event(&session_id, &scope_id, kind, call_id.as_deref(), &payload)
         });
         match result {
-            Ok(stored) => stream::publish(&stored),
+            Ok(stored) => stream::publish(&self.session_id, &stored),
             Err(error) => {
                 // Record the first failure but keep trying later events: one busy
                 // write must not hide the rest of the turn from the transcript.
@@ -122,6 +125,7 @@ mod tests {
             .expect("scope");
         let mut sink = StoreSink {
             store: Arc::clone(&store),
+            session_id: session.id.clone(),
             scope_id: scope_id.clone(),
             error: None,
             wrote: false,
@@ -146,7 +150,7 @@ mod tests {
         }
         assert!(seen_live, "live substream should receive the delta");
         assert!(store
-            .list_agent_events(&scope_id, 0)
+            .list_agent_events(&session.id, &scope_id, 0)
             .expect("events")
             .is_empty());
         sink.emit(AgentEvent::ThoughtCompleted {
@@ -155,7 +159,9 @@ mod tests {
             summary: "word".to_owned(),
             full_text: Some("word word".to_owned()),
         });
-        let events = store.list_agent_events(&scope_id, 0).expect("events");
+        let events = store
+            .list_agent_events(&session.id, &scope_id, 0)
+            .expect("events");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "ThoughtCompleted");
         let _ = std::fs::remove_dir_all(dir);
