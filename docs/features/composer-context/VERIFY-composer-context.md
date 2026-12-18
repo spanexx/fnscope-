@@ -199,4 +199,13 @@ Verification:
     `top-[52px] left-[52px]`, panel top 66 = icon bottom 58 + 8, `maxHeight: 808px`.
   - Restored checkpoint to `(175,734)` and composer height `0`.
 
-Surface delivery: PENDING workflow on this commit.
+Surface delivery: workflow run `50392572160` on `feature/goal-concepts` completed
+`success` (all five package jobs: Windows CLI, Windows x64, Linux x64, macOS Intel and
+Apple Silicon; publish skipped). Windows CLI reinstalled via
+`scripts/install-windows-cli.sh` from artifact `cli-windows-x64` (`fnscope 0.19.0`,
+ui stamp `5e2820cb4e43f2b1`). Tauri NSIS bundle `fnscope_0.19.0_x64-setup.exe` from
+artifact `desktop-windows-x64` installed silently over the per-user install and the
+desktop app reopened; its loopback health on port 50434 reports
+`ui_hash: 5e2820cb4e43f2b1`, `version: 0.19.0`, `ok: true`.
+`bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and
+Tauri desktop all carry UI sources 5e2820cb4e43f2b1`.
