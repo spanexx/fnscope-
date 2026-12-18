@@ -462,6 +462,22 @@ export interface ScopeEventsResponse {
   };
 }
 
+/** One persisted diagnostic trace entry for an Execution Scope. */
+export interface AgentTraceEntry {
+  scopeId: string;
+  seq: number;
+  at: string;
+  stage: string;
+  message: string;
+  data?: unknown;
+}
+
+/** Body of the per-scope trace route. */
+export interface ScopeTraceResponse {
+  scopeId: string;
+  entries: AgentTraceEntry[];
+}
+
 /** Request body; `include` names direct neighbours whose source may join this turn. */
 export interface AssistantRequest {
   fnId: string;
@@ -614,12 +630,20 @@ export interface TerminalOutput {
   text: string;
 }
 
+/** Effective assistant runtime chosen by the server. */
+export type AgentRuntime = 'opencode' | 'builtin';
+
+/** Saved assistant runtime preference; auto prefers OpenCode when installed. */
+export type AgentRuntimePreference = 'auto' | 'opencode' | 'builtin';
+
 /** Health payload; assistant setup is separate from server liveness. */
 export interface HealthStatus {
   ok: boolean;
   tool: string;
   assistant?: {
     configured: boolean;
+    agentRuntime?: AgentRuntime;
+    opencodeAvailable?: boolean;
   };
 }
 
@@ -641,6 +665,16 @@ export interface AiSettings {
   tokenCeiling: AssistantTokenCeiling;
   /** Culture-note compaction mode persisted in ai.json. */
   compactionMode: AssistantCompactionMode;
+  /** Effective assistant runtime reported by the server. */
+  agentRuntime?: AgentRuntime;
+  /** Saved runtime preference: auto, opencode or builtin. */
+  agentRuntimePreference?: AgentRuntimePreference;
+  /** True when the server discovered an OpenCode binary. */
+  opencodeAvailable?: boolean;
+  /** Display path of the discovered OpenCode binary. */
+  opencodeBinary?: string;
+  /** Why OpenCode is unavailable, when it is. */
+  opencodeReason?: string | null;
   error?: string;
 }
 
@@ -653,6 +687,7 @@ export interface AiSettingsUpdate {
   enrichScans: boolean;
   tokenCeiling: AssistantTokenCeiling;
   compactionMode: AssistantCompactionMode;
+  agentRuntime?: AgentRuntimePreference;
 }
 
 /** Result of one tiny model request. */

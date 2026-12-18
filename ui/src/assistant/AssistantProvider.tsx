@@ -42,6 +42,7 @@ import {
 import type {
   AgentEventView,
   AgentFocus,
+  AgentRuntime,
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
@@ -129,6 +130,8 @@ export interface AssistantRuntime {
   graph: FnGraph | null;
   neighbours: FnRecord[];
   configured: boolean | null;
+  /** Effective assistant runtime reported by the server health probe. */
+  agentRuntime: AgentRuntime | null;
   /** Durable assistant session id, once the archive route or an ask returns it. */
   sessionId: string | null;
   turns: Turn[];
@@ -248,6 +251,7 @@ export function AssistantProvider({
   children,
 }: AssistantProviderProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [agentRuntime, setAgentRuntime] = useState<AgentRuntime | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
@@ -583,7 +587,10 @@ export function AssistantProvider({
   useEffect(() => {
     const controller = new AbortController();
     fetchHealth(controller.signal)
-      .then((health) => setConfigured(health.assistant?.configured ?? null))
+      .then((health) => {
+        setConfigured(health.assistant?.configured ?? null);
+        setAgentRuntime(health.assistant?.agentRuntime ?? null);
+      })
       .catch(() => {
         // An older server may not report assistant capability; the first ask decides.
       });
@@ -976,6 +983,7 @@ export function AssistantProvider({
       graph,
       neighbours,
       configured,
+      agentRuntime,
       sessionId,
       turns,
       question,
@@ -1023,6 +1031,7 @@ export function AssistantProvider({
       graph,
       neighbours,
       configured,
+      agentRuntime,
       sessionId,
       turns,
       question,

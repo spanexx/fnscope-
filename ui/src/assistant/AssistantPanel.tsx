@@ -34,7 +34,7 @@ import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
-import { fetchScopeEvents } from '../api';
+import { fetchScopeEvents, fetchScopeTrace } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
 import { scopeEventSteps, scopeGroups, scopeTasks, type ScopeEventStep } from './agentEvents';
@@ -109,6 +109,7 @@ export default function AssistantPanel({
     fn,
     neighbours,
     configured,
+    agentRuntime,
     sessionId,
     turns,
     question,
@@ -347,13 +348,19 @@ export default function AssistantPanel({
     // Refresh persisted rows first so a mid-stream or stalled turn exports
     // everything SQLite already has, not just what SSE happened to deliver.
     let exportTurns = turns;
+    const traces: Record<string, Awaited<ReturnType<typeof fetchScopeTrace>>> = {};
     if (!scope.compatibility) {
       exportTurns = await Promise.all(
         turns.map(async (turn) => {
           if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+          const scopeId = `s${turn.seq}`;
           try {
-            const events = await fetchScopeEvents(scope, `s${turn.seq}`);
+            const [events, trace] = await Promise.all([
+              fetchScopeEvents(scope, scopeId),
+              fetchScopeTrace(scope, scopeId).catch(() => []),
+            ]);
             const childScopes = await fetchChildScopes(scope, events.events);
+            if (trace.length) traces[scopeId] = trace;
             return {
               ...turn,
               events: events.events,
@@ -372,6 +379,8 @@ export default function AssistantPanel({
       mode,
       access,
       focus,
+      traces,
+      runtime: { agent: agentRuntime },
     });
     const text =
       format === 'json'
@@ -1068,6 +1077,18 @@ export default function AssistantPanel({
           >
             {scopeText}
           </span>
+          {agentRuntime ? (
+            <span
+              title={
+                agentRuntime === 'opencode'
+                  ? 'Assistant turns run through the local OpenCode sidecar'
+                  : 'Assistant turns run through the built-in controller'
+              }
+              className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted"
+            >
+              {agentRuntime === 'opencode' ? 'OpenCode' : 'Built-in'}
+            </span>
+          ) : null}
           <div className="flex shrink-0 items-center gap-0.5">
             <IconButton
               label="Clear Working Focus"

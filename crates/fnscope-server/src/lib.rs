@@ -116,6 +116,8 @@ pub(crate) struct AppState {
     runs: Arc<agent::runs::AgentRuns>,
     /// Runtime-composed UI transport; `None` uses the default loopback SSE bridge.
     ui_bridge: RwLock<Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>>>,
+    /// Optional OpenCode sidecar runtime selected by `FNSCOPE_AGENT_RUNTIME=opencode`.
+    opencode: Arc<agent::opencode::OpencodeManager>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -134,6 +136,8 @@ impl AppState {
         let bind = config.bind;
         let ai_config_path = ai_settings::config_path(config.db_path.as_deref());
         let ai = load_ai_runtime(&ai_config_path);
+        let opencode = Arc::new(agent::opencode::OpencodeManager::from_env());
+        opencode.apply_preference(&ai.settings.agent_runtime);
         Self {
             registry: workspace::ScopeRegistry::new(config),
             bind,
@@ -143,6 +147,7 @@ impl AppState {
             terminal: Arc::new(terminal::SessionRegistry::new()),
             runs: Arc::new(agent::runs::AgentRuns::new()),
             ui_bridge: RwLock::new(None),
+            opencode,
         }
     }
 
@@ -256,6 +261,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             get(scoped_agent_scope_events),
         )
         .route(
+            "/api/scopes/{id}/assistant/scopes/{scope_id}/trace",
+            get(scoped_agent_scope_trace),
+        )
+        .route(
             "/api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}",
             post(scoped_agent_permission_reply),
         )
@@ -266,6 +275,17 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/assistant/stream",
             get(scoped_agent_stream),
+        )
+        .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
+        .route(
+            "/api/scopes/{id}/agent/tools/call",
+            post(scoped_agent_tool_call),
+        )
+        .route(
+            "/api/scopes/{id}/agent/mcp",
+            post(scoped_agent_mcp)
+                .get(scoped_agent_mcp_no_stream)
+                .delete(scoped_agent_mcp_no_stream),
         )
         .route("/api/assistant/session", get(assistant_session))
         .route(
@@ -496,20 +516,26 @@ async fn tool_manifest() -> Json<Value> {
     Json(json!({ "tools": tools }))
 }
 
-/// Reports liveness plus whether an assistant model backend is configured.
+/// Reports liveness plus whether an assistant runtime can answer a turn.
 async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let configured = state
+    let backend_configured = state
         .ai
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .backend
         .is_some();
+    let opencode = state.opencode.status();
+    let configured = backend_configured || opencode.runtime == "opencode";
     Json(json!({
         "ok": true,
         "tool": "fnscope",
         "version": env!("CARGO_PKG_VERSION"),
         "ui_hash": ui_build_hash(),
-        "assistant": { "configured": configured },
+        "assistant": {
+            "configured": configured,
+            "agentRuntime": opencode.runtime,
+            "opencodeAvailable": opencode.available,
+        },
     }))
 }
 
@@ -1800,6 +1826,149 @@ async fn fn_graph(State(state): State<Arc<AppState>>) -> Response {
     graph_for_scope(&state, &default_scope).await
 }
 
+/// Request body for one native tool call through the MCP bridge.
+#[derive(Deserialize)]
+struct AgentToolCallRequest {
+    /// Native tool name, e.g. `workspace.write_file`.
+    name: String,
+    /// Validated by the tool's own advertised schema at dispatch time.
+    #[serde(default)]
+    arguments: Value,
+}
+
+/// Builds the native-tool bridge context for one registered project scope.
+fn mcp_context(
+    state: &AppState,
+    scope: &ScopeConfig,
+) -> Result<agent::mcp_bridge::McpContext, Response> {
+    let Some(store) = state.registry.store() else {
+        return Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        ));
+    };
+    Ok(agent::mcp_bridge::McpContext {
+        scope_id: scope.id.clone(),
+        root: scope.scan_root.clone(),
+        terminal: Arc::clone(&state.terminal),
+        store,
+    })
+}
+
+/// Lists the backend-executable native tools for one project scope over MCP.
+async fn scoped_agent_tools(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let ctx = match mcp_context(&state, &scope) {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
+    };
+    let listed = tokio::task::spawn_blocking(move || agent::mcp_bridge::list_tools(&ctx)).await;
+    match listed {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("agent tool list task failed: {error}"),
+        ),
+    }
+}
+
+/// Executes one native tool for an external MCP host without a browser turn.
+async fn scoped_agent_tool_call(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(request): Json<AgentToolCallRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let ctx = match mcp_context(&state, &scope) {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
+    };
+    let name = request.name.trim().to_owned();
+    if name.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "tool name is required".to_owned());
+    }
+    let arguments = if request.arguments.is_null() {
+        json!({})
+    } else {
+        request.arguments
+    };
+    let called =
+        tokio::task::spawn_blocking(move || agent::mcp_bridge::call_tool(&ctx, &name, arguments))
+            .await;
+    match called {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("agent tool call task failed: {error}"),
+        ),
+    }
+}
+
+/// Serves stateless MCP Streamable HTTP JSON-RPC for one project scope.
+///
+/// The desktop, CLI and browser servers all expose this endpoint, so OpenCode
+/// connects directly to the live server without needing a CLI binary or child
+/// stdio bridge.
+async fn scoped_agent_mcp(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let ctx = match mcp_context(&state, &scope) {
+        Ok(ctx) => ctx,
+        Err(response) => return response,
+    };
+    let tracer = state.opencode.active_tracer(&id);
+    let handled = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let tracer = tracer.as_deref();
+        if body.is_array() {
+            let responses: Vec<Value> = body
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| agent::mcp_bridge::handle_traced_json_rpc(&ctx, item, tracer))
+                .collect();
+            (!responses.is_empty()).then_some(Value::Array(responses))
+        } else {
+            agent::mcp_bridge::handle_traced_json_rpc(&ctx, &body, tracer)
+        }
+    })
+    .await;
+    match handled {
+        Ok(Some(value)) => Json(value).into_response(),
+        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("agent MCP task failed: {error}"),
+        ),
+    }
+}
+
+/// MCP Streamable HTTP clients may probe GET/DELETE for server push; this stateless
+/// tools-only endpoint advertises no stream by answering 405 as the spec allows.
+async fn scoped_agent_mcp_no_stream() -> Response {
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
+}
+
 /// Cancels every live turn for one project scope and reports how many were live.
 ///
 /// The browser cannot stop the blocking loop by aborting its fetch, so Stop posts
@@ -2168,6 +2337,9 @@ async fn ai_test(State(state): State<Arc<AppState>>) -> Response {
 /// Replaces the runtime after a settings write.
 fn reload_ai(state: &AppState) {
     let runtime = load_ai_runtime(&state.ai_config_path);
+    state
+        .opencode
+        .apply_preference(&runtime.settings.agent_runtime);
     *state
         .ai
         .write()
@@ -2180,7 +2352,14 @@ fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
         .ai
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    runtime.settings.view(runtime.error.clone())
+    let mut view = runtime.settings.view(runtime.error.clone());
+    let opencode = state.opencode.status();
+    view.agent_runtime = opencode.runtime;
+    view.agent_runtime_preference = opencode.preference;
+    view.opencode_available = opencode.available;
+    view.opencode_binary = opencode.binary;
+    view.opencode_reason = opencode.reason;
+    view
 }
 
 /// Result of a connection test.
@@ -2275,14 +2454,15 @@ async fn answer_in_scope(
             ai.settings.compaction_mode.clone(),
         )
     };
-    let Some(backend) = backend else {
+    let opencode_enabled = state.opencode.enabled();
+    if backend.is_none() && !opencode_enabled {
         return assistant_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "assistant is not configured — open AI setup in the browser and save a URL, \
              model and key, or point FNSCOPE_LLM_BASE_URL at a local model"
                 .to_owned(),
         );
-    };
+    }
     let image = match request.image.as_deref() {
         Some(raw) => {
             if !vision {
@@ -2528,13 +2708,93 @@ async fn answer_in_scope(
             } else {
                 state.runs.begin(&run_root, &run_scope)
             };
+            if state.opencode.enabled() {
+                if image.is_some() {
+                    if !run_root.is_empty() {
+                        state.runs.end(&run_root, &run_scope, &cancel);
+                    }
+                    return assistant_error(
+                        StatusCode::BAD_REQUEST,
+                        "image attachments are not supported by the OpenCode sidecar runtime yet"
+                            .to_owned(),
+                    );
+                }
+                let mut sidecar_context = agent_context.clone();
+                if let Some(digest) = request
+                    .terminal_digest
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|digest| !digest.is_empty())
+                {
+                    sidecar_context.push_str("\n\nTerminal tail:\n");
+                    sidecar_context.push_str(digest);
+                }
+                let root = if run_root.is_empty() {
+                    scope.scan_root.clone()
+                } else {
+                    PathBuf::from(&run_root)
+                };
+                let opencode_input = agent::opencode::OpencodeTurnInput {
+                    store: Arc::clone(store),
+                    session_id: archived.session_id.clone(),
+                    assistant_seq: archived.assistant_seq,
+                    project_scope_id: scope.id.clone(),
+                    mcp_base_url: format!("http://127.0.0.1:{}", state.bind.port()),
+                    root,
+                    mode: mode.to_owned(),
+                    question: question.clone(),
+                    context: sidecar_context,
+                    cancel: cancel.clone(),
+                };
+                let manager = Arc::clone(&state.opencode);
+                let ran = tokio::task::spawn_blocking(move || {
+                    agent::opencode::run_turn(&manager, opencode_input)
+                })
+                .await;
+                if !run_root.is_empty() {
+                    state.runs.end(&run_root, &run_scope, &cancel);
+                }
+                return match ran {
+                    Ok(Ok(result)) => Json(assistant::AssistantResponse {
+                        ok: true,
+                        answer: Some(result.answer),
+                        error: None,
+                        context: Some(summary),
+                        session_id: Some(archived.session_id.clone()),
+                        user_seq: Some(archived.user_seq),
+                        assistant_seq: Some(archived.assistant_seq),
+                        assistant_status: Some(result.status),
+                        wrote: result.wrote,
+                    })
+                    .into_response(),
+                    Ok(Err(error)) => assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("OpenCode sidecar failed: {error}"),
+                    ),
+                    Err(error) => assistant_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("OpenCode sidecar task failed: {error}"),
+                    ),
+                };
+            }
+            let Some(backend) = backend.as_ref() else {
+                if !run_root.is_empty() {
+                    state.runs.end(&run_root, &run_scope, &cancel);
+                }
+                return assistant_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "assistant is not configured — open AI setup in the browser and save a URL, \
+                     model and key, or point FNSCOPE_LLM_BASE_URL at a local model"
+                        .to_owned(),
+                );
+            };
             let turn = agent::run::TurnInput {
                 store: Arc::clone(store),
                 session_id: archived.session_id.clone(),
                 assistant_seq: archived.assistant_seq,
                 scan_root: scope.scan_root.clone(),
                 terminal: Arc::clone(&state.terminal),
-                backend: Arc::clone(&backend),
+                backend: Arc::clone(backend),
                 system: system.clone(),
                 history: history.clone(),
                 context: agent_context,
@@ -2578,6 +2838,14 @@ async fn answer_in_scope(
         }
     }
 
+    let Some(backend) = backend else {
+        return assistant_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "assistant is not configured — open AI setup in the browser and save a URL, \
+             model and key, or point FNSCOPE_LLM_BASE_URL at a local model"
+                .to_owned(),
+        );
+    };
     let memory_backend = Arc::clone(&backend);
     let answer_backend = Arc::clone(&backend);
     let answered = tokio::task::spawn_blocking({
@@ -2983,6 +3251,43 @@ async fn scoped_agent_scope_events(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("scope event task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/scopes/{id}/assistant/scopes/{scope_id}/trace - persisted agent diagnostics.
+async fn scoped_agent_scope_trace(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, scope_id)): AxumPath<(String, String)>,
+    Query(query): Query<ScopeEventsQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let scope_id = scope_id.trim().to_owned();
+    if scope_id.len() > 80 || !scope_id.starts_with('s') || scope_id.contains('/') {
+        return error_response(StatusCode::BAD_REQUEST, "invalid scope id".to_owned());
+    }
+    if state.registry.scope(&id).is_none() {
+        return unknown_scope(&id);
+    }
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let after = query.after.max(0);
+    let loaded = tokio::task::spawn_blocking(move || {
+        agent::trace::load_scope_trace(&store, &scope_id, after)
+    })
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not load scope trace: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("scope trace task failed: {error}"),
         ),
     }
 }
@@ -4557,6 +4862,7 @@ mod tests {
             InvokeMode::Simulate,
         );
         let mut state = AppState::new(config);
+        state.opencode.apply_preference("builtin");
         state.ai_config_path = ai_path;
         state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
         if let Some(backend) = backend {
@@ -4604,6 +4910,7 @@ mod tests {
             String::new(),
         );
         let mut state = AppState::new(config);
+        state.opencode.apply_preference("builtin");
         state.ai_config_path = unique_ai_path();
         state.ai = RwLock::new(load_ai_runtime(&state.ai_config_path));
         if let Some(backend) = backend {

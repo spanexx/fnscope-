@@ -36,16 +36,32 @@ export function isLoopbackBaseUrl(value: string): boolean {
 export function aiStatusPill(
   settings: Pick<
     AiSettings,
-    'configured' | 'apiKeySet' | 'apiKeyHint' | 'baseUrl' | 'source'
+    | 'configured'
+    | 'apiKeySet'
+    | 'apiKeyHint'
+    | 'baseUrl'
+    | 'source'
+    | 'agentRuntime'
+    | 'agentRuntimePreference'
+    | 'opencodeAvailable'
   > | null
 ): AiStatusPill | null {
   if (!settings) return null;
+  if (settings.agentRuntime === 'opencode') {
+    return { label: 'OpenCode', tone: 'ok' };
+  }
   if (settings.configured) {
     if (settings.apiKeySet && settings.apiKeyHint) {
       return { label: `Ready \u00b7 ${settings.apiKeyHint}`, tone: 'ok' };
     }
     if (isLoopbackBaseUrl(settings.baseUrl)) return { label: 'Ready \u00b7 local', tone: 'ok' };
     return { label: 'Ready', tone: 'ok' };
+  }
+  if (
+    settings.agentRuntimePreference === 'opencode' &&
+    settings.opencodeAvailable === false
+  ) {
+    return { label: 'OpenCode missing', tone: 'warn' };
   }
   if (settings.source === 'saved') return { label: 'Browser only', tone: 'info' };
   return { label: 'Needs setup', tone: 'warn' };

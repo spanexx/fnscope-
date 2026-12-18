@@ -7,11 +7,14 @@
 pub mod catalog;
 pub mod diagnostics;
 pub mod mcp;
+pub mod mcp_bridge;
 pub mod model;
+pub mod opencode;
 pub mod permission;
 pub mod run;
 pub mod runs;
 pub mod store;
 pub mod stream;
 pub mod tools;
+pub mod trace;
 pub mod ui_bridge;
