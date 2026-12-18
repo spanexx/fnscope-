@@ -39,7 +39,7 @@ import {
   normalizeGoalState,
   parseGoalText,
   patchStatusLabel,
-  plainSummary,
+  goalMarkdownBody,
   planProgress,
   type SkillRecord,
   type GoalDetailResult,
@@ -364,11 +364,22 @@ export default function GoalDialog({
 
   const activeSkillIdNow = activeSkillId || goalState.activeSkillId;
   const activeSkill = skills.find((skill) => skill.id === activeSkillIdNow) ?? null;
+  const activeGoalBody = activeGoal
+    ? goalMarkdownBody(activeGoal.intent, activeGoal.title)
+    : '';
   const shownPlans = selectedGoalId
     ? plans.filter((plan) => plan.goalId === selectedGoalId)
     : plans;
   const planList = shownPlans.length ? shownPlans : plans;
   const isActiveGoal = Boolean(activeGoal && goalState.activeGoalId === activeGoal.id);
+  // The current approved goal is rendered once in the viewer above; history lists only
+  // previous revisions and pending proposals so the same content is never repeated.
+  const historyRevisions = detail
+    ? detail.revisions.filter(
+        (revision) =>
+          !(revision.status === 'approved' && activeGoal?.revision === revision.revision)
+      )
+    : [];
 
   return (
     <div className="fixed inset-0 z-[75] grid place-items-center p-4 sm:p-7">
@@ -582,6 +593,16 @@ export default function GoalDialog({
                       ) : null}
                       <Button
                         size="sm"
+                        variant="secondary"
+                        disabled={busy || loading}
+                        onClick={startCreateGoal}
+                        title="Add another goal to this project"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        New goal
+                      </Button>
+                      <Button
+                        size="sm"
                         disabled={busy}
                         onClick={startEditGoal}
                       >
@@ -600,9 +621,15 @@ export default function GoalDialog({
                   </div>
                   <div className="px-5 py-4">
                     <div className="assistant-markdown text-[14px]">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                        {activeGoal.intent}
-                      </ReactMarkdown>
+                      {activeGoalBody ? (
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {activeGoalBody}
+                        </ReactMarkdown>
+                      ) : (
+                        <p className="text-[13px] leading-5 text-muted">
+                          No further detail beyond the title yet. Use Edit to expand this goal.
+                        </p>
+                      )}
                     </div>
                     {activeGoal.constraints.length ? (
                       <div className="mt-4 border-t border-line/70 pt-3">
@@ -649,26 +676,14 @@ export default function GoalDialog({
                 </section>
               ) : null}
 
-              {goals.length > 0 && formMode === 'view' ? (
+              {goals.length > 1 && formMode === 'view' ? (
                 <section className="rounded-xl border border-line bg-bg p-5">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-[14px] font-semibold text-ink">Goals in this project</h3>
-                      <p className="mt-0.5 text-[12px] text-muted">
-                        {goals.length === 1
-                          ? 'One goal is stored for this project.'
-                          : `${goals.length} goals are stored for this project. The active one guides planning.`}
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={busy || loading}
-                      onClick={startCreateGoal}
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      New goal
-                    </Button>
+                  <div className="mb-3">
+                    <h3 className="text-[14px] font-semibold text-ink">Project goals</h3>
+                    <p className="mt-0.5 text-[12px] text-muted">
+                      {goals.length} goals are stored for this project. Select another goal to view
+                      it or make it active; the active goal guides planning.
+                    </p>
                   </div>
                   <div className="space-y-2">
                     {goals.map((goal) => {
@@ -691,8 +706,9 @@ export default function GoalDialog({
                             <span className="block truncate text-[13px] font-medium text-ink">
                               {goal.title}
                             </span>
-                            <span className="mt-0.5 block truncate text-[11.5px] text-muted">
-                              revision {goal.revision} · {plainSummary(goal.intent, 120)}
+                            <span className="mt-0.5 block text-[11.5px] text-muted">
+                              revision {goal.revision}
+                              {selected ? ' · selected' : ''}
                             </span>
                           </button>
                           <div className="flex shrink-0 items-center gap-2">
@@ -715,74 +731,85 @@ export default function GoalDialog({
                 </section>
               ) : null}
 
-              {detail && detail.revisions.length ? (
+              {historyRevisions.length > 0 ? (
                 <section className="rounded-xl border border-line bg-bg p-5">
                   <div className="mb-3">
                     <h3 className="text-[14px] font-semibold text-ink">Goal history</h3>
                     <p className="mt-0.5 text-[12px] text-muted">
-                      Every change is kept as a revision. Agent proposals wait here until you
-                      approve or reject them.
+                      Previous revisions and pending proposals. The current approved goal is shown
+                      above. Agent proposals wait here until you approve or reject them.
                     </p>
                   </div>
                   <div className="space-y-2.5">
-                    {detail.revisions.map((revision) => (
-                      <article
-                        key={revision.id}
-                        className={`rounded-lg border px-4 py-3 ${
-                          revision.status === 'proposed'
-                            ? 'border-warn/40 bg-warn/[0.06]'
-                            : 'border-line bg-surface'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge tone="neutral">revision {revision.revision}</Badge>
-                          <Badge
-                            tone={
-                              revision.status === 'approved'
-                                ? 'ok'
-                                : revision.status === 'proposed'
-                                  ? 'warn'
-                                  : 'err'
-                            }
-                          >
-                            {revision.status}
-                          </Badge>
-                          <Badge tone="neutral">by {revision.author}</Badge>
-                          <span className="ml-1 truncate text-[13px] font-medium text-ink">
-                            {revision.title}
-                          </span>
-                        </div>
-                        <div className="assistant-markdown mt-1.5 text-[13px]">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {revision.intent}
-                          </ReactMarkdown>
-                        </div>
-                        {revision.note ? (
-                          <p className="mt-1.5 text-[11.5px] text-faint">Note: {revision.note}</p>
-                        ) : null}
-                        {revision.status === 'proposed' ? (
-                          <div className="mt-3 flex flex-wrap gap-2 border-t border-warn/20 pt-2.5">
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              disabled={busy}
-                              onClick={() => void approveRevision(revision.revision)}
+                    {historyRevisions.map((revision) => {
+                      const revisionBody = goalMarkdownBody(revision.intent, revision.title);
+                      return (
+                        <article
+                          key={revision.id}
+                          className={`rounded-lg border px-4 py-3 ${
+                            revision.status === 'proposed'
+                              ? 'border-warn/40 bg-warn/[0.06]'
+                              : 'border-line bg-surface'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone="neutral">revision {revision.revision}</Badge>
+                            <Badge
+                              tone={
+                                revision.status === 'approved'
+                                  ? 'ok'
+                                  : revision.status === 'proposed'
+                                    ? 'warn'
+                                    : 'err'
+                              }
                             >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              Approve
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              disabled={busy}
-                              onClick={() => void rejectRevision(revision.revision)}
-                            >
-                              Reject
-                            </Button>
+                              {revision.status}
+                            </Badge>
+                            <Badge tone="neutral">by {revision.author}</Badge>
+                            <span className="ml-1 truncate text-[13px] font-medium text-ink">
+                              {revision.title}
+                            </span>
                           </div>
-                        ) : null}
-                      </article>
-                    ))}
+                          {revisionBody ? (
+                            <div className="assistant-markdown mt-1.5 text-[13px]">
+                              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                {revisionBody}
+                              </ReactMarkdown>
+                            </div>
+                          ) : (
+                            <p className="mt-1.5 text-[12px] text-muted">
+                              No detail beyond the title in this revision.
+                            </p>
+                          )}
+                          {revision.note ? (
+                            <p className="mt-1.5 text-[11.5px] text-faint">
+                              Note: {revision.note}
+                            </p>
+                          ) : null}
+                          {revision.status === 'proposed' ? (
+                            <div className="mt-3 flex flex-wrap gap-2 border-t border-warn/20 pt-2.5">
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={busy}
+                                onClick={() => void approveRevision(revision.revision)}
+                              >
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                disabled={busy}
+                                onClick={() => void rejectRevision(revision.revision)}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          ) : null}
+                        </article>
+                      );
+                    })}
                   </div>
                 </section>
               ) : null}

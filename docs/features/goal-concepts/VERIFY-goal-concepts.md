@@ -55,7 +55,12 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    welcome screen offers only New project; removing the last project closes the dialog. A created
    project shows the Goal button; the Goal workspace header names the project and states that
    goals/skills/plans live inside it while the assistant and operator stay global.
-8. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
+8. **Goal and history presentation fix.** Goal viewer strips a leading Markdown heading that
+   repeats the goal title, hides the single-goal duplicate list (New goal stays in the header),
+   and excludes the current approved revision from Goal history so one goal never shows the same
+   preview twice; previous revisions and pending proposals remain visible with Approve/Reject.
+   Verified by `goalMarkdownBody` UI assertions and browser reload of the demo project.
+9. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
    server: empty store shows no Goal button; created project `Goal Walkthrough`; opened Goal
    workspace; wrote title + Markdown goal with Write/Preview, saved revision 1, saw Markdown
    viewer and constraints; imported a custom skill (then deleted it, back to builtin active);
@@ -65,7 +70,7 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    clicking a schema link opened the Room inspector; in Draft Story `Room` input and
    `Reservation` return labels were buttons and clicking `Room` opened the Room schema
    inspector.
-9. **Surface delivery.** Workflow run `50305663407` succeeded; artifacts installed to WSL CLI
+10. **Surface delivery.** Workflow run `50305663407` succeeded; artifacts installed to WSL CLI
    (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
    desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
    `version: 0.19.0`, `ui_hash: 895f1973a61162d2`, `configured: true`,

@@ -347,3 +347,25 @@ export function plainSummary(markdown: string, limit = 160): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, Math.max(1, limit - 1))}…`;
 }
+
+/**
+ * Drops a leading Markdown heading (or plain first line) that only repeats the
+ * goal title, so a titled goal card never renders the title twice.
+ */
+export function goalMarkdownBody(markdown: string, title: string): string {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let first = 0;
+  while (first < lines.length && !lines[first].trim()) first += 1;
+  if (first < lines.length) {
+    const line = lines[first].trim();
+    const heading = /^#{1,6}\s+(.+?)\s*#*$/.exec(line);
+    const label = (heading ? heading[1] : line).replace(/[*_`~]/g, '').trim();
+    if (label.toLowerCase() === title.trim().toLowerCase()) {
+      return lines
+        .slice(first + 1)
+        .join('\n')
+        .trim();
+    }
+  }
+  return markdown.trim();
+}

@@ -1362,3 +1362,14 @@ plan` with three linked patches; Plan by patch showed schema/draft links (schema
 Room inspector); Draft Story `Room` input label was a button that opened the Room schema
 inspector; `.agents/skills/builtin-default/SKILL.md` was present after v19→v20 migration on the
 real store. Desktop installed and health reports `ui_hash: 895f1973a61162d2`, `version: 0.19.0`.
+
+### 121 — 2026-12-18 (Goal workspace: stop repeating the same goal preview)
+
+User feedback: "goal and goal history shows same goal preview thats just careless." Fix: added
+`goalMarkdownBody(markdown, title)` so the goal viewer drops a leading Markdown heading (or plain
+line) that only repeats the title already shown in the header; moved New goal into the active goal
+header and show the project goals list only when more than one goal exists; Goal history now
+filters out the current approved revision already shown above and lists only previous revisions
+and pending proposals (with duplicate title heading stripped there too), keeping Approve/Reject
+for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_CHECK_OK (161
+source files)`; rebuilt `ui/dist`.

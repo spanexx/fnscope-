@@ -2590,9 +2590,11 @@ UI: the top-bar Goal button appears only while an active stored project is selec
 projects it is absent and removing the last project closes the workspace. Every Goal workspace
 names its active project and states that goals/skills/plans live inside that project while the
 assistant and operator stay global. The Goal tab writes a title plus Markdown goal in a
-Write/Preview editor with constraints, renders the active goal as Markdown, edits as approved
-revisions, lists project goals and shows history with Approve/Reject for proposals; import of
-JSON/plain text remains available. The Skill and Plan by patch tabs show skills and ordered
+Write/Preview editor with constraints, renders the active goal as Markdown once (dropping a
+leading heading that only repeats the title), edits as approved revisions, shows the project goals
+list only when more than one goal exists, and history lists only previous revisions and pending
+proposals with Approve/Reject — the current approved goal is not repeated; import of JSON/plain
+text remains available. The Skill and Plan by patch tabs show skills and ordered
 plans whose schema/draft ids open the corresponding block. Type labels in function Inputs,
 Return type, Return fields and draft Story inputs/returns that resolve to a project schema or
 draft (case/separator-insensitive, unwrapping arrays, `<...>` wrappers, generics and unions via

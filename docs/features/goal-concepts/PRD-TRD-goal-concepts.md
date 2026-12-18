@@ -109,10 +109,12 @@ to every engine. Built-in, OpenCode and external engines all receive context thr
   the last project closes the Goal workspace. The dialog header names the active project and says
   that goals/skills/plans live inside it while the assistant/operator stay global.
 - Goal tab: a roomy editor with a title field, a Markdown goal editor (Write/Preview tabs) and
-  constraints lines; active goal is rendered as Markdown with an Edit button that saves a new
-  approved revision. Scanned/stored projects can set a goal exactly like new projects. A
-  secondary "Paste a goal instead" area still accepts JSON or plain text, a goals list supports
-  multiple goals per project, and history shows revisions with Approve/Reject on proposed ones.
+  constraints lines; active goal is rendered as Markdown once (a leading heading that repeats the
+  title is stripped) with an Edit button that saves a new approved revision and a New goal button
+  in the header. Scanned/stored projects can set a goal exactly like new projects. A secondary
+  "Paste a goal instead" area still accepts JSON or plain text, the project goals list appears
+  only when more than one goal exists, and history lists only previous revisions and pending
+  proposals (never the current approved goal shown above), with Approve/Reject on proposed ones.
 - Skill tab: skill cards with built-in/custom badges, active selection (persisted via
   `/goal-state`), import custom skill form (name, description, instructions).
 - Plan tab: plans for the active goal, each plan card with skill id, summary and ordered

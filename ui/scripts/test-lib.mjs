@@ -35,6 +35,7 @@ const {
   latestPlan,
   skillName,
   plainSummary,
+  goalMarkdownBody,
 } = await bundle('src/lib/goals.ts', 'goals');
 const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
   'src/lib/typeLinks.ts',
@@ -5223,6 +5224,10 @@ test('goal, skill and plan payloads normalize plan-by-patch data', () => {
   assert.equal(normalizePlanList({ plans: [newer] }).length, 1);
   assert.equal(plainSummary('# Book rooms\n- Guests can **reserve** a room\n- Staff can mark it ready'), 'Book rooms Guests can reserve a room Staff can mark it ready');
   assert.equal(plainSummary('a'.repeat(20), 10).endsWith('…'), true);
+  assert.equal(goalMarkdownBody('# Book rooms\n\nLet guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('Book rooms\n\nLet guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('Let guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('## Other heading\nBody', 'Book rooms'), '## Other heading\nBody');
 });
 
 test('type labels resolve to schemas or drafts through wrappers and unions', () => {
