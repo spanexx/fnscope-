@@ -243,5 +243,12 @@ Browser verification on rebuilt WSL server (health `ui_hash: 60ba7d2b4a67bf58`):
   `60ba7d2b4a67bf58`. Rust tests: store, context_refs 5, annotation tools 1 (including
   markInProgress), golden tool manifest (annotation.markInProgress) all passed.
 
-Surface delivery for this follow-up: final workflow/install and `check-surfaces.sh`
-recorded in the ledger; final stamp `60ba7d2b4a67bf58`.
+Surface delivery for this follow-up: workflow run `50387448524` (commit `9f4bc8c`)
+`Package Windows CLI`, `Package Windows x64` and `Package Linux x64` succeeded
+(macOS jobs still in progress at recording time). Windows CLI from `cli-windows-x64`
+installed at `%USERPROFILE%\.local\bin\fnscope.exe` (`fnscope 0.19.0`, ui stamp
+`60ba7d2b4a67bf58`); Tauri NSIS `fnscope_0.19.0_x64-setup.exe` installed silently
+(exit 0), app reopened and loopback health on port 49672 reports
+`ui_hash: 60ba7d2b4a67bf58`, `version: 0.19.0`, `ok: true`. `check-surfaces.sh` with
+explicit Windows paths reports all four surfaces `[PASS]` and `SURFACES_OK` at UI
+sources `60ba7d2b4a67bf58`; WSL browser server on 4310 runs the same build.
