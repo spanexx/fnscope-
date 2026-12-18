@@ -1250,3 +1250,20 @@ migrated to schema 18 with `PRAGMA foreign_key_check` empty and existing browser
 `as_...b9` / s4 preserved (user deleted test3 project from the app; that removal is expected).
 Temp stores, artifacts and scratch pages removed; browser tabs closed. Docs drift D-48 resolved,
 PRD-TRD/IMPL updated, PR #61 pushed; human merge gate remains.
+
+**Agent model picker + compact AI settings — 2026-12-18.** Follow-up to Agent OS Layer 6 on
+branch `feat/agent-model-picker` (pack `docs/features/agent-model-picker/`). Root cause: the
+catalog only read configured provider `/models` plus an empty OpenCode `/provider` cache; the
+modal was one long scroll; the composer had no model/variant controls. Server: `agent/curated.rs`
+parses `opencode models --verbose` (label, provider, zero-cost `free`, vision, canonical variants)
+and merges it ahead of provider models; `OpencodeManager::catalog_models` caches CLI discovery for
+60 s with an 8 s bound; `ModelOption` adds `provider`/`source`/`free`; `ai.json`/`AiSettingsView`/
+`AiSettingsUpdate` add `modelSource`; OpenCode-native `provider/model` selections skip the
+`fnscope` config override and send native `providerID`/`modelID` + `variant` in the prompt body.
+UI: pure `ai/models.ts` helpers (filter/group/source/variant/recent), shared `ModelBrowser`
+(search, Recent + provider groups, Free badges, variant panel), compact tabbed `AiSettingsDialog`
+(Model/Provider/Memory, fixed header/footer), and composer model pill + Free badge + variant
+dropdown persisting via `PUT /api/ai/settings`. Gates: UI 174 tests, `UI_CHECK_OK (156 source
+files)`, `bash ui/build.sh` rebuilt dist, `cargo fmt --all -- --check`, targeted Rust tests
+(curated 6, ai_settings 13, opencode provider config) pass. Contract §45, drift D-49, IMPL and
+pre/post sims added. Surface rebuild/reinstall tracked separately.

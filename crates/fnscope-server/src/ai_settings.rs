@@ -28,6 +28,8 @@ pub const TOKEN_CEILINGS: [i64; 3] = [16_000, 50_000, 200_000];
 pub const COMPACTION_MODES: [&str; 2] = ["deterministic", "llm"];
 /// Runtime preferences the assistant understands.
 pub const AGENT_RUNTIMES: [&str; 3] = ["auto", "opencode", "builtin"];
+/// Where the saved model comes from: legacy/provider or OpenCode-native.
+pub const MODEL_SOURCES: [&str; 3] = ["", "provider", "opencode"];
 /// Default runtime preference: use OpenCode when an OpenCode binary is available.
 pub const DEFAULT_AGENT_RUNTIME: &str = "auto";
 
@@ -81,6 +83,9 @@ pub struct SavedAiSettings {
     /// Optional reasoning/thinking variant advertised by the provider/engine.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub thinking: String,
+    /// Model source: empty/provider for the configured endpoint, `opencode` for native models.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_source: String,
     /// Bearer token; absent for a keyless loopback endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -104,6 +109,7 @@ impl Default for SavedAiSettings {
             base_url: String::new(),
             model: String::new(),
             thinking: String::new(),
+            model_source: String::new(),
             api_key: None,
             enrich_scans: false,
             token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -122,6 +128,8 @@ pub struct AiSettings {
     pub model: String,
     /// Optional reasoning/thinking variant; empty means provider default.
     pub thinking: String,
+    /// Model source: empty/provider for the configured endpoint, `opencode` for native models.
+    pub model_source: String,
     /// Bearer token, when one is configured.
     pub api_key: Option<String>,
     /// Whether future CLI scans enrich automatically.
@@ -160,6 +168,7 @@ impl AiSettings {
             base_url: self.base_url.clone(),
             model: self.model.clone(),
             thinking: self.thinking.clone(),
+            model_source: self.model_source.clone(),
             vision: is_vision_model(&self.model),
             api_key_set: self
                 .api_key
@@ -192,6 +201,8 @@ pub struct AiSettingsView {
     pub model: String,
     /// Effective thinking variant; empty means provider default.
     pub thinking: String,
+    /// Model source: empty/provider or `opencode`.
+    pub model_source: String,
     /// Whether the model accepts image content parts.
     pub vision: bool,
     /// Whether a key is stored or inherited.
@@ -233,6 +244,9 @@ pub struct AiSettingsUpdate {
     /// New thinking variant; omitted preserves the saved choice.
     #[serde(default)]
     pub thinking: Option<String>,
+    /// New model source (`provider` or `opencode`); omitted preserves the saved choice.
+    #[serde(default)]
+    pub model_source: Option<String>,
     /// New key; blank preserves the saved one.
     #[serde(default)]
     pub api_key: Option<String>,
@@ -279,6 +293,7 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
     settings.base_url = settings.base_url.trim().to_owned();
     settings.model = settings.model.trim().to_owned();
     settings.thinking = crate::agent::curated::normalize_thinking(&settings.thinking);
+    settings.model_source = normalize_model_source(&settings.model_source);
     settings.api_key = settings
         .api_key
         .map(|key| key.trim().to_owned())
@@ -292,6 +307,15 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
 /// Normalizes a runtime preference; safe external engine ids pass through.
 pub fn normalize_agent_runtime(value: &str) -> String {
     crate::agent::engine::normalize_preference(value)
+}
+
+/// Normalizes a saved model source; unknown values fall back to the provider endpoint.
+pub fn normalize_model_source(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "opencode" => "opencode".to_owned(),
+        "provider" => "provider".to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// Treats an unknown budget as the documented default so old or hand-edited files load.
@@ -328,6 +352,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
                 saved.model
             },
             thinking: saved.thinking,
+            model_source: saved.model_source,
             api_key: saved.api_key,
             enrich_scans: saved.enrich_scans,
             token_ceiling: saved.token_ceiling,
@@ -358,6 +383,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
         base_url: env_base.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned()),
         model: env_model.unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
         thinking: String::new(),
+        model_source: String::new(),
         api_key: env_key,
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -373,6 +399,7 @@ pub fn defaults() -> AiSettings {
         base_url: DEFAULT_BASE_URL.to_owned(),
         model: DEFAULT_MODEL.to_owned(),
         thinking: String::new(),
+        model_source: String::new(),
         api_key: None,
         enrich_scans: false,
         token_ceiling: DEFAULT_TOKEN_CEILING,
@@ -408,6 +435,11 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
             return Err(
                 "thinking must be empty or a short token such as low, medium or high".to_owned(),
             );
+        }
+    }
+    if let Some(model_source) = update.model_source.as_deref() {
+        if !MODEL_SOURCES.contains(&model_source.trim().to_ascii_lowercase().as_str()) {
+            return Err("model source must be provider or opencode".to_owned());
         }
     }
     if let Some(token_ceiling) = update.token_ceiling {
@@ -455,6 +487,10 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
         .as_ref()
         .map(|settings| settings.thinking.clone())
         .unwrap_or_default();
+    let saved_model_source = existing
+        .as_ref()
+        .map(|settings| settings.model_source.clone())
+        .unwrap_or_default();
     let api_key = if update.clear_api_key {
         None
     } else {
@@ -478,6 +514,11 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
             .as_deref()
             .map(crate::agent::curated::normalize_thinking)
             .unwrap_or(saved_thinking),
+        model_source: update
+            .model_source
+            .as_deref()
+            .map(normalize_model_source)
+            .unwrap_or(saved_model_source),
         api_key,
         enrich_scans: update.enrich_scans,
         token_ceiling: update.token_ceiling.unwrap_or(saved_token_ceiling),
@@ -647,6 +688,7 @@ mod tests {
             base_url: base_url.to_owned(),
             model: model.to_owned(),
             thinking: None,
+            model_source: None,
             api_key: key.map(str::to_owned),
             clear_api_key: false,
             enrich_scans: false,
@@ -868,6 +910,30 @@ mod tests {
         let mut invalid = update("http://localhost:11434/v1", "m2", None);
         invalid.agent_runtime = Some("Not An Id".to_owned());
         assert!(save(&path, invalid).is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn model_source_round_trips_preserves_and_rejects_unknown_values() {
+        let path = temp_path();
+        let defaults = effective(&path).expect("defaults");
+        assert_eq!(defaults.model_source, "");
+        let mut first = update("http://localhost:11434/v1", "opencode/deepseek-free", None);
+        first.model_source = Some("opencode".to_owned());
+        let saved = save(&path, first).expect("save opencode source");
+        assert_eq!(saved.model_source, "opencode");
+        assert_eq!(saved.view(None).model_source, "opencode");
+        let preserved = save(&path, update("http://localhost:11434/v1", "m2", None)).expect("save");
+        assert_eq!(preserved.model_source, "opencode");
+        let mut bad = update("http://localhost:11434/v1", "m", None);
+        bad.model_source = Some("magic".to_owned());
+        assert!(save(&path, bad).is_err());
+        let mut provider = update("http://localhost:11434/v1", "gpt-4o-mini", None);
+        provider.model_source = Some("provider".to_owned());
+        assert_eq!(
+            save(&path, provider).expect("save provider").model_source,
+            "provider"
+        );
         let _ = fs::remove_file(&path);
     }
 

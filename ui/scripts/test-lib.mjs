@@ -253,6 +253,21 @@ const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
   'ai-status'
 );
+const {
+  activeVariantLabel,
+  filterModels,
+  groupModels,
+  isExternalEngine,
+  modelOptionLabel,
+  modelProviderLabel,
+  modelSourceOf,
+  readRecentModels,
+  recordRecentModel,
+  selectionForModel,
+  sourceModelsFor,
+  variantLabel,
+  writeRecentModels,
+} = await bundle('src/ai/models.ts', 'ai-models');
 const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
   'src/views/breadcrumbBadge.ts',
   'breadcrumb-badge'
@@ -4945,6 +4960,129 @@ test('ui state restores panels or falls back to the docked defaults', () => {
   assert.equal(restored.panels.assistant.mode, 'docked');
   const fallback = normalizeUiState({});
   assert.equal(fallback.panels.assistant.mode, 'docked');
+});
+
+test('model picker filters, groups, and filters sources by engine', () => {
+  const models = [
+    {
+      id: 'opencode/deepseek-v4.1-flash-free',
+      label: 'DeepSeek V4.1 Flash 1214 Free',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: ['low', 'high', 'max'],
+    },
+    {
+      id: 'opencode/big-pickle',
+      label: 'Big Pickle',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: [],
+    },
+    {
+      id: 'gpt-4o-mini',
+      label: 'gpt-4o-mini',
+      provider: 'api.openai.com',
+      source: 'provider',
+      free: false,
+      vision: true,
+      thinking: ['high', 'low'],
+    },
+  ];
+
+  assert.equal(modelSourceOf(models[0]), 'opencode');
+  assert.equal(modelSourceOf(models[2]), 'provider');
+  assert.equal(modelSourceOf(undefined), 'provider');
+  assert.equal(isExternalEngine('codex'), true);
+  assert.equal(isExternalEngine('opencode'), false);
+  assert.equal(isExternalEngine('builtin'), false);
+
+  // OpenCode active: both OpenCode-native and provider models; Built-in: provider only.
+  assert.equal(sourceModelsFor(models, 'opencode').length, 3);
+  assert.deepEqual(
+    sourceModelsFor(models, 'builtin').map((option) => option.id),
+    ['gpt-4o-mini']
+  );
+  assert.deepEqual(sourceModelsFor(models, 'codex'), []);
+
+  assert.deepEqual(
+    filterModels(models, 'deepseek').map((option) => option.id),
+    ['opencode/deepseek-v4.1-flash-free']
+  );
+  assert.deepEqual(
+    filterModels(models, 'OPENCODE').map((option) => option.id),
+    ['opencode/deepseek-v4.1-flash-free', 'opencode/big-pickle']
+  );
+  assert.equal(filterModels(models, '  ').length, 3);
+
+  const groups = groupModels(models, ['opencode/big-pickle', 'missing', 'opencode/big-pickle']);
+  assert.deepEqual(
+    groups.map((group) => group.label),
+    ['Recent', 'OpenCode', 'api.openai.com']
+  );
+  assert.deepEqual(
+    groups[0].models.map((option) => option.id),
+    ['opencode/big-pickle']
+  );
+  assert.equal(groups[1].models.length, 2);
+  assert.equal(modelProviderLabel(models[0]), 'OpenCode');
+  assert.equal(modelProviderLabel({ ...models[2], provider: '' }), 'Provider');
+});
+
+test('model selection keeps only advertised variants and tracks recent history', () => {
+  const option = {
+    id: 'opencode/deepseek-v4.1-flash-free',
+    label: 'DeepSeek V4.1 Flash 1214 Free',
+    provider: 'OpenCode',
+    source: 'opencode',
+    free: true,
+    vision: false,
+    thinking: ['low', 'high', 'max'],
+  };
+  assert.equal(variantLabel('high'), 'High');
+  assert.equal(variantLabel(''), 'Default');
+  assert.equal(variantLabel('default'), 'Default');
+  assert.equal(activeVariantLabel('max'), 'Max');
+  assert.equal(modelOptionLabel(option, option.id), 'DeepSeek V4.1 Flash 1214 Free');
+  assert.equal(modelOptionLabel(undefined, 'gpt-4o-mini'), 'gpt-4o-mini');
+  assert.deepEqual(selectionForModel(option, 'high'), {
+    model: option.id,
+    thinking: 'high',
+    source: 'opencode',
+  });
+  assert.deepEqual(selectionForModel(option, 'xhigh'), {
+    model: option.id,
+    thinking: 'default',
+    source: 'opencode',
+  });
+  assert.deepEqual(selectionForModel({ ...option, thinking: [] }, 'high'), {
+    model: option.id,
+    thinking: 'default',
+    source: 'opencode',
+  });
+
+  let recent = recordRecentModel([], 'a');
+  recent = recordRecentModel(recent, 'b');
+  recent = recordRecentModel(recent, 'a');
+  assert.deepEqual(recent, ['a', 'b']);
+  recent = recordRecentModel(recent, 'c');
+  recent = recordRecentModel(recent, 'd');
+  recent = recordRecentModel(recent, 'e');
+  recent = recordRecentModel(recent, 'f');
+  assert.deepEqual(recent, ['f', 'e', 'd', 'c', 'a']);
+
+  const store = new Map();
+  const storage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, value),
+  };
+  writeRecentModels(['x', 'y'], storage);
+  assert.deepEqual(readRecentModels(storage), ['x', 'y']);
+  store.set('fnscope.recentModels', 'not-json');
+  assert.deepEqual(readRecentModels(storage), []);
 });
 
 test('canvas gestures never start from a portal dialog or an interactive card', () => {

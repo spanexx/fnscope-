@@ -689,6 +689,12 @@ export interface CuratedAgentEngine {
 export interface AgentModelOption {
   id: string;
   label: string;
+  /** Provider group label shown in the picker (for example `OpenCode`). */
+  provider?: string;
+  /** Where the model is served: `opencode` or `provider`. */
+  source?: 'opencode' | 'provider' | string;
+  /** True when the engine reports zero input and output cost. */
+  free?: boolean;
   vision: boolean;
   thinking: string[];
 }
@@ -697,7 +703,7 @@ export interface AgentModelOption {
 export interface AgentCatalogResponse {
   engines: CuratedAgentEngine[];
   models: AgentModelOption[];
-  current: { model: string; thinking: string };
+  current: { model: string; thinking: string; source?: string };
 }
 
 /** One engine-session binding for a conversation. */
@@ -738,6 +744,8 @@ export interface AiSettings {
   model: string;
   /** Saved reasoning/thinking variant; empty means provider default. */
   thinking?: string;
+  /** Model source: empty/provider or `opencode`. */
+  modelSource?: string;
   /** Server-derived model capability; absent on older servers. */
   vision?: boolean;
   apiKeySet: boolean;
@@ -767,6 +775,8 @@ export interface AiSettingsUpdate {
   model: string;
   /** Empty/default clears the saved thinking variant. */
   thinking?: string;
+  /** Model source: `provider` or `opencode`; omitted preserves the saved value. */
+  modelSource?: string;
   apiKey?: string;
   clearApiKey?: boolean;
   enrichScans: boolean;

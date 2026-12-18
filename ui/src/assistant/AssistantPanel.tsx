@@ -44,7 +44,17 @@ import {
   scopeTasks,
   type ScopeEventStep,
 } from './agentEvents';
-import { engineDisplayName, insertMessageRef, shortenSessionId } from './session';
+import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import ModelBrowser from '../ai/ModelBrowser';
+import {
+  activeVariantLabel,
+  currentModelOption,
+  isExternalEngine,
+  modelOptionLabel,
+  modelSourceOf,
+  sourceModelsFor,
+  variantLabel,
+} from '../ai/models';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type { AgentTraceEntry, AssistantEngineInfo } from '../lib/types';
 import type { AssistantMention } from './askContext';
@@ -117,6 +127,9 @@ export default function AssistantPanel({
     neighbours,
     configured,
     agentRuntime,
+    aiSettings,
+    catalog,
+    saveModelChoice,
     sessionId,
     turns,
     question,
@@ -181,6 +194,26 @@ export default function AssistantPanel({
   const [traceLoading, setTraceLoading] = useState(false);
   const [traceError, setTraceError] = useState<string | null>(null);
   const [copiedSession, setCopiedSession] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+
+  const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
+  const currentModelOption = currentModelOption(catalog?.models, currentModelId);
+  const effectiveModelEngine = aiSettings?.agentRuntime ?? agentRuntime ?? 'auto';
+  const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
+  const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
+  const currentVariantOptions = thinkingOptions(currentModelOption?.thinking);
+  const showModelControls =
+    Boolean(aiSettings) &&
+    !isExternalEngine(effectiveModelEngine) &&
+    Boolean(currentModelId) &&
+    (composerModels.length > 0 || Boolean(currentModelOption));
+
+  function saveComposerChoice(model: string, thinking: string, source?: string) {
+    void saveModelChoice(model, thinking, source).catch((caught) => {
+      push(caught instanceof Error ? caught.message : String(caught), 'error');
+    });
+  }
 
   const pendingApprovals = useMemo(() => {
     const out: Array<{
@@ -1757,7 +1790,114 @@ export default function AssistantPanel({
               aria-label={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
               className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[14.5px] leading-[1.55] text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
             />
-            <div className="mt-1 flex items-center gap-1.5">
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              {showModelControls ? (
+                <div className="relative flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={modelMenuOpen}
+                    aria-label="Model"
+                    title={currentModelId}
+                    onClick={() => {
+                      setVariantMenuOpen(false);
+                      setModelMenuOpen((open) => !open);
+                    }}
+                    className="inline-flex h-6 max-w-[210px] items-center gap-1 rounded-full border border-line bg-raised/60 px-2 text-[10.5px] font-medium text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <span className="truncate">
+                      {modelOptionLabel(currentModelOption, currentModelId)}
+                    </span>
+                    {currentModelOption?.free ? (
+                      <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
+                        Free
+                      </span>
+                    ) : null}
+                    <ChevronDown className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
+                  </button>
+                  {currentVariantOptions.length > 1 ? (
+                    <button
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={variantMenuOpen}
+                      aria-label="Thinking"
+                      title="Reasoning effort"
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        setVariantMenuOpen((open) => !open);
+                      }}
+                      className="inline-flex h-6 items-center gap-0.5 rounded-full border border-line bg-raised/60 px-2 text-[10.5px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      {activeVariantLabel(currentThinking)}
+                      <ChevronDown className="h-3 w-3 text-muted" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {modelMenuOpen ? (
+                    <>
+                      <button
+                        type="button"
+                        className="fixed inset-0 z-40 cursor-default"
+                        aria-label="Close model picker"
+                        onClick={() => setModelMenuOpen(false)}
+                      />
+                      <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
+                        <ModelBrowser
+                          className="h-[300px] rounded-none border-0"
+                          models={catalog?.models ?? []}
+                          selectedModel={currentModelId}
+                          selectedThinking={currentThinking}
+                          engineId={effectiveModelEngine}
+                          onChoose={(choice) => {
+                            saveComposerChoice(choice.model, choice.thinking, choice.source);
+                          }}
+                          onDone={() => setModelMenuOpen(false)}
+                        />
+                      </div>
+                    </>
+                  ) : null}
+                  {variantMenuOpen ? (
+                    <>
+                      <button
+                        type="button"
+                        className="fixed inset-0 z-40 cursor-default"
+                        aria-label="Close thinking menu"
+                        onClick={() => setVariantMenuOpen(false)}
+                      />
+                      <div
+                        role="menu"
+                        aria-label="Thinking"
+                        className="absolute bottom-full right-0 z-50 mb-2 w-[128px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
+                      >
+                        {currentVariantOptions.map((option) => (
+                          <button
+                            key={option}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={variantLabel(currentThinking) === variantLabel(option)}
+                            onClick={() => {
+                              setVariantMenuOpen(false);
+                              saveComposerChoice(
+                                currentModelId,
+                                option === 'default' ? '' : option,
+                                currentModelOption
+                                  ? modelSourceOf(currentModelOption)
+                                  : aiSettings?.modelSource
+                              );
+                            }}
+                            className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                              variantLabel(currentThinking) === variantLabel(option)
+                                ? 'bg-accent/10 font-medium text-ink'
+                                : 'text-muted'
+                            }`}
+                          >
+                            {variantLabel(option)}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
               <button
                 type="button"
                 aria-label="Agent mode"

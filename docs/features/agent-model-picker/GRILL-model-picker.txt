@@ -1,0 +1,76 @@
+# GRILL — Model picker and compact AI settings
+
+Status: Locked
+Date: 2026-12-18
+Owner: orchestrator + agent-model-picker
+
+## User request (verbatim)
+
+> In the @image.png, ai settings i still cannot select model and thinking, i prefer it looks like
+> opencode kinda @image-2.png model selection. user see the models on opencode or anyother agents
+> they use and the already existing thing mode right there inside the fnscop, also the ai setting
+> modal is too long i would prefer it has tab like compactible view
+
+> maybe make it easy for user add the model selection at the composer like this @image.png
+
+Attached evidence: the first screenshot shows the AI Settings modal as one long scroll (runtime,
+agent catalog cards, provider URL/model/key, thinking, memory/scan, compaction) where the Model
+select lists only the saved provider model and Thinking shows only `Default`. The second shows
+OpenCode's model picker: a search box, `Recent` and provider-grouped rows with provider sublabels,
+`Free` badges, a current-variant hint and a right-side Default/Low/High/Max variant flyout. The
+third shows the OpenCode composer footer with the model name + `Free` badge + chevron and a
+`High` variant dropdown.
+
+## Locked answers
+
+Q: What does "select model and thinking" mean in fnscope?
+A: When OpenCode is the active runtime, the picker lists the models the installed OpenCode CLI
+reports (`opencode models --verbose`), grouped by provider, with each model's resolved thinking
+variants (for example Default/Low/High/Max) and zero-cost `Free` badge. Provider (OpenAI-compatible
+`/models`) entries stay selectable too. Selecting a model and variant saves both and the next
+assistant turn uses them.
+WHY: The Layer 6 catalog only queried the configured provider `/models` and OpenCode's `/provider`
+cache, which is empty until a sidecar turn has run; on the user's setup that produced one model
+and no variants, so neither control could change anything.
+SOURCE: user screenshots and report; verified locally that `opencode models --verbose` lists
+`opencode/deepseek-v4.1-flash-free` with `variants: {low, high, max}` and zero cost.
+
+Q: Where does selection live?
+A: In both places with one shared control: the AI Settings modal (inline browser with search,
+grouped list and variant panel) and the assistant composer footer (model pill + Free badge and a
+thinking/variant dropdown like OpenCode). Both persist through `PUT /api/ai/settings`.
+WHY: The user asked for the OpenCode-style selector inside fnscope settings and asked to make it
+easy from the composer.
+SOURCE: user request, second message.
+
+Q: How is a model routed when it belongs to OpenCode rather than fnscope's configured provider?
+A: `ai.json` gains an additive `modelSource` field (`""`/`"provider"` or `"opencode"`). For
+`opencode`, the saved model is `provider/model` as OpenCode prints it; the OpenCode driver splits
+it at the first `/` and sends that provider/model in the prompt body, and the sidecar config no
+longer registers the `fnscope` provider. Provider-source models keep the existing
+`fnscope/<model>` config path.
+WHY: A qualified OpenCode model is served by OpenCode's own provider catalog/auth; forcing it
+through the fnscope OpenAI-compatible provider would fail or hide the model list.
+SOURCE: `opencode models --verbose` output (`providerID=/`), existing `OpencodeProvider` config
+projection, OpenCode docs on model ids and variants.
+
+Q: How should the modal be compact?
+A: Tabs. A fixed header (title, status pill, close), a tab bar (`Model`, `Provider`, `Memory`),
+one scrollable tab body, and a fixed footer with Reset and Save & Test plus error/notice. The long
+Agent catalog cards become a compact 2-column status grid; the model list is a fixed-height inline
+browser instead of a long page.
+WHY: The user said the modal is too long and asked for a tabbed compact view.
+SOURCE: user request; first screenshot.
+
+Q: Which pipeline route applies?
+A: feature-pipeline (new pack `agent-model-picker`). Not surgical-change.
+WHY: Adds a server catalog source (OpenCode CLI models/variants/free metadata), a persisted
+`modelSource` setting, a new shared UI model browser in two surfaces, and a redesigned modal.
+SOURCE: feature-pipeline and surgical-change skill criteria; user delegated the choice earlier.
+
+Q: What stays unchanged?
+A: Existing `/api/agent/catalog` fields remain present and additive (`engines`, `models[].id`,
+`label`, `vision`, `thinking`, `current`); `AiSettingsView`/`AiSettingsUpdate` remain backward
+compatible (new fields are additive/serde-default). External engines (Codex, Claude Code, Kimi,
+custom) report that they own model selection; fnscope does not invent models for them.
+SOURCE: locked contract `docs/contract/rust-api.md`; Agent OS pack.

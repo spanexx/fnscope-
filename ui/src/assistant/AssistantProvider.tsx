@@ -19,8 +19,10 @@ import {
   fetchHealth,
   fetchScopeEvents,
   fetchTerminalOutput,
+  fetchAgentCatalog,
   replyScopePermission,
   resetAssistantSession,
+  saveAiSettings,
 } from '../api';
 import { captureViewport, shouldAttachViewport } from '../vision';
 import type { ActiveContextHeader } from '../lib/contextHeader';
@@ -40,9 +42,11 @@ import {
   type BlueprintSeverity,
 } from '../lib/blueprintCheck';
 import type {
+  AgentCatalogResponse,
   AgentEventView,
   AgentFocus,
   AgentRuntime,
+  AiSettings,
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
@@ -184,6 +188,12 @@ export interface AssistantRuntime {
   configured: boolean | null;
   /** Effective assistant runtime reported by the server health probe. */
   agentRuntime: AgentRuntime | null;
+  /** Loaded browser-safe AI settings, including the saved model/thinking/source. */
+  aiSettings: AiSettings | null;
+  /** Agent catalog with models and thinking variants for the composer picker. */
+  catalog: AgentCatalogResponse | null;
+  /** Persists a model + thinking choice immediately through PUT /api/ai/settings. */
+  saveModelChoice(model: string, thinking: string, source?: string): Promise<void>;
   /** Durable assistant session id, once the archive route or an ask returns it. */
   sessionId: string | null;
   turns: Turn[];
@@ -304,6 +314,8 @@ export function AssistantProvider({
 }: AssistantProviderProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntime | null>(null);
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [question, setQuestion] = useState('');
@@ -705,14 +717,63 @@ export function AssistantProvider({
     return () => controller.abort();
   }, [aiRevision]);
 
-  // Vision is a server capability; an older server without the flag stays text-only.
+  // Vision is a server capability; the same settings feed the composer model pills.
   useEffect(() => {
     const controller = new AbortController();
     fetchAiSettings(controller.signal)
-      .then((settings) => setVision(settings.vision === true))
+      .then((settings) => {
+        setAiSettings(settings);
+        setVision(settings.vision === true);
+      })
       .catch(() => setVision(false));
     return () => controller.abort();
   }, [aiRevision]);
+
+  // The catalog lists models/variants from the active engine for the composer picker.
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAgentCatalog(controller.signal)
+      .then((loaded) => setCatalog(loaded))
+      .catch(() => setCatalog(null));
+    return () => controller.abort();
+  }, [aiRevision]);
+
+  const saveModelChoice = useCallback(
+    async (model: string, thinking: string, source?: string) => {
+      const current = aiSettings;
+      if (!current) throw new Error('AI settings are not loaded yet');
+      const saved = await saveAiSettings({
+        baseUrl: current.baseUrl,
+        model,
+        thinking: thinking === 'default' ? '' : thinking,
+        modelSource: source ?? (current.modelSource || 'provider'),
+        enrichScans: current.enrichScans,
+        tokenCeiling: current.tokenCeiling,
+        compactionMode: current.compactionMode,
+        agentRuntime: current.agentRuntimePreference,
+      });
+      setAiSettings(saved);
+      setVision(saved.vision === true);
+      try {
+        setCatalog(await fetchAgentCatalog());
+      } catch {
+        // The choice is already persisted; a stale catalog must not hide it.
+        setCatalog((previous) =>
+          previous
+            ? {
+                ...previous,
+                current: {
+                  model: saved.model,
+                  thinking: saved.thinking ?? '',
+                  source: saved.modelSource,
+                },
+              }
+            : previous
+        );
+      }
+    },
+    [aiSettings]
+  );
 
   // Voice is optional: a missing provider resolves to null and renders nothing.
   useEffect(() => {
@@ -1102,6 +1163,9 @@ export function AssistantProvider({
       neighbours,
       configured,
       agentRuntime,
+      aiSettings,
+      catalog,
+      saveModelChoice,
       sessionId,
       turns,
       question,
@@ -1150,6 +1214,9 @@ export function AssistantProvider({
       neighbours,
       configured,
       agentRuntime,
+      aiSettings,
+      catalog,
+      saveModelChoice,
       sessionId,
       turns,
       question,

@@ -10,7 +10,14 @@ use super::engine::{EngineCapabilities, EngineRegistry};
 use crate::ai_settings::{is_vision_model, AiSettings};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Upper bound for `opencode models --verbose`; catalog requests never hang on it.
+const OPENCODE_MODELS_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// One curated or custom engine shown in the Agent catalog.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -51,10 +58,16 @@ pub struct CuratedEngine {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
-    /// Model id sent to the provider/engine.
+    /// Model id sent to the provider/engine (`provider/model` for OpenCode-native models).
     pub id: String,
-    /// Display label (currently the id).
+    /// Display label reported by the engine, falling back to the id.
     pub label: String,
+    /// Provider group label shown in the picker (for example `OpenCode`).
+    pub provider: String,
+    /// Where the model is served: `opencode` or `provider`.
+    pub source: String,
+    /// True when the engine reports zero input and output cost.
+    pub free: bool,
     /// Server-derived vision capability.
     pub vision: bool,
     /// Advertised thinking variants (`low`, `high`, ...); empty means default only.
@@ -69,6 +82,8 @@ pub struct CatalogCurrent {
     pub model: String,
     /// Saved thinking variant or empty/default sentinel.
     pub thinking: String,
+    /// Saved model source: `provider` or `opencode`.
+    pub source: String,
 }
 
 /// Body of `GET /api/agent/catalog`.
@@ -202,6 +217,223 @@ pub fn catalog(registry: &EngineRegistry) -> Vec<CuratedEngine> {
     engines
 }
 
+/// Canonical display order for reasoning variants; unknown ids follow alphabetically.
+fn variant_rank(variant: &str) -> usize {
+    const ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    ORDER
+        .iter()
+        .position(|candidate| *candidate == variant)
+        .unwrap_or(ORDER.len())
+}
+
+/// Sorts and dedupes thinking variants into the shared canonical order.
+fn sort_variants(variants: &mut Vec<String>) {
+    variants.sort_by(|left, right| {
+        variant_rank(left)
+            .cmp(&variant_rank(right))
+            .then_with(|| left.cmp(right))
+    });
+    variants.dedup();
+}
+
+/// Human group label for a provider id reported by OpenCode.
+pub fn provider_label(provider_id: &str) -> String {
+    let trimmed = provider_id.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" => "Provider".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "openai" => "OpenAI".to_owned(),
+        "anthropic" => "Anthropic".to_owned(),
+        "google" => "Google".to_owned(),
+        "openrouter" => "OpenRouter".to_owned(),
+        other => other
+            .split(['-', '_'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Provider host label for the configured OpenAI-compatible endpoint.
+fn provider_host(base_url: &str) -> String {
+    let rest = base_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| base_url.trim().strip_prefix("https://"))
+        .unwrap_or(base_url.trim());
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    if host.is_empty() {
+        "Provider".to_owned()
+    } else {
+        host.to_owned()
+    }
+}
+
+/// Parses `opencode models --verbose` blocks into catalog options.
+///
+/// Each block is a `provider/model` header line followed by a pretty JSON object
+/// with the model name, cost, capabilities and resolved variants.
+pub fn parse_opencode_models(text: &str) -> Vec<ModelOption> {
+    let mut options: Vec<ModelOption> = Vec::new();
+    let mut header: Option<String> = None;
+    let mut json_lines: Vec<&str> = Vec::new();
+    let push_block = |header: &str, raw: &str, options: &mut Vec<ModelOption>| {
+        let Ok(object) = serde_json::from_str::<Value>(raw) else {
+            return;
+        };
+        let provider_id = object
+            .get("providerID")
+            .and_then(Value::as_str)
+            .or_else(|| header.split_once('/').map(|(provider, _)| provider))
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let model_id = object
+            .get("id")
+            .and_then(Value::as_str)
+            .or_else(|| header.split_once('/').map(|(_, model)| model))
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if provider_id.is_empty() || model_id.is_empty() {
+            return;
+        }
+        let id = format!("{provider_id}/{model_id}");
+        if options.iter().any(|option| option.id == id) {
+            return;
+        }
+        let label = object
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&model_id)
+            .to_owned();
+        let cost_input = object
+            .get("cost")
+            .and_then(|cost| cost.get("input"))
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0);
+        let cost_output = object
+            .get("cost")
+            .and_then(|cost| cost.get("output"))
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0);
+        let free = cost_input == 0.0 && cost_output == 0.0;
+        let capabilities = object.get("capabilities");
+        let vision = capabilities
+            .and_then(|caps| caps.get("attachment"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || capabilities
+                .and_then(|caps| caps.get("input"))
+                .and_then(|input| input.get("image"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let mut thinking = variants_from(object.get("variants"));
+        sort_variants(&mut thinking);
+        options.push(ModelOption {
+            id,
+            label,
+            provider: provider_label(&provider_id),
+            source: "opencode".to_owned(),
+            free,
+            vision,
+            thinking,
+        });
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if json_lines.is_empty() {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('{') {
+                if header.is_some() {
+                    json_lines.push(trimmed);
+                }
+                continue;
+            }
+            if trimmed.contains('/') && !trimmed.contains(char::is_whitespace) {
+                header = Some(trimmed.to_owned());
+            }
+            continue;
+        }
+        json_lines.push(trimmed);
+        let raw = json_lines.join("\n");
+        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            if value.is_object() {
+                if let Some(current) = header.take() {
+                    push_block(&current, &raw, &mut options);
+                }
+                json_lines.clear();
+            }
+        }
+    }
+    if let Some(current) = header.as_deref() {
+        if !json_lines.is_empty() {
+            push_block(current, &json_lines.join("\n"), &mut options);
+        }
+    }
+    options
+}
+
+/// Runs `<opencode> models --verbose` with a hard timeout and parses the result.
+pub fn run_opencode_models(binary: &Path) -> Vec<ModelOption> {
+    let mut command = if cfg!(windows)
+        && binary
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd"))
+    {
+        let mut command = Command::new("cmd");
+        command.arg("/C").arg(binary);
+        command
+    } else {
+        Command::new(binary)
+    };
+    command
+        .args(["models", "--verbose"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    super::process::hide_console(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return Vec::new();
+    };
+    let stdout = child.stdout.take();
+    let reader = thread::spawn(move || {
+        let mut buffer = String::new();
+        if let Some(mut pipe) = stdout {
+            let _ = pipe.read_to_string(&mut buffer);
+        }
+        buffer
+    });
+    let deadline = Instant::now() + OPENCODE_MODELS_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let text = reader.join().unwrap_or_default();
+    parse_opencode_models(&text)
+}
+
 /// Normalizes an optional thinking value to a safe short token or empty.
 pub fn normalize_thinking(value: &str) -> String {
     let trimmed = value.trim().to_ascii_lowercase();
@@ -243,7 +475,7 @@ fn variants_from(value: Option<&Value>) -> Vec<String> {
             }
         }
     }
-    out.sort();
+    sort_variants(&mut out);
     out
 }
 
@@ -337,16 +569,18 @@ pub fn opencode_variants(provider_json: Option<&Value>, model: &str) -> Vec<Stri
             }
         }
     }
-    out.sort();
+    sort_variants(&mut out);
     out
 }
 
-/// Builds model options from provider `/models`, OpenCode variants and the saved model.
+/// Builds model options from OpenCode CLI models, provider `/models` and the saved model.
 pub fn model_options(
     base_url: &str,
     api_key: Option<&str>,
     fallback_model: &str,
     opencode_provider: Option<&Value>,
+    opencode_cli: &[ModelOption],
+    fallback_source: &str,
 ) -> Vec<ModelOption> {
     let mut parsed: Vec<(String, Vec<String>)> = Vec::new();
     let trimmed_base = base_url.trim().trim_end_matches('/');
@@ -371,9 +605,35 @@ pub fn model_options(
             }
         }
     }
+    let provider_group = provider_host(trimmed_base);
     let fallback = fallback_model.trim();
     let mut options: Vec<ModelOption> = Vec::new();
-    let mut add_model = |id: &str, thinking: Vec<String>| {
+    // OpenCode-native models come first, so the picker opens on the engine's own catalog.
+    for option in opencode_cli {
+        if options.iter().any(|seen| seen.id == option.id) {
+            continue;
+        }
+        options.push(option.clone());
+    }
+    if !fallback.is_empty() && fallback_source == "opencode" && fallback.contains('/') {
+        let provider = fallback.split_once('/').map(|(head, _)| head).unwrap_or("");
+        if !options.iter().any(|option| option.id == fallback) {
+            options.push(ModelOption {
+                id: fallback.to_owned(),
+                label: fallback
+                    .split_once('/')
+                    .map(|(_, tail)| tail)
+                    .unwrap_or(fallback)
+                    .to_owned(),
+                provider: provider_label(provider),
+                source: "opencode".to_owned(),
+                free: false,
+                vision: is_vision_model(fallback),
+                thinking: Vec::new(),
+            });
+        }
+    }
+    let mut add_provider = |id: &str, thinking: Vec<String>| {
         let id = id.trim();
         if id.is_empty() || options.iter().any(|option| option.id == id) {
             return;
@@ -384,29 +644,35 @@ pub fn model_options(
                 combined.push(variant);
             }
         }
-        combined.sort();
+        sort_variants(&mut combined);
         options.push(ModelOption {
             id: id.to_owned(),
             label: id.to_owned(),
+            provider: provider_group.clone(),
+            source: "provider".to_owned(),
+            free: false,
             vision: is_vision_model(id),
             thinking: combined,
         });
     };
-    if !fallback.is_empty() {
-        add_model(fallback, Vec::new());
+    if !fallback.is_empty() && !(fallback_source == "opencode" && fallback.contains('/')) {
+        add_provider(fallback, Vec::new());
     }
     for (id, thinking) in parsed {
-        add_model(&id, thinking);
+        add_provider(&id, thinking);
     }
     if options.is_empty() {
         options.push(ModelOption {
             id: fallback.to_owned(),
             label: fallback.to_owned(),
-            vision: false,
+            provider: provider_group,
+            source: "provider".to_owned(),
+            free: false,
+            vision: is_vision_model(fallback),
             thinking: Vec::new(),
         });
     }
-    options.truncate(100);
+    options.truncate(200);
     options
 }
 
@@ -422,6 +688,11 @@ pub fn response(
         current: CatalogCurrent {
             model: settings.model.clone(),
             thinking: settings.thinking.clone(),
+            source: if settings.model_source.is_empty() {
+                "provider".to_owned()
+            } else {
+                settings.model_source.clone()
+            },
         },
     }
 }
@@ -507,12 +778,78 @@ mod tests {
             parsed[0],
             (
                 "model-a".to_owned(),
-                vec!["high".to_owned(), "low".to_owned()]
+                vec!["low".to_owned(), "high".to_owned()]
             )
         );
-        let models = model_options("", None, "fallback-model", None);
+        let models = model_options("", None, "fallback-model", None, &[], "");
         assert_eq!(models[0].id, "fallback-model");
+        assert_eq!(models[0].source, "provider");
         assert!(models[0].thinking.is_empty());
+    }
+
+    #[test]
+    fn opencode_cli_models_parse_label_cost_capabilities_and_variants() {
+        let text = r#"opencode/deepseek-v4.1-flash-free
+{
+  "id": "deepseek-v4.1-flash-free",
+  "providerID": "opencode",
+  "name": "DeepSeek V4.1 Flash 1214 Free",
+  "cost": { "input": 0, "output": 0 },
+  "capabilities": { "attachment": false, "input": { "image": true } },
+  "variants": {
+    "max": { "reasoningEffort": "max" },
+    "low": { "reasoningEffort": "low" },
+    "high": { "reasoningEffort": "high" }
+  }
+}
+anthropic/claude-sonnet
+{
+  "id": "claude-sonnet",
+  "providerID": "anthropic",
+  "name": "Claude Sonnet",
+  "cost": { "input": 3, "output": 15 },
+  "capabilities": { "attachment": true, "input": { "image": false } },
+  "variants": {}
+}
+"#;
+        let parsed = parse_opencode_models(text);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "opencode/deepseek-v4.1-flash-free");
+        assert_eq!(parsed[0].label, "DeepSeek V4.1 Flash 1214 Free");
+        assert_eq!(parsed[0].provider, "OpenCode");
+        assert_eq!(parsed[0].source, "opencode");
+        assert!(parsed[0].free);
+        assert!(parsed[0].vision);
+        assert_eq!(
+            parsed[0].thinking,
+            vec!["low".to_owned(), "high".to_owned(), "max".to_owned()]
+        );
+        assert_eq!(parsed[1].provider, "Anthropic");
+        assert!(!parsed[1].free);
+        assert!(parsed[1].vision);
+        assert!(parsed[1].thinking.is_empty());
+    }
+
+    #[test]
+    fn model_options_put_opencode_first_dedupe_and_label_provider_host() {
+        let cli = vec![ModelOption {
+            id: "opencode/deepseek-v4.1-flash-free".to_owned(),
+            label: "DeepSeek V4.1 Flash 1214 Free".to_owned(),
+            provider: "OpenCode".to_owned(),
+            source: "opencode".to_owned(),
+            free: true,
+            vision: false,
+            thinking: vec!["low".to_owned(), "high".to_owned()],
+        }];
+        let models = model_options("", None, "deepseek-v4.1-flash-free", None, &cli, "opencode");
+        assert_eq!(models[0].id, "opencode/deepseek-v4.1-flash-free");
+        assert_eq!(models[0].source, "opencode");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].id, "deepseek-v4.1-flash-free");
+        assert_eq!(models[1].provider, "Provider");
+        assert_eq!(models[1].source, "provider");
+        assert_eq!(provider_label("openai"), "OpenAI");
+        assert_eq!(provider_label("moonshot-ai"), "Moonshot Ai");
     }
 
     #[test]
@@ -534,11 +871,11 @@ mod tests {
         });
         assert_eq!(
             opencode_variants(Some(&provider), "deepseek-v4.1-flash"),
-            vec!["high".to_owned(), "low".to_owned(), "max".to_owned()]
+            vec!["low".to_owned(), "high".to_owned(), "max".to_owned()]
         );
-        let merged = model_options("", None, "deepseek-v4.1-flash", Some(&provider));
+        let merged = model_options("", None, "deepseek-v4.1-flash", Some(&provider), &[], "");
         assert_eq!(merged[0].id, "deepseek-v4.1-flash");
-        assert_eq!(merged[0].thinking, vec!["high", "low", "max"]);
+        assert_eq!(merged[0].thinking, vec!["low", "high", "max"]);
         assert!(opencode_variants(None, "deepseek-v4.1-flash").is_empty());
     }
 

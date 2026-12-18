@@ -2480,8 +2480,32 @@ controller through the normal validation/permission path. Its typed arguments ar
   `<=` and `contains` over `ok`, `summary`, `output`, `error`, `scratchpad` or an output-relative
   path. `goto`/`next`/`onFailure` accept a step id, `end` (finish) or `halt` (stop early). An
   unhandled failed step halts the flow with `status: "failed"`.
+
 - `maxExecutions` bounds branch loops (default 64, max 200). The outer result carries a readable
   `steps[]` trace with each step's `resolvedInputs`, `extracted`, `output`, `error`, `branch`, and
   `durationMs`, plus the final `scratchpad` and `finalOutput`; nested step calls go through
   `ToolDispatcher` with the same scope spill folder and permission gate. A flow that runs a
   mutating nested tool emits `WorkspaceInvalidated`.
+
+## 45. Model picker, OpenCode-native catalog and `modelSource` (2026-12-18, additive)
+
+Additive to `GET /api/agent/catalog`:
+
+- `models[]` entries add `provider` (provider group label), `source` (`"opencode"` or
+  `"provider"`), and `free` (true when the engine reports zero input and output cost).
+  Existing `id`, `label`, `vision`, `thinking` are unchanged; variant order is canonical
+  (`none, minimal, low, medium, high, xhigh, max`, then alphabetical).
+- OpenCode models come from `<opencode> models --verbose` (cached 60 s, 8 s timeout) and are
+  listed before deduped provider `/models` entries.
+- `current` adds `source` (`"provider"` or `"opencode"`).
+
+`ai.json`, `AiSettingsView` and `AiSettingsUpdate` add `modelSource`: `""`/`"provider"` uses the
+configured OpenAI-compatible endpoint, `"opencode"` means the saved `model` is an OpenCode-native
+`provider/model` id. Omitted `modelSource` on update preserves the saved value; unknown values are
+rejected with HTTP 400. Legacy files without the field load as `""`.
+
+When the active OpenCode provider has `model_source == "opencode"` and the model contains `/`,
+the generated sidecar config omits the `fnscope` provider/model override and the prompt body sends
+`model: { providerID, modelID }` with `variant` from `thinking`. The `FNSCOPE_OPENCODE_MODEL`
+environment override still wins.
+

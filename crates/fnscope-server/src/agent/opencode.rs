@@ -208,8 +208,23 @@ pub struct OpencodeProvider {
     pub base_url: String,
     /// Model name from fnscope settings.
     pub model: String,
+    /// Where the model comes from: empty/provider for fnscope's endpoint, `opencode` for native ids.
+    pub model_source: String,
     /// API key from fnscope settings (passed via child env, never written to config).
     pub api_key: Option<String>,
+}
+
+impl OpencodeProvider {
+    /// Splits an OpenCode-native `provider/model` selection, when one is active.
+    pub fn native_model(&self) -> Option<(&str, &str)> {
+        if self.model_source.trim().eq_ignore_ascii_case("opencode") {
+            let (provider, model) = self.model.trim().split_once('/')?;
+            if !provider.trim().is_empty() && !model.trim().is_empty() {
+                return Some((provider.trim(), model.trim()));
+            }
+        }
+        None
+    }
 }
 
 /// Kills a child process and its whole tree (Windows cmd shims spawn grandchildren).
@@ -421,6 +436,8 @@ pub struct OpencodeManager {
     engine_dir: Mutex<Option<PathBuf>>,
     /// Last `/provider` catalog fetched from a live sidecar (models + variants).
     provider_catalog: Mutex<Option<Value>>,
+    /// Cached `opencode models --verbose` catalog and the instant it was fetched.
+    cli_catalog: Mutex<Option<(Instant, Vec<crate::agent::curated::ModelOption>)>>,
 }
 
 impl OpencodeManager {
@@ -434,6 +451,7 @@ impl OpencodeManager {
             installed_binary: Mutex::new(None),
             engine_dir: Mutex::new(None),
             provider_catalog: Mutex::new(None),
+            cli_catalog: Mutex::new(None),
         }
     }
 
@@ -455,6 +473,10 @@ impl OpencodeManager {
             .installed_binary
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+        *self
+            .cli_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     /// True when some usable OpenCode binary (registered or discovered) exists.
@@ -598,6 +620,33 @@ impl OpencodeManager {
             .provider_catalog
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+    }
+
+    /// Returns the installed CLI model catalog, cached for 60 seconds.
+    pub fn catalog_models(&self) -> Vec<crate::agent::curated::ModelOption> {
+        const TTL: Duration = Duration::from_secs(60);
+        if let Some((at, cached)) = self
+            .cli_catalog
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            if at.elapsed() < TTL {
+                return cached.clone();
+            }
+        }
+        let Ok(binary) = self.binary_path() else {
+            return Vec::new();
+        };
+        let models = crate::agent::curated::run_opencode_models(&binary);
+        if !models.is_empty() {
+            *self
+                .cli_catalog
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some((Instant::now(), models.clone()));
+        }
+        models
     }
 
     /// Returns the live sidecar for a project scope, spawning it on first use.
@@ -856,7 +905,9 @@ fn opencode_config_value(
         }
     });
     if let Some(provider) = provider.filter(|provider| {
-        !provider.base_url.trim().is_empty() && !provider.model.trim().is_empty()
+        provider.native_model().is_none()
+            && !provider.base_url.trim().is_empty()
+            && !provider.model.trim().is_empty()
     }) {
         let mut options = json!({ "baseURL": provider.base_url.trim() });
         if provider
@@ -2794,11 +2845,12 @@ fn run_sidecar_turn(
     );
     let prompt = compose_prompt(&input.context, &input.question, &input.mode);
     let prompt_model = manager.settings.model.clone().or_else(|| {
-        input
-            .provider
-            .as_ref()
-            .filter(|provider| !provider.model.trim().is_empty())
-            .map(|provider| ("fnscope".to_owned(), provider.model.trim().to_owned()))
+        let provider = input.provider.as_ref()?;
+        if let Some((provider_id, model_id)) = provider.native_model() {
+            return Some((provider_id.to_owned(), model_id.to_owned()));
+        }
+        (!provider.model.trim().is_empty())
+            .then(|| ("fnscope".to_owned(), provider.model.trim().to_owned()))
     });
     let body = sidecar_prompt_body(
         &prompt,
@@ -3694,6 +3746,7 @@ mod tests {
         let provider = OpencodeProvider {
             base_url: "https://api.example/v1".to_owned(),
             model: "gpt-x".to_owned(),
+            model_source: String::new(),
             api_key: Some("sk-secret".to_owned()),
         };
         let config = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&provider));
@@ -3725,6 +3778,7 @@ mod tests {
         let keyless = OpencodeProvider {
             base_url: "http://localhost:11434/v1".to_owned(),
             model: "local".to_owned(),
+            model_source: String::new(),
             api_key: None,
         };
         let plain = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&keyless));
@@ -3733,6 +3787,31 @@ mod tests {
             .is_none());
         let none = opencode_config_value("project-1", "http://127.0.0.1:1234", None);
         assert!(none.get("provider").is_none());
+
+        let native = OpencodeProvider {
+            base_url: "https://api.example/v1".to_owned(),
+            model: "opencode/deepseek-v4.1-flash-free".to_owned(),
+            model_source: "opencode".to_owned(),
+            api_key: Some("sk-secret".to_owned()),
+        };
+        assert_eq!(
+            native.native_model(),
+            Some(("opencode", "deepseek-v4.1-flash-free"))
+        );
+        let native_config =
+            opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&native));
+        assert!(native_config.get("provider").is_none());
+        assert!(native_config.get("model").is_none());
+        let body = sidecar_prompt_body(
+            "hi",
+            "build",
+            "build",
+            Some(("opencode", "deepseek-v4.1-flash-free")),
+            Some("high"),
+        );
+        assert_eq!(body["model"]["providerID"], "opencode");
+        assert_eq!(body["model"]["modelID"], "deepseek-v4.1-flash-free");
+        assert_eq!(body["variant"], "high");
     }
 
     #[test]

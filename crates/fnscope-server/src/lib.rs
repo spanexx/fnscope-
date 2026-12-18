@@ -587,12 +587,17 @@ async fn agent_catalog(
     };
     let provider_catalog = state.opencode.provider_catalog();
     let fallback_for_error = fallback_model.clone();
+    let fallback_source = settings.model_source.clone();
+    let manager = Arc::clone(&state.opencode);
     let models = tokio::task::spawn_blocking(move || {
+        let cli_models = manager.catalog_models();
         agent::curated::model_options(
             &fetch_base,
             api_key.as_deref(),
             &fallback_model,
             provider_catalog.as_ref(),
+            &cli_models,
+            &fallback_source,
         )
     })
     .await
@@ -600,6 +605,9 @@ async fn agent_catalog(
         vec![agent::curated::ModelOption {
             id: fallback_for_error.clone(),
             label: fallback_for_error.clone(),
+            provider: "Provider".to_owned(),
+            source: "provider".to_owned(),
+            free: false,
             vision: crate::ai_settings::is_vision_model(&fallback_for_error),
             thinking: Vec::new(),
         }]
@@ -2784,6 +2792,7 @@ async fn answer_in_scope(
         provider_base_url,
         provider_api_key,
         thinking,
+        model_source,
     ) = {
         let ai = state
             .ai
@@ -2798,6 +2807,7 @@ async fn answer_in_scope(
             ai.settings.base_url.clone(),
             ai.settings.request_key(),
             ai.settings.thinking.clone(),
+            ai.settings.model_source.clone(),
         )
     };
     let active_engine = state.engines.active_id();
@@ -3094,6 +3104,7 @@ async fn answer_in_scope(
                     provider: Some(agent::opencode::OpencodeProvider {
                         base_url: provider_base_url,
                         model: model.clone(),
+                        model_source,
                         api_key: provider_api_key,
                     }),
                     thinking: (!thinking.trim().is_empty()).then_some(thinking.clone()),
