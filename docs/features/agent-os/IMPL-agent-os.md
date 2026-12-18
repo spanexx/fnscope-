@@ -1,0 +1,78 @@
+# IMPL — Agent OS (detachable runtime kernel)
+
+Stack layers (each its own worktree/branch/PR on top of the previous):
+
+| Layer | Branch | Scope |
+|---|---|---|
+| 0 (existing) | `feat/opencode-sidecar` | OpenCode sidecar, remote MCP, traces, initial settings/UI |
+| 1 | `feature/agent-os-kernel` | Store engine_sessions + engine registry/kernel + Built-in/OpenCode/External drivers + AI settings/health/engines API + tests |
+| 2 | `feature/opencode-driver-native` | Unified provider settings config, SSE streaming, permission bridge, UI tools in MCP bridge + tests |
+| 3 | `feature/agent-os-lifecycle` | One-click install/discovery, cleanup lifecycle, visible session log API/UI/export + tests + surfaces |
+
+## Phase 0 — docs + pre-sim
+- [x] GRILL-agent-os.txt locked
+- [x] simulate-pre.sh (design simulation)
+- [x] PRD-TRD-agent-os.md
+- [x] IMPL-agent-os.md (this file)
+
+## Phase 1 — Kernel / detachable engine registry
+- [x] `fnscope-store`: schema 17 `engine_sessions`, migration backfill from `opencode_sessions`,
+      engine-session methods, tests (monotonic/overwrite/cascade/legacy delegate).
+- [x] `agent/engine.rs`: capabilities/descriptor/manifest/status; external manifest loading
+      from ai config dir `engines/*.json`; registry with builtin + opencode + external entries;
+      preference normalization (auto/builtin/opencode/<engine-id>) and selection; tests for
+      normalization, registration, manifest validation, external NDJSON scripted engine.
+- [x] External NDJSON driver: spawn, send turn, map `session`/`event`/`final`/`error`,
+      persist engine session, trace, seal, cancel/timeout; tests with a scripted adapter.
+- [x] Trace/log path helper for engine turns; trace includes engine id on `turn.start`.
+- [x] lib.rs wiring: AppState owns registry; assistant dispatch selects active engine
+      (external/opencode/builtin); health + AI settings use registry; new `GET /api/agent/engines`;
+      reload applies preference to registry; builtin tests remain deterministic.
+- [x] ai_settings: preference accepts `auto|builtin|opencode` + safe external engine ids;
+      normalization/preserve tests; existing tests updated.
+- [x] Update `opencode.rs` session methods to engine id `opencode`; existing tests pass.
+
+## Phase 2 — OpenCode driver: settings, SSE, permissions, UI tools
+- [ ] Provider config generation from saved AI settings: custom provider `fnscope`, env key
+      substitution, model; tests inspect generated JSON and no key in config; verify with local
+      `/config` response where practical.
+- [ ] SSE event client: blocking reader thread/channel, event parsing, cancel/timeout; unit
+      tests for parser and `TurnState::observe_event` (thought deltas, tool transitions, todos,
+      step-finish, duplicate suppression).
+- [ ] Turn loop: SSE-first with throttled poll reconciliation/fallback; cancel seals cancelled;
+      trace `sse.*` stages.
+- [ ] Permission bridge: emit `PermissionAsked`/`PermissionReplied`, consult fnscope policy
+      (full/limited/plan) + `permission::wait`, POST OpenCode reply, persist always rules;
+      config `permission` asks for mutating/risky tools; unit tests for mapping and reply.
+- [ ] MCP/UI tools: `McpContext` gets active turn scope id + live UI bridge; `list_tools`
+      includes frontend tools; registry built with real bridge; test lists `ui.*` and
+      dispatches a UI tool through a MockBridge while an OpenCode turn is active.
+
+## Phase 3 — Lifecycle, provisioning, visible logs
+- [ ] Discovery order adds sibling binary + per-user engines dir; pinned version constant;
+      install endpoint + downloader/unpack (or verified download) with tests using local file
+      fixtures; descriptor reports installed path.
+- [ ] Cleanup: process-tree kill, temp dir removal, active turn cleanup, `cleanup_project`,
+      `shutdown_all`, `prune_stale` at startup; wire scope delete + server shutdown; tests for
+      cleanup and stale prune; live verify no `opencode serve` left.
+- [ ] `GET /api/scopes/{id}/assistant/engine`: engine descriptor + mapped external session.
+- [ ] UI: engine selector from registry, one-click install button/progress, engine pill +
+      shortened copyable session id + session log/trace drawer, export runtime/session; tests
+      (pure formatting, api types, export builder, AI selector behavior where unit-testable).
+- [ ] Docs update (`PRD-TRD`/`IMPL` delivery notes), drift entries if locked prior docs changed,
+      goal ledger appended, `simulate.sh` post-impl, drift review report (subagent), reconcile.
+
+## Phase 4 — Gates + stack
+- [ ] `cargo fmt --all -- --check`, `cargo test --workspace`, `bash ui/build.sh`,
+      `node --test ui/test/*.mjs` (repo's npm test), `npm --prefix ui run check`,
+      `bash scripts/check-culture.sh`.
+- [ ] Commit each layer green, push, open PR, register native `gh stack` chain; never merge.
+- [ ] Rebuild/install surfaces where feasible and run `bash scripts/check-surfaces.sh`; verify
+      desktop window + live smoke.
+
+## Verification commands
+- Store: `cargo test -p fnscope-store engine_session`
+- Kernel/server: `cargo test -p fnscope-server agent::engine`
+- OpenCode driver: `cargo test -p fnscope-server agent::opencode`
+- UI: `npm --prefix ui test`, `npm --prefix ui run check`
+- Full: `cargo fmt --all -- --check && cargo test --workspace && bash scripts/check-culture.sh`

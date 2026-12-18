@@ -978,3 +978,48 @@ approve → notify → audit chain with generated `rec-1` piped through scratchp
 trace; added multi-step Markdown export coverage. Verification: `cargo fmt --all -- --check`,
 `cargo test --workspace`, `npm --prefix ui test` (166 passed), UI build +
 `UI_CHECK_OK (154 source files)`.
+### 112 — 2026-12-16 (OpenCode sidecar connected to the assistant + trace/translation)
+
+Action: Delivered `feat/opencode-sidecar`: lazily spawned per-project `opencode serve` sidecar,
+stateless remote MCP endpoint `/api/scopes/{id}/agent/mcp` exposing the shared native tool
+registry, one OpenCode session per fnscope conversation persisted in `opencode_sessions`, event
+translation into the existing scope stream, trace rows (`agent_traces`, schema 16) with a trace
+route/export panel, runtime preference (`agentRuntime`) and UI selector/pill. Verification:
+`cargo fmt --all -- --check`, `cargo test --workspace`, UI 165 tests, `UI_CHECK_OK`, `CULTURE_OK`,
+`SURFACES_OK`; live desktop smoke wrote a file through OpenCode remote MCP.
+Next: `feature/agent-os-kernel` (this stack).
+
+### 113 — 2026-12-16 (Agent OS goal contract — feature-pipeline stack)
+
+Route: **feature-pipeline** (`docs/features/agent-os/`), not surgical-change — new kernel/engine
+contract, new APIs/UI, cross-package changes (documented decision; user delegated the route).
+Goal: make the active agent engine the detachable "operating system" of fnscope: registry with
+Built-in, OpenCode and external NDJSON engine drivers; one settings screen (provider + engine
+selection + one-click install); consistent fnscope permission policy for OpenCode; UI/screen
+tools exposed through the shared MCP/registry bridge; SSE streaming of thoughts/tools; automatic
+sidecar/temp cleanup on scope delete/exit/startup; visible, carefully truncated/copyable engine
+session logs. Evidence: store/kernel/driver/UI tests, `simulate-pre.sh` + post-impl `simulate.sh`
+reconciliation, drift review, full gates, `SURFACES_OK`, and a live desktop smoke.
+Stack: layer 1 `feature/agent-os-kernel` on `feat/opencode-sidecar`; layer 2
+`feature/opencode-driver-native`; layer 3 `feature/agent-os-lifecycle`. Authority: all in-scope
+design choices delegated; PRs opened but never merged (human review gate). Budget: 3 layers,
+fix-on-green before stacking next.
+Decisions: route feature-pipeline; plug-in protocol `fnscope-agent-v1` NDJSON for external
+engines; schema v17 `engine_sessions` backfilled from `opencode_sessions`; OpenCode provider
+config derived from fnscope `ai.json` with env key substitution; permissions through
+`ServerPermission` semantics + existing PermissionAsked/Replied UI; SSE with polling fallback;
+UI tools enabled in MCP bridge via live UI bridge; cleanup by process-tree kill + temp removal;
+one-click install downloads pinned OpenCode 1.19.5 into per-user engine dir (plus sibling-binary
+discovery). All evidence recorded below per layer.
+
+**Layer 1 (`feature/agent-os-kernel`) — delivered 2026-12-16.** Store schema 17 adds
+`engine_sessions` (backfilled from `opencode_sessions`) with engine-session methods and tests;
+new `agent/engine.rs` defines the kernel registry (builtin/opencode/external descriptors,
+capability flags, preference normalization) and a validated NDJSON `fnscope-agent-v1` external
+adapter driver (session/event/trace/final/error mapping, trace, seal, cancel/timeout); `lib.rs`
+owns the registry, dispatches assistant turns to external engines, exposes
+`GET /api/agent/engines`, reports the active id in health/AI settings, and applies the saved
+preference on reload; `ai_settings` accepts safe external engine ids. Evidence:
+`cargo fmt --all -- --check`, `cargo test --workspace` (all green), `bash scripts/check-culture.sh`
+(`CULTURE_OK`), `simulate-pre.sh` (`DESIGN_OK`). Next: layer 2
+`feature/opencode-driver-native`.

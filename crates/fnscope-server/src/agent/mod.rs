@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod diagnostics;
+pub mod engine;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod model;

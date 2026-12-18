@@ -276,13 +276,9 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
     Ok(Some(settings))
 }
 
-/// Treats an unknown runtime preference as `auto`.
+/// Normalizes a runtime preference; safe external engine ids pass through.
 pub fn normalize_agent_runtime(value: &str) -> String {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "opencode" | "sidecar" => "opencode".to_owned(),
-        "builtin" | "rust" | "legacy" | "off" => "builtin".to_owned(),
-        _ => DEFAULT_AGENT_RUNTIME.to_owned(),
-    }
+    crate::agent::engine::normalize_preference(value)
 }
 
 /// Treats an unknown budget as the documented default so old or hand-edited files load.
@@ -401,8 +397,15 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
         }
     }
     if let Some(agent_runtime) = update.agent_runtime.as_deref() {
-        if !AGENT_RUNTIMES.contains(&agent_runtime.trim().to_ascii_lowercase().as_str()) {
-            return Err("agent runtime must be auto, opencode or builtin".to_owned());
+        let lowered = agent_runtime.trim().to_ascii_lowercase();
+        let alias = matches!(
+            lowered.as_str(),
+            "" | "auto" | "opencode" | "sidecar" | "builtin" | "rust" | "legacy" | "off"
+        );
+        if !alias && !crate::agent::engine::valid_engine_id(&lowered) {
+            return Err(
+                "agent runtime must be auto, opencode, builtin or a valid engine id".to_owned(),
+            );
         }
     }
     Ok(())
@@ -805,7 +808,15 @@ mod tests {
         let switched = save(&path, builtin).expect("save");
         assert_eq!(switched.agent_runtime, "builtin");
         assert_eq!(normalize_agent_runtime("sidecar"), "opencode");
-        assert_eq!(normalize_agent_runtime("unknown"), "auto");
+        assert_eq!(normalize_agent_runtime("codex"), "codex");
+        assert_eq!(normalize_agent_runtime("Bad Id!"), "auto");
+        let mut external = update("http://localhost:11434/v1", "m2", None);
+        external.agent_runtime = Some("claude-code".to_owned());
+        let selected_external = save(&path, external).expect("save external preference");
+        assert_eq!(selected_external.agent_runtime, "claude-code");
+        let mut invalid = update("http://localhost:11434/v1", "m2", None);
+        invalid.agent_runtime = Some("Not An Id".to_owned());
+        assert!(save(&path, invalid).is_err());
         let _ = fs::remove_file(&path);
     }
 
