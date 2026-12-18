@@ -1267,3 +1267,12 @@ dropdown persisting via `PUT /api/ai/settings`. Gates: UI 174 tests, `UI_CHECK_O
 files)`, `bash ui/build.sh` rebuilt dist, `cargo fmt --all -- --check`, targeted Rust tests
 (curated 6, ai_settings 13, opencode provider config) pass. Contract §45, drift D-49, IMPL and
 pre/post sims added. All four surfaces refreshed and checked: browser bundle, WSL CLI (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`, Desktop workflow run 50251082114) and Tauri desktop NSIS install; `bash scripts/check-surfaces.sh` -> `SURFACES_OK` (stamp `537296bf916846d7`). Tauri in-process server `/api/health` + `/api/agent/catalog` returned the same stamp and 47 merged models with OpenCode-native entries, Free flags and variants.
+
+**Fix: blank Tauri window after model-picker bundle — 2026-12-18.** The installed desktop app
+opened a dark empty window. WebView2 console (remote debugging) showed `Uncaught ReferenceError:
+Cannot access 'ye' before initialization` in the minified bundle: `AssistantPanel.tsx` had
+`const currentModelOption = currentModelOption(catalog?.models, currentModelId)`, shadowing the
+imported helper and creating a TDZ error. esbuild does not type-check, so the build passed while
+the runtime crashed before React mounted. Renamed the local to `selectedModelOption`; rebuilt UI
+(174 tests, `UI_CHECK_OK`), and verified the fixed bundle inside the WebView2 page (`errs: []`,
+UI text mounted). Global self-shadowing scan over `ui/src` found no other occurrences.

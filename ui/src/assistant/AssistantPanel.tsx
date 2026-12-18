@@ -198,16 +198,16 @@ export default function AssistantPanel({
   const [variantMenuOpen, setVariantMenuOpen] = useState(false);
 
   const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
-  const currentModelOption = currentModelOption(catalog?.models, currentModelId);
+  const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
   const effectiveModelEngine = aiSettings?.agentRuntime ?? agentRuntime ?? 'auto';
   const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
   const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
-  const currentVariantOptions = thinkingOptions(currentModelOption?.thinking);
+  const currentVariantOptions = thinkingOptions(selectedModelOption?.thinking);
   const showModelControls =
     Boolean(aiSettings) &&
     !isExternalEngine(effectiveModelEngine) &&
     Boolean(currentModelId) &&
-    (composerModels.length > 0 || Boolean(currentModelOption));
+    (composerModels.length > 0 || Boolean(selectedModelOption));
 
   function saveComposerChoice(model: string, thinking: string, source?: string) {
     void saveModelChoice(model, thinking, source).catch((caught) => {
@@ -1806,9 +1806,9 @@ export default function AssistantPanel({
                     className="inline-flex h-6 max-w-[210px] items-center gap-1 rounded-full border border-line bg-raised/60 px-2 text-[10.5px] font-medium text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
                     <span className="truncate">
-                      {modelOptionLabel(currentModelOption, currentModelId)}
+                      {modelOptionLabel(selectedModelOption, currentModelId)}
                     </span>
-                    {currentModelOption?.free ? (
+                    {selectedModelOption?.free ? (
                       <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
                         Free
                       </span>
@@ -1879,8 +1879,8 @@ export default function AssistantPanel({
                               saveComposerChoice(
                                 currentModelId,
                                 option === 'default' ? '' : option,
-                                currentModelOption
-                                  ? modelSourceOf(currentModelOption)
+                                selectedModelOption
+                                  ? modelSourceOf(selectedModelOption)
                                   : aiSettings?.modelSource
                               );
                             }}
