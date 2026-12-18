@@ -14,10 +14,10 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
 | `cargo test --workspace` | pass (store 67 passed; server and all other workspace suites green) |
 | `npm --prefix ui test` | pass (177 tests) |
 | `npm --prefix ui run check` | `UI_CHECK_OK (161 source files)` |
-| `bash ui/build.sh` | rebuilt `ui/dist` (stamp `895f1973a61162d2`) |
+| `bash ui/build.sh` | rebuilt `ui/dist` (stamp `1fe760f0cdb90770`) |
 | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | `bash docs/features/goal-concepts/simulate-post.sh` | `POST_SIM_OK` |
-| `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all at UI sources `895f1973a61162d2`) |
+| `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all at UI sources `1fe760f0cdb90770`) |
 
 ## Scenario evidence
 
@@ -70,8 +70,8 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    clicking a schema link opened the Room inspector; in Draft Story `Room` input and
    `Reservation` return labels were buttons and clicking `Room` opened the Room schema
    inspector.
-10. **Surface delivery.** Workflow run `50305663407` succeeded; artifacts installed to WSL CLI
-   (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
-   desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
-   `version: 0.19.0`, `ui_hash: 895f1973a61162d2`, `configured: true`,
-   `opencodeAvailable: true`; `check-surfaces.sh` reports `SURFACES_OK`.
+10. **Surface delivery.** Workflow run `50318648763` succeeded; artifacts installed to WSL CLI
+    (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
+    desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
+    `version: 0.19.0`, `ui_hash: 1fe760f0cdb90770`, `configured: true`,
+    `opencodeAvailable: true`; `check-surfaces.sh` reports `SURFACES_OK`.

@@ -42,7 +42,7 @@ Worktree: `feature/goal-concepts`
 - [x] format, targeted tests, full workspace tests, UI tests, UI check, UI build.
 - [x] Contract §46, drift D-50/D-51, verify report, post-impl simulation, reconcile docs.
 - [x] Install browser/WSL CLI/Windows CLI/Tauri desktop; `check-surfaces.sh` (`SURFACES_OK`,
-      UI stamp `895f1973a61162d2`, workflow run `50305663407`).
+      UI stamp `1fe760f0cdb90770`, workflow run `50318648763`).
 - [x] Browser walkthrough: created `Goal Walkthrough`, wrote/imported Markdown goal, swapped
       skill, prompted in-browser AI to produce schemas/drafts/3-patch plan, verified clickable
       type and plan links; updated goal ledger.

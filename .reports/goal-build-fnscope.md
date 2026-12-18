@@ -1372,4 +1372,6 @@ header and show the project goals list only when more than one goal exists; Goal
 filters out the current approved revision already shown above and lists only previous revisions
 and pending proposals (with duplicate title heading stripped there too), keeping Approve/Reject
 for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_CHECK_OK (161
-source files)`; rebuilt `ui/dist`.
+source files)`; rebuilt `ui/dist` (stamp `1fe760f0cdb90770`). Surface delivery: workflow run
+`50318648763` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
+`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: 1fe760f0cdb90770`.
