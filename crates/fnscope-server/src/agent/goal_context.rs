@@ -1,99 +1,50 @@
-//! Prompt block that shows current approved goal, active skill and latest plan.
+//! Compact prompt pointer for project goals, active skill and latest plan.
 //!
-//! Every engine (built-in, OpenCode, external) receives the same text through
-//! the shared turn context, so planning from the goal works identically.
+//! Full goal text lives in `.agents/goals/GOAL.md` and skills in
+//! `.agents/skills/<slug>/SKILL.md`; every engine receives only a short pointer
+//! through the shared turn context so goal context stays cheap on every turn.
 
-use fnscope_model::GoalContext;
+use fnscope_model::{skill_slug, GoalContext, GOAL_FILE_PATH};
 
-/// Renders the goal workspace block appended to turn context.
+/// Renders the compact goal workspace block appended to turn context.
 pub fn render(context: &GoalContext) -> String {
-    let mut out = String::from("Goal workspace:");
-    out.push_str(
-        "\nRules: plan from the approved goal; you may only propose goal edits with \
-goal.proposeEdit and the user must approve them. Store plans with plan.upsert, one ordered patch \
-at a time, referencing real schemaIds and draftIds. Follow the active skill instructions.",
-    );
-    out.push_str("\nActive skill: ");
-    out.push_str(&context.skill.id);
-    out.push_str(" — ");
-    out.push_str(&context.skill.name);
-    if !context.skill.description.trim().is_empty() {
-        out.push_str(" (");
-        out.push_str(context.skill.description.trim());
-        out.push(')');
-    }
-    out.push_str("\nSkill instructions:\n");
-    out.push_str(context.skill.instructions.trim());
-    out.push('\n');
+    let mut out = String::from("Goal workspace (project-scoped):");
     match &context.goal {
-        Some(goal) => {
-            out.push_str(&format!(
-                "Active goal {} (revision {}): {}\nIntent: {}\n",
-                goal.id, goal.revision, goal.title, goal.intent
-            ));
-            if !goal.constraints.is_empty() {
-                out.push_str("Constraints:\n");
-                for constraint in &goal.constraints {
-                    out.push_str(&format!("- {constraint}\n"));
-                }
-            }
-        }
-        None => {
-            out.push_str(
-                "No approved goal yet. Ask the user to import or describe one before planning.\n",
-            );
-        }
+        Some(goal) => out.push_str(&format!(
+            "\n- Goal file: `{GOAL_FILE_PATH}` — approved goal \"{}\" (revision {}). Read this file before planning.",
+            goal.title.trim(),
+            goal.revision
+        )),
+        None => out.push_str(&format!(
+            "\n- Goal file: `{GOAL_FILE_PATH}` — no approved goal yet; ask the user to add one before planning."
+        )),
     }
-    if let Some(plan) = &context.plan {
-        out.push_str(&format!(
-            "Latest plan {} (skill {}, goal revision {}): {}\n",
-            plan.id, plan.skill_id, plan.goal_revision, plan.title
-        ));
-        if !plan.summary.trim().is_empty() {
-            out.push_str(&format!("Plan summary: {}\n", plan.summary.trim()));
-        }
-        for (index, patch) in plan.patches.iter().enumerate() {
-            out.push_str(&format!(
-                "Patch {}. [{}] {} — {}\n",
-                index + 1,
-                patch.status,
-                patch.title,
-                patch.summary.trim()
-            ));
-            if !patch.schema_ids.is_empty() {
-                out.push_str(&format!("  schemas: {}\n", patch.schema_ids.join(", ")));
-            }
-            if !patch.draft_ids.is_empty() {
-                out.push_str(&format!("  drafts: {}\n", patch.draft_ids.join(", ")));
-            }
-            if !patch.depends_on.is_empty() {
-                out.push_str(&format!("  dependsOn: {}\n", patch.depends_on.join(", ")));
-            }
-        }
-    } else if context.goal.is_some() {
-        out.push_str("No plan saved yet for the active goal.\n");
+    let slug = skill_slug(&context.skill.id);
+    out.push_str(&format!(
+        "\n- Active skill: \"{}\" (`{}`) at `.agents/skills/{slug}/SKILL.md`; read it (or call `skill.get`) before planning.",
+        context.skill.name.trim(),
+        context.skill.id
+    ));
+    match &context.plan {
+        Some(plan) => out.push_str(&format!(
+            "\n- Latest plan: {} with {} patch(es); call `plan.get` for patch details.",
+            plan.id,
+            plan.patches.len()
+        )),
+        None => out.push_str("\n- Latest plan: none yet; save one with `plan.upsert`."),
     }
     if !context.proposals.is_empty() {
         out.push_str(&format!(
-            "Pending goal edit proposals awaiting user approval ({}):\n",
+            "\n- Pending goal edit proposals: {} awaiting user approval (call `goal.get` for details).",
             context.proposals.len()
         ));
-        for revision in &context.proposals {
-            out.push_str(&format!(
-                "- revision {}: {} — {}\n",
-                revision.revision, revision.title, revision.intent
-            ));
-        }
     }
-    if !context.goals.is_empty() {
-        out.push_str("Goals in project:\n");
-        for goal in &context.goals {
-            out.push_str(&format!(
-                "- {} ({}): {}\n",
-                goal.id, goal.title, goal.intent
-            ));
-        }
-    }
+    out.push_str(
+        "\n- Rules: plan from the approved goal and active skill; use `goal.list`/`goal.get` and \
+`plan.list`/`plan.get` when you need details; you may only propose goal edits with \
+`goal.proposeEdit` (the user approves them); do not edit the goal file directly; save ordered \
+per-patch plans with `plan.upsert`.",
+    );
     out
 }
 
@@ -105,22 +56,23 @@ mod tests {
     };
 
     #[test]
-    fn renders_goal_skill_patches_and_proposals() {
+    fn renders_compact_goal_file_pointer_not_full_goal_text() {
         let context = GoalContext {
             state: GoalState::default(),
             goal: Some(GoalRecord {
                 id: "goal_1".to_owned(),
                 title: "Book rooms".to_owned(),
-                intent: "Let guests reserve rooms".to_owned(),
+                intent: "Let guests reserve rooms with a very long intent that should stay on disk"
+                    .to_owned(),
                 constraints: vec!["no overbooking".to_owned()],
-                revision: 1,
+                revision: 2,
                 ..GoalRecord::default()
             }),
             skill: default_skill(),
             plan: Some(PlanRecord {
                 id: "plan_1".to_owned(),
                 goal_id: "goal_1".to_owned(),
-                goal_revision: 1,
+                goal_revision: 2,
                 skill_id: "builtin-default".to_owned(),
                 title: "Reservations".to_owned(),
                 summary: "schema first".to_owned(),
@@ -136,7 +88,7 @@ mod tests {
                 ..PlanRecord::default()
             }),
             proposals: vec![GoalRevision {
-                revision: 2,
+                revision: 3,
                 title: "Book rooms".to_owned(),
                 intent: "Add availability view".to_owned(),
                 status: "proposed".to_owned(),
@@ -147,14 +99,38 @@ mod tests {
             skills: vec![default_skill()],
         };
         let text = render(&context);
-        assert!(text.starts_with("Goal workspace:"));
-        assert!(text.contains("Schema-by-schema"));
-        assert!(text.contains("Active goal goal_1 (revision 1): Book rooms"));
-        assert!(text.contains("Constraints:\n- no overbooking"));
-        assert!(text.contains("Latest plan plan_1"));
-        assert!(text.contains("Patch 1. [planned] Add reservation schema"));
-        assert!(text.contains("schemas: schema_1"));
-        assert!(text.contains("drafts: draft_1"));
-        assert!(text.contains("Pending goal edit proposals awaiting user approval (1)"));
+        assert!(text.starts_with("Goal workspace (project-scoped):"));
+        assert!(text.contains("`.agents/goals/GOAL.md`"));
+        assert!(text.contains("approved goal \"Book rooms\" (revision 2)"));
+        assert!(text.contains("`.agents/skills/builtin-default/SKILL.md`"));
+        assert!(text.contains("Latest plan: plan_1 with 1 patch(es)"));
+        assert!(text.contains("Pending goal edit proposals: 1"));
+        assert!(text.contains("`goal.proposeEdit`"));
+        // Full goal text, skill instructions and patch lists stay on disk or behind tools.
+        assert!(!text.contains("very long intent"));
+        assert!(!text.contains("Schema-by-schema"));
+        assert!(!text.contains("Add reservation schema"));
+        assert!(!text.contains("Add availability view"));
+        assert!(!text.contains("no overbooking"));
+    }
+
+    #[test]
+    fn renders_no_goal_and_no_plan_guidance() {
+        let mut skill = default_skill();
+        skill.id = "skill_abc".to_owned();
+        skill.name = "Domain first".to_owned();
+        let context = GoalContext {
+            state: GoalState::default(),
+            goal: None,
+            skill,
+            plan: None,
+            proposals: Vec::new(),
+            goals: Vec::new(),
+            skills: Vec::new(),
+        };
+        let text = render(&context);
+        assert!(text.contains("no approved goal yet"));
+        assert!(text.contains("`.agents/skills/skill-abc/SKILL.md`"));
+        assert!(text.contains("Latest plan: none yet"));
     }
 }

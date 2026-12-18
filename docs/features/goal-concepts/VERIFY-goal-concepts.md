@@ -28,7 +28,13 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    `skills_include_builtin_and_support_custom_swap_and_delete`,
    `plans_validate_patch_references_and_feed_goal_context`,
    `forget_removes_goal_skill_and_plan_rows`.
-2. **Skills materialized for agent discovery.**
+2. **Goal file for agents.** `active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one`
+   proves `create_goal` writes `.agents/goals/GOAL.md` (heading title, Markdown intent with a
+   duplicate leading title heading stripped, `## Constraints` bullets), `update_goal` and
+   `approve_goal_edit` rewrite it, agent proposals leave it unchanged, multiple goals keep the
+   active one on disk, switching active goal rewrites it, clearing active removes it, and
+   deleting the active goal falls back to the next goal or deletes the file.
+3. **Skills materialized for agent discovery.**
    `skills_are_materialized_under_agent_skills_folder_and_cleaned_up` proves project creation
    writes `.agents/skills/builtin-default/SKILL.md` with frontmatter, custom skill import writes
    the custom folder, listing repairs a missing builtin file, update rewrites it, and delete
@@ -36,26 +42,29 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    `.agents/skills/builtin-default/SKILL.md` exists with `name: builtin-default`, description and
    the goal-planning workflow; `/api/scopes/{id}/skills` returns `activeSkillId: builtin-default`
    and the existing plan kept its `skillId`.
-3. **HTTP routes.** `goal_skill_plan_routes_round_trip_and_map_errors` round-trips goals, user
+4. **HTTP routes.** `goal_skill_plan_routes_round_trip_and_map_errors` round-trips goals, user
    edits, proposal approve/reject, skills (builtin protected), goal-state, plans with schema
    validation and 400/404 mapping.
-4. **Agent tools + prompts.** `agent::tools::goal` tests prove `goal.proposeEdit` never changes
-   the live goal before approval, builtin skill is listed, and `plan.upsert` validates references.
-   `agent::goal_context` test proves the rendered prompt block includes active skill
-   instructions, approved goal, constraints, latest plan patches and pending proposals.
-   `wave1_golden_tool_manifest_and_typed_specs` proves `goal.*`, `skill.*`, `plan.*` are
+5. **Agent tools + compact prompts.** `agent::tools::goal` tests prove `goal.proposeEdit` never
+   changes the live goal before approval, builtin skill is listed, and `plan.upsert` validates
+   references. `agent::goal_context` tests prove the prompt block is a compact pointer: it names
+   `.agents/goals/GOAL.md`, approved goal title/revision, active skill id and
+   `.agents/skills/<slug>/SKILL.md`, latest plan id and patch count, pending proposal count and
+   rules, and does **not** repeat full goal intent/constraints, skill instructions or patch
+   lists. `wave1_golden_tool_manifest_and_typed_specs` proves `goal.*`, `skill.*`, `plan.*` are
    registered and plan mode advertises only read tools; `fnscope-agent` plan policy test proves
-   reads allowed and mutations denied. Guidance names `.agents/skills/<name>/SKILL.md`.
-5. **CLI.** `goal_skill_and_plan_subcommands_parse_imports_and_revisions` proves `goal import`/
+   reads allowed and mutations denied. Guidance names `.agents/goals/GOAL.md` and
+   `.agents/skills/<name>/SKILL.md`.
+6. **CLI.** `goal_skill_and_plan_subcommands_parse_imports_and_revisions` proves `goal import`/
    `approve`, `skill import` and `plan list` parse.
-6. **UI.** `npm --prefix ui test` covers `parseGoalText`, `parseSkillText`, goal/revision/skill/
+7. **UI.** `npm --prefix ui test` covers `parseGoalText`, `parseSkillText`, goal/revision/skill/
    plan normalization, `planProgress`, `latestPlan`, `plainSummary`, and `resolveTypeLink`
    (exact ids, names, wrappers, unions, inline-object non-match, schema-over-draft tie-break).
-7. **Project scoping of Goal UI.** With no projects, the header has no Goal button and the
+8. **Project scoping of Goal UI.** With no projects, the header has no Goal button and the
    welcome screen offers only New project; removing the last project closes the dialog. A created
    project shows the Goal button; the Goal workspace header names the project and states that
    goals/skills/plans live inside it while the assistant and operator stay global.
-8. **Folded lists + shared Markdown preview modal + Add Skill modal.** Goal and Skill tabs are
+9. **Folded lists + shared Markdown preview modal + Add Skill modal.** Goal and Skill tabs are
    folded rows showing only name and description; clicking a row opens the shared
    `MarkdownPreviewModal` (`AppModal` shell) with rendered Markdown, constraints/history/actions
    for goals or instructions/use/delete for skills. `Add Skill` opens an `AppModal` creation form
@@ -66,7 +75,7 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    wrote `.agents/skills/skill-<hex>/SKILL.md` and closed; deleting it via its preview removed
    the file and restored the builtin skill as active. Plan by patch remains the ordered 1, 2, 3
    patches with schema/draft links.
-9. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
+10. **No-project and project browser walkthrough.** Verified in the browser tab on the rebuilt WSL
    server: empty store shows no Goal button; created project `Goal Walkthrough`; opened Goal
    workspace; wrote title + Markdown goal with Write/Preview, saved revision 1, saw Markdown
    viewer and constraints; imported a custom skill (then deleted it, back to builtin active);
@@ -76,7 +85,7 @@ Feature commits: `3a51cf0` (goals/skills/plans + clickable types), `86f5119` (sk
    clicking a schema link opened the Room inspector; in Draft Story `Room` input and
    `Reservation` return labels were buttons and clicking `Room` opened the Room schema
    inspector.
-10. **Surface delivery.** Workflow run `50325776667` succeeded; artifacts installed to WSL CLI
+11. **Surface delivery.** Workflow run `50325776667` succeeded; artifacts installed to WSL CLI
     (`~/.local/bin/fnscope`), Windows CLI (`%USERPROFILE%\.local\bin\fnscope.exe`) and Tauri
     desktop NSIS (`%LOCALAPPDATA%\fnscope\fnscope-desktop.exe`). Desktop health endpoint reports
     `version: 0.19.0`, `ui_hash: 3e7cef957c5a956d`, `configured: true`,

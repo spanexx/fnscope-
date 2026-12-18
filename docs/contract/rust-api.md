@@ -2524,12 +2524,20 @@ repaired on skill listing; custom skills are written on create/update and their 
 removed on delete. `<slug>` is the skill id lowercased with non-alphanumeric runs replaced by `-`
 (`builtin-default`, `skill-<hex>`).
 
+The active approved goal is materialized at `.agents/goals/GOAL.md` (heading title, Markdown
+intent with a duplicate leading title heading stripped, then `## Constraints` bullets when
+present). Creation, update, approval, deletion, active-goal changes and goal listing sync the
+file; having no active goal removes a stale file. Goal proposals and rejections never change the
+file. Agents read the file when needed and never edit it directly.
+
 Model types (`fnscope-model`) and constants:
 
 - `DEFAULT_SKILL_ID = "builtin-default"`; `default_skill() -> SkillRecord` is the
   code-owned planning skill that always exists and is immutable to users, with a workflow for
   schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
   `plan.upsert`, then gradual code generation.
+- `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a skill id to its
+  filesystem-safe folder name.
 - `GoalRecord { id, title, intent, constraints: Vec<String>, revision, created_at, updated_at }`.
 - `GoalRevision { id, goal_id, revision, title, intent, constraints, status, author, note, created_at }`
   where `status` is `approved | proposed | rejected` and `author` is `user | agent`.
@@ -2545,14 +2553,15 @@ Model types (`fnscope-model`) and constants:
 Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
 `propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
 `list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
-`goal_state`, `set_goal_state`, `goal_context`, `list_plans`, `plans_for_goal`, `get_plan`,
-`save_plan`, `delete_plan`. `update_goal` appends an `approved` revision authored by the caller;
-`propose_goal_edit` appends a `proposed` revision authored by `agent` and never changes the live
-goal; approval copies that revision onto the goal, rejection leaves the goal unchanged. The
-builtin skill cannot be updated or deleted; deleting the active custom skill resets the
-active skill to builtin. `save_plan` fills omitted `goal_id`/`skill_id` from active state,
-validates schema/draft references against stored blueprint records and `depends_on` against
-patch ids.
+`goal_state`, `set_goal_state`, `sync_goal_file`, `goal_context`, `list_plans`,
+`plans_for_goal`, `get_plan`, `save_plan`, `delete_plan`. `update_goal` appends an `approved`
+revision authored by the caller; `propose_goal_edit` appends a `proposed` revision authored by
+`agent` and never changes the live goal; approval copies that revision onto the goal, rejection
+leaves the goal unchanged. The builtin skill cannot be updated or deleted; deleting the active
+custom skill resets the active skill to builtin. `sync_goal_file` writes or removes
+`.agents/goals/GOAL.md` from the active goal, and is called by goal mutations and `list_goals`.
+`save_plan` fills omitted `goal_id`/`skill_id` from active state, validates schema/draft
+references against stored blueprint records and `depends_on` against patch ids.
 
 HTTP routes (same scope resolution as schemas; JSON error `{ error }`, 400 invalid, 404 unknown):
 
@@ -2577,10 +2586,13 @@ Agent tools (catalog + unified registry for builtin, OpenCode and external engin
 allowed in `plan` mode, mutations denied): `goal.list`, `goal.get`, `goal.proposeEdit`,
 `skill.list`, `skill.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
 `goal.proposeEdit` is the only agent write to goals and always produces a proposed revision.
-`answer_in_scope` appends a `Goal workspace:` block to the shared turn context containing the
-active skill instructions, active goal/runtime constraints, the latest plan with every patch
-and its schema/draft/dependency references, pending proposals and the rule that the agent plans
-from the goal and may only propose edits. `runtime_rules` carries the same rules for every engine.
+`answer_in_scope` appends a compact `Goal workspace (project-scoped):` pointer to the shared turn
+context: the `.agents/goals/GOAL.md` path with approved goal title/revision (or a prompt to add
+one), active skill name/id and `.agents/skills/<slug>/SKILL.md` path, latest plan id and patch
+count, pending proposal count, and the planning rules. Full goal text, skill instructions and
+patch lists are not repeated on every turn; agents read the files or call
+`goal.get`/`skill.get`/`plan.get` when needed. `runtime_rules` carries the same rules and the
+`.agents/goals/GOAL.md` path for every engine.
 
 CLI: `fnscope goal list|import|show|approve|reject`, `fnscope skill list|import`, and
 `fnscope plan list` accept `--path` and optional `--db`/`--json`; `--file` on imports accepts JSON
@@ -2590,7 +2602,8 @@ UI: the top-bar Goal button appears only while an active stored project is selec
 projects it is absent and removing the last project closes the workspace. Every Goal workspace
 names its active project and states that goals/skills/plans live inside that project while the
 assistant and operator stay global. The Goal tab is a folded list showing each goal's title and
-plain description; clicking a goal opens the shared `MarkdownPreviewModal` (an `AppModal` shell)
+plain description (with a note that the active goal is written to `.agents/goals/GOAL.md`);
+clicking a goal opens the shared `MarkdownPreviewModal` (an `AppModal` shell)
 with rendered Markdown, constraints, prior revisions/pending proposals and Make active/Edit/
 Delete actions. New goal/Edit switches the Goal tab to a title + Markdown editor (Write/Preview)
 with constraints; JSON/plain-text import remains under a folded details row. The Skills tab is a

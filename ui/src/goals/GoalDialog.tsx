@@ -599,8 +599,9 @@ export default function GoalDialog({
                     <div>
                       <h3 className="text-[15px] font-semibold text-ink">Goals</h3>
                       <p className="mt-1 max-w-[640px] text-[12.5px] leading-5 text-muted">
-                        Click a goal to preview it as Markdown. The active goal guides planning
-                        for {projectLabel}.
+                        Click a goal to preview it as Markdown. The active goal is written to{' '}
+                        <span className="font-mono text-ink">.agents/goals/GOAL.md</span> so
+                        agents can read it when needed, and it guides planning for {projectLabel}.
                       </p>
                     </div>
                     <Button

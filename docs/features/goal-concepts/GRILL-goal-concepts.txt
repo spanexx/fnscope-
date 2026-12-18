@@ -84,6 +84,19 @@ Write/Preview toggle, and input/return type labels in function and draft Stories
 referenced schema or draft.
 SOURCE: user correction 2026-12-18 and screenshot with "No projects yet" still showing Goal.
 
+[agent decision] Goal file `.agents/goals/GOAL.md` with a compact prompt pointer
+WHY: Repeating the full goal text, full skill instructions and every plan patch in the prompt on
+every turn wastes input tokens. The active approved goal is materialized as
+`.agents/goals/GOAL.md` (title, Markdown intent with a duplicate title heading removed, and
+constraints) on create/update/approve/delete/active-goal changes and repaired when goals are
+listed. The shared turn context now carries only a short pointer: goal file path, approved goal
+title + revision, active skill name/id and `.agents/skills/<slug>/SKILL.md` path, latest plan id
++ patch count, pending proposal count, and the planning rules. Agents read the goal file and
+active skill file (or call `goal.get`/`skill.get`/`plan.get`) when they actually need details;
+they must never edit `GOAL.md` directly.
+SOURCE: user token concern and directive 2026-12-18 ("just like skills lets make the goal live in
+a .agents/goals/GOAL.md this is better so agent can reach it and read when they need").
+
 [agent decision] Folded goal/skill lists with a shared Markdown preview modal
 WHY: Dense inline goal/skill bodies and an always-visible skill creation form made the workspace
 feel cluttered and inconsistent. Goals and skills are now folded rows showing only the name and

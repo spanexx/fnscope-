@@ -1432,6 +1432,33 @@ pub struct GeneratePlan {
 /// Built-in skill that guides goal-driven planning when the user has not swapped skills.
 pub const DEFAULT_SKILL_ID: &str = "builtin-default";
 
+/// Project-relative path where the active approved goal is materialized for agents.
+pub const GOAL_FILE_PATH: &str = ".agents/goals/GOAL.md";
+
+/// Filesystem-safe skill folder name derived from the stable skill id.
+pub fn skill_slug(skill_id: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in skill_id.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(lower);
+        } else {
+            pending_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "skill".to_owned()
+    } else {
+        slug
+    }
+}
+
 /// The original fnscope planning skill, always present and never stored per project.
 ///
 /// It walks planning schema-by-schema, then function-by-function, then draft-by-draft,

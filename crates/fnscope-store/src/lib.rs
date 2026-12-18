@@ -18,11 +18,12 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    default_skill, BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep,
-    EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink,
-    GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch, PlanRecord,
-    ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
-    SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, DEFAULT_SKILL_ID,
+    default_skill, skill_slug, BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord,
+    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
+    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
+    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
+    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, DEFAULT_SKILL_ID,
+    GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -3617,6 +3618,9 @@ impl Store {
                 updated_at,
             });
         }
+        drop(statement);
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(goals)
     }
 
@@ -3676,6 +3680,8 @@ impl Store {
         }
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(GoalRecord {
             id,
             title: title.to_owned(),
@@ -3751,6 +3757,8 @@ impl Store {
             ],
         )?;
         tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(Some(GoalRecord {
             id: existing.id,
             title: title.to_owned(),
@@ -3873,6 +3881,8 @@ impl Store {
             ],
         )?;
         tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(Some(GoalRecord {
             id: existing.id,
             title,
@@ -4046,6 +4056,8 @@ impl Store {
             Self::write_goal_state(&tx, project_id, &next_state, &now)?;
         }
         tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(true)
     }
 
@@ -4299,7 +4311,22 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         Self::write_goal_state(&tx, project_id, &state, &now)?;
         tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
         Ok(state)
+    }
+
+    /// Materializes the active approved goal at `.agents/goals/GOAL.md` for agents to read.
+    pub fn sync_goal_file(&self, root: &Path) -> Result<()> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let state = Self::load_goal_state(&connection, project_id)?;
+        let goal = match state.active_goal_id.as_deref() {
+            Some(goal_id) => Self::load_goal(&connection, project_id, goal_id)?,
+            None => None,
+        };
+        drop(connection);
+        write_goal_file(Path::new(&canonical_root(root)?), goal.as_ref())
     }
 
     /// Assembles the active goal, skill, latest plan and proposals for prompt injection.
@@ -4639,30 +4666,6 @@ fn normalize_string_list(items: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Filesystem-safe skill folder name derived from the stable skill id.
-fn skill_slug(skill_id: &str) -> String {
-    let mut slug = String::new();
-    let mut pending_dash = false;
-    for ch in skill_id.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
-            if pending_dash && !slug.is_empty() {
-                slug.push('-');
-            }
-            pending_dash = false;
-            slug.push(lower);
-        } else {
-            pending_dash = true;
-        }
-    }
-    let slug = slug.trim_matches('-').to_owned();
-    if slug.is_empty() {
-        "skill".to_owned()
-    } else {
-        slug
-    }
-}
-
 /// Writes one project skill as `.agents/skills/<slug>/SKILL.md` so coding agents discover it.
 fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
     let slug = skill_slug(&skill.id);
@@ -4704,6 +4707,66 @@ fn remove_skill_file(project_root: &Path, skill_id: &str) {
     if directory.is_dir() {
         let _ = fs::remove_dir_all(directory);
     }
+}
+
+/// Drops a leading Markdown heading or plain line that only repeats the goal title.
+fn goal_intent_body(intent: &str, title: &str) -> String {
+    let normalized = intent.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) {
+        let trimmed = lines[first].trim();
+        let label = trimmed
+            .strip_prefix('#')
+            .map(|rest| rest.trim_start_matches('#').trim())
+            .unwrap_or(trimmed)
+            .trim_matches(&['*', '_', '`', '~'][..])
+            .trim();
+        if label.eq_ignore_ascii_case(title.trim()) {
+            return lines[first + 1..].join("\n").trim().to_owned();
+        }
+    }
+    normalized.trim().to_owned()
+}
+
+/// Markdown body written to `.agents/goals/GOAL.md` for the active goal.
+fn goal_file_body(goal: &GoalRecord) -> String {
+    let mut out = format!("# {}\n", goal.title.trim());
+    let body = goal_intent_body(&goal.intent, &goal.title);
+    if !body.is_empty() {
+        out.push_str(&format!("\n{body}\n"));
+    }
+    if !goal.constraints.is_empty() {
+        out.push_str("\n## Constraints\n");
+        for constraint in &goal.constraints {
+            out.push_str(&format!("- {}\n", constraint.trim()));
+        }
+    }
+    out
+}
+
+/// Syncs `.agents/goals/GOAL.md`: writes the active goal or removes a stale file.
+fn write_goal_file(project_root: &Path, goal: Option<&GoalRecord>) -> Result<()> {
+    let path = project_root.join(GOAL_FILE_PATH);
+    match goal {
+        Some(goal) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating goal folder {}", parent.display()))?;
+            }
+            let body = goal_file_body(goal);
+            if fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+                fs::write(&path, body)
+                    .with_context(|| format!("writing goal file {}", path.display()))?;
+            }
+        }
+        None => {
+            if path.exists() {
+                fs::remove_file(&path)
+                    .with_context(|| format!("removing stale goal file {}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Canonical project key: absolute, symlink-free, forward slashes.
@@ -9241,5 +9304,105 @@ mod tests {
                 .expect("count rows");
             assert_eq!(count, 0, "{table} must be empty after forget");
         }
+    }
+
+    #[test]
+    fn active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one() {
+        let (_dir, store, root) = project_with_store("goal-file");
+        let file = root.join(".agents").join("goals").join("GOAL.md");
+        assert!(!file.exists());
+        let first = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "# Book rooms\n\nLet guests reserve rooms",
+                vec!["No overbooking".to_owned()],
+                "imported",
+            )
+            .expect("goal");
+        let created = fs::read_to_string(&file).expect("goal file");
+        assert_eq!(
+            created,
+            "# Book rooms\n\nLet guests reserve rooms\n\n## Constraints\n- No overbooking\n"
+        );
+
+        store
+            .update_goal(
+                &root,
+                &first.id,
+                "Book rooms",
+                "Let guests reserve and cancel",
+                Vec::new(),
+                "user",
+                "edit",
+            )
+            .expect("update")
+            .expect("goal");
+        let updated = fs::read_to_string(&file).expect("updated file");
+        assert!(updated.contains("reserve and cancel"));
+        assert!(!updated.contains("## Constraints"));
+
+        store
+            .propose_goal_edit(
+                &root,
+                &first.id,
+                None,
+                Some("Agent proposal for rooms"),
+                None,
+                "proposal",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert!(fs::read_to_string(&file)
+            .expect("file after proposal")
+            .contains("reserve and cancel"));
+        let proposed = store
+            .goal_revisions(&root, &first.id)
+            .expect("revisions")
+            .into_iter()
+            .find(|revision| revision.status == "proposed")
+            .expect("proposed revision");
+        store
+            .approve_goal_edit(&root, &first.id, proposed.revision)
+            .expect("approve")
+            .expect("goal");
+        assert!(fs::read_to_string(&file)
+            .expect("file after approval")
+            .contains("Agent proposal for rooms"));
+
+        let second = store
+            .create_goal(
+                &root,
+                "Staff tools",
+                "Staff mark rooms ready",
+                Vec::new(),
+                "imported",
+            )
+            .expect("second goal");
+        assert!(fs::read_to_string(&file)
+            .expect("active goal kept")
+            .contains("Agent proposal for rooms"));
+
+        store
+            .set_goal_state(&root, Some(&second.id), None)
+            .expect("switch");
+        let switched = fs::read_to_string(&file).expect("switched file");
+        assert!(switched.starts_with("# Staff tools"));
+        assert!(!switched.contains("Agent proposal for rooms"));
+
+        store
+            .set_goal_state(&root, Some(""), None)
+            .expect("clear active");
+        assert!(!file.exists());
+
+        store
+            .set_goal_state(&root, Some(&first.id), None)
+            .expect("reactivate");
+        assert!(file.exists());
+        store.delete_goal(&root, &first.id).expect("delete first");
+        let fallback = fs::read_to_string(&file).expect("fallback file");
+        assert!(fallback.starts_with("# Staff tools"));
+        store.delete_goal(&root, &second.id).expect("delete second");
+        assert!(!file.exists());
     }
 }

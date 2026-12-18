@@ -50,6 +50,10 @@ Model types (`fnscope-model`): `GoalRecord`, `GoalRevision`, `SkillRecord`, `Goa
   `dependsOn` patch ids; stores ordered patches.
 - `goal_context`: active state, active goal, active skill, latest plan for the goal, pending
   proposals, all goals and all skills.
+- Active goal file sync: `create_goal`, `update_goal`, `approve_goal_edit`, `delete_goal`,
+  `set_goal_state` and `list_goals` sync the active approved goal to `.agents/goals/GOAL.md`
+  (title, Markdown intent with a leading title heading stripped, constraints); no active goal
+  removes a stale file. `propose_goal_edit` and rejection leave the file unchanged.
 - `forget` deletes new child tables with the project.
 
 ## 4. Server API (`fnscope-server`)
@@ -84,12 +88,14 @@ Tools (registered in `build_registry`, advertised in catalog, allowed in plan mo
 `plan.get`, `plan.upsert`, `plan.delete`. The plan-mode permission policy allows the read tools
 and denies mutations.
 
-Shared turn context adds a `Goal workspace` block built from `goal_context`: active goal and
-revision, constraints, active skill name/description and full instructions, latest plan with
-every patch (status, summary, schemaIds, draftIds), pending proposals, and the rule that the agent
-plans from the goal and can only propose goal edits. `runtime_rules` explains the same workflow
-to every engine. Built-in, OpenCode and external engines all receive context through
-`answer_in_scope`; MCP tools come from the same registry.
+Shared turn context adds a compact `Goal workspace (project-scoped):` pointer built from
+`goal_context`: the `.agents/goals/GOAL.md` path with active goal title/revision (or a prompt to
+add one), active skill name/id and `.agents/skills/<slug>/SKILL.md` path, latest plan id and patch
+count, pending proposal count, and the rules. Full goal text, skill instructions and patch lists
+are not repeated in the prompt; agents read the goal/skill files or call
+`goal.get`/`skill.get`/`plan.get` when needed. `runtime_rules` explains the same workflow and
+the `.agents/goals/GOAL.md` location to every engine. Built-in, OpenCode and external engines all
+receive context through `answer_in_scope`; MCP tools come from the same registry.
 
 ## 6. CLI
 
@@ -140,8 +146,8 @@ to every engine. Built-in, OpenCode and external engines all receive context thr
 ## 9. Verification
 
 - Store tests for schema-20 migrations (v18 and v19), goal revision lifecycle, agent
-  proposal/approval, skill CRUD/builtin protection, `.agents/skills` materialization and cleanup,
-  plan validation and forget cleanup.
+  proposal/approval, `.agents/goals/GOAL.md` goal-file sync/cleanup, skill CRUD/builtin
+  protection, `.agents/skills` materialization and cleanup, plan validation and forget cleanup.
 - Server tests for goal/skill/plan routes and agent context injection + tool proposal.
 - CLI parse tests and import smoke.
 - UI tests for type resolution, goal API normalization and plan patch helpers.

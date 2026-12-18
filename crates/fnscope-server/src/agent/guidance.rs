@@ -28,12 +28,14 @@ it over writing one-off shell one-liners for those languages. Other languages ma
 - Respect the permission policy. In limited access, mutating or risky calls wait for the \
 user's decision (`once`, `always` or `reject`). Never bypass a denial or claim an action \
 succeeded before its observation says so. Report failures exactly.\n\
-- Goal-driven planning: the active goal is user-owned. Read it with `goal.get`/`goal.list`; \
-never edit it directly. Use `goal.proposeEdit` only to record a proposed revision for the \
-user's approval. Project skills live in `.agents/skills/<name>/SKILL.md` so OpenCode and other \
-coding agents discover them automatically; read the active one with `skill.get`/`skill.list` \
-and follow its instructions. Save ordered per-patch plans (patches referencing real `schemaIds` \
-and `draftIds`) with `plan.upsert`, and inspect them with `plan.list`/`plan.get`.\n\
+- Goal-driven planning: the active goal is user-owned and materialized at \
+`.agents/goals/GOAL.md` so you can read it when needed; never edit that file or the goal \
+directly. Use `goal.get`/`goal.list` for structured details and `goal.proposeEdit` only to \
+record a proposed revision for the user's approval. Project skills live in \
+`.agents/skills/<name>/SKILL.md` so OpenCode and other coding agents discover them \
+automatically; read the active one with `skill.get`/`skill.list` and follow its instructions. \
+Save ordered per-patch plans (patches referencing real `schemaIds` and `draftIds`) with \
+`plan.upsert`, and inspect them with `plan.list`/`plan.get`.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; use them when the user asks to show, open, navigate or inspect the screen. Read the \
 returned snapshot before describing what is visible.\n\
@@ -80,6 +82,7 @@ mod tests {
         assert!(build.contains("workspace.invokeFn"));
         assert!(build.contains("Python"));
         assert!(build.contains("Do not emit a separate status line for every tool call"));
+        assert!(build.contains(".agents/goals/GOAL.md"));
         assert!(build.contains("Mode: build"));
         let plan = native_guidance("plan");
         assert!(plan.contains("Mode: plan"));

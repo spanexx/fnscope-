@@ -1396,3 +1396,21 @@ heading. Browser-verified folded Goal list -> preview modal, folded Skills list 
 Add Skill modal creates a skill file under `.agents/skills/<slug>/SKILL.md` and closes, and
 deleting the custom skill via preview restores builtin active.
 \nVerification: UI 177 tests passed; UI_CHECK_OK (163 source files); ash ui/build.sh stamp 3e7cef957c5a956d; workflow run 50325776667 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: 3e7cef957c5a956d.\n
+### 123 — 2026-12-18 (Goal context tokens: materialize `.agents/goals/GOAL.md`, compact prompt pointer)
+
+User directive after reviewing OpenCode session prompts: the goal was injected with every user
+prompt; make it live at `.agents/goals/GOAL.md` like skills so agents can read it when needed and
+cut repeated context tokens.
+
+Action: model adds `GOAL_FILE_PATH = ".agents/goals/GOAL.md"` and public `skill_slug`; store
+materializes the active approved goal (heading title, Markdown intent with a duplicate leading
+title heading stripped, `## Constraints` bullets) on `create_goal`, `update_goal`,
+`approve_goal_edit`, `delete_goal`, `set_goal_state` and `list_goals`, removing a stale file when
+no goal is active; proposals/rejections leave the file unchanged. `goal_context::render` now emits
+only a compact pointer (goal file path + approved title/revision, active skill file path, latest
+plan id/patch count, pending proposal count, rules) instead of full goal/skill/plan content;
+guidance names `.agents/goals/GOAL.md` and forbids direct edits; Goal tab copy notes the goal
+file path. Decision recorded in GRILL; drift D-52 added; contract §46/PRD/VERIFY updated. Tests:
+`active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one`,
+`renders_compact_goal_file_pointer_not_full_goal_text`,
+`renders_no_goal_and_no_plan_guidance`; full workspace and UI gates run before commit.
