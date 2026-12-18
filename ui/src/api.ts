@@ -71,6 +71,21 @@ import {
   normalizeTypeList,
   type TypeDefinition,
 } from './lib/typeDefs';
+import {
+  normalizeAnnotation,
+  normalizeAnnotationList,
+  normalizeAnnotationReply,
+  type Annotation,
+  type AnnotationListResult,
+  type AnnotationReply,
+} from './lib/annotations';
+import {
+  normalizeChangeBlueprint,
+  normalizeChangeList,
+  type ChangeBlueprint,
+  type ChangeListResult,
+  type ChangePreviewRequest,
+} from './lib/changeBlueprints';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -1813,6 +1828,166 @@ export async function deleteType(
     `${goalScopeUrl(scope)}/types/${encodeURIComponent(typeId)}`,
     { method: 'DELETE', signal }
   );
+}
+
+/** List annotations and exact status counts; filter defaults to all. */
+export async function fetchAnnotations(
+  scope: ScopeDescriptor,
+  status: string = 'all',
+  signal?: AbortSignal
+): Promise<AnnotationListResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/annotations?status=${encodeURIComponent(status)}`,
+    { signal }
+  );
+  return normalizeAnnotationList(raw);
+}
+
+function annotationFrom(raw: unknown, label: string): Annotation {
+  const annotation = normalizeAnnotation(raw);
+  if (!annotation) throw new SyntaxError(`${label} did not return an annotation`);
+  return annotation;
+}
+
+/** Create one user annotation; the target id/kind should name an existing object. */
+export async function createAnnotation(
+  scope: ScopeDescriptor,
+  payload: {
+    targetKind: string;
+    targetId: string;
+    targetName?: string;
+    title: string;
+    body: string;
+  },
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return annotationFrom(raw, url);
+}
+
+/** Read one annotation with its replies. */
+export async function fetchAnnotationDetail(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<{ annotation: Annotation; replies: AnnotationReply[] }> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}`;
+  const raw = await requestJsonDetailed(url, { signal });
+  const record = isRecord(raw) ? raw : {};
+  const annotation = annotationFrom(record, url);
+  const replies = Array.isArray(record.replies)
+    ? record.replies
+        .map(normalizeAnnotationReply)
+        .filter((reply): reply is AnnotationReply => Boolean(reply))
+    : [];
+  return { annotation, replies };
+}
+
+/** Explicit user click: mark one annotation resolved. */
+export async function resolveAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/resolve`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** Explicit user click: dismiss one annotation (kept as history, not deleted). */
+export async function dismissAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/dismiss`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** Reopen a resolved or dismissed annotation. */
+export async function reopenAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/reopen`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** List change blueprint previews/apply history with status counts. */
+export async function fetchChangeBlueprints(
+  scope: ScopeDescriptor,
+  status: string = 'all',
+  signal?: AbortSignal
+): Promise<ChangeListResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/change-blueprints?status=${encodeURIComponent(status)}`,
+    { signal }
+  );
+  return normalizeChangeList(raw);
+}
+
+function changeBlueprintFrom(raw: unknown, label: string): ChangeBlueprint {
+  const blueprint = normalizeChangeBlueprint(raw);
+  if (!blueprint) throw new SyntaxError(`${label} did not return a change blueprint`);
+  return blueprint;
+}
+
+/** Always create a preview; the server fills base hashes from current files. */
+export async function createChangeBlueprint(
+  scope: ScopeDescriptor,
+  payload: ChangePreviewRequest,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Guarded apply: verifies base hashes/spans, writes spans, rescans, resolves annotations. */
+export async function applyChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/apply`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Explicit user promotion of an already-applied blueprint. */
+export async function promoteChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/promote`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Reject a preview blueprint without touching files. */
+export async function rejectChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/reject`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
 }
 
 /** List saved plans, optionally for one goal. */

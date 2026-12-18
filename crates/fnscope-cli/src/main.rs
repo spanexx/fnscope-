@@ -26,8 +26,8 @@ use fnscope_store::{
 
 use crate::active_server::ActiveServer;
 use crate::cli::{
-    Cli, Commands, DraftCommands, GoalCommands, InvokeKind, PlanCommands, SchemaCommands,
-    SkillCommands, TypeCommands,
+    AnnotationCommands, ChangeCommands, Cli, Commands, DraftCommands, GoalCommands, InvokeKind,
+    PlanCommands, SchemaCommands, SkillCommands, TypeCommands,
 };
 use crate::workspace::WorkspaceSelection;
 
@@ -1006,6 +1006,150 @@ pub fn run_type(command: TypeCommands) -> Result<()> {
                 }
                 if !definition.definition.trim().is_empty() {
                     println!("  definition: {}", definition.definition.trim());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope annotation` read-only subcommand.
+pub fn run_annotation(command: AnnotationCommands) -> Result<()> {
+    match command {
+        AnnotationCommands::List {
+            path,
+            status,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let annotations = store.list_annotations(Path::new(&root), Some(&status))?;
+            let counts = store.annotation_counts(Path::new(&root))?;
+            let body = serde_json::json!({ "annotations": annotations, "counts": counts });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                if matches!(status.as_str(), "active" | "open" | "stale") {
+                    println!(
+                        "showing {} of {} open, {} stale",
+                        annotations.len(),
+                        counts.open + counts.stale,
+                        counts.stale
+                    );
+                } else {
+                    println!(
+                        "{} annotation(s) · {} open · {} stale · {} resolved · {} dismissed",
+                        annotations.len(),
+                        counts.open,
+                        counts.stale,
+                        counts.resolved,
+                        counts.dismissed
+                    );
+                }
+                for annotation in &annotations {
+                    println!(
+                        "{}  [{}]  {}  ({}:{})",
+                        annotation.id,
+                        annotation.status,
+                        annotation.title,
+                        annotation.target_kind,
+                        annotation.target_id
+                    );
+                }
+            }
+            Ok(())
+        }
+        AnnotationCommands::Show {
+            path,
+            annotation_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let detail = store
+                .annotation_detail(Path::new(&root), &annotation_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown annotation: {annotation_id}"))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "annotation": detail.annotation,
+                        "replies": detail.replies,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{}  [{}]  {}  ({}:{})",
+                    detail.annotation.id,
+                    detail.annotation.status,
+                    detail.annotation.title,
+                    detail.annotation.target_kind,
+                    detail.annotation.target_id
+                );
+                println!("  {}", detail.annotation.body);
+                for reply in &detail.replies {
+                    println!("  - {} [{}]: {}", reply.author, reply.status, reply.body);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope change` read-only subcommand.
+pub fn run_change(command: ChangeCommands) -> Result<()> {
+    match command {
+        ChangeCommands::List {
+            path,
+            status,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let blueprints = store.list_change_blueprints(Path::new(&root), Some(&status))?;
+            let counts = store.change_blueprint_counts(Path::new(&root))?;
+            let body = serde_json::json!({ "changeBlueprints": blueprints, "counts": counts });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                for blueprint in &blueprints {
+                    println!(
+                        "{}  [{}]  {}  ({} patch(es))",
+                        blueprint.id,
+                        blueprint.status,
+                        blueprint.title,
+                        blueprint.patches.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        ChangeCommands::Show {
+            path,
+            change_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let blueprint = store
+                .get_change_blueprint(Path::new(&root), &change_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown change blueprint: {change_id}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&blueprint)?);
+            } else {
+                println!(
+                    "{}  [{}]  {}",
+                    blueprint.id, blueprint.status, blueprint.title
+                );
+                for patch in &blueprint.patches {
+                    println!(
+                        "  {}  [{}]  {}  base={}",
+                        patch.id, patch.status, patch.file_path, patch.base_hash
+                    );
                 }
             }
             Ok(())
@@ -2123,6 +2267,8 @@ async fn main() -> Result<()> {
         Commands::Skill { command } => run_skill(command),
         Commands::Plan { command } => run_plan(command),
         Commands::Type { command } => run_type(command),
+        Commands::Annotation { command } => run_annotation(command),
+        Commands::Change { command } => run_change(command),
     }
 }
 

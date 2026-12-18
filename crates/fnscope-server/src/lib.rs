@@ -41,8 +41,10 @@ use tokio_stream::StreamExt as _;
 
 pub mod agent;
 pub mod ai_settings;
+mod annotations;
 pub mod assistant;
 pub mod assistant_memory;
+mod changes;
 mod context_refs;
 pub mod env_probe;
 mod goals;
@@ -301,6 +303,50 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             get(types::type_detail)
                 .put(types::update_type)
                 .delete(types::delete_type),
+        )
+        .route(
+            "/api/scopes/{id}/annotations",
+            get(annotations::list_annotations).post(annotations::create_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}",
+            get(annotations::annotation_detail).put(annotations::update_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/reply",
+            post(annotations::reply_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/resolve",
+            post(annotations::resolve_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/dismiss",
+            post(annotations::dismiss_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/reopen",
+            post(annotations::reopen_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints",
+            get(changes::list_change_blueprints).post(changes::create_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}",
+            get(changes::change_blueprint_detail),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/apply",
+            post(changes::apply_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/promote",
+            post(changes::promote_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/reject",
+            post(changes::reject_change_blueprint),
         )
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
         .route("/api/scopes/{id}/file", get(scoped_file))

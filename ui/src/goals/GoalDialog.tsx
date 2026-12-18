@@ -9,6 +9,7 @@ import {
   Folder,
   Layers,
   Loader2,
+  MessageSquare,
   Pencil,
   Plus,
   Sparkles,
@@ -53,6 +54,7 @@ import {
 } from '../lib/goals';
 import type { ScopeDescriptor } from '../lib/types';
 import TypesPanel from '../types/TypesPanel';
+import AnnotationsPanel from '../annotations/AnnotationsPanel';
 import { useFocusTrap } from '../state/useFocusTrap';
 
 interface GoalDialogProps {
@@ -67,7 +69,7 @@ interface GoalDialogProps {
   initialTab?: Tab;
 }
 
-type Tab = 'goal' | 'skill' | 'plan' | 'types';
+type Tab = 'goal' | 'skill' | 'plan' | 'types' | 'annotations';
 type GoalFormMode = 'view' | 'edit' | 'create';
 
 const EMPTY_STATE: GoalState = { activeGoalId: null, activeSkillId: 'builtin-default' };
@@ -477,6 +479,7 @@ export default function GoalDialog({
             [
               ['goal', 'Goal', Target],
               ['types', 'Types / Models', Boxes],
+              ['annotations', 'Annotations', MessageSquare],
               ['skill', 'Skills', BookOpen],
               ['plan', 'Plan by patch', Layers],
             ] as const
@@ -776,6 +779,13 @@ export default function GoalDialog({
           ) : null}
 
           {tab === 'types' ? <TypesPanel scope={scope} onOpenSchema={onOpenSchema} /> : null}
+          {tab === 'annotations' ? (
+            <AnnotationsPanel
+              scope={scope}
+              onOpenSchema={onOpenSchema}
+              onOpenDraft={onOpenDraft}
+            />
+          ) : null}
           {tab === 'plan' ? (
             <div
               role="tabpanel"

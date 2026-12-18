@@ -284,6 +284,24 @@ const {
   typeSummary,
 } = await bundle('src/lib/typeDefs.ts', 'type-defs');
 const {
+  annotationContextRef,
+  annotationCountsLine,
+  annotationReviewPrompt,
+  annotationStatusLabel,
+  allAnnotationsReviewPrompt,
+  isActiveAnnotation,
+  normalizeAnnotation,
+  normalizeAnnotationList,
+} = await bundle('src/lib/annotations.ts', 'annotations');
+const {
+  changeStatusLabel,
+  clipHunk,
+  isCompactPreview,
+  normalizeChangeBlueprint,
+  normalizeChangeList,
+  patchPreviewLine,
+} = await bundle('src/lib/changeBlueprints.ts', 'change-blueprints');
+const {
   buildSessionExport,
   collectThinking,
   collectToolCalls,
@@ -1486,6 +1504,7 @@ test('composer context refs dedupe, cap at four and resolve triggers', () => {
   assert.equal(contextKindLabel('schema'), 'Schema');
   assert.equal(contextKindLabel('skill'), 'Skill');
   assert.equal(contextKindLabel('type'), 'Type / Model');
+  assert.equal(contextKindLabel('annotation'), 'Annotation');
   assert.equal(skillCommandSlug('Teach'), 'teach');
   assert.equal(skillCommandSlug('Domain first'), 'domain-first');
   assert.equal(skillCommandSlug('  '), 'skill');
@@ -1529,6 +1548,79 @@ test('type definitions normalize, parse fields and cross-link schemas by name', 
     'sch_1'
   );
   assert.equal(matchingSchemaForType(definition, [{ id: 'sch_2', name: 'Room' }]), null);
+});
+
+test('annotation helpers keep exact counts and never auto-send prompts', () => {
+  const result = normalizeAnnotationList({
+    annotations: [
+      {
+        id: 'annotation_1',
+        targetKind: 'schema',
+        targetId: 'sch_room',
+        targetName: 'Room',
+        title: 'Add status enum',
+        body: 'Keep status constrained.',
+        status: 'open',
+        author: 'user',
+      },
+      { id: '', title: 'ignored' },
+    ],
+    counts: { open: 2, stale: 1, resolved: 4, dismissed: 1 },
+  });
+  assert.equal(result.annotations.length, 1);
+  assert.equal(result.counts.open, 2);
+  assert.equal(result.counts.active, 3);
+  assert.equal(isActiveAnnotation(result.annotations[0]), true);
+  assert.equal(isActiveAnnotation({ status: 'resolved' }), false);
+  assert.equal(annotationCountsLine(25, { open: 25, stale: 5 }), 'showing 25 of 30 open, 5 stale');
+  assert.equal(annotationStatusLabel('stale'), 'Stale');
+  assert.deepEqual(annotationContextRef(result.annotations[0]), {
+    kind: 'annotation',
+    id: 'annotation_1',
+  });
+  assert.deepEqual(annotationContextRef(null), { kind: 'annotation', id: 'all' });
+  const prompt = annotationReviewPrompt(result.annotations[0]);
+  assert.match(prompt, /planned proposal only/);
+  assert.match(prompt, /schema "Room" \(sch_room\)/);
+  assert.match(allAnnotationsReviewPrompt({ open: 2, stale: 1 }), /2 open, 1 stale/);
+  assert.equal(normalizeAnnotation({ title: 'No id' }), null);
+});
+
+test('change blueprint helpers require targeted hunks and compact previews', () => {
+  const blueprint = normalizeChangeBlueprint({
+    id: 'change_1',
+    title: 'Add status enum',
+    summary: 'One hunk',
+    annotationIds: ['annotation_1'],
+    status: 'preview',
+    patches: [
+      {
+        id: 'patch_1',
+        filePath: 'src/room.ts',
+        baseHash: 'fnv1a:abc',
+        startLine: 10,
+        endLine: 10,
+        oldText: 'status: string;',
+        replacement: "status: 'open' | 'ready';",
+        status: 'preview',
+      },
+    ],
+  });
+  assert.ok(blueprint);
+  assert.equal(blueprint.patches.length, 1);
+  assert.equal(isCompactPreview(blueprint), true);
+  assert.equal(changeStatusLabel('preview'), 'Preview');
+  assert.match(patchPreviewLine(blueprint.patches[0]), /src\/room\.ts lines 10-10/);
+  assert.equal(clipHunk('a\nb', 20), 'a\\nb');
+  // A patch without an old hunk is rejected (no full-file content field).
+  assert.equal(normalizeChangeBlueprint({ id: 'x', title: 't', patches: [{ filePath: 'a', oldText: '' }] })?.patches.length, 0);
+  const list = normalizeChangeList({
+    changeBlueprints: [blueprint],
+    counts: { preview: 2, applied: 1, promoted: 0, rejected: 1, stale: 1 },
+  });
+  assert.equal(list.changeBlueprints.length, 1);
+  assert.equal(list.counts.preview, 2);
+  assert.equal(list.counts.stale, 1);
 });
 
 test('the composer pill names only the selected context and tracks the newest archive turn', () => {

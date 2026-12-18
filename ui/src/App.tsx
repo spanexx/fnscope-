@@ -246,7 +246,9 @@ function WorkspaceApp() {
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
-  const [goalInitialTab, setGoalInitialTab] = useState<'goal' | 'types' | 'skill' | 'plan'>('goal');
+  const [goalInitialTab, setGoalInitialTab] = useState<
+    'goal' | 'types' | 'annotations' | 'skill' | 'plan'
+  >('goal');
   /** Optional stack prefill from the assistant's ui.newProject action. */
   const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -1744,6 +1746,10 @@ function WorkspaceApp() {
           break;
         case 'type':
           setGoalInitialTab('types');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        case 'annotation':
+          setGoalInitialTab('annotations');
           if (scope && !scope.compatibility) setGoalOpen(true);
           break;
         case 'goal':

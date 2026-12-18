@@ -83,6 +83,50 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "skill.get"
                     | "plan.list"
                     | "plan.get"
+                    | "annotation.list"
+                    | "annotation.get"
+            ) || spec.name.starts_with("ui.")
+                || spec.name.starts_with("app.")
+        })
+        .collect()
+}
+
+/// Catalog for annotation turns: read/inspect tools plus annotation replies only.
+///
+/// This is the hard-block surface for the built-in loop: source writes, schema
+/// mutations, shell commands and sub-agent delegation are not registered.
+pub fn tools_for_annotation_turn() -> Vec<ToolSpec> {
+    all_tools()
+        .into_iter()
+        .filter(|spec| {
+            matches!(
+                spec.name.as_str(),
+                "workspace.read_file"
+                    | "workspace.list_dir"
+                    | "workspace.search_file"
+                    | "workspace.delete_temp_file"
+                    | "workspace.checkBlueprint"
+                    | "workspace.searchFunctions"
+                    | "workspace.getFunction"
+                    | "workspace.traceSymbol"
+                    | "workspace.setFocus"
+                    | "workspace.clearFocus"
+                    | "blueprint.listSchemas"
+                    | "blueprint.listDrafts"
+                    | "blueprint.getDraft"
+                    | "blueprint.getSchema"
+                    | "tools.discover"
+                    | "todo_write"
+                    | "terminal.read"
+                    | "goal.list"
+                    | "goal.get"
+                    | "skill.list"
+                    | "skill.get"
+                    | "plan.list"
+                    | "plan.get"
+                    | "annotation.list"
+                    | "annotation.get"
+                    | "annotation.reply"
             ) || spec.name.starts_with("ui.")
                 || spec.name.starts_with("app.")
         })
@@ -466,6 +510,38 @@ fn all_tools() -> Vec<ToolSpec> {
                     "planId": { "type": "string" }
                 }),
                 &["planId"],
+            ),
+        ),
+        def(
+            "annotation.list",
+            "List project annotations with exact status counts; optional status filter open, stale, resolved, dismissed, active or all.",
+            object(
+                json!({
+                    "status": { "type": "string", "enum": ["open", "stale", "resolved", "dismissed", "active", "all"] }
+                }),
+                &[],
+            ),
+        ),
+        def(
+            "annotation.get",
+            "Read one annotation with its replies and planned proposals.",
+            object(
+                json!({
+                    "annotationId": { "type": "string" }
+                }),
+                &["annotationId"],
+            ),
+        ),
+        def(
+            "annotation.reply",
+            "Add a planned proposal reply to an active annotation. Agents cannot resolve, dismiss or edit annotations.",
+            object(
+                json!({
+                    "annotationId": { "type": "string" },
+                    "body": { "type": "string" },
+                    "changeId": { "type": "string" }
+                }),
+                &["annotationId", "body"],
             ),
         ),
         def(

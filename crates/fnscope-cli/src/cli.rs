@@ -307,6 +307,20 @@ pub enum Commands {
         #[command(subcommand)]
         command: TypeCommands,
     },
+
+    /// List and show project annotations (read-only in CLI v1).
+    Annotation {
+        /// One annotation operation (`list`, `show`).
+        #[command(subcommand)]
+        command: AnnotationCommands,
+    },
+
+    /// List and show Change Blueprints (read-only in CLI v1; apply/promote stay API/browser).
+    Change {
+        /// One change operation (`list`, `show`).
+        #[command(subcommand)]
+        command: ChangeCommands,
+    },
 }
 
 /// Goal subcommands; import accepts JSON (`title`, `intent`, `constraints`) or plain text.
@@ -467,6 +481,76 @@ pub enum TypeCommands {
         /// Type/model id.
         #[arg(long = "id", value_name = "ID")]
         type_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Annotation subcommands (read-only parity v1; apply/resolve stay API/browser).
+#[derive(Debug, Subcommand)]
+pub enum AnnotationCommands {
+    /// List annotations with exact status counts; optional status filter.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Status filter: active, open, stale, resolved, dismissed or all.
+        #[arg(long, value_name = "STATUS", default_value = "all")]
+        status: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one annotation with replies and planned proposals.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Annotation id.
+        #[arg(long = "id", value_name = "ID")]
+        annotation_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Change Blueprint subcommands (read-only parity v1).
+#[derive(Debug, Subcommand)]
+pub enum ChangeCommands {
+    /// List Change Blueprints with status counts.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Status filter: all, preview, applied, promoted, rejected or stale.
+        #[arg(long, value_name = "STATUS", default_value = "all")]
+        status: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Change Blueprint with its targeted patches.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Change Blueprint id.
+        #[arg(long = "id", value_name = "ID")]
+        change_id: String,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
@@ -1390,6 +1474,34 @@ mod tests {
             }
             other => panic!("expected type show, got {other:?}"),
         }
+
+        let annotation_list = Cli::try_parse_from([
+            "fnscope",
+            "annotation",
+            "list",
+            "--path",
+            "app",
+            "--status",
+            "active",
+            "--json",
+        ])
+        .expect("annotation list parses");
+        assert!(matches!(
+            annotation_list.command.expect("annotation subcommand"),
+            Commands::Annotation {
+                command: AnnotationCommands::List { status, json: true, .. }
+            } if status == "active"
+        ));
+        let change_show = Cli::try_parse_from([
+            "fnscope", "change", "show", "--path", "app", "--id", "change_1",
+        ])
+        .expect("change show parses");
+        assert!(matches!(
+            change_show.command.expect("change subcommand"),
+            Commands::Change {
+                command: ChangeCommands::Show { change_id, .. }
+            } if change_id == "change_1"
+        ));
 
         let plans = Cli::try_parse_from([
             "fnscope",

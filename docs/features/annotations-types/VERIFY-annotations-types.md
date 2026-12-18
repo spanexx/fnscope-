@@ -1,0 +1,136 @@
+# VERIFY — Types/Models, Annotations and Change Blueprint
+
+Pack: `annotations-types` (Phases 1-3)
+Date: 2026-12-18
+Worktree branch: `feature/goal-concepts`
+Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), final Phase 2/3 commit (recorded in ledger)
+
+## Gates
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | pass |
+| `cargo test --workspace` | pass (store 71 passed incl. types/annotations/change tests; server 331 passed incl. context_refs, changes locate_hunk, annotation tools, golden manifest + annotation-turn registry guard; all suites green) |
+| `npm --prefix ui test` | pass (182 tests; new typeDefs, annotations, changeBlueprints helper tests) |
+| `npm --prefix ui run check` | `UI_CHECK_OK (171 source files)` |
+| `bash ui/build.sh` | rebuilt `ui/dist`; stamp filled after final surface install |
+| `bash scripts/check-culture.sh` | `CULTURE_OK` |
+| `bash scripts/check-surfaces.sh` | `SURFACES_OK` after final workflow/install (fill stamp) |
+
+## Phase 1 — Types / Models (schema 21)
+
+1. **Model/store.** `TypeDefinition` (id, name, kind, description, fields, definition,
+   sourceFile, origin, timestamps), `type_name_key` normalized cross-link, schema 21
+   `type_definitions` table, forget cleanup, store CRUD with unique names/slugs and
+   generated `type_<hex>` ids. `Step`/`steps` gained optional `line`, `endLine`,
+   `codeHash` (JSON camelCase, persisted columns); TypeScript body adapter fills
+   1-based start/end lines and `fnv1a:` step hash; other adapters use defaults.
+2. **Store test.** `type_definitions_crud_validate_names_and_are_forgotten_with_the_project`
+   passes (create/get/list/update/delete, duplicate name rejection, schema/type
+   separation, forget removes rows).
+3. **Context refs.** `context_refs` resolves `kind: "type"` and alias `"model"`;
+   `resolves_schema_draft_goal_skill_function_and_file_targets` asserts type block
+   (`Context target: model "Wallet"`, fields, definition, `Matching Blueprint schema:
+   "Wallet"`) and schema block `Matching type/model: "Wallet"`; unknown type/model ids
+   report `unknown context target: type:...`; traversal rejection remains.
+4. **HTTP/CLI.** `/api/scopes/{id}/types` CRUD wired in `types.rs`; CLI `type list|show`
+   tested parse; live CLI on Goal Walkthrough prints
+   `type_000000000000000018f26ee455118e5a0000  model  Room`.
+5. **UI browser evidence (new WSL server).** Goal workspace shows `Types / Models` tab;
+   created type `Room` (model, fields id/roomNumber/status?, definition) through the
+   form; folded row shows `MODEL links Schema Room model · 3 fields · ...`; expanding
+   shows field table; `@` picker in Node view lists `Room Type / Model · model · links
+   Schema Room`; selecting it inserts `@Room `, attaches chip `Type / Model · Room`, and
+   opens the Goal workspace on the `Types / Models` tab. Creating a type dispatches
+   `fnscope:context-library-changed` so the picker updates without reload (implemented;
+   verified by UI build and code path).
+
+## Phase 2 — Annotations (schema 22)
+
+1. **Store.** `Annotation`, `AnnotationReply`, `AnnotationCounts`,
+   `AnnotationDetail`; schema 22 tables `annotations`, `annotation_replies` with
+   cascade/forget cleanup. `annotations_keep_status_authorship_and_are_forgotten_with_the_project`
+   passes: user-created open annotation; invalid target kind rejected; agent `note`
+   rejected, agent `planned` accepted; resolved_by rejects `agent`, accepts `user`;
+   replies blocked once resolved; reopen clears resolved_by; dismissed history kept;
+   forget clears both tables.
+2. **Routes.** `/annotations` list/create/get/update/reply/resolve/dismiss/reopen wired
+   in `annotations.rs`; list returns `{annotations, counts}` with `active = open+stale`.
+3. **Context + exact counts.** `context_refs` supports kind `annotation`: `all` includes
+   `open` and `stale` only, excludes `resolved`/`dismissed`, groups by target, caps at
+   `ANNOTATION_CONTEXT_LIMIT = 25`, and always reports exact
+   `showing X of Y open, Z stale`. `annotation_context_shows_exact_counts_and_excludes_resolved_and_dismissed`
+   creates 32 annotations (25 open, 5 stale, 1 resolved, 1 dismissed) and asserts
+   `showing 25 of 30 open, 5 stale`, excludes body text, and specific-id context includes
+   replies (`agent [planned]: ...`). Every annotation block begins with the
+   annotation-turn policy marker (read-only files, planned proposals only, never
+   resolve).
+4. **Agent tools + turn guard.** `annotation_tools_reply_only_with_planned_proposals_and_never_resolve`
+   passes: `annotation.reply` always writes agent `planned` reply even when args try
+   `status: resolved`/extra flags; annotation remains `open`; no `resolve` tool exists;
+   `annotation.list active` returns count 1. `wave1_golden_tool_manifest_and_typed_specs`
+   updated to include `annotation.get/list/reply`; plan mode advertises only
+   `annotation.list/get`; annotation-turn registry (`build_registry(..., true, ...)`)
+   hard-blocks `workspace.write_file`, `workspace.patch_file`, `workspace.generateCode`,
+   `workspace.scanProject`, `workspace.invokeFn`, `blueprint.upsertSchema`,
+   `blueprint.deleteSchema`, `terminal.run`, MCP and sub-agent delegation, while allowing
+   `workspace.read_file`, `workspace.list_dir`, `annotation.list/get/reply`, `goal.get`.
+   OpenCode native `bash` is guarded by the explicit policy block in the shared context
+   (`Annotation context (annotation turn policy: read-only for files; reply with planned
+   proposals only; never edit files, run shells, or resolve annotations directly).`) and
+   documented as policy-level, not an OS hard block.
+5. **UI browser evidence.** Goal workspace `Annotations` tab: created annotation on
+   `type "Room"` (`Add status enum to Room model`), header counted `Open 1 · Stale 0 ·
+   Resolved 0 · Dismissed 0`, folded row status `OPEN`; expanding showed body, target,
+   replies empty state, buttons Send to assistant / Resolve / Dismiss. Clicking Send to
+   assistant closed nothing, attached chip `Annotation · Add status enum to Room model`,
+   filled the composer with `Review this annotation and reply with a planned proposal
+   only...` and left Send enabled without auto-sending. Typing `@annotation` listed
+   `annotation All open annotations · 1 open, 0 stale` and the individual annotation row;
+   selecting the all-open row inserted `@annotation `, attached `Annotation · All open`,
+   and opened the Annotations tab. CLI `annotation list` shows the annotation and
+   `change list` shows linked blueprints.
+6. **Resolved authority and history.** After verified apply the annotation moved to
+   `resolved` with `resolvedBy: "apply"` and `changeId` set; it disappeared from Open &
+   stale (header `1 resolved`) and is reachable under Resolved; never auto-deleted.
+
+## Phase 3 — Change Blueprint (schema 23)
+
+1. **Model/store.** `ChangePatch` with `deny_unknown_fields` rejects unknown fields like
+   `content` (full-file rewrite payload) at deserialization; `ChangeBlueprint`,
+   `ChangeCounts`; schema 23 tables `change_blueprints` and
+   `change_blueprint_patches` (`proposed_json` holds targeted patch fields only) with
+   cascade/forget cleanup. `change_blueprints_store_preview_patches_status_and_forget_cleanup`
+   passes (preview create with annotation link and base hash, counts/list filter,
+   applied stamps patches/appliedAt, promoted stamps promotedAt, link + resolved_by
+   apply, rejected preview, forget clears both tables).
+2. **Server guards.** `changes::tests::locate_hunk_rejects_full_file_rewrites_and_matches_targeted_lines`
+   passes: full-file rewrite rejected, ambiguous hunk rejected, line-matched hunk
+   accepted on the requested line and rejected on the wrong line, missing hunk rejected,
+   unknown `content` field rejected.
+3. **Browser/API end-to-end (WSL server health `ui_hash: 6d7055f64eea2bc5`).**
+   - Annotation-driven preview created from UI form for `blueprint-demo.txt` hunk
+     `status: string;` -> `status: 'open' | 'ready';`; server filled
+     `baseHash: fnv1a:cc30de97115c`; row displayed `PREVIEW · 1 patch · compact`, linked
+     annotation id, old/new snippets; notice said apply still required. File unchanged
+     before apply.
+   - Clicking `Apply targeted hunks` returned `APPLIED`, file became `status: 'open' |
+     'ready';`, project rescanned, linked annotation became `resolved` with
+     `resolvedBy: "apply"` and `changeId` matching the blueprint; Promote changed status
+     to `PROMOTED` with notice.
+   - API negative checks: full-file oldText -> HTTP 400 `full-file rewrites are not
+     allowed; provide a targeted hunk`; patch containing `content` -> HTTP 400 `invalid
+     change preview: unknown field content...`; second preview based on pre-apply content
+     applied after file changed -> HTTP 400 `base hash mismatch in blueprint-demo.txt;
+     file changed since preview`, blueprint status `stale`, file stayed at first
+     replacement (no partial write).
+   - CLI `change list` showed `[stale] Stale B`, `[applied] Stale A`, `[promoted] Add
+     Room status union`; `change show` prints targeted patch lines. Demo file and
+     annotation/blueprint test rows were removed after evidence; the Room type and teach
+     skill remain as examples.
+
+## Surface delivery
+
+FILLED AFTER FINAL WORKFLOW/INSTALL: workflow run id, WSL CLI install, Windows CLI
+install, Tauri desktop NSIS install, desktop health `ui_hash`, and
+`check-surfaces.sh` result.

@@ -842,9 +842,14 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let terminal = Arc::new(crate::terminal::SessionRegistry::new());
     let ui = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel = fnscope_agent::CancelToken::new();
-    let registry = build_registry("s2", &root, &terminal, &store, "build", None, ui, &cancel);
+    let registry = build_registry(
+        "s2", &root, &terminal, &store, "build", false, None, ui, &cancel,
+    );
 
     let expected = [
+        "annotation.get",
+        "annotation.list",
+        "annotation.reply",
         "app.focus",
         "app.highlight",
         "app.navigate",
@@ -946,10 +951,60 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "skill.get",
         "plan.list",
         "plan.get",
+        "annotation.list",
+        "annotation.get",
     ] {
         assert!(
             plan_tools.iter().any(|name| name == read_tool),
             "plan mode advertises {read_tool}"
+        );
+    }
+    assert!(!plan_tools.iter().any(|name| name == "annotation.reply"));
+
+    let ui_guard = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
+    let cancel_guard = fnscope_agent::CancelToken::new();
+    let guarded = build_registry(
+        "s3",
+        &root,
+        &terminal,
+        &store,
+        "build",
+        true,
+        None,
+        ui_guard,
+        &cancel_guard,
+    );
+    let guarded_names: Vec<String> = guarded.specs().into_iter().map(|spec| spec.name).collect();
+    for blocked in [
+        "workspace.write_file",
+        "workspace.patch_file",
+        "workspace.generateCode",
+        "workspace.scanProject",
+        "workspace.invokeFn",
+        "blueprint.upsertSchema",
+        "blueprint.deleteSchema",
+        "terminal.run",
+    ] {
+        assert!(
+            !guarded_names.iter().any(|name| name == blocked),
+            "annotation turn blocks {blocked}"
+        );
+        assert!(
+            !guarded.is_executable(blocked),
+            "annotation turn does not execute {blocked}"
+        );
+    }
+    for allowed in [
+        "workspace.read_file",
+        "workspace.list_dir",
+        "annotation.list",
+        "annotation.get",
+        "annotation.reply",
+        "goal.get",
+    ] {
+        assert!(
+            guarded.is_executable(allowed),
+            "annotation turn allows {allowed}"
         );
     }
     assert!(!plan_tools.iter().any(|name| name == "goal.proposeEdit"));

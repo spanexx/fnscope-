@@ -2688,3 +2688,82 @@ Additive store schema 21 keeps types separate from Blueprint schemas:
   fields/definition, supports Add/Edit/Delete, and dispatches
   `fnscope:context-library-changed` so the assistant picker refreshes without reload.
 
+## 49. Annotations and Change Blueprint (Phases 2-3, schema 22-23)
+
+Annotations (schema 22):
+
+- `Annotation { id, targetKind, targetId, targetName?, title, body, status, author,
+  changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | resolved |
+  dismissed` (`open` + `stale` are active). `resolvedBy` is only `user` or `apply`;
+  agents can never resolve, dismiss or edit annotations. `AnnotationReply { id,
+  annotationId, author, body, status, changeId?, createdAt }`; agent replies must be
+  `status: "planned"` proposals, user replies are `note`. `AnnotationCounts { open,
+  stale, resolved, dismissed, active }`.
+- Store schema 22 adds `annotations` and `annotation_replies` (cascade/forget cleanup),
+  `create_annotation`, `list_annotations(root, Option<filter>)` (`active` includes
+  open+stale), `get_annotation`, `annotation_replies`, `annotation_detail`,
+  `annotation_counts`, `update_annotation`, `set_annotation_status`,
+  `add_annotation_reply`, `link_annotation_change`.
+- HTTP: `GET|POST /api/scopes/{id}/annotations`, `GET|PUT
+  /api/scopes/{id}/annotations/{annotation_id}`, `POST .../reply` (user note),
+  `POST .../resolve` (explicit user click, resolvedBy user), `POST .../dismiss`,
+  `POST .../reopen`. List returns `{ annotations, counts }`.
+- Context refs kind `annotation`: id `all` renders active annotations only (`open` +
+  `stale`, grouped by target) with exact counts `showing X of Y open, Z stale` and cap
+  `ANNOTATION_CONTEXT_LIMIT = 25` plus a truncation marker; id `<annotation_id>` renders
+  the annotation and replies. Every annotation block starts with the annotation-turn
+  policy marker: read-only files, planned proposals only, never resolve directly.
+- Annotation turn guard: `answer_in_scope` detects annotation context (context ref or
+  `@annotation`) and the built-in loop registers only `catalog::tools_for_annotation_turn()`
+  — read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
+  `annotation.list/get/reply`; workspace writes, schema mutations, terminal runs,
+  scan/generate/invoke, MCP and sub-agent delegation are hard-blocked for that turn.
+  External/OpenCode native `bash` is guarded by the same policy block in prompt
+  context (policy-level, not an OS hard block; stated in docs/UI).
+- Agent tools: `annotation.list`, `annotation.get`, `annotation.reply` (planned only;
+  no resolve/edit tool). Plan mode advertises annotation.list/get only.
+- CLI read-only: `fnscope annotation list --path DIR [--status active|all|...] [--json]`
+  and `fnscope annotation show --path DIR --id ID [--db FILE] [--json]`.
+- UI: Goal workspace `Annotations` tab with filters (Open & stale, Resolved, Dismissed,
+  All), exact counts line, Add annotation form (target kind/id/name, title, body),
+  folded rows with lazy replies, explicit Resolve/Dismiss/Reopen, and "Send to
+  assistant"/"Send all open to assistant" dispatching
+  `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
+  never auto-sends). Focused target annotations join `In this view` focus candidates.
+
+Change Blueprint (schema 23):
+
+- `ChangePatch { id, filePath, baseHash, startLine?, endLine?, oldText, replacement,
+  status, appliedAt? }` with `deny_unknown_fields`; full-file rewrite fields (such as
+  `content`) are rejected at deserialization. `ChangeBlueprint { id, title, summary,
+  annotationIds, status, patches, createdBy, appliedAt?, promotedAt?, createdAt,
+  updatedAt }`; statuses `preview | applied | promoted | rejected | stale`.
+  `ChangeCounts { preview, applied, promoted, rejected, stale }`.
+- Store schema 23 adds `change_blueprints` and `change_blueprint_patches`
+  (`proposed_json` stores only the targeted patch fields), CRUD/list/counts,
+  `update_change_blueprint_status` (applied stamps patches; promoted stamps
+  promotedAt; stale marks preview patches stale), `link_annotation_change`, cascade and
+  forget cleanup. A preview requires at least one patch, safe relative file path,
+  non-empty `oldText` and `baseHash`, and valid start/end pair.
+- HTTP: `GET|POST /api/scopes/{id}/change-blueprints`, `GET .../{change_id}`, `POST
+  .../{change_id}/apply|promote|reject`. `POST /change-blueprints` always creates a
+  `preview` (compact one-item preview is still a normal preview; no threshold bypass);
+  it reads each file, rejects full-file rewrites (`oldText == file content`), verifies
+  the hunk exists uniquely or matches the requested `startLine..endLine`, and fills
+  `baseHash = step_code_hash(file contents)`.
+- Apply validates every patch before writing anything: path safety, base hash match,
+  exact hunk match (with optional line span); any mismatch marks the blueprint `stale`
+  and returns 400 without touching files. On success it writes only the targeted
+  replacements (sequential hunks per file), calls
+  `agent::tools::filesystem::rescan`, marks blueprint/patches `applied`, then links and
+  resolves each `annotationId` with `resolvedBy = "apply"`. Promote requires `applied`
+  and marks `promoted`; reject accepts preview/stale only. No agent tool can apply,
+  promote or reject.
+- CLI read-only: `fnscope change list --path DIR [--status ...] [--db FILE] [--json]`
+  and `fnscope change show --path DIR --id CHANGE_ID [--db FILE] [--json]`.
+- UI: `Annotations` tab includes Change Blueprint previews: "Preview edit" form
+  (linked annotation, title, project-relative file path, exact old hunk, replacement,
+  optional start/end lines) -> Generate preview; folded blueprint rows with compact
+  one-patch preview, old/new hunk snippets, base hash, and Apply / Reject / Promote
+  actions; verified apply refreshes annotations and picker metadata.
+

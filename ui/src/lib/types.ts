@@ -483,6 +483,7 @@ export type ContextTargetKind =
   | 'project'
   | 'view'
   | 'schema'
+  | 'annotation'
   | 'draft'
   | 'type'
   | 'function'

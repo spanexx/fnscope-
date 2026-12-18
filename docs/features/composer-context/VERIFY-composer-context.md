@@ -17,6 +17,16 @@ Feature commit: `f914ec2` (code + GRILL/PRD/IMPL/PLAN + drift D-53 + contract §
 | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | `bash scripts/check-surfaces.sh` | `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all at UI sources `cd5ecd768c924ca9`) |
 
+## Phase 0 follow-up gates (2026-12-18)
+
+After the user tested Phase 0: focus-filtered `@` picker, per-skill slash commands
+(`/teach`, `/builtin-default`), name-based skill folders (`teach/`, legacy id folder
+removed), and file excerpt cap note. Focused test rerun: `store skills_are_materialized...`
+ok, `server context_refs` 4 ok, `goal_context` 2 ok, UI 179 passed, `UI_CHECK_OK (165
+source files)`, build stamp `e2073c2df1a82beb`; browser verified focus footer changes and
+`Skill teach` chip; workspace rerun green (one preexisting Node runtime timing test
+passed on rerun; recorded in ledger).
+
 ## Server and API evidence
 
 1. **50,000-character bound, explicit error (not clipped).**

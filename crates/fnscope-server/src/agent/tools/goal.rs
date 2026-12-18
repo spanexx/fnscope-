@@ -42,6 +42,9 @@ pub fn goal_tools(root: impl Into<PathBuf>, store: Arc<Store>) -> Vec<Box<dyn To
         "plan.get",
         "plan.upsert",
         "plan.delete",
+        "annotation.list",
+        "annotation.get",
+        "annotation.reply",
     ]
     .into_iter()
     .map(|name| Box::new(GoalTool::new(name, root.clone(), Arc::clone(&store))) as Box<dyn Tool>)
@@ -99,6 +102,13 @@ impl Tool for GoalTool {
                 "Create or replace a goal-driven plan. Patches are ordered; schemaIds and draftIds must exist in the project blueprint; dependsOn lists earlier patch ids."
             }
             "plan.delete" => "Delete one saved plan.",
+            "annotation.list" => {
+                "List project annotations with exact counts; optional status filter open, stale, resolved, dismissed, active or all."
+            }
+            "annotation.get" => "Read one annotation with its replies and planned proposals.",
+            "annotation.reply" => {
+                "Add a planned proposal reply to an active annotation. Agents can never resolve, dismiss or edit annotations."
+            }
             _ => "Goal workspace tool.",
         };
         let parameters = match self.name {
@@ -162,6 +172,29 @@ impl Tool for GoalTool {
                     }
                 },
                 "required": ["title", "patches"],
+                "additionalProperties": false
+            }),
+            "annotation.list" => json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["open", "stale", "resolved", "dismissed", "active", "all"] }
+                },
+                "additionalProperties": false
+            }),
+            "annotation.get" => json!({
+                "type": "object",
+                "properties": { "annotationId": { "type": "string" } },
+                "required": ["annotationId"],
+                "additionalProperties": false
+            }),
+            "annotation.reply" => json!({
+                "type": "object",
+                "properties": {
+                    "annotationId": { "type": "string" },
+                    "body": { "type": "string" },
+                    "changeId": { "type": "string" }
+                },
+                "required": ["annotationId", "body"],
                 "additionalProperties": false
             }),
             _ => json!({
@@ -365,6 +398,63 @@ impl Tool for GoalTool {
                     Err(error) => ToolResult::failed(format!("could not delete plan: {error}")),
                 }
             }
+            "annotation.list" => {
+                let status = text_arg(call, "status");
+                match (
+                    self.store.list_annotations(root, status.as_deref()),
+                    self.store.annotation_counts(root),
+                ) {
+                    (Ok(annotations), Ok(counts)) => ToolResult::done(
+                        format!("{} annotation(s)", annotations.len()),
+                        json!({ "annotations": annotations, "counts": counts }),
+                    ),
+                    (Err(error), _) | (_, Err(error)) => {
+                        ToolResult::failed(format!("could not list annotations: {error}"))
+                    }
+                }
+            }
+            "annotation.get" => {
+                let Some(annotation_id) = text_arg(call, "annotationId") else {
+                    return ToolResult::failed("annotationId is required");
+                };
+                match self.store.annotation_detail(root, &annotation_id) {
+                    Ok(Some(detail)) => ToolResult::done(
+                        format!(
+                            "annotation {} with {} reply(ies)",
+                            detail.annotation.title,
+                            detail.replies.len()
+                        ),
+                        json!({ "annotation": detail.annotation, "replies": detail.replies }),
+                    ),
+                    Ok(None) => ToolResult::failed(format!("unknown annotation: {annotation_id}")),
+                    Err(error) => ToolResult::failed(format!("could not read annotation: {error}")),
+                }
+            }
+            "annotation.reply" => {
+                let Some(annotation_id) = text_arg(call, "annotationId") else {
+                    return ToolResult::failed("annotationId is required");
+                };
+                let Some(body) = text_arg(call, "body") else {
+                    return ToolResult::failed("body is required");
+                };
+                let change_id = text_arg(call, "changeId");
+                match self.store.add_annotation_reply(
+                    root,
+                    &annotation_id,
+                    "agent",
+                    &body,
+                    "planned",
+                    change_id.as_deref(),
+                ) {
+                    Ok(reply) => ToolResult::done(
+                        format!("added planned proposal to annotation {annotation_id}"),
+                        json!({ "reply": reply }),
+                    ),
+                    Err(error) => {
+                        ToolResult::failed(format!("could not reply to annotation: {error}"))
+                    }
+                }
+            }
             other => ToolResult::failed(format!("unknown goal tool: {other}")),
         }
     }
@@ -373,7 +463,7 @@ impl Tool for GoalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fnscope_model::{PlanPatch, ProjectBlueprint, SchemaRecord};
+    use fnscope_model::{Annotation, PlanPatch, ProjectBlueprint, SchemaRecord};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -534,5 +624,52 @@ mod tests {
             store.get_plan(&root, &saved.id).unwrap().unwrap().patches[0].status,
             "planned"
         );
+    }
+
+    #[test]
+    fn annotation_tools_reply_only_with_planned_proposals_and_never_resolve() {
+        let (root, store) = temp_project();
+        let annotation = store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "schema_1".to_owned(),
+                    title: "Add status fields".to_owned(),
+                    body: "Expose status on the schema.".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("annotation");
+        let reply = GoalTool::new("annotation.reply", &root, Arc::clone(&store));
+        let result = reply.execute(&call(
+            "annotation.reply",
+            json!({
+                "annotationId": annotation.id,
+                "body": "Add status and updatedAt fields.",
+                "status": "resolved",
+                "resolve": true
+            }),
+        ));
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["reply"]["status"], "planned");
+        assert_eq!(result.data["reply"]["author"], "agent");
+        let detail = store
+            .annotation_detail(&root, &annotation.id)
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.annotation.status, "open");
+        assert_eq!(detail.replies.len(), 1);
+        assert_eq!(detail.replies[0].status, "planned");
+        // There is no resolve tool in the goal/annotation tool set.
+        let tools = goal_tools(&root, Arc::clone(&store));
+        let names: Vec<String> = tools.iter().map(|tool| tool.spec().name).collect();
+        assert!(names.iter().any(|name| name == "annotation.reply"));
+        assert!(!names.iter().any(|name| name.contains("resolve")));
+        let list = GoalTool::new("annotation.list", &root, Arc::clone(&store));
+        let listed = list.execute(&call("annotation.list", json!({ "status": "active" })));
+        assert!(listed.ok);
+        assert_eq!(listed.data["counts"]["open"], 1);
+        assert_eq!(listed.data["annotations"][0]["status"], "open");
     }
 }

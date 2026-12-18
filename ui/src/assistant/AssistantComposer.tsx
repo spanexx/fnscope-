@@ -356,6 +356,7 @@ export default function AssistantComposer({
   };
 
   const refLabel = (ref: ContextRef): string => {
+    if (ref.kind === 'annotation' && ref.id === 'all') return 'All open';
     const candidate = contextCandidates.find(
       (entry) => entry.kind === ref.kind && entry.id === ref.id
     );

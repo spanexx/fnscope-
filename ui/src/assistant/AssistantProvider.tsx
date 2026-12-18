@@ -16,6 +16,7 @@ import {
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
+  fetchAnnotations,
   fetchGoals,
   fetchHealth,
   fetchScopeEvents,
@@ -65,6 +66,11 @@ import type {
 } from '../lib/types';
 import type { GoalRecord, SkillRecord } from '../lib/goals';
 import type { TypeDefinition } from '../lib/typeDefs';
+import {
+  isActiveAnnotation,
+  type Annotation,
+  type AnnotationCounts,
+} from '../lib/annotations';
 import { typeKey } from '../lib/typeLinks';
 import type { CanvasSelection } from '../lib/selection';
 import {
@@ -382,6 +388,14 @@ export function AssistantProvider({
   const [contextSkills, setContextSkills] = useState<SkillRecord[]>([]);
   const [contextActiveSkillId, setContextActiveSkillId] = useState('builtin-default');
   const [contextTypes, setContextTypes] = useState<TypeDefinition[]>([]);
+  const [contextAnnotations, setContextAnnotations] = useState<Annotation[]>([]);
+  const [contextAnnotationCounts, setContextAnnotationCounts] = useState<AnnotationCounts>({
+    open: 0,
+    stale: 0,
+    resolved: 0,
+    dismissed: 0,
+    active: 0,
+  });
   const [contextLibraryRevision, setContextLibraryRevision] = useState(0);
   const [dismissedAutoKey, setDismissedAutoKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -938,17 +952,26 @@ export function AssistantProvider({
       setContextSkills([]);
       setContextActiveSkillId('builtin-default');
       setContextTypes([]);
+      setContextAnnotations([]);
+      setContextAnnotationCounts({ open: 0, stale: 0, resolved: 0, dismissed: 0, active: 0 });
       return;
     }
     let cancelled = false;
-    void Promise.all([fetchGoals(scope), fetchSkills(scope), fetchTypes(scope)])
-      .then(([goalsResult, skillsResult, typesResult]) => {
+    void Promise.all([
+      fetchGoals(scope),
+      fetchSkills(scope),
+      fetchTypes(scope),
+      fetchAnnotations(scope, 'all'),
+    ])
+      .then(([goalsResult, skillsResult, typesResult, annotationsResult]) => {
         if (cancelled) return;
         setContextGoals(goalsResult.goals);
         setContextActiveGoalId(goalsResult.state.activeGoalId);
         setContextSkills(skillsResult.skills);
         setContextActiveSkillId(skillsResult.activeSkillId);
         setContextTypes(typesResult);
+        setContextAnnotations(annotationsResult.annotations);
+        setContextAnnotationCounts(annotationsResult.counts);
       })
       .catch(() => {
         // Picker metadata is optional; the assistant still works without it.
@@ -1043,6 +1066,25 @@ export function AssistantProvider({
         group: 'Files',
       });
     }
+    const activeAnnotations = contextAnnotations.filter(isActiveAnnotation);
+    if (contextAnnotationCounts.active > 0) {
+      out.push({
+        kind: 'annotation',
+        id: 'all',
+        label: 'annotation',
+        detail: `All open annotations · ${contextAnnotationCounts.open} open, ${contextAnnotationCounts.stale} stale`,
+        group: 'Annotations',
+      });
+      for (const annotation of activeAnnotations) {
+        out.push({
+          kind: 'annotation',
+          id: annotation.id,
+          label: annotation.title,
+          detail: `Annotation · ${annotation.status} · ${annotation.targetKind}:${annotation.targetId}`,
+          group: 'Annotations',
+        });
+      }
+    }
     for (const goal of contextGoals) {
       out.push({
         kind: 'goal',
@@ -1072,6 +1114,8 @@ export function AssistantProvider({
     contextActiveGoalId,
     contextSkills,
     contextTypes,
+    contextAnnotations,
+    contextAnnotationCounts,
   ]);
 
   const focusCandidates = useMemo<ContextCandidate[]>(() => {
@@ -1146,11 +1190,30 @@ export function AssistantProvider({
     } else if (view === 'map') {
       for (const entry of graph?.functions ?? []) add('function', entry.id);
     }
+    const focusKind =
+      selection?.kind === 'fn' ? 'function' : selection?.kind ?? null;
+    if (focusKind && selection) {
+      for (const annotation of contextAnnotations) {
+        if (annotation.targetKind === focusKind && annotation.targetId === selection.id) {
+          add('annotation', annotation.id);
+        }
+      }
+    }
     // The current view and project frame the focus; explicit selection stays first.
     if (view) add('view', view);
     if (scope) add('project', scope.id);
     return picked;
-  }, [contextCandidates, contextTypes, selection, schemas, drafts, graph, view, scope]);
+  }, [
+    contextCandidates,
+    contextTypes,
+    contextAnnotations,
+    selection,
+    schemas,
+    drafts,
+    graph,
+    view,
+    scope,
+  ]);
 
   const addContextRef = useCallback(
     (ref: ContextRef): boolean => {
@@ -1167,6 +1230,19 @@ export function AssistantProvider({
     },
     [contextRefs]
   );
+
+  // "Send to assistant" attaches an annotation context chip and fills the
+  // review prompt; it never auto-sends a turn.
+  useEffect(() => {
+    const onSend = (event: Event) => {
+      const detail = (event as CustomEvent<{ ref?: ContextRef; prompt?: string }>).detail;
+      if (!detail?.ref) return;
+      addContextRef(detail.ref);
+      if (detail.prompt) setQuestion(detail.prompt);
+    };
+    window.addEventListener('fnscope:annotation-to-assistant', onSend);
+    return () => window.removeEventListener('fnscope:annotation-to-assistant', onSend);
+  }, [addContextRef]);
 
   const removeContextRefByKey = useCallback((key: string) => {
     setContextRefs((previous) => removeContextRef(previous, key));

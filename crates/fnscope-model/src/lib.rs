@@ -1573,6 +1573,219 @@ pub fn step_code_hash(code: &str) -> String {
     format!("fnv1a:{hash:016x}")
 }
 
+/// One user-owned annotation attached to a schema, draft, function or type.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Annotation {
+    /// Stable id (`annotation_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// `schema`, `draft`, `function` or `type`.
+    #[serde(default)]
+    pub target_kind: String,
+    /// Stable id of the annotated object.
+    #[serde(default)]
+    pub target_id: String,
+    /// Optional display name snapshot of the annotated object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Short summary shown in folded lists and `@annotation` context.
+    #[serde(default)]
+    pub title: String,
+    /// Full markdown/plain detail written by the user.
+    #[serde(default)]
+    pub body: String,
+    /// `open`, `stale`, `resolved` or `dismissed`.
+    #[serde(default)]
+    pub status: String,
+    /// `user` for user-created annotations.
+    #[serde(default)]
+    pub author: String,
+    /// Optional Change Blueprint linked to this annotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// `apply` (verified Change Blueprint) or `user` (explicit click); never `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl Annotation {
+    /// True while the annotation is actionable (`open` or `stale`).
+    pub fn is_active(&self) -> bool {
+        self.status == "open" || self.status == "stale"
+    }
+}
+
+/// One reply or planned proposal attached to an annotation.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationReply {
+    /// Stable id (`reply_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// Owning annotation id.
+    #[serde(default)]
+    pub annotation_id: String,
+    /// `user` or `agent`.
+    #[serde(default)]
+    pub author: String,
+    /// Reply body or proposed change description.
+    #[serde(default)]
+    pub body: String,
+    /// `planned` for agent proposals, `note` for plain replies.
+    #[serde(default)]
+    pub status: String,
+    /// Optional linked Change Blueprint id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// Status counts for one project's annotations.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationCounts {
+    /// Open annotations.
+    #[serde(default)]
+    pub open: usize,
+    /// Stale annotations (still actionable).
+    #[serde(default)]
+    pub stale: usize,
+    /// Resolved annotations (history).
+    #[serde(default)]
+    pub resolved: usize,
+    /// Dismissed annotations (history).
+    #[serde(default)]
+    pub dismissed: usize,
+    /// Open plus stale.
+    #[serde(default)]
+    pub active: usize,
+}
+
+/// One annotation with its replies, returned by detail routes/tools.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationDetail {
+    /// The annotation row.
+    pub annotation: Annotation,
+    /// Replies in creation order.
+    #[serde(default)]
+    pub replies: Vec<AnnotationReply>,
+}
+
+/// One targeted span/hunk replacement inside one project file.
+///
+/// `old_text` is the exact existing fragment and `replacement` is what replaces
+/// it; `base_hash` guards against concurrent file edits. Unknown fields are
+/// rejected so a full-file `content` rewrite payload cannot be smuggled in.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePatch {
+    /// Stable patch id (`patch_<hex>` or positional fallback).
+    #[serde(default)]
+    pub id: String,
+    /// Project-relative file path.
+    #[serde(default)]
+    pub file_path: String,
+    /// Content hash of the file when the preview was created.
+    #[serde(default)]
+    pub base_hash: String,
+    /// Optional 1-based start line of the targeted hunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    /// Optional 1-based end line of the targeted hunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Exact old fragment to find; must not equal the entire file.
+    #[serde(default)]
+    pub old_text: String,
+    /// Replacement text for the old fragment (may be empty for deletion).
+    #[serde(default)]
+    pub replacement: String,
+    /// `preview`, `applied`, `stale` or `rejected`.
+    #[serde(default)]
+    pub status: String,
+    /// Apply instant when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<String>,
+}
+
+/// One Change Blueprint: preview, guarded apply and promotion record.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeBlueprint {
+    /// Stable id (`change_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// Short preview title.
+    #[serde(default)]
+    pub title: String,
+    /// Optional summary of the proposed edit.
+    #[serde(default)]
+    pub summary: String,
+    /// Linked annotation ids resolved by verified apply.
+    #[serde(default)]
+    pub annotation_ids: Vec<String>,
+    /// `preview`, `applied`, `promoted`, `rejected` or `stale`.
+    #[serde(default)]
+    pub status: String,
+    /// Ordered targeted patches.
+    #[serde(default)]
+    pub patches: Vec<ChangePatch>,
+    /// `user` for browser/API previews (agents never apply or promote).
+    #[serde(default)]
+    pub created_by: String,
+    /// Apply instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<String>,
+    /// Promotion instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_at: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Status counts for one project's Change Blueprints.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCounts {
+    /// Preview blueprints not yet applied.
+    #[serde(default)]
+    pub preview: usize,
+    /// Verified applied blueprints.
+    #[serde(default)]
+    pub applied: usize,
+    /// Promoted blueprints.
+    #[serde(default)]
+    pub promoted: usize,
+    /// Rejected previews.
+    #[serde(default)]
+    pub rejected: usize,
+    /// Previews invalidated by a base hash/hunk mismatch.
+    #[serde(default)]
+    pub stale: usize,
+}
+
+/// One Change Blueprint with linked annotations and patch rows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDetail {
+    /// The blueprint row with patches.
+    pub blueprint: ChangeBlueprint,
+}
+
 /// One explicit context target attached to an assistant turn.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

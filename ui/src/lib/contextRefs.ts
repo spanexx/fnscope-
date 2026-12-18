@@ -67,6 +67,8 @@ export function contextKindLabel(kind: ContextTargetKind): string {
       return 'View';
     case 'schema':
       return 'Schema';
+    case 'annotation':
+      return 'Annotation';
     case 'draft':
       return 'Draft';
     case 'type':
