@@ -3038,10 +3038,6 @@ function WorkspaceApp() {
           enabled
           position={ui.liveOperatorPos}
           onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
-          cardPosition={ui.liveOperatorCardPos}
-          onCardPositionChange={(cardPos) => setUiState({ liveOperatorCardPos: cardPos })}
-          size={ui.liveOperatorSize}
-          onSizeChange={(size) => setUiState({ liveOperatorSize: size })}
           onExpand={openAssistantAt}
           drawerOpen={assistantOpen}
         />

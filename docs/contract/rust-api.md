@@ -2653,9 +2653,13 @@ Additive request/model contract (no store schema change):
   Messages (`@mN` newest archived turn). Selecting an object inserts `@Label`, attaches a
   chip and focuses it through the App callbacks (schema/draft inspector, function
   selection, view switch, project clear, Goal workspace).
-- Persisted geometry in `uiState`: `assistantComposerHeight` (0 = automatic grow, else
-  64..360 px), `liveOperatorCardPos` (top-left, viewport-clamped on render) and
-  `liveOperatorSize` (300..760 x 180..720, fitted to the viewport). `format` of
+- Persisted geometry in `uiState`: `assistantComposerHeight` and
+  `liveOperatorComposerHeight` (0 = automatic grow, else 64..360 px). The floating
+  Live Operator is not a detached card: the round checkpoint stays the drag anchor and
+  click target, the expanded surface stays attached beside it (choosing the side with
+  room, flipping below near the top, width/height clamped to the viewport by
+  `hudPanelLayout`), only the reply/progress area scrolls, and the shared composer stays
+  pinned at the bottom and resizes vertically from its own top grip. `format` of
   `GET /api/health` is unchanged; `ui_hash` carries the UI source stamp.
 
 ## 48. Types / Models layer (Phase 1, schema 21)

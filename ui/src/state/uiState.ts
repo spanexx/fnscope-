@@ -37,17 +37,6 @@ export const ASSISTANT_COMPOSER_MIN_HEIGHT = 64;
 export const ASSISTANT_COMPOSER_MAX_HEIGHT = 360;
 /** 0 means automatic grow; a positive value is a user-dragged textarea height. */
 export const ASSISTANT_COMPOSER_DEFAULT_HEIGHT = 0;
-/** Live Operator expanded card size limits. */
-export const LIVE_OPERATOR_MIN_WIDTH = 300;
-export const LIVE_OPERATOR_MAX_WIDTH = 760;
-export const LIVE_OPERATOR_MIN_HEIGHT = 180;
-export const LIVE_OPERATOR_MAX_HEIGHT = 720;
-
-/** Persisted footprint of the expanded Live Operator card. */
-export interface HudSize {
-  width: number;
-  height: number;
-}
 
 /** Cards is the structured runner; PTY is the persistent interactive shell. */
 export type TerminalTab = 'cards' | 'pty';
@@ -210,6 +199,8 @@ export interface UiState {
   assistantWidth: number;
   /** Manually dragged height of the assistant composer textarea (persisted). */
   assistantComposerHeight: number;
+  /** Manually dragged height of the Live Operator composer textarea (0 = auto grow). */
+  liveOperatorComposerHeight: number;
   terminalOpen: boolean;
   terminalHeight: number;
   /** Whether the floating dock was left in full-workspace view. */
@@ -233,12 +224,8 @@ export interface UiState {
   panels: PanelStates;
   /** Whether the floating Live Operator surface is on. */
   liveOperatorEnabled: boolean;
-  /** Last pointer-up position of the floating icon; null means bottom-right. */
+  /** Last pointer-up position of the floating checkpoint; null means bottom-right. */
   liveOperatorPos: HudPoint | null;
-  /** Persisted expanded Live Operator card top-left; null means anchored to the icon. */
-  liveOperatorCardPos: HudPoint | null;
-  /** Persisted expanded Live Operator card size; null means the default footprint. */
-  liveOperatorSize: HudSize | null;
   /** Shared auto-speak preference; the drawer and HUD read the same value. */
   liveOperatorSpeakReplies: boolean;
 }
@@ -254,6 +241,7 @@ export function defaultUiState(): UiState {
     sidebarWidth: 270,
     assistantWidth: ASSISTANT_DEFAULT,
     assistantComposerHeight: ASSISTANT_COMPOSER_DEFAULT_HEIGHT,
+    liveOperatorComposerHeight: ASSISTANT_COMPOSER_DEFAULT_HEIGHT,
     terminalOpen: false,
     terminalHeight: 240,
     terminalMaximized: false,
@@ -268,8 +256,6 @@ export function defaultUiState(): UiState {
     panels: defaultPanelStates(),
     liveOperatorEnabled: false,
     liveOperatorPos: null,
-    liveOperatorCardPos: null,
-    liveOperatorSize: null,
     liveOperatorSpeakReplies: true,
   };
 }
@@ -281,20 +267,6 @@ export function clampAssistantComposerHeight(value: number): number {
     ASSISTANT_COMPOSER_MAX_HEIGHT,
     Math.max(ASSISTANT_COMPOSER_MIN_HEIGHT, Math.round(value))
   );
-}
-
-/** Keep a floating Live Operator card size inside its usable range. */
-export function clampLiveOperatorSize(size: HudSize): HudSize {
-  return {
-    width: Math.min(
-      LIVE_OPERATOR_MAX_WIDTH,
-      Math.max(LIVE_OPERATOR_MIN_WIDTH, Math.round(size.width))
-    ),
-    height: Math.min(
-      LIVE_OPERATOR_MAX_HEIGHT,
-      Math.max(LIVE_OPERATOR_MIN_HEIGHT, Math.round(size.height))
-    ),
-  };
 }
 
 /** Keep a width inside the panel's usable range. */
@@ -472,21 +444,6 @@ export function normalizeLiveOperatorPos(value: unknown): HudPoint | null {
   return { x: Math.round(record.x), y: Math.round(record.y) };
 }
 
-/** Validate a persisted Live Operator card size; malformed values fall back to default. */
-export function normalizeLiveOperatorSize(value: unknown): HudSize | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.width !== 'number' ||
-    !Number.isFinite(record.width) ||
-    typeof record.height !== 'number' ||
-    !Number.isFinite(record.height)
-  ) {
-    return null;
-  }
-  return clampLiveOperatorSize({ width: record.width, height: record.height });
-}
-
 /**
  * Validate an arbitrary stored object field by field. Unknown or stale values
  * fall back instead of poisoning the shell with an invalid view or NaN width.
@@ -521,6 +478,11 @@ export function normalizeUiState(raw: unknown): UiState {
       Number.isFinite(record.assistantComposerHeight)
         ? clampAssistantComposerHeight(record.assistantComposerHeight)
         : base.assistantComposerHeight,
+    liveOperatorComposerHeight:
+      typeof record.liveOperatorComposerHeight === 'number' &&
+      Number.isFinite(record.liveOperatorComposerHeight)
+        ? clampAssistantComposerHeight(record.liveOperatorComposerHeight)
+        : base.liveOperatorComposerHeight,
     terminalOpen: record.terminalOpen === true,
     terminalHeight:
       typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
@@ -549,8 +511,6 @@ export function normalizeUiState(raw: unknown): UiState {
     panels: normalizePanelStates(record.panels),
     liveOperatorEnabled: record.liveOperatorEnabled === true,
     liveOperatorPos: normalizeLiveOperatorPos(record.liveOperatorPos),
-    liveOperatorCardPos: normalizeLiveOperatorPos(record.liveOperatorCardPos),
-    liveOperatorSize: normalizeLiveOperatorSize(record.liveOperatorSize),
     liveOperatorSpeakReplies:
       typeof record.liveOperatorSpeakReplies === 'boolean'
         ? record.liveOperatorSpeakReplies
@@ -593,6 +553,7 @@ function sameState(left: UiState, right: UiState): boolean {
     left.sidebarWidth === right.sidebarWidth &&
     left.assistantWidth === right.assistantWidth &&
     left.assistantComposerHeight === right.assistantComposerHeight &&
+    left.liveOperatorComposerHeight === right.liveOperatorComposerHeight &&
     left.terminalOpen === right.terminalOpen &&
     left.terminalHeight === right.terminalHeight &&
     left.terminalMaximized === right.terminalMaximized &&
@@ -608,8 +569,6 @@ function sameState(left: UiState, right: UiState): boolean {
     JSON.stringify(left.panels) === JSON.stringify(right.panels) &&
     left.liveOperatorEnabled === right.liveOperatorEnabled &&
     JSON.stringify(left.liveOperatorPos) === JSON.stringify(right.liveOperatorPos) &&
-    JSON.stringify(left.liveOperatorCardPos) === JSON.stringify(right.liveOperatorCardPos) &&
-    JSON.stringify(left.liveOperatorSize) === JSON.stringify(right.liveOperatorSize) &&
     left.liveOperatorSpeakReplies === right.liveOperatorSpeakReplies
   );
 }

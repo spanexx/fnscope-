@@ -28,7 +28,6 @@ import {
   clampAssistantComposerHeight,
   getUiState,
   setUiState,
-  type HudSize,
 } from '../state/uiState';
 
 interface PickerItem {
@@ -76,8 +75,6 @@ export interface AssistantComposerProps {
   sendIcon?: 'arrow' | 'send';
   /** Accessible name for the composer form; defaults to the docked assistant label. */
   formLabel?: string;
-  /** Floating card size hook used only to compute max textarea height. */
-  cardSize?: HudSize | null;
 }
 
 /** Shared clean composer card for the Assistant drawer and Live Operator HUD. */
@@ -96,7 +93,6 @@ export default function AssistantComposer({
   sendLabel = 'Send question',
   sendIcon = 'arrow',
   formLabel = 'Assistant composer',
-  cardSize = null,
 }: AssistantComposerProps) {
   const assistant = useAssistant();
   const {
@@ -127,8 +123,10 @@ export default function AssistantComposer({
   } | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [manualHeight, setManualHeight] = useState<number>(() => {
-    if (variant !== 'docked') return 0;
-    return getUiState().assistantComposerHeight;
+    const state = getUiState();
+    return variant === 'floating'
+      ? state.liveOperatorComposerHeight
+      : state.assistantComposerHeight;
   });
   const tokenRefs = useRef<Map<string, string>>(new Map());
   const latestSeq = latestArchivedSeq(turns);
@@ -389,8 +387,9 @@ export default function AssistantComposer({
     !contextRefs.some((entry) => contextRefKey(entry) === autoKey);
 
   const beginResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (variant !== 'docked' || event.button !== 0) return;
+    if (event.button !== 0) return;
     event.preventDefault();
+    event.stopPropagation();
     const field = fieldRef.current;
     if (!field) return;
     const startY = event.clientY;
@@ -405,7 +404,11 @@ export default function AssistantComposer({
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
-      setUiState({ assistantComposerHeight: next });
+      setUiState(
+        variant === 'floating'
+          ? { liveOperatorComposerHeight: next }
+          : { assistantComposerHeight: next }
+      );
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
@@ -414,13 +417,16 @@ export default function AssistantComposer({
 
   const resetAutoHeight = () => {
     setManualHeight(0);
-    setUiState({ assistantComposerHeight: 0 });
+    setUiState(
+      variant === 'floating'
+        ? { liveOperatorComposerHeight: 0 }
+        : { assistantComposerHeight: 0 }
+    );
   };
 
   const canSend =
     !disabled && configured !== false && !busy && value.trim().length > 0;
   const counter = questionCounterLabel(value.length);
-  const cardWidth = cardSize ? `${cardSize.width}px` : undefined;
   const pickerNode =
     picker && pickerBox && typeof document !== 'undefined'
       ? createPortal(
@@ -510,19 +516,20 @@ export default function AssistantComposer({
         className={`relative rounded-2xl border border-line bg-panel/90 shadow-[0_4px_18px_rgba(0,0,0,0.10)] transition-colors focus-within:border-accent/55 focus-within:shadow-[0_4px_22px_rgba(0,0,0,0.14)] ${
           variant === 'floating' ? 'px-2.5 pb-2 pt-2' : 'px-3 pb-2 pt-2.5'
         }`}
-        style={variant === 'floating' && cardWidth ? { maxWidth: cardWidth } : undefined}
       >
-        {variant === 'docked' ? (
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Resize assistant composer"
-            title="Drag to resize the composer; double-click for automatic height"
-            onPointerDown={beginResize}
-            onDoubleClick={resetAutoHeight}
-            className="absolute -top-1 left-1/2 h-2 w-12 -translate-x-1/2 cursor-ns-resize touch-none rounded-full bg-line-strong/70 opacity-60 transition-opacity hover:opacity-100"
-          />
-        ) : null}
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={
+            variant === 'floating'
+              ? 'Resize Live Operator composer'
+              : 'Resize assistant composer'
+          }
+          title="Drag to resize the composer up or down; double-click for automatic height"
+          onPointerDown={beginResize}
+          onDoubleClick={resetAutoHeight}
+          className="absolute -top-1 left-1/2 h-2 w-14 -translate-x-1/2 cursor-ns-resize touch-none rounded-full bg-line-strong/70 opacity-60 transition-colors hover:bg-accent/70 hover:opacity-100"
+        />
 
         {variant === 'docked' || scope ? (
           <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-muted">

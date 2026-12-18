@@ -128,6 +128,19 @@ and slugs are unique per project, rename moves the folder, and legacy id-named f
 removed on write.
 SOURCE: user feedback; screenshot showing `.agents/skills/skill-000...` for UI skill `teach`.
 
+[agent decision] Live Operator is an attached checkpoint panel, not a detached card
+WHY: The Phase 0 detached resizable card ("caged container") contradicted the
+user-approved design: a floating round checkpoint that drags, with the expanded
+composer/reply surface attached beside it. The expanded panel keeps the checkpoint as
+its only anchor, chooses the side with room, flips below near the top, clamps to the
+viewport (`hudPanelLayout`), scrolls only the upper reply/progress area so the composer
+is always pinned at the bottom, and resizes only vertically through the composer's own
+top grip (persisted `liveOperatorComposerHeight`, double-click resets to auto). The
+detached card position/size state and header drag handle are removed.
+SOURCE: user feedback after Phase 0 install ("I don't want the Live Operator to be in a
+caged container"; composer must stick to the bottom; drag up/down the composer, not a
+side handle; do not detach it from the checkpoint).
+
 [agent decision] Context size transparency
 WHY: The user asked whether a file mention sends the whole file. It does not: a file target
 sends the path, function list and at most the first 4,000 characters with an explicit cap

@@ -113,6 +113,7 @@ const {
   ASSISTANT_MAX,
   ASSISTANT_MIN,
   clampAssistantWidth,
+  clampAssistantComposerHeight,
   clampPanelBounds,
   clampSidebarWidth,
   clampTerminalHeight,
@@ -181,27 +182,23 @@ const {
   terminalShowState,
 } = await bundle('src/assistant/actions.ts', 'assistant-actions');
 const {
-  HUD_CARD_DEFAULT_HEIGHT,
-  HUD_CARD_DEFAULT_WIDTH,
-  HUD_CARD_GAP,
   HUD_DRAG_THRESHOLD,
   HUD_MARGIN,
+  HUD_PANEL_DESIRED_WIDTH,
+  HUD_PANEL_GAP,
+  HUD_PANEL_MIN_ABOVE,
+  HUD_PANEL_MIN_WIDTH,
+  HUD_PANEL_WIDE_WIDTH,
   HUD_SIZE,
-  clampHudCardPosition,
   clampHudPosition,
-  defaultHudCardPosition,
   defaultHudPosition,
-  fitHudCardSize,
+  hudPanelLayout,
   hudPresentationText,
   hudVisible,
   isHudDrag,
   latestReply,
   latestReplySeq,
-  composerRows,
-  composerContentHeight,
-  composerWide,
   pendingChips,
-  showsComposerToggle,
 } = await bundle('src/assistant/hud.ts', 'assistant-hud');
 const {
   COMPLETION_HOLD_MS,
@@ -373,7 +370,10 @@ const {
   normalizeSchemaLinks,
   summarizeKinds,
 } = await bundle('src/lib/schemaLinks.ts', 'schema-links');
-const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
+const {
+  normalizeSchemaPositions,
+  normalizeSchemaSizes,
+} = await bundle('src/state/uiState.ts', 'ui-state');
 const {
   buildDraftPayload,
   checkDraftEdge,
@@ -604,42 +604,42 @@ test('live operator HUD clamps positions, sizes and the drag threshold', () => {
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
 });
 
-test('live operator expanded card stays inside the viewport and resizes cleanly', () => {
+test('live operator panel stays attached to its checkpoint and inside the viewport', () => {
   const viewport = { width: 1000, height: 800 };
-  assert.equal(HUD_CARD_GAP, 8);
-  assert.equal(HUD_CARD_DEFAULT_WIDTH, 420);
-  assert.equal(HUD_CARD_DEFAULT_HEIGHT, 320);
-  assert.equal(typeof fitHudCardSize, 'function');
-  assert.deepEqual(fitHudCardSize({ width: 420, height: 320 }, viewport), {
+  assert.equal(HUD_PANEL_GAP, 8);
+  assert.equal(HUD_PANEL_MIN_WIDTH, 160);
+  assert.equal(HUD_PANEL_DESIRED_WIDTH, 420);
+  assert.equal(HUD_PANEL_WIDE_WIDTH, 560);
+  assert.equal(HUD_PANEL_MIN_ABOVE, 220);
+
+  // Bottom-right default: panel sits to the left, bottom-aligned, growing upward.
+  assert.deepEqual(hudPanelLayout({ x: 944, y: 744 }, 420, viewport), {
+    alignRight: true,
     width: 420,
-    height: 320,
+    placeBelow: false,
+    maxHeight: 776,
   });
-  // Saved sizes larger than the viewport shrink so the card never overflows.
-  assert.deepEqual(fitHudCardSize({ width: 2000, height: 2000 }, viewport), {
-    width: 976,
-    height: 776,
+  // Left edge: flips to the right side instead of leaving the viewport.
+  assert.deepEqual(hudPanelLayout({ x: 12, y: 744 }, 420, viewport), {
+    alignRight: false,
+    width: 420,
+    placeBelow: false,
+    maxHeight: 776,
   });
-  // Card clamp keeps the full card inside the margins.
-  assert.deepEqual(
-    clampHudCardPosition({ x: -40, y: -40 }, { width: 420, height: 320 }, viewport),
-    { x: 12, y: 12 }
-  );
-  assert.deepEqual(
-    clampHudCardPosition({ x: 2000, y: 2000 }, { width: 420, height: 320 }, viewport),
-    { x: 568, y: 468 }
-  );
-  // Default placement prefers the left of the icon, bottom-aligned, clamped.
-  const icon = { x: 944, y: 744 };
-  assert.deepEqual(
-    defaultHudCardPosition(icon, { width: 420, height: 320 }, viewport),
-    { x: 516, y: 468 }
-  );
-  // Near the left edge it flips to the right of the icon.
-  const leftIcon = { x: 12, y: 744 };
-  assert.deepEqual(
-    defaultHudCardPosition(leftIcon, { width: 420, height: 320 }, viewport),
-    { x: 64, y: 468 }
-  );
+  // Near the top it hangs below the icon and limits height to the bottom margin.
+  assert.deepEqual(hudPanelLayout({ x: 400, y: 100 }, 420, viewport), {
+    alignRight: false,
+    width: 420,
+    placeBelow: true,
+    maxHeight: 636,
+  });
+  // On a narrow viewport the panel shrinks to the side that has room.
+  assert.deepEqual(hudPanelLayout({ x: 319, y: 544 }, 420, { width: 375, height: 600 }), {
+    alignRight: true,
+    width: 299,
+    placeBelow: false,
+    maxHeight: 576,
+  });
 });
 
 test('live operator HUD yields to the full drawer', () => {
@@ -2723,24 +2723,29 @@ test('ui state normalizes live operator HUD settings', () => {
   assert.equal(defaults.liveOperatorEnabled, false);
   assert.equal(defaults.liveOperatorPos, null);
   assert.equal(defaults.liveOperatorSpeakReplies, true);
+  assert.equal(defaults.liveOperatorComposerHeight, 0);
 
   const saved = normalizeUiState({
     liveOperatorEnabled: true,
     liveOperatorPos: { x: 12.6, y: 99.2 },
     liveOperatorSpeakReplies: false,
+    liveOperatorComposerHeight: 150,
   });
   assert.equal(saved.liveOperatorEnabled, true);
   assert.deepEqual(saved.liveOperatorPos, { x: 13, y: 99 });
   assert.equal(saved.liveOperatorSpeakReplies, false);
+  assert.equal(saved.liveOperatorComposerHeight, 150);
 
   const invalid = normalizeUiState({
     liveOperatorEnabled: 'yes',
     liveOperatorPos: { x: '12', y: 4 },
     liveOperatorSpeakReplies: 'yes',
+    liveOperatorComposerHeight: 'big',
   });
   assert.equal(invalid.liveOperatorEnabled, false);
   assert.equal(invalid.liveOperatorPos, null);
   assert.equal(invalid.liveOperatorSpeakReplies, true);
+  assert.equal(invalid.liveOperatorComposerHeight, 0);
 });
 
 test('takeover pub/sub reports the session once per event and unsubscribes', () => {
@@ -4851,32 +4856,31 @@ test('the mini-peek gets the latest four resolved rows', () => {
   );
 });
 
-test('the floating composer grows to six rows then scrolls, and expands on demand', () => {
-  assert.equal(composerRows(10, false), 1);
-  assert.equal(composerRows(70, false), 4);
-  assert.equal(composerRows(300, false), 6);
-  assert.equal(composerRows(300, true), 15);
-  assert.equal(composerRows(2000, true), 16);
-  assert.equal(showsComposerToggle(6), false);
-  assert.equal(showsComposerToggle(7), true);
-  assert.equal(composerWide('one line', 1), false);
-  assert.equal(composerWide('wrapped prompt text', 2), true);
-  assert.equal(composerWide('first\nsecond', 1), true);
+test('assistant composer heights persist per surface and legacy card fields are dropped', () => {
+  assert.equal(clampAssistantComposerHeight(0), 0);
+  assert.equal(clampAssistantComposerHeight(-10), 0);
+  assert.equal(clampAssistantComposerHeight(20), 64);
+  assert.equal(clampAssistantComposerHeight(120), 120);
+  assert.equal(clampAssistantComposerHeight(900), 360);
+  const defaults = normalizeUiState({});
+  assert.equal(defaults.assistantComposerHeight, 0);
+  assert.equal(defaults.liveOperatorComposerHeight, 0);
+  const saved = normalizeUiState({
+    assistantComposerHeight: 134,
+    liveOperatorComposerHeight: 180,
+    liveOperatorCardPos: { x: 10, y: 20 },
+    liveOperatorSize: { width: 520, height: 390 },
+  });
+  assert.equal(saved.assistantComposerHeight, 134);
+  assert.equal(saved.liveOperatorComposerHeight, 180);
+  assert.equal('liveOperatorCardPos' in saved, false);
+  assert.equal('liveOperatorSize' in saved, false);
 });
 
 test('an empty assistant reply renders no bubble under a working scope', () => {
   assert.equal(showsReplyBubble(''), false);
   assert.equal(showsReplyBubble('   \n\t'), false);
   assert.equal(showsReplyBubble('Here is the result.'), true);
-});
-
-test('the composer padding is not counted as an extra text row', () => {
-  assert.equal(composerContentHeight(24), 20);
-  assert.equal(composerContentHeight(164), 160);
-  assert.equal(composerContentHeight(0), 0);
-  assert.equal(composerRows(composerContentHeight(24), false), 1);
-  assert.equal(composerRows(composerContentHeight(164), false), 6);
-  assert.equal(composerWide('short', composerRows(composerContentHeight(24), false)), false);
 });
 
 test('draft edge targets dedupe verbs and prefer a draft over a schema', () => {

@@ -148,3 +148,55 @@ silently attaches active skill. Full workspace test and culture rerun below.
   `version: 0.19.0`, `ok: true`.
 - `bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri
   desktop all carry UI sources cd5ecd768c924ca9`.
+
+## Live Operator checkpoint-panel fix (2026-12-18, drift D-62)
+
+User feedback: the expanded Live Operator was a detached "caged container" with a header
+drag handle and corner resize, and the single scrolling body let replies push the
+composer out of reach; the composer should stay pinned at the bottom and resize vertically
+from its own grip, and the surface should stay attached to the floating checkpoint.
+
+Changes:
+- `LiveOperatorHud`: detached card removed; the round checkpoint is the only drag anchor
+  and click target. The expanded panel stays attached 8 px beside it (`left/right-[52px]`),
+  bottom-aligned above the checkpoint or flipped below (`top-[52px]`) near the top; the
+  upper reply/progress area is the only scrolling region and the shared composer is
+  `shrink-0` at the bottom. No header drag handle or corner resize grip.
+- `hud.ts`: `hudPanelLayout(icon, preferredWidth, viewport)` chooses the side with more
+  room, clamps width to the available side (160 floor, preferred 420 / wide 560), flips
+  below when under 220 px of room above and clamps `maxHeight` to the viewport margins.
+  Removed `HudSize`, `HUD_CARD_*`, card fit/clamp/default helpers and old composer row
+  helpers.
+- `AssistantComposer`: the shared vertical resize grip (`w-14`, `cursor-ns-resize`) is
+  available on the floating composer too and persists `liveOperatorComposerHeight`
+  (0 = auto, 64..360); double-click resets to auto. Removed `cardSize`/`HudSize` props.
+- `uiState`: removed `liveOperatorCardPos`, `liveOperatorSize`, `HudSize` and card clamp
+  helpers; kept `assistantComposerHeight` and `liveOperatorComposerHeight`.
+- `App`: removed obsolete `cardPosition`/`onCardPositionChange`/`size`/`onSizeChange`
+  props from `LiveOperatorHud`.
+
+Verification:
+- `npm --prefix ui test` -> 181 passed, 0 failed (card layout tests replaced by
+  `hudPanelLayout` side/flip/clamp cases and `liveOperatorComposerHeight` persistence +
+  legacy-field-drop tests).
+- `npm --prefix ui run check` -> `UI_CHECK_OK (173 source files)`.
+- `bash ui/build.sh` -> dist rebuilt; WSL CLI reinstalled and browser server restarted on
+  4310, `/api/health` `ui_hash: 5e2820cb4e43f2b1`, `version: 0.19.0`, `ok: true`.
+- Browser on 1072x886, live `Goal Walkthrough` project (console errors: none):
+  - Expanded panel attached right of the checkpoint at `(175,734)`: icon 44x44 at
+    left 175, panel `(227,572)` 420px wide, 8 px gap, bottom-aligned at 778; class
+    `bottom-0 left-[52px]`; `maxHeight: 766px`; composer form bottom 778 and textarea
+    44px, i.e. pinned to the bottom edge of the panel/viewport.
+  - Dragging the composer grip up 85 px changed the textarea from 44 to 129 px, wrote
+    `liveOperatorComposerHeight: 129`; after a full reload and reopen the textarea was
+    still 129 px. Double-click returned textarea 44 px and stored `0`. Stored state has
+    no `liveOperatorCardPos`/`liveOperatorSize`.
+  - Typing a 140-character prompt widened the panel to 560 px (`right: 787`) while
+    keeping the 8 px attachment (`left 227 = icon right 219 + 8`); cleared afterwards.
+  - Dragging the checkpoint by `(-60, -480)` moved icon and panel together to
+    `(115,254)` / `(167,12)` keeping the 8 px gap and staying inside the viewport.
+  - Dragging the checkpoint near the top to `(155,14)` flipped the panel below: class
+    `top-[52px] left-[52px]`, panel top 66 = icon bottom 58 + 8, `maxHeight: 808px`.
+  - Restored checkpoint to `(175,734)` and composer height `0`.
+
+Surface delivery: PENDING workflow on this commit.

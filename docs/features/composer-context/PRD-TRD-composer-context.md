@@ -8,9 +8,12 @@ Route: feature-pipeline
 The Assistant drawer and the floating Live Operator use one clean composer. Long
 prompts are accepted up to 50,000 characters with an explicit error above that
 bound, auto-grow internally and expose a counter only near the limit. The docked
-composer is vertically resizable with a persisted height. The expanded Live
-Operator card is draggable and resizable with persisted position and size, clamped
-to the viewport. Both surfaces share context state: automatic canvas
+composer is vertically resizable with a persisted height. The floating Live Operator
+remains an attached checkpoint: the round icon is the drag anchor and click target, the
+expanded surface sits beside it (side with room, flips below near the top, clamped to
+the viewport), only reply/progress scrolls, and the shared composer stays pinned at the
+bottom and resizes vertically from its own top grip with persisted height. Both surfaces
+share context state: automatic canvas
 selection/view/project plus up to four explicit `@` mention chips that focus the
 target. Slash commands switch mode or attach/clear context.
 
@@ -64,15 +67,17 @@ target. Slash commands switch mode or attach/clear context.
 - `App` passes `view`, `selection`, `schemas`, `drafts` and a `focusContextRef`
   callback into `AssistantProvider`; focusing selects schemas/drafts/functions,
   switches views, clears selection or opens the Goal workspace.
-- `uiState` persists `assistantComposerHeight` (0 = auto, 64..360),
-  `liveOperatorCardPos` and `liveOperatorSize` (300..760 x 180..720); the card and
-  docked composer clamp to the viewport. `hud.ts` owns fit/clamp/default card
-  placement helpers.
+- `uiState` persists `assistantComposerHeight` and `liveOperatorComposerHeight`
+  (0 = auto, 64..360). `hud.ts` owns the attached-panel placement helper
+  `hudPanelLayout` (side with more room, preferred 420 / wide 560 width clamped to the
+  available side with a 160 floor, flips below when under 220 px of room above, max
+  height clamped to viewport margins) plus checkpoint clamp/default and drag helpers.
 - `AssistantPanel` composer uses the shared component; the old 2,000-character
-  limit and duplicate form are removed. `LiveOperatorHud` renders the expanded
-  card with a header drag handle, bottom-right resize grip, shared composer,
-  live ticker/peek and reply/approval content; pointer drag/resize update the
-  persisted state on release.
+  limit and duplicate form are removed. `LiveOperatorHud` renders the expanded surface
+  attached to the checkpoint: no detached card and no header drag handle; the upper
+  reply/progress area scrolls inside `maxHeight` while the shared composer stays pinned
+  at the bottom; the composer's top grip drags vertically and double-click resets to
+  automatic height.
 
 ## Non-goals for Phase 0
 

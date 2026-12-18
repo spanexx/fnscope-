@@ -42,6 +42,13 @@ Worktree: `feature/goal-concepts`
 - [x] Name-based custom skill folder/frontmatter slug, unique names/slugs, rename moves folder, legacy id folder cleanup.
 - [x] File context excerpt cap note (first 4,000 characters) and tests for name slugs/commands.
 - [x] Re-verify browser + targeted/full tests; WSL install and server restart.
+- [x] Restore the Live Operator to the attached checkpoint panel (remove detached card
+      position/size state, header drag handle and corner resize); `hudPanelLayout` owns
+      side choice, width/height clamping and top flip; composer pinned at the bottom
+      with reply/progress scrolling above.
+- [x] Shared floating composer grip drags vertically, persists
+      `liveOperatorComposerHeight` (0 = auto, 64..360) and resets on double-click.
+- [x] Update HUD layout/composer-height tests, docs, contract §47 and drift D-62.
 
 ## Phase 0.4 — Gates, surfaces and verification
 - [x] `cargo fmt --all -- --check`, targeted and full workspace tests.
