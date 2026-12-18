@@ -1372,9 +1372,9 @@ header and show the project goals list only when more than one goal exists; Goal
 filters out the current approved revision already shown above and lists only previous revisions
 and pending proposals (with duplicate title heading stripped there too), keeping Approve/Reject
 for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_CHECK_OK (161
-source files)`; rebuilt `ui/dist` (stamp `1fe760f0cdb90770`). Surface delivery: workflow run
-`50318648763` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
-`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: 1fe760f0cdb90770`.
+source files)`; rebuilt `ui/dist` (stamp `3e7cef957c5a956d`). Surface delivery: workflow run
+`50325776667` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
+`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: 3e7cef957c5a956d`.
 
 ### 122 — 2026-12-18 (Shared Markdown preview modal; folded goal and skill lists; Add Skill modal)
 
@@ -1395,3 +1395,4 @@ Goals/skills history no longer duplicates the current preview; goal body strips 
 heading. Browser-verified folded Goal list -> preview modal, folded Skills list -> preview modal,
 Add Skill modal creates a skill file under `.agents/skills/<slug>/SKILL.md` and closes, and
 deleting the custom skill via preview restores builtin active.
+\nVerification: UI 177 tests passed; UI_CHECK_OK (163 source files); ash ui/build.sh stamp 3e7cef957c5a956d; workflow run 50325776667 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: 3e7cef957c5a956d.\n
