@@ -116,3 +116,27 @@ A: Phase 3 source patches are targeted span/hunk replacements against base hashe
 WHY: Small reviewable hunks with hash guards avoid clobbering concurrent edits and
 remain adapter-neutral.
 SOURCE: user refinement 4.
+
+## Follow-up after in-view annotation review (2026-12-18)
+
+[agent decision] Annotations are created directly on elements in every view
+A: Annotating is an in-place action, not only a Goal workspace tab action. Every
+element that can carry an annotation shows an inline annotate button and count in
+the view where it lives: function cards/headers, schema cards, draft cards, models,
+and each view's selected target. Story, 1-Hop, Split, Raw and Node all expose it;
+the Goal workspace `Annotations` tab remains the cross-project overview/history and
+still handles filters, replies, resolve/dismiss/reopen, Send to assistant and Change
+Blueprint previews.
+WHY: The main idea is to annotate on top of a function, schema, draft or model
+inside the canvas; hiding creation behind Goals → Annotations removes that workflow.
+The inline popover creates an annotation on that exact target and lists its active
+annotations without navigating away.
+SOURCE: user review: "annotations is supposed to be added on the screen on each
+view, on the story, on the 1 hop, on the split, on the raw, and on the node."
+
+[agent decision] Composer picker never floats above modals
+A: The `@`/`/` picker portal sits below Goal workspace (z-75) and AppModal (z-90)
+backdrops (z-70), and an outside pointerdown dismisses it, so a stale "No matching
+command." banner cannot sit on top of an opened modal.
+WHY: Portal z-index 120 put picker empty states above modal overlays.
+SOURCE: user screenshot review.

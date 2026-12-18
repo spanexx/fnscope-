@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Database } from 'lucide-react';
+import { AnnotateTargetButton } from '../../annotations/AnnotationsContext';
 import {
   checkConnection,
   clampSchemaSize,
@@ -883,16 +884,19 @@ export default function SchemaLayer({
             onDoubleClick={(event) => {
               event.stopPropagation();
               if ((event.target as HTMLElement).closest('[data-schema-resize]')) return;
+              if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
               onOpenSchema(schema.id);
             }}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               if ((event.target as HTMLElement).closest('[data-schema-port]')) return;
               if ((event.target as HTMLElement).closest('[data-schema-resize]')) return;
+              if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
               event.stopPropagation();
               startCardDrag(schema.id, event);
             }}
             onKeyDown={(event) => {
+              if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 onOpenSchema(schema.id);
@@ -911,7 +915,13 @@ export default function SchemaLayer({
                 className={`pointer-events-none absolute left-1 top-1 h-2 w-2 rounded-full ${SEVERITY_BADGE[severity]}`}
               />
             ) : null}
-            <div className="flex min-w-0 items-center gap-2">
+            <AnnotateTargetButton
+              targetKind="schema"
+              targetId={schema.id}
+              targetName={schema.name}
+              className="absolute right-1 top-1 z-20 h-5 px-1"
+            />
+            <div className="flex min-w-0 items-center gap-2 pr-7">
               <span className="shrink-0 border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
                 SCHEMA
               </span>

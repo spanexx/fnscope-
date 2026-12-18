@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import { useToast } from '../components/Toast';
 import { useAssistantActions } from '../assistant';
 import { fetchFilePeek, fetchSymbolBreadcrumbs } from '../api';
@@ -168,6 +169,13 @@ export default function HeaderCard({ fn, scope, onInvoke, run }: HeaderCardProps
             <Copy className="h-3 w-3" aria-hidden="true" />
             Copy signature
           </Button>
+          <AnnotateTargetButton
+            targetKind="function"
+            targetId={fn.id}
+            targetName={fn.name}
+            showLabel
+            className="h-8 px-2.5 text-[12px]"
+          />
           {assistant ? (
             <button
               type="button"

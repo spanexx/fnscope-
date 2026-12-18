@@ -38,3 +38,9 @@ Depends on: Phase 0 `composer-context` (shared composer, context refs, picker, f
 - [x] UI Change Blueprint preview/apply/promote in Annotations tab; compact one-item preview.
 - [x] CLI `change list|show` read-only; apply/promote browser/API only.
 - [x] Tests, browser verification, surfaces install and Phase 1-3 VERIFY/ledger/drift/contract docs.
+
+## Follow-up after user review (2026-12-18)
+- [x] Fix picker overlay z-index (70 below Goal workspace 75 / AppModal 90) + outside pointerdown close so "No matching command." never sits above modals.
+- [x] Add shared `AnnotationsProvider` + `AnnotateTargetButton` + anchored `AnnotationPopover` with quick create/Resolve/Dismiss and overview link.
+- [x] Place inline annotate buttons on Node function/schema/draft cards + ModelsStrip type chips, Story HeaderCard/SchemaStory/ScopeStory/DraftStory, 1-Hop function/schema/draft panes + caller/callee cards, Split/Raw via InspectSwitcher + Raw target, Schema/Draft inspector headers and Types rows.
+- [x] Update GRILL/contract/drift D-58; rebuild UI, reinstall surfaces, browser-verify in-view annotation and modal overlay fix.

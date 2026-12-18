@@ -246,6 +246,21 @@ export default function AssistantComposer({
     };
   }, [picker, value]);
 
+  // A click outside the composer or its portal picker dismisses the popup, so it
+  // cannot linger on top of a modal opened from the workspace.
+  useEffect(() => {
+    if (!picker) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target) return;
+      if (formRef.current?.contains(target)) return;
+      if (target.closest('[role="listbox"]')) return;
+      setPicker(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [picker]);
+
   useLayoutEffect(() => {
     const field = fieldRef.current;
     if (!field) return;
@@ -418,7 +433,9 @@ export default function AssistantComposer({
               left: pickerBox.left,
               width: pickerBox.width,
               maxHeight: pickerBox.maxHeight,
-              zIndex: 120,
+              // Below Goal workspace (75) and AppModal (90) backdrops so a modal
+              // can never have a stale picker floating on top of it.
+              zIndex: 70,
               ...(pickerBox.top !== undefined
                 ? { top: pickerBox.top }
                 : { bottom: pickerBox.bottom }),

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
+import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
@@ -901,6 +902,26 @@ function WorkspaceApp() {
   useEffect(() => {
     if (!scope && goalOpen) setGoalOpen(false);
   }, [scope, goalOpen]);
+
+  // In-view annotation popovers open the workspace overview when asked.
+  useEffect(() => {
+    const openOverview = () => {
+      if (!scope || scope.compatibility) return;
+      setGoalInitialTab('annotations');
+      setGoalOpen(true);
+    };
+    const openTypes = () => {
+      if (!scope || scope.compatibility) return;
+      setGoalInitialTab('types');
+      setGoalOpen(true);
+    };
+    window.addEventListener('fnscope:open-annotations', openOverview);
+    window.addEventListener('fnscope:open-types', openTypes);
+    return () => {
+      window.removeEventListener('fnscope:open-annotations', openOverview);
+      window.removeEventListener('fnscope:open-types', openTypes);
+    };
+  }, [scope]);
 
   /** A server-owned write in #sN changed files; reload the graph and keyed views. */
   useEffect(() => {
@@ -2654,6 +2675,7 @@ function WorkspaceApp() {
         autoSpeak={ui.liveOperatorSpeakReplies}
         onAutoSpeakChange={setAutoSpeakPreference}
       >
+      <AnnotationsProvider scope={scope}>
       <>
       <AppShell
         topBar={
@@ -3021,6 +3043,7 @@ function WorkspaceApp() {
         />
       ) : null}
       </>
+      </AnnotationsProvider>
       </AssistantProvider>
     </AssistantActionsProvider>
   );

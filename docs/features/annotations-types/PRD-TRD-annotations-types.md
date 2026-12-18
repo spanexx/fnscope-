@@ -54,6 +54,15 @@ Phases: 1) Types/Models schema 21, 2) Annotations schema 22, 3) Change Blueprint
   fills a review prompt without sending. Resolved/dismissed stay collapsed/filterable history
   and are never auto-deleted.
 - CLI parity v1: `fnscope annotation list [--status ...]` and `fnscope annotation show --id <id>`.
+- In-view annotation UX (follow-up): `AnnotationsProvider` + `AnnotateTargetButton`
+  (active count badge, drag-safe) + anchored `AnnotationPopover` (active annotations
+  with Resolve/Dismiss + quick note create + overview link). Buttons are placed on
+  elements in every view: Node function/schema/draft cards and `ModelsStrip` model
+  chips, Story HeaderCard/SchemaStory/ScopeStory/DraftStory, 1-Hop current
+  function/schema plus caller/callee/neighbour rows, Split/Raw via InspectSwitcher and
+  Raw target, inspector headers and Types rows. Composer picker z-index is 70 (below
+  Goal workspace 75 / AppModal 90) and closes on outside pointerdown so its empty
+  state never appears above modals.
 
 ## Phase 3 — Change Blueprint (schema 23)
 

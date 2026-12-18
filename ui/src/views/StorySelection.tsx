@@ -1,6 +1,7 @@
 import React from 'react';
 import { Boxes, FileCode, GitBranch, Layers, ListTree, Sparkles } from 'lucide-react';
 import Badge from '../components/Badge';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import { entryPointCandidates } from '../lib/graph';
 import { isEntryDraft } from '../lib/draftStory';
 import { schemaNeighbourhood } from '../lib/selection';
@@ -29,24 +30,32 @@ function DraftRow({
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-2 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-    >
-      <span className="truncate font-mono text-[12.5px] text-ink">{neighbour.draft.name}</span>
-      <span className="flex shrink-0 flex-wrap justify-end gap-1">
-        {neighbour.kinds.length ? (
-          neighbour.kinds.map((kind) => (
-            <Badge key={kind} tone="info">
-              {kind}
-            </Badge>
-          ))
-        ) : (
-          <Badge tone="neutral">draft</Badge>
-        )}
-      </span>
-    </button>
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-line bg-surface px-2 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <span className="truncate font-mono text-[12.5px] text-ink">{neighbour.draft.name}</span>
+        <span className="flex shrink-0 flex-wrap justify-end gap-1">
+          {neighbour.kinds.length ? (
+            neighbour.kinds.map((kind) => (
+              <Badge key={kind} tone="info">
+                {kind}
+              </Badge>
+            ))
+          ) : (
+            <Badge tone="neutral">draft</Badge>
+          )}
+        </span>
+      </button>
+      <AnnotateTargetButton
+        targetKind="draft"
+        targetId={neighbour.draft.id}
+        targetName={neighbour.draft.name}
+        className="shrink-0"
+      />
+    </div>
   );
 }
 
@@ -79,6 +88,11 @@ export function SchemaStory(props: CanvasViewProps & { schema: SchemaRecord }) {
             </span>
             <Badge tone="accent">schema</Badge>
             <InspectSwitcher {...props} />
+            <AnnotateTargetButton
+              targetKind="schema"
+              targetId={schema.id}
+              targetName={schema.name}
+            />
           </div>
           <h1 className="mt-1 break-words font-mono text-[19px] leading-7 text-ink lg:text-[22px]">
             {schema.name}
@@ -351,11 +365,11 @@ export function ScopeStory(props: CanvasViewProps) {
                 [...drafts]
                   .sort((left, right) => Number(isEntryDraft(right, drafts)) - Number(isEntryDraft(left, drafts)))
                   .map((draft) => (
+                    <div key={draft.id} className="flex items-center gap-1">
                     <button
-                      key={draft.id}
                       type="button"
                       onClick={() => props.onSelectDraft(draft.id, false)}
-                      className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       <span className="min-w-0">
                         <span className="block truncate font-mono text-[12.5px] text-ink">{draft.name}</span>
@@ -368,6 +382,13 @@ export function ScopeStory(props: CanvasViewProps) {
                         <Badge tone="info">{draft.kind || 'draft'}</Badge>
                       </span>
                     </button>
+                    <AnnotateTargetButton
+                      targetKind="draft"
+                      targetId={draft.id}
+                      targetName={draft.name}
+                      className="shrink-0"
+                    />
+                    </div>
                   ))
               ) : (
                 <p className="px-1 text-[12px] text-faint">No draft blocks in this scope.</p>
@@ -381,11 +402,11 @@ export function ScopeStory(props: CanvasViewProps) {
             <div className="space-y-1">
               {schemas.length ? (
                 schemas.map((schema) => (
+                  <div key={schema.id} className="flex items-center gap-1">
                   <button
-                    key={schema.id}
                     type="button"
                     onClick={() => props.onSelectSchema(schema.id, false)}
-                    className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
                     <span className="min-w-0">
                       <span className="block truncate font-mono text-[12.5px] text-ink">{schema.name}</span>
@@ -395,6 +416,13 @@ export function ScopeStory(props: CanvasViewProps) {
                     </span>
                     <Badge tone="info">{schema.name.slice(0, 1).toUpperCase()}</Badge>
                   </button>
+                  <AnnotateTargetButton
+                    targetKind="schema"
+                    targetId={schema.id}
+                    targetName={schema.name}
+                    className="shrink-0"
+                  />
+                  </div>
                 ))
               ) : (
                 <p className="px-1 text-[12px] text-faint">No schema blocks in this scope.</p>

@@ -2730,6 +2730,25 @@ Annotations (schema 22):
   assistant"/"Send all open to assistant" dispatching
   `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
   never auto-sends). Focused target annotations join `In this view` focus candidates.
+- In-view annotation UX (follow-up): a shared `AnnotationsProvider` +
+  `AnnotateTargetButton` + anchored `AnnotationPopover` let users annotate directly on
+  elements in every view. Annotate buttons and active counts appear on:
+  - Node: function node cards, schema cards (`SchemaLayer`), draft cards (`DraftCard`),
+    and a `ModelsStrip` of model/type chips on the canvas
+  - Story: function `HeaderCard` action row, `SchemaStory` header, scope overview
+    draft/schema rows, and `DraftStory` selected header
+  - 1-Hop: current function card and caller/callee function cards, `SchemaMapPane`
+    current schema and inbound/outbound neighbour rows, `DraftMap`, `ScopeMapPicker`
+    function/schema/draft rows
+  - Split: every pane header via shared `InspectSwitcher` annotation button
+  - Raw: selected target button in the header + `InspectSwitcher`
+  - Inspectors and Types tab: schema/draft inspector headers and every type/model row
+  The popover shows active annotations for that exact target (quick Resolve/Dismiss),
+  creates a new open annotation with a short note (title derived from first line),
+  and links to the Annotations overview (`fnscope:open-annotations`). Buttons stop
+  pointer/drag propagation so dragging/selecting cards is unaffected. Composer picker
+  portal z-index is 70 (below Goal workspace 75 / AppModal 90) and closes on outside
+  pointerdown, fixing the picker empty-state banner appearing above modals.
 
 Change Blueprint (schema 23):
 

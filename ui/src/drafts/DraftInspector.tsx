@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import { SelectField } from '../components/SelectField';
@@ -191,6 +192,13 @@ export default function DraftInspector({
             {isNew ? 'new record · server assigns ids' : draft.id}
           </div>
         </div>
+        {!isNew && draft.id ? (
+          <AnnotateTargetButton
+            targetKind="draft"
+            targetId={draft.id}
+            targetName={draft.name}
+          />
+        ) : null}
         <IconButton label="Close draft inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
         </IconButton>

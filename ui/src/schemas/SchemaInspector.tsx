@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, ArrowDown, ArrowUp, ChevronDown, GripVertical, Plus, Trash2, X } from 'lucide-react';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import Button from '../components/Button';
 import IconButton from '../components/IconButton';
 import JsonExplorer from '../components/JsonExplorer';
@@ -344,6 +345,13 @@ export default function SchemaInspector({
             {isNew ? 'new record · server assigns ids' : draft.id}
           </div>
         </div>
+        {!isNew && draft.id ? (
+          <AnnotateTargetButton
+            targetKind="schema"
+            targetId={draft.id}
+            targetName={draft.name}
+          />
+        ) : null}
         <IconButton label="Close schema inspector" onClick={onClose}>
           <X className="h-4 w-4" aria-hidden="true" />
         </IconButton>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import JsonBlock from '../invoke/JsonBlock';
+import { AnnotateTargetButton, type AnnotationTargetKind } from '../annotations/AnnotationsContext';
 import { resolveSelection, selectionKey, selectionLabel } from '../lib/selection';
 import InspectSwitcher from './InspectSwitcher';
 import RunStatus from './RunStatus';
@@ -34,6 +35,14 @@ export default function RawView(props: CanvasViewProps) {
     : resolved.fn ?? resolved.schema ?? resolved.draft ?? null;
   const targetId = full ? 'project' : selection?.id ?? 'project';
   const filename = full ? 'project.json' : `${resolved.kind}-${targetId}.json`;
+  const annotateTarget: { kind: AnnotationTargetKind; id: string; name: string } | null =
+    !full && resolved.kind === 'fn' && resolved.fn
+      ? { kind: 'function', id: resolved.fn.id, name: resolved.fn.name }
+      : !full && resolved.kind === 'schema' && resolved.schema
+        ? { kind: 'schema', id: resolved.schema.id, name: resolved.schema.name }
+        : !full && resolved.kind === 'draft' && resolved.draft
+          ? { kind: 'draft', id: resolved.draft.id, name: resolved.draft.name }
+          : null;
 
   return (
     <div className="ws-canvas-frame">
@@ -75,6 +84,14 @@ export default function RawView(props: CanvasViewProps) {
             </button>
           </div>
           <span className="font-mono text-[11.5px] text-muted">{targetId}</span>
+          {annotateTarget ? (
+            <AnnotateTargetButton
+              targetKind={annotateTarget.kind}
+              targetId={annotateTarget.id}
+              targetName={annotateTarget.name}
+              showLabel
+            />
+          ) : null}
         </div>
       </div>
 

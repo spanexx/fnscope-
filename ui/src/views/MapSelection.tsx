@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowDownLeft, ArrowUpRight, Crosshair } from 'lucide-react';
 import Badge from '../components/Badge';
+import { AnnotateTargetButton, type AnnotationTargetKind } from '../annotations/AnnotationsContext';
 import { schemaNeighbourhood } from '../lib/selection';
 import type { DraftNeighbour } from '../lib/selection';
 import type { FnRecord, SchemaRecord } from '../lib/types';
@@ -40,20 +41,32 @@ function NeighbourButton({
   name,
   badge,
   onClick,
+  annotate,
 }: {
   name: string;
   badge: React.ReactNode;
   onClick: () => void;
+  annotate?: { kind: AnnotationTargetKind; id: string; name: string };
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-panel p-2.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-    >
-      <span className="truncate font-mono text-[13px] text-ink">{name}</span>
-      {badge}
-    </button>
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-line bg-panel p-2.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
+        <span className="truncate font-mono text-[13px] text-ink">{name}</span>
+        {badge}
+      </button>
+      {annotate ? (
+        <AnnotateTargetButton
+          targetKind={annotate.kind}
+          targetId={annotate.id}
+          targetName={annotate.name}
+          className="shrink-0"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -102,6 +115,7 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
                   name={referrer.name}
                   badge={<Badge tone="neutral">{relation?.kind || 'relation'}</Badge>}
                   onClick={() => props.onSelectSchema(referrer.id, false)}
+                  annotate={{ kind: 'schema', id: referrer.id, name: referrer.name }}
                 />
               );
             })}
@@ -119,6 +133,7 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
                   </span>
                 }
                 onClick={() => props.onSelectDraft(draft.id, false)}
+                annotate={{ kind: 'draft', id: draft.id, name: draft.name }}
               />
             ))}
             {!neighbourhood.inbound.length && !writers.length ? (
@@ -139,8 +154,16 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
               <Badge tone="accent">{schema.fields.length} fields</Badge>
               <Badge tone="neutral">{schema.relations.length} relations</Badge>
             </div>
-            <div className="mt-2 break-words font-mono text-[16px] leading-6 text-ink">
-              {schema.name}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="break-words font-mono text-[16px] leading-6 text-ink">
+                {schema.name}
+              </span>
+              <AnnotateTargetButton
+                targetKind="schema"
+                targetId={schema.id}
+                targetName={schema.name}
+                showLabel
+              />
             </div>
             {schema.description ? (
               <p className="mt-2 text-[13px] leading-5 text-muted">{schema.description}</p>
@@ -191,6 +214,7 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
                   name={target.name}
                   badge={<Badge tone="neutral">{relation?.kind || 'relation'}</Badge>}
                   onClick={() => props.onSelectSchema(target.id, false)}
+                  annotate={{ kind: 'schema', id: target.id, name: target.name }}
                 />
               );
             })}
@@ -208,6 +232,7 @@ export function SchemaMapPane(props: CanvasViewProps & { schema: SchemaRecord })
                   </span>
                 }
                 onClick={() => props.onSelectDraft(draft.id, false)}
+                annotate={{ kind: 'draft', id: draft.id, name: draft.name }}
               />
             ))}
             {!neighbourhood.outbound.length && !readers.length ? (
@@ -278,18 +303,25 @@ export function ScopeMapPicker(props: CanvasViewProps) {
         <PickerGroup title="Functions" count={graph.functions.length}>
           {graph.functions.length ? (
             graph.functions.map((fn: FnRecord) => (
-              <button
-                key={fn.id}
-                type="button"
-                onClick={() => props.onSelect(fn.id)}
-                className={itemClass}
-              >
-                <span className="min-w-0">
-                  <span className="block truncate font-mono text-[12.5px] text-ink">{fn.name}()</span>
-                  <span className="block truncate font-mono text-[10.5px] text-faint">{fn.module}</span>
-                </span>
-                <span className="shrink-0 font-mono text-[11px] text-faint">{fn.steps.length} steps</span>
-              </button>
+              <div key={fn.id} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => props.onSelect(fn.id)}
+                  className={`${itemClass} min-w-0 flex-1`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate font-mono text-[12.5px] text-ink">{fn.name}()</span>
+                    <span className="block truncate font-mono text-[10.5px] text-faint">{fn.module}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-faint">{fn.steps.length} steps</span>
+                </button>
+                <AnnotateTargetButton
+                  targetKind="function"
+                  targetId={fn.id}
+                  targetName={fn.name}
+                  className="shrink-0"
+                />
+              </div>
             ))
           ) : (
             <p className="px-1 text-[12px] text-faint">No scanned functions.</p>
@@ -299,17 +331,24 @@ export function ScopeMapPicker(props: CanvasViewProps) {
         <PickerGroup title="Schemas" count={schemas.length}>
           {schemas.length ? (
             schemas.map((schema) => (
-              <button
-                key={schema.id}
-                type="button"
-                onClick={() => props.onSelectSchema(schema.id, false)}
-                className={itemClass}
-              >
-                <span className="truncate font-mono text-[12.5px] text-ink">{schema.name}</span>
-                <span className="shrink-0 font-mono text-[11px] text-faint">
-                  {schema.fields.length} fields
-                </span>
-              </button>
+              <div key={schema.id} className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => props.onSelectSchema(schema.id, false)}
+                  className={`${itemClass} min-w-0 flex-1`}
+                >
+                  <span className="truncate font-mono text-[12.5px] text-ink">{schema.name}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-faint">
+                    {schema.fields.length} fields
+                  </span>
+                </button>
+                <AnnotateTargetButton
+                  targetKind="schema"
+                  targetId={schema.id}
+                  targetName={schema.name}
+                  className="shrink-0"
+                />
+              </div>
             ))
           ) : (
             <p className="px-1 text-[12px] text-faint">No schemas in this scope.</p>
@@ -318,15 +357,22 @@ export function ScopeMapPicker(props: CanvasViewProps) {
             <>
               <div className="pt-2 text-[11px] uppercase tracking-[0.12em] text-faint">Drafts</div>
               {drafts.map((draft) => (
-                <button
-                  key={draft.id}
-                  type="button"
-                  onClick={() => props.onSelectDraft(draft.id, false)}
-                  className={itemClass}
-                >
-                  <span className="truncate font-mono text-[12.5px] text-ink">{draft.name}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-faint">{draft.kind}</span>
-                </button>
+                <div key={draft.id} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => props.onSelectDraft(draft.id, false)}
+                    className={`${itemClass} min-w-0 flex-1`}
+                  >
+                    <span className="truncate font-mono text-[12.5px] text-ink">{draft.name}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-faint">{draft.kind}</span>
+                  </button>
+                  <AnnotateTargetButton
+                    targetKind="draft"
+                    targetId={draft.id}
+                    targetName={draft.name}
+                    className="shrink-0"
+                  />
+                </div>
               ))}
             </>
           ) : null}

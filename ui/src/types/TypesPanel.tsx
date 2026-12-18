@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Boxes, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 import Button from '../components/Button';
 import { INPUT, LABEL, TEXTAREA } from '../components/formStyles';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import { createType, deleteType, fetchSchemas, fetchTypes, updateType } from '../api';
 import {
   matchingSchemaForType,
@@ -292,11 +293,12 @@ export default function TypesPanel({ scope, onOpenSchema }: TypesPanelProps) {
             const open = expandedId === item.id;
             return (
               <section key={item.id} className="overflow-hidden rounded-xl border border-line bg-bg">
+                <div className="flex items-start gap-1 pr-2">
                 <button
                   type="button"
                   aria-expanded={open}
                   onClick={() => setExpandedId(open ? null : item.id)}
-                  className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50"
+                  className="flex min-w-0 flex-1 items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50"
                 >
                   <span className="min-w-0">
                     <span className="flex flex-wrap items-center gap-2">
@@ -316,6 +318,13 @@ export default function TypesPanel({ scope, onOpenSchema }: TypesPanelProps) {
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-faint">{item.id}</span>
                 </button>
+                <AnnotateTargetButton
+                  targetKind="type"
+                  targetId={item.id}
+                  targetName={item.name}
+                  className="mt-2.5 shrink-0"
+                />
+                </div>
                 {open ? (
                   <div className="border-t border-line/70 px-4 py-3">
                     {item.description ? (

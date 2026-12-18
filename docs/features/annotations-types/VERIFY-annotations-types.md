@@ -149,3 +149,48 @@ Feature commits: `d1fb8fd` (Phase 1 Types/Models schema 21), `2aa4a1f` (Phase 2 
   `ui_hash: cf1bf274b63d899b`, `version: 0.19.0`, `ok: true`.
 - `bash scripts/check-surfaces.sh` -> `SURFACES_OK: browser, WSL CLI, Windows CLI and
   Tauri desktop all carry UI sources cf1bf274b63d899b`.
+
+## Follow-up after in-view annotation review (2026-12-18)
+
+User feedback: annotations must be created directly on elements in every view
+(Story, 1-Hop, Split, Raw, Node), not only via Goal workspace → Annotations; the
+"No matching command." picker banner also floated above modals.
+
+Changes:
+- Shared `AnnotationsProvider` (fetch/cache all project annotations, active counts per
+  target, refresh on `fnscope:context-library-changed`, anchored popover) and
+  `AnnotateTargetButton` (data-annotate-target, active count badge, stops pointer/drag
+  propagation). `AnnotationPopover` lists active annotations for the exact target with
+  Resolve/Dismiss, creates a new open annotation from a short note, and links to the
+  Annotations overview via `fnscope:open-annotations`.
+- Inline buttons added in: NodeView function NodeCard, SchemaLayer schema card,
+  DraftCard, new `ModelsStrip` model/type chips on the Node canvas; StoryView
+  HeaderCard function actions, SchemaStory header, ScopeStory draft/schema rows,
+  DraftStory (InspectSwitcher); MapView current function, caller cards, callee cards,
+  SchemaMapPane current schema/neighbour rows, DraftMap, ScopeMapPicker rows; Split
+  panes (InspectSwitcher); Raw header target + InspectSwitcher; SchemaInspector and
+  DraftInspector headers; TypesPanel rows.
+- Composer picker portal z-index lowered from 120 to 70 (below GoalDialog 75 and
+  AppModal 90) and closes on outside pointerdown, so an empty-state "No matching
+  command." banner cannot sit on top of an opened modal.
+
+Browser evidence on rebuilt WSL server (health `ui_hash: 7777a31950067daa`, fresh
+reload):
+- Node view renders `[data-annotate-target]` buttons for the `Room` model chip, both
+  schema cards (`Room`, `Reservation`) and both draft cards
+  (`createReservation`, `checkAvailability`). Clicking `Annotate schema Room` opened
+  the anchored popover (`ANNOTATE SCHEMA Room`), entering
+  `Inline note from the Node schema card: add a status index.` and clicking
+  `Add annotation` created the annotation, incremented the schema card badge to `1`,
+  and the popover listed `ON THIS SCHEMA · 1 ACTIVE` with Resolve/Dismiss actions.
+- Switching views with the selected `Room` schema showed annotate buttons in Story (2),
+  1-Hop (2), Split (1), Raw (2), and Node (5 targets including model/draft/schema).
+- Overlay check: typing `/zzz` in the composer showed `No matching command.` with
+  picker z-index `70`; dispatching pointerdown and clicking Goal workspace closed the
+  picker (`pickerPresent: false`) and opened the Goal dialog at z-75, so the banner no
+  longer floats above the modal.
+- UI tests 182 passed; `UI_CHECK_OK (173 source files)`; build stamp
+  `7777a31950067daa`. Sample inline annotation kept on the Room schema for review.
+
+Surface delivery for this follow-up: final workflow/install and `check-surfaces.sh`
+recorded in the ledger; final stamp `7777a31950067daa`.
