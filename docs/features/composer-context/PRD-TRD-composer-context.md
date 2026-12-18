@@ -46,6 +46,21 @@ target. Slash commands switch mode or attach/clear context.
   selection, else view, else project), loads project goals/skills for the picker,
   exposes `contextRefs` state and commands, and sends explicit refs with priority
   (clearing `fnId` for scope+refs when the target is not the focused function).
+- Focus filtering (follow-up): `AssistantProvider` also builds `focusCandidates`
+  (selected schema plus related schemas and touching drafts; selected draft plus
+  wired peer schemas/drafts; selected function plus file, callers and callees;
+  Node view schemas/drafts; Map view functions; plus the current view and
+  project). Opening `@` with an empty query lists only those rows under
+  `In this view` with a "Filtered to … · type to search all context" footer;
+  any typed query searches the full project candidate list. A selection made via
+  the picker immediately changes the focus filter.
+- Skills (follow-up): slash mode lists each project skill as a command
+  (`/teach`, `/builtin-default`), also matches `/skill`, `/skill teach` and
+  name/id aliases, and selecting one attaches a `Skill · teach` context chip.
+  The static active-only `/skill` command is removed. Custom skill folders and
+  frontmatter names use the lowercased user-visible name
+  (`.agents/skills/teach/SKILL.md`); names/slugs are unique per project,
+  renaming moves the folder and legacy id-named folders are cleaned up.
 - `App` passes `view`, `selection`, `schemas`, `drafts` and a `focusContextRef`
   callback into `AssistantProvider`; focusing selects schemas/drafts/functions,
   switches views, clears selection or opens the Goal workspace.

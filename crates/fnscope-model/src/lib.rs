@@ -1435,18 +1435,17 @@ pub const DEFAULT_SKILL_ID: &str = "builtin-default";
 /// Project-relative path where the active approved goal is materialized for agents.
 pub const GOAL_FILE_PATH: &str = ".agents/goals/GOAL.md";
 
-/// Filesystem-safe skill folder name derived from the stable skill id.
-pub fn skill_slug(skill_id: &str) -> String {
+/// Lowercase ASCII folder-safe slug; empty input falls back to `skill`.
+fn slugify(value: &str) -> String {
     let mut slug = String::new();
     let mut pending_dash = false;
-    for ch in skill_id.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_alphanumeric() {
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
             if pending_dash && !slug.is_empty() {
                 slug.push('-');
             }
             pending_dash = false;
-            slug.push(lower);
+            slug.push(ch.to_ascii_lowercase());
         } else {
             pending_dash = true;
         }
@@ -1454,6 +1453,25 @@ pub fn skill_slug(skill_id: &str) -> String {
     let slug = slug.trim_matches('-').to_owned();
     if slug.is_empty() {
         "skill".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// Filesystem-safe slug derived from a stable identifier (legacy/fallback path).
+pub fn skill_slug(skill_id: &str) -> String {
+    slugify(skill_id)
+}
+
+/// Folder/frontmatter name for a skill: the builtin keeps `builtin-default`; custom
+/// skills use their user-visible name (`teach` -> `teach`).
+pub fn skill_folder_slug(skill: &SkillRecord) -> String {
+    if skill.builtin || skill.id == DEFAULT_SKILL_ID {
+        return DEFAULT_SKILL_ID.to_owned();
+    }
+    let slug = slugify(&skill.name);
+    if slug == "skill" && skill.name.trim().is_empty() {
+        skill_slug(&skill.id)
     } else {
         slug
     }

@@ -18,6 +18,7 @@ import {
   insertMentionText,
   mentionTriggerAt,
   questionCounterLabel,
+  skillCommandName,
   slashTriggerAt,
   stripSlashCommand,
   viewContextLabel,
@@ -44,7 +45,6 @@ const SLASH_COMMANDS: PickerItem[] = [
   { key: 'cmd:plan', group: 'Commands', label: '/plan', detail: 'Switch to Plan mode', command: 'plan' },
   { key: 'cmd:build', group: 'Commands', label: '/build', detail: 'Switch to Build mode', command: 'build' },
   { key: 'cmd:goal', group: 'Commands', label: '/goal', detail: 'Attach the active project goal', command: 'goal' },
-  { key: 'cmd:skill', group: 'Commands', label: '/skill', detail: 'Attach the active project skill', command: 'skill' },
   { key: 'cmd:clear', group: 'Commands', label: '/clear', detail: 'Clear explicit context targets', command: 'clear' },
   {
     key: 'cmd:clear-focus',
@@ -106,6 +106,7 @@ export default function AssistantComposer({
     contextRefs,
     autoContextRef,
     contextCandidates,
+    focusCandidates,
     addContextRef,
     removeContextRef,
     dismissAutoContext,
@@ -135,12 +136,48 @@ export default function AssistantComposer({
   const items = useMemo<PickerItem[]>(() => {
     if (!picker) return [];
     if (picker.mode === 'slash') {
-      const query = picker.query.toLowerCase();
-      return SLASH_COMMANDS.filter(
-        (item) => !query || item.command?.includes(query) || item.label.includes(query)
+      const query = picker.query.trim().toLowerCase();
+      const commands = SLASH_COMMANDS.filter(
+        (item) =>
+          !query ||
+          item.command?.toLowerCase().includes(query) ||
+          item.label.toLowerCase().includes(query)
       );
+      const skillItems: PickerItem[] = contextCandidates
+        .filter((candidate) => candidate.kind === 'skill')
+        .flatMap((candidate) => {
+          const command = skillCommandName(candidate.label, candidate.id);
+          const aliases = [
+            command,
+            command.replace(/-/g, ' '),
+            `skill ${command}`,
+            `skill ${command.replace(/-/g, ' ')}`,
+            candidate.label.toLowerCase(),
+            candidate.id.toLowerCase(),
+          ];
+          const matches =
+            !query ||
+            aliases.some((alias) => alias.includes(query)) ||
+            candidate.label.toLowerCase().includes(query);
+          if (!matches) return [];
+          return [
+            {
+              key: `skill:${candidate.id}:${command}`,
+              group: 'Skills',
+              label: `/${command}`,
+              detail: `Skill · ${candidate.detail.replace(/^Skill · /, '')}`,
+              command: `skill:${candidate.id}`,
+              context: { kind: 'skill', id: candidate.id } as ContextRef,
+            },
+          ];
+        });
+      return [...commands, ...skillItems];
     }
-    const contexts = filterContextCandidates(contextCandidates, picker.query).map((candidate) => ({
+    // Clicking @ with an empty query shows only context related to the current
+    // focus; typing searches the complete project candidate list.
+    const focusFiltered = picker.query.trim() === '' && focusCandidates.length > 0;
+    const source = focusFiltered ? focusCandidates : contextCandidates;
+    const contexts = filterContextCandidates(source, picker.query).map((candidate) => ({
       key: `${candidate.kind}:${candidate.id}`,
       group: candidate.group,
       label: candidate.label,
@@ -150,6 +187,7 @@ export default function AssistantComposer({
     const query = picker.query.toLowerCase();
     const messageItems: PickerItem[] = [];
     if (
+      !focusFiltered &&
       latestSeq != null &&
       (!query || `m${latestSeq}`.includes(query) || 'message'.includes(query))
     ) {
@@ -162,7 +200,7 @@ export default function AssistantComposer({
       });
     }
     return [...contexts, ...messageItems];
-  }, [picker, contextCandidates, latestSeq]);
+  }, [picker, contextCandidates, focusCandidates, latestSeq]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -279,6 +317,15 @@ export default function AssistantComposer({
 
   const selectItem = (item: PickerItem) => {
     if (!picker) return;
+    if (item.command && item.context) {
+      // A `/skill` row attaches that exact skill without touching canvas focus.
+      const next = stripSlashCommand(value, picker.start, picker.end);
+      onChange(next.value);
+      addContextRef(item.context);
+      setPicker(null);
+      focusTextareaAt(next.caret);
+      return;
+    }
     if (item.command) {
       const next = stripSlashCommand(value, picker.start, picker.end);
       onChange(next.value);
@@ -417,6 +464,12 @@ export default function AssistantComposer({
                 ));
               })()
             )}
+            {picker.mode === 'mention' && picker.query.trim() === '' && focusCandidates.length > 0 ? (
+              <div className="mt-1 border-t border-line/60 px-2.5 pb-1 pt-1.5 text-[10.5px] text-faint">
+                Filtered to {autoContextRef ? refLabel(autoContextRef) : 'this view'} · type to
+                search all context
+              </div>
+            ) : null}
           </div>,
           document.body
         )
@@ -493,7 +546,10 @@ export default function AssistantComposer({
                   key={key}
                   className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent"
                 >
-                  <span className="max-w-[180px] truncate">{refLabel(ref)}</span>
+                  <span className="inline-flex max-w-[220px] min-w-0 items-center gap-1 truncate">
+                    <span className="shrink-0 text-accent/65">{contextKindLabel(ref.kind)}</span>
+                    <span className="truncate">{refLabel(ref)}</span>
+                  </span>
                   <button
                     type="button"
                     aria-label={`Remove context ${refLabel(ref)}`}

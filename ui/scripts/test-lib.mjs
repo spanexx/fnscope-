@@ -269,6 +269,8 @@ const {
   mergeContextRefs,
   questionCounterLabel,
   removeContextRef,
+  skillCommandName,
+  skillCommandSlug,
   slashTriggerAt,
   stripSlashCommand,
   viewContextLabel,
@@ -1475,6 +1477,11 @@ test('composer context refs dedupe, cap at four and resolve triggers', () => {
 
   assert.equal(contextKindLabel('schema'), 'Schema');
   assert.equal(contextKindLabel('skill'), 'Skill');
+  assert.equal(skillCommandSlug('Teach'), 'teach');
+  assert.equal(skillCommandSlug('Domain first'), 'domain-first');
+  assert.equal(skillCommandSlug('  '), 'skill');
+  assert.equal(skillCommandName('teach', 'skill_123'), 'teach');
+  assert.equal(skillCommandName('fnscope default planning skill', 'builtin-default'), 'builtin-default');
   assert.equal(viewContextLabel('node'), 'Node view');
   assert.equal(QUESTION_CHAR_LIMIT, 50_000);
   assert.equal(QUESTION_CHAR_COUNTER_THRESHOLD, 40_000);

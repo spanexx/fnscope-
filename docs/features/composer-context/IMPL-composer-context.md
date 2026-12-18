@@ -36,6 +36,13 @@ Worktree: `feature/goal-concepts`
       `liveOperatorSize` normalize/clamp/equality.
 - [x] `hud.ts`: card size/position helpers + tests.
 
+## Follow-up after user test (2026-12-18)
+- [x] Focus-filtered `@` picker (`focusCandidates`) with empty-query restriction and full search on typing.
+- [x] Skill slash commands per project skill (`/teach`, `/builtin-default`), `/skill` filtering aliases, visible `Skill · name` chip.
+- [x] Name-based custom skill folder/frontmatter slug, unique names/slugs, rename moves folder, legacy id folder cleanup.
+- [x] File context excerpt cap note (first 4,000 characters) and tests for name slugs/commands.
+- [x] Re-verify browser + targeted/full tests; WSL install and server restart.
+
 ## Phase 0.4 — Gates, surfaces and verification
 - [x] `cargo fmt --all -- --check`, targeted and full workspace tests.
 - [x] `npm --prefix ui test`, `npm --prefix ui run check`, `bash ui/build.sh`.

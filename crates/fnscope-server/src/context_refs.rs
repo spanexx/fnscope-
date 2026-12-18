@@ -4,7 +4,8 @@
 //! Explicit targets cap at four and share a 12,000-character budget.
 
 use fnscope_model::{
-    skill_slug, ContextRef, DraftFnRecord, FnGraph, SchemaRecord, SkillRecord, GOAL_FILE_PATH,
+    skill_folder_slug, ContextRef, DraftFnRecord, FnGraph, SchemaRecord, SkillRecord,
+    GOAL_FILE_PATH,
 };
 use fnscope_store::Store;
 use std::path::{Component, Path};
@@ -198,7 +199,7 @@ fn skill_block(store: &Store, root: &Path, id: &str) -> Result<String, String> {
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("unknown context target: skill:{id}"))?
     };
-    let slug = skill_slug(&skill.id);
+    let slug = skill_folder_slug(&skill);
     Ok(format!(
         "Context target: skill \"{}\" (id {}, file `.agents/skills/{slug}/SKILL.md`)\nDescription: {}\nInstructions:\n{}\n",
         skill.name,
@@ -308,7 +309,14 @@ pub fn resolve_context_refs(
                 }
                 let path = root.join(&id);
                 if let Ok(text) = std::fs::read_to_string(&path) {
-                    out.push_str("Source excerpt:\n");
+                    let total = text.chars().count();
+                    if total > 4_000 {
+                        out.push_str(&format!(
+                            "Source excerpt (first 4000 of {total} characters; not the whole file):\n"
+                        ));
+                    } else {
+                        out.push_str("Source excerpt:\n");
+                    }
                     out.push_str(&clip_chars(&text, 4_000));
                     out.push('\n');
                 }

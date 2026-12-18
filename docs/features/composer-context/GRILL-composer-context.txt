@@ -105,3 +105,33 @@ because the user asked to test each feature before the next phase. Phase 0 adds 
 store schema migration.
 SOURCE: user instruction "for each feature please install and let me test" and
 "start with Phase 0 and update with verification results before moving into Phase 1".
+
+## Follow-up after Phase 0 user test (2026-12-18)
+
+[agent decision] `@` picker filters by focus when opened with an empty query
+WHY: The user expects the context picker to depend on the current focus instead of always
+showing the same list. `AssistantProvider` computes `focusCandidates` from the canvas
+selection and its relations/edges/neighbours (schema: related schemas and touching drafts;
+draft: wired schema/draft peers; function: file, callers, callees; Node view: schemas and
+drafts; Map view: functions), plus current view/project. Clicking `@` or the `@` button
+shows only `In this view` rows and a "type to search all context" hint; typing a query
+searches the full project candidate list.
+SOURCE: user feedback after Phase 0 install.
+
+[agent decision] Skills are callable by name and folders use the skill name
+WHY: `/skill` silently attaching the active skill made it impossible to choose between
+builtin and custom skills. Slash mode now lists each project skill as `/teach` (or
+`/builtin-default`), accepts `/skill`, `/skill teach` and `/teach` filtering, and attaches
+a visible `Skill · teach` chip. The skill file folder/frontmatter name is the builtin id or
+the lowercased user-visible name (`teach` -> `.agents/skills/teach/SKILL.md`), custom names
+and slugs are unique per project, rename moves the folder, and legacy id-named folders are
+removed on write.
+SOURCE: user feedback; screenshot showing `.agents/skills/skill-000...` for UI skill `teach`.
+
+[agent decision] Context size transparency
+WHY: The user asked whether a file mention sends the whole file. It does not: a file target
+sends the path, function list and at most the first 4,000 characters with an explicit cap
+note; a function target trims source at 12,000 characters; schema/draft/goal/skill are
+compact summaries; all explicit targets share a 12,000-character block with a truncation
+marker. No full project or unbounded file is sent.
+SOURCE: user question after Phase 0 install.

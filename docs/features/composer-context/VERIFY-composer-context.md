@@ -86,6 +86,41 @@ Reservation; 2 drafts; Node view). Facts were read live from the page.
    `liveOperatorSize: {width:520,height:390}`; after a full page reload and reopening the
    card it was still 520x390 at `(468, 484)`.
 
+## Follow-up after Phase 0 user test (2026-12-18)
+
+Driver feedback: the `@` picker did not depend on focus; `/skill` attached only
+the active skill and could not invoke `teach`; the created skill folder was
+`skill-000...` instead of `teach`; and the user asked how much file content is sent.
+
+Changes:
+- `focusCandidates` in `AssistantProvider`: selected schema/draft/function and its
+  relations, edges, file/callers/callees; Node view schemas/drafts; Map view
+  functions; plus current view/project. Empty-query `@` shows only these with a
+  footer hint; typing searches all project candidates.
+- Slash skills: `/builtin-default` and `/teach` rows under Skills; `/skill` and
+  `/skill teach` aliases match; selection attaches a visible `Skill · teach` chip.
+- Skill folders: `skill_folder_slug` uses `builtin-default` or the lowercased
+  custom name; store enforces unique names/slugs, renaming moves folders and
+  legacy id-named folders are removed. Live `teach` created through the API
+  materialized as `.agents/skills/teach/SKILL.md` (frontmatter `name: teach`).
+- Context size: file target sends path + function list + first 4,000 characters
+  with an explicit cap note when larger; function source is capped at 12,000;
+  all explicit targets share the 12,000-character block. Full file contents are
+  never sent.
+
+Verification: targeted store test `skills_are_materialized_under_agent_skills_folder_and_cleaned_up`
+(name folder, legacy cleanup, duplicate rejection, rename move, delete);
+`context_refs` 4 tests; `goal_context` 2 tests; `npm --prefix ui test` 179 passed;
+`npm --prefix ui run check` `UI_CHECK_OK (165 source files)`; UI build stamp
+`e2073c2df1a82beb`. Browser on rebuilt WSL server (health `ui_hash:
+e2073c2df1a82beb`): `@` in Node view with no selection showed only In this view
+(Room, Reservation, two drafts, Node view, Project) and footer `Filtered to Node
+view · type to search all context`; after choosing Room, `@` showed only Room,
+Node view and Project with footer `Filtered to Room`. `/skill` listed
+`/builtin-default` and `/teach`; `/teach` listed the teach skill; selecting it
+showed chip text `Skill teach` and `Remove context teach`; `/skill` no longer
+silently attaches active skill. Full workspace test and culture rerun below.
+
 ## Surface delivery (browser, WSL CLI, Windows CLI, Tauri desktop)
 
 - Desktop workflow run `50356620402` on `feature/goal-concepts` completed `success`

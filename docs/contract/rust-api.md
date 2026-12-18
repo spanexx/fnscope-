@@ -2521,8 +2521,11 @@ Every project skill is materialized as `.agents/skills/<slug>/SKILL.md` (YAML fr
 + `description`, then a heading and the skill instructions) so OpenCode and other coding agents
 discover project skills automatically. The builtin skill is written on project creation and
 repaired on skill listing; custom skills are written on create/update and their managed folder is
-removed on delete. `<slug>` is the skill id lowercased with non-alphanumeric runs replaced by `-`
-(`builtin-default`, `skill-<hex>`).
+removed on delete. `<slug>` is `builtin-default` for the builtin skill and the lowercased
+user-visible name for custom skills (`teach` -> `teach`, `Domain first` -> `domain-first`);
+custom names are unique case-insensitively per project and folder slugs are unique, renaming a
+skill moves its folder and removes the old one, and legacy id-named folders are cleaned up when
+a skill file is written.
 
 The active approved goal is materialized at `.agents/goals/GOAL.md` (heading title, Markdown
 intent with a duplicate leading title heading stripped, then `## Constraints` bullets when
@@ -2536,8 +2539,10 @@ Model types (`fnscope-model`) and constants:
   code-owned planning skill that always exists and is immutable to users, with a workflow for
   schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
   `plan.upsert`, then gradual code generation.
-- `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a skill id to its
-  filesystem-safe folder name.
+- `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a stable id to
+  its legacy folder name; `skill_folder_slug(&SkillRecord) -> String` maps a skill to its managed
+  folder/frontmatter name (`builtin-default` for the builtin skill, the lowercased name for
+  custom skills).
 - `GoalRecord { id, title, intent, constraints: Vec<String>, revision, created_at, updated_at }`.
 - `GoalRevision { id, goal_id, revision, title, intent, constraints, status, author, note, created_at }`
   where `status` is `approved | proposed | rejected` and `author` is `user | agent`.

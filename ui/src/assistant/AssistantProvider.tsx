@@ -265,6 +265,8 @@ export interface AssistantRuntime {
   autoContextRef: ContextRef | null;
   /** Searchable candidates for the @ picker. */
   contextCandidates: ContextCandidate[];
+  /** Context relevant to the current canvas focus/view; empty query shows only these. */
+  focusCandidates: ContextCandidate[];
   /** Attach one target; false when the 4-target limit or dedupe rejects it. */
   addContextRef(ref: ContextRef): boolean;
   /** Remove one explicit context target by its `kind:id` key. */
@@ -1041,6 +1043,79 @@ export function AssistantProvider({
     contextSkills,
   ]);
 
+  const focusCandidates = useMemo<ContextCandidate[]>(() => {
+    const byKey = new Map(contextCandidates.map((entry) => [`${entry.kind}:${entry.id}`, entry]));
+    const picked: ContextCandidate[] = [];
+    const seen = new Set<string>();
+    const add = (kind: ContextCandidate['kind'], id: string | undefined) => {
+      if (!id) return;
+      const key = `${kind}:${id}`;
+      if (seen.has(key)) return;
+      const candidate = byKey.get(key);
+      if (!candidate) return;
+      seen.add(key);
+      picked.push({ ...candidate, group: 'In this view' });
+    };
+    const edgeTarget = (edge: DraftFnRecord['edges'][number]) => {
+      const kind = edge.targetKind ?? 'schema';
+      const id =
+        edge.targetId ??
+        (kind === 'draft' ? edge.targetDraftId : edge.targetSchemaId) ??
+        '';
+      return { kind, id };
+    };
+    if (selection?.kind === 'schema') {
+      const schema = schemas.find((entry) => entry.id === selection.id);
+      add('schema', selection.id);
+      if (schema) {
+        for (const relation of schema.relations ?? []) add('schema', relation.targetSchemaId);
+        for (const other of schemas) {
+          if ((other.relations ?? []).some((relation) => relation.targetSchemaId === schema.id)) {
+            add('schema', other.id);
+          }
+        }
+        for (const draft of drafts) {
+          if (
+            draft.edges.some((edge) => {
+              const target = edgeTarget(edge);
+              return target.kind === 'schema' && target.id === schema.id;
+            })
+          ) {
+            add('draft', draft.id);
+          }
+        }
+      }
+    } else if (selection?.kind === 'draft') {
+      const draft = drafts.find((entry) => entry.id === selection.id);
+      add('draft', selection.id);
+      if (draft) {
+        for (const edge of draft.edges) {
+          const target = edgeTarget(edge);
+          if (target.kind === 'schema' || target.kind === 'draft') add(target.kind, target.id);
+        }
+      }
+    } else if (selection?.kind === 'fn') {
+      const focused = graph?.functions.find((entry) => entry.id === selection.id);
+      add('function', selection.id);
+      if (focused) {
+        add('file', focused.filePath);
+        for (const caller of focused.calledBy ?? []) add('function', caller.fnId ?? undefined);
+        for (const step of focused.steps ?? []) {
+          if (step.callsFnId) add('function', step.callsFnId);
+        }
+      }
+    } else if (view === 'node') {
+      for (const schema of schemas) add('schema', schema.id);
+      for (const draft of drafts) add('draft', draft.id);
+    } else if (view === 'map') {
+      for (const entry of graph?.functions ?? []) add('function', entry.id);
+    }
+    // The current view and project frame the focus; explicit selection stays first.
+    if (view) add('view', view);
+    if (scope) add('project', scope.id);
+    return picked;
+  }, [contextCandidates, selection, schemas, drafts, graph, view, scope]);
+
   const addContextRef = useCallback(
     (ref: ContextRef): boolean => {
       const next = mergeContextRefs(contextRefs, ref);
@@ -1510,6 +1585,7 @@ export function AssistantProvider({
       contextRefs,
       autoContextRef: activeAutoContextRef,
       contextCandidates,
+      focusCandidates,
       addContextRef,
       removeContextRef: removeContextRefByKey,
       clearContextRefs,
@@ -1569,6 +1645,7 @@ export function AssistantProvider({
       contextRefs,
       activeAutoContextRef,
       contextCandidates,
+      focusCandidates,
       addContextRef,
       removeContextRefByKey,
       clearContextRefs,

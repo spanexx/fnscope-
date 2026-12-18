@@ -18,12 +18,12 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    default_skill, skill_slug, BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord,
-    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
-    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
-    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
-    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, DEFAULT_SKILL_ID,
-    GOAL_FILE_PATH,
+    default_skill, skill_folder_slug, skill_slug, BlueprintSnapshot, CallerRef, DraftFnInput,
+    DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord,
+    FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter,
+    PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge,
+    SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb,
+    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -4157,6 +4157,38 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
+        let candidate = SkillRecord {
+            id: id.clone(),
+            name: name.to_owned(),
+            builtin: false,
+            ..SkillRecord::default()
+        };
+        let slug = skill_folder_slug(&candidate);
+        if slug == DEFAULT_SKILL_ID {
+            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        }
+        let existing = {
+            let mut statement =
+                connection.prepare("SELECT id, name FROM skills WHERE project_id = ?1")?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (existing_id, existing_name) in existing {
+            if existing_name.eq_ignore_ascii_case(name) {
+                bail!("a skill named `{name}` already exists");
+            }
+            let existing_skill = SkillRecord {
+                id: existing_id,
+                name: existing_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            if skill_folder_slug(&existing_skill) == slug {
+                bail!("a skill with the same folder name `{slug}` already exists");
+            }
+        }
         connection.execute(
             "INSERT INTO skills
              (project_id, id, name, description, instructions, created_at, updated_at)
@@ -4196,6 +4228,45 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
+        let candidate = SkillRecord {
+            id: skill_id.to_owned(),
+            name: name.to_owned(),
+            builtin: false,
+            ..SkillRecord::default()
+        };
+        let slug = skill_folder_slug(&candidate);
+        if slug == DEFAULT_SKILL_ID {
+            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        }
+        let existing = {
+            let mut statement = connection
+                .prepare("SELECT id, name FROM skills WHERE project_id = ?1 AND id <> ?2")?;
+            let rows = statement.query_map(params![project_id, skill_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (existing_id, existing_name) in existing {
+            if existing_name.eq_ignore_ascii_case(name) {
+                bail!("a skill named `{name}` already exists");
+            }
+            let existing_skill = SkillRecord {
+                id: existing_id,
+                name: existing_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            if skill_folder_slug(&existing_skill) == slug {
+                bail!("a skill with the same folder name `{slug}` already exists");
+            }
+        }
+        let previous_name: Option<String> = connection
+            .query_row(
+                "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         let changed = connection.execute(
             "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
              WHERE project_id = ?5 AND id = ?6",
@@ -4225,7 +4296,25 @@ impl Store {
             created_at,
             updated_at: now,
         };
-        write_skill_file(Path::new(&canonical_root(root)?), &skill)?;
+        let canonical = canonical_root(root)?;
+        let root_path = Path::new(&canonical);
+        write_skill_file(root_path, &skill)?;
+        if let Some(previous_name) = previous_name {
+            let previous = SkillRecord {
+                id: skill_id.to_owned(),
+                name: previous_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            let previous_slug = skill_folder_slug(&previous);
+            if previous_slug != slug {
+                remove_skill_folder(root_path, &previous_slug);
+            }
+        }
+        let legacy_slug = skill_slug(skill_id);
+        if legacy_slug != slug {
+            remove_skill_folder(root_path, &legacy_slug);
+        }
         Ok(Some(skill))
     }
 
@@ -4237,6 +4326,13 @@ impl Store {
         let mut connection = self.lock();
         let tx = connection.transaction()?;
         let project_id = Self::project_id_in(&tx, root)?;
+        let deleted_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         let deleted = tx.execute(
             "DELETE FROM skills WHERE project_id = ?1 AND id = ?2",
             params![project_id, skill_id],
@@ -4251,7 +4347,18 @@ impl Store {
         }
         tx.commit()?;
         if deleted > 0 {
-            remove_skill_file(Path::new(&canonical_root(root)?), skill_id);
+            let canonical = canonical_root(root)?;
+            let root_path = Path::new(&canonical);
+            if let Some(name) = deleted_name {
+                let skill = SkillRecord {
+                    id: skill_id.to_owned(),
+                    name,
+                    builtin: false,
+                    ..SkillRecord::default()
+                };
+                remove_skill_folder(root_path, &skill_folder_slug(&skill));
+            }
+            remove_skill_folder(root_path, &skill_slug(skill_id));
         }
         Ok(deleted > 0)
     }
@@ -4668,7 +4775,7 @@ fn normalize_string_list(items: Vec<String>) -> Vec<String> {
 
 /// Writes one project skill as `.agents/skills/<slug>/SKILL.md` so coding agents discover it.
 fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
-    let slug = skill_slug(&skill.id);
+    let slug = skill_folder_slug(skill);
     let directory = project_root.join(".agents").join("skills").join(&slug);
     fs::create_dir_all(&directory)
         .with_context(|| format!("creating skill folder {}", directory.display()))?;
@@ -4687,6 +4794,10 @@ fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
     if fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
         fs::write(&path, body).with_context(|| format!("writing skill file {}", path.display()))?;
     }
+    let legacy = skill_slug(&skill.id);
+    if legacy != slug {
+        remove_skill_folder(project_root, &legacy);
+    }
     Ok(())
 }
 
@@ -4694,16 +4805,20 @@ fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
 fn sync_skill_files(project_root: &Path, skills: &[SkillRecord]) -> Result<()> {
     for skill in skills {
         write_skill_file(project_root, skill)?;
+        if !skill.builtin {
+            let current = skill_folder_slug(skill);
+            let legacy = skill_slug(&skill.id);
+            if legacy != current {
+                remove_skill_folder(project_root, &legacy);
+            }
+        }
     }
     Ok(())
 }
 
-/// Removes the managed skill folder when its row is deleted.
-fn remove_skill_file(project_root: &Path, skill_id: &str) {
-    let directory = project_root
-        .join(".agents")
-        .join("skills")
-        .join(skill_slug(skill_id));
+/// Removes one managed skill folder by slug when it exists.
+fn remove_skill_folder(project_root: &Path, slug: &str) {
+    let directory = project_root.join(".agents").join("skills").join(slug);
     if directory.is_dir() {
         let _ = fs::remove_dir_all(directory);
     }
@@ -8935,16 +9050,35 @@ mod tests {
                 "Start with entities\nThen drafts",
             )
             .expect("skill");
-        let custom_file = root
-            .join(".agents")
-            .join("skills")
-            .join(skill_slug(&custom.id))
-            .join("SKILL.md");
+        assert_eq!(skill_folder_slug(&custom), "domain-first");
+        let custom_dir = root.join(".agents").join("skills").join("domain-first");
+        let custom_file = custom_dir.join("SKILL.md");
         let custom_text = fs::read_to_string(&custom_file).expect("custom skill file");
-        assert!(custom_text.contains(&format!("name: {}", skill_slug(&custom.id))));
+        assert!(custom_text.contains("name: domain-first"));
+        assert!(custom_text.contains("# Domain first"));
         assert!(custom_text.contains("entities before flows"));
         assert!(custom_text.contains("Start with entities"));
         assert!(custom_text.contains("Then drafts"));
+        // A legacy id-named folder is removed once the name-named folder is written.
+        let legacy_dir = root
+            .join(".agents")
+            .join("skills")
+            .join(skill_slug(&custom.id));
+        fs::create_dir_all(&legacy_dir).expect("legacy folder");
+        fs::write(legacy_dir.join("SKILL.md"), "legacy").expect("legacy file");
+        store.get_skill(&root, &custom.id).expect("get");
+        assert!(!legacy_dir.exists());
+
+        // Duplicate names (case-insensitive) and slug collisions are rejected.
+        assert!(store
+            .create_skill(&root, "domain FIRST", "", "other")
+            .is_err());
+        assert!(store
+            .create_skill(&root, "Domain-first", "", "other")
+            .is_err());
+        assert!(store
+            .create_skill(&root, "Builtin Default", "", "other")
+            .is_err());
 
         // Listing an existing project repairs a missing builtin skill file.
         fs::remove_file(&builtin_file).expect("remove builtin file");
@@ -8961,12 +9095,16 @@ mod tests {
             )
             .expect("update")
             .expect("skill");
-        let updated_text = fs::read_to_string(&custom_file).expect("updated skill file");
+        let updated_dir = root.join(".agents").join("skills").join("domain-first-v2");
+        let updated_text =
+            fs::read_to_string(updated_dir.join("SKILL.md")).expect("updated skill file");
+        assert!(updated_text.contains("name: domain-first-v2"));
         assert!(updated_text.contains("Domain first v2"));
         assert!(updated_text.contains("Entities, then patches"));
+        assert!(!custom_dir.exists(), "renamed skill removes its old folder");
 
         assert!(store.delete_skill(&root, &custom.id).expect("delete"));
-        assert!(!custom_file.exists());
+        assert!(!updated_dir.exists());
         assert!(builtin_file.exists());
     }
 

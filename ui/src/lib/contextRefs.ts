@@ -43,6 +43,21 @@ export function viewContextLabel(view: string): string {
   }
 }
 
+/** Slash-command slug for a skill name or id (`teach` -> `teach`). */
+export function skillCommandSlug(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'skill';
+}
+
+/** Slash command displayed for a project skill; builtin keeps `/builtin-default`. */
+export function skillCommandName(label: string, id: string): string {
+  if (id === 'builtin-default') return 'builtin-default';
+  return skillCommandSlug(label);
+}
+
 /** Human label for a context target kind. */
 export function contextKindLabel(kind: ContextTargetKind): string {
   switch (kind) {

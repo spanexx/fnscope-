@@ -4,7 +4,7 @@
 //! `.agents/skills/<slug>/SKILL.md`; every engine receives only a short pointer
 //! through the shared turn context so goal context stays cheap on every turn.
 
-use fnscope_model::{skill_slug, GoalContext, GOAL_FILE_PATH};
+use fnscope_model::{skill_folder_slug, GoalContext, GOAL_FILE_PATH};
 
 /// Renders the compact goal workspace block appended to turn context.
 pub fn render(context: &GoalContext) -> String {
@@ -19,7 +19,7 @@ pub fn render(context: &GoalContext) -> String {
             "\n- Goal file: `{GOAL_FILE_PATH}` — no approved goal yet; ask the user to add one before planning."
         )),
     }
-    let slug = skill_slug(&context.skill.id);
+    let slug = skill_folder_slug(&context.skill);
     out.push_str(&format!(
         "\n- Active skill: \"{}\" (`{}`) at `.agents/skills/{slug}/SKILL.md`; read it (or call `skill.get`) before planning.",
         context.skill.name.trim(),
@@ -119,6 +119,7 @@ mod tests {
         let mut skill = default_skill();
         skill.id = "skill_abc".to_owned();
         skill.name = "Domain first".to_owned();
+        skill.builtin = false;
         let context = GoalContext {
             state: GoalState::default(),
             goal: None,
@@ -130,7 +131,7 @@ mod tests {
         };
         let text = render(&context);
         assert!(text.contains("no approved goal yet"));
-        assert!(text.contains("`.agents/skills/skill-abc/SKILL.md`"));
+        assert!(text.contains("`.agents/skills/domain-first/SKILL.md`"));
         assert!(text.contains("Latest plan: none yet"));
     }
 }
