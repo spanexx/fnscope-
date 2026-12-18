@@ -16,6 +16,7 @@ import type {
   AssistantSessionResponse,
   AssistantSessionView,
   AssistantTokenCeiling,
+  AssistantUsage,
   CreateProjectPayload,
   DraftFnRecord,
   EnvRuntime,
@@ -1208,6 +1209,28 @@ function normalizeAssistantSessionView(raw: unknown): AssistantSessionView | nul
   };
 }
 
+/** Validates a stored usage object; a shape with no numbers is dropped, not zeroed. */
+function normalizeAssistantUsage(raw: unknown): AssistantUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const usage: AssistantUsage = {
+    inputTokens: asNumber(raw.inputTokens, 0),
+    outputTokens: asNumber(raw.outputTokens, 0),
+    reasoningTokens: asNumber(raw.reasoningTokens, 0),
+    cachedTokens: asNumber(raw.cachedTokens, 0),
+    totalTokens: asNumber(raw.totalTokens, 0),
+  };
+  if (
+    usage.inputTokens === 0 &&
+    usage.outputTokens === 0 &&
+    usage.reasoningTokens === 0 &&
+    usage.cachedTokens === 0 &&
+    usage.totalTokens === 0
+  ) {
+    return undefined;
+  }
+  return usage;
+}
+
 function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.id).trim();
@@ -1217,6 +1240,9 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
   if (!id || seq <= 0 || !role || !status) return null;
   const actions = normalizeAssistantActions(raw.actions);
   const replySeq = asNumber(raw.replyToSeq, 0);
+  const model = asString(raw.model).trim();
+  const durationMs = asNumber(raw.durationMs, 0);
+  const usage = normalizeAssistantUsage(raw.usage);
   return {
     id,
     seq,
@@ -1229,6 +1255,9 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
     ...(replySeq > 0 && typeof raw.replySnippet === 'string'
       ? { replySnippet: raw.replySnippet }
       : {}),
+    ...(model ? { model } : {}),
+    ...(usage ? { usage } : {}),
+    ...(durationMs > 0 ? { durationMs } : {}),
     createdAt: asString(raw.createdAt),
   };
 }

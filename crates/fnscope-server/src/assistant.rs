@@ -394,6 +394,15 @@ pub struct AssistantResponse {
     /// True when a server-owned tool changed files on disk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrote: bool,
+    /// Engine-reported model for this turn, when captured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Token usage for this turn, when the engine reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AssistantUsage>,
+    /// Wall time the engine spent on this turn in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
 }
 
 /// Session metadata returned by the archive route.
@@ -444,6 +453,15 @@ pub struct AssistantMessageView {
     /// Frozen excerpt of the replied-to message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_snippet: Option<String>,
+    /// Engine-reported model for this turn, when captured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Token usage parsed from the stored JSON, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AssistantUsage>,
+    /// Wall time in milliseconds, when captured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
     /// Creation instant.
     pub created_at: String,
 }
@@ -488,6 +506,12 @@ impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
                 .and_then(|json| serde_json::from_str(json).ok()),
             reply_to_seq: message.reply_to_seq,
             reply_snippet: message.reply_snippet.clone(),
+            model: message.model.clone(),
+            usage: message
+                .usage_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok()),
+            duration_ms: message.duration_ms,
             created_at: message.created_at.clone(),
         }
     }
@@ -1139,6 +1163,11 @@ pub trait AssistantBackend: Send + Sync {
         image: Option<&str>,
     ) -> Result<String, String>;
 
+    /// Model and token usage of the most recent call, when the backend reports it.
+    fn last_usage(&self) -> Option<BackendUsage> {
+        None
+    }
+
     /// Answers with an advertised native tool list. Older/fake backends fall back
     /// to a plain text answer with no tool calls.
     fn answer_with_tools(
@@ -1223,6 +1252,8 @@ pub struct OpenAiAssistant {
     /// Stable per-process id for routing/caching gateways such as OpenCode.
     session_id: String,
     agent: ureq::Agent,
+    /// Model and usage of the most recent call; shared because the trait takes &self.
+    usage: std::sync::Mutex<Option<BackendUsage>>,
 }
 
 impl OpenAiAssistant {
@@ -1279,6 +1310,7 @@ impl OpenAiAssistant {
             model: model.to_owned(),
             session_id: new_session_id(),
             agent: ureq::Agent::new_with_config(config),
+            usage: std::sync::Mutex::new(None),
         })
     }
 }
@@ -1314,6 +1346,74 @@ fn provider_error(status: u16, body: &str) -> String {
         format!("provider returned HTTP {status}")
     } else {
         format!("provider returned HTTP {status}: {detail}")
+    }
+}
+
+/// Provider-reported token counts for one model call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantUsage {
+    /// Prompt tokens billed for the call.
+    pub input_tokens: u64,
+    /// Completion tokens produced by the call.
+    pub output_tokens: u64,
+    /// Reasoning tokens, a provider-reported subset detail.
+    pub reasoning_tokens: u64,
+    /// Prompt tokens served from the provider cache.
+    pub cached_tokens: u64,
+    /// Provider total; adapters set it because subset rules differ per provider.
+    pub total_tokens: u64,
+}
+
+impl AssistantUsage {
+    /// True when the provider reported nothing worth showing.
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.reasoning_tokens == 0
+            && self.cached_tokens == 0
+            && self.total_tokens == 0
+    }
+}
+
+/// Model and token usage observed for one backend call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackendUsage {
+    /// Engine-reported model identifier for the call.
+    pub model: Option<String>,
+    /// Token counts for the call.
+    pub usage: AssistantUsage,
+}
+
+/// Accumulated model and usage for one agent turn across its model steps.
+#[derive(Clone, Debug, Default)]
+pub struct TurnUsage {
+    /// Newest model identifier seen in the turn.
+    pub model: Option<String>,
+    /// Summed token counts across steps.
+    pub usage: AssistantUsage,
+}
+
+impl TurnUsage {
+    /// Merges one backend call: counters add and the newest model wins.
+    pub fn merge(&mut self, next: BackendUsage) {
+        if next
+            .model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty())
+        {
+            self.model = next.model;
+        }
+        self.usage.input_tokens += next.usage.input_tokens;
+        self.usage.output_tokens += next.usage.output_tokens;
+        self.usage.reasoning_tokens += next.usage.reasoning_tokens;
+        self.usage.cached_tokens += next.usage.cached_tokens;
+        self.usage.total_tokens += next.usage.total_tokens;
+    }
+
+    /// True when the turn captured no model and no token counts.
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.usage.is_empty()
     }
 }
 
@@ -1354,6 +1454,7 @@ impl AssistantBackend for OpenAiAssistant {
         if !status.is_success() {
             return Err(provider_error(status.as_u16(), &text));
         }
+        self.record_body_usage(&text);
         let value: serde_json::Value = serde_json::from_str(&text)
             .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
         value
@@ -1362,6 +1463,13 @@ impl AssistantBackend for OpenAiAssistant {
             .map(str::to_owned)
             .filter(|content| !content.trim().is_empty())
             .ok_or_else(|| "assistant returned an empty answer".to_owned())
+    }
+
+    fn last_usage(&self) -> Option<BackendUsage> {
+        self.usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn answer_with_tools(
@@ -1418,6 +1526,7 @@ impl AssistantBackend for OpenAiAssistant {
         if !status.is_success() {
             return Err(provider_error(status.as_u16(), &text));
         }
+        self.record_body_usage(&text);
         parse_chat_body(&text)
     }
 
@@ -1474,6 +1583,25 @@ impl AssistantBackend for OpenAiAssistant {
 }
 
 impl OpenAiAssistant {
+    /// Replaces the recorded usage from one complete response body.
+    fn record_body_usage(&self, body: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+            return;
+        };
+        *self
+            .usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = usage_from_body(&value);
+    }
+
+    /// Keeps the newest usage frame seen on a stream.
+    fn record_stream_usage(&self, usage: Option<BackendUsage>) {
+        *self
+            .usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = usage;
+    }
+
     /// Posts a streaming completion and parses the SSE frames line by line.
     fn stream_with_tools(
         &self,
@@ -1519,7 +1647,10 @@ impl OpenAiAssistant {
             return Err(provider_error(status.as_u16(), &text));
         }
         let reader = std::io::BufReader::new(response.into_body().into_reader());
-        read_chat_stream(reader, on_delta)
+        let mut usage = None;
+        let reply = read_chat_stream(reader, on_delta, &mut usage)?;
+        self.record_stream_usage(usage);
+        Ok(reply)
     }
 }
 
@@ -1585,10 +1716,74 @@ fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
     })
 }
 
+/// Extracts model and token counts from one OpenAI-compatible body or stream frame.
+fn usage_from_body(value: &serde_json::Value) -> Option<BackendUsage> {
+    let model = value
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let usage = value
+        .get("usage")
+        .or_else(|| value.pointer("/choices/0/usage"))
+        .map(openai_usage)
+        .unwrap_or_default();
+    if model.is_none() && usage.is_empty() {
+        return None;
+    }
+    Some(BackendUsage { model, usage })
+}
+
+/// Maps an OpenAI `usage` object; missing detail fields stay zero.
+fn openai_usage(value: &serde_json::Value) -> AssistantUsage {
+    let input = value
+        .get("prompt_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let output = value
+        .get("completion_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let reasoning = value
+        .pointer("/completion_tokens_details/reasoning_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let cached = value
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let total = value
+        .get("total_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(input + output);
+    AssistantUsage {
+        input_tokens: input,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        cached_tokens: cached,
+        total_tokens: total,
+    }
+}
+
+/// Merges one stream frame's usage into the accumulated value.
+fn merge_frame_usage(accumulated: &mut Option<BackendUsage>, observed: BackendUsage) {
+    match accumulated {
+        Some(current) => {
+            if observed.model.is_some() {
+                current.model = observed.model;
+            }
+            if !observed.usage.is_empty() {
+                current.usage = observed.usage;
+            }
+        }
+        None => *accumulated = Some(observed),
+    }
+}
+
 /// Reads OpenAI-style SSE frames, forwarding reasoning and pre-tool prose.
 fn read_chat_stream<R: std::io::BufRead>(
     reader: R,
     on_delta: &mut dyn FnMut(&str),
+    usage: &mut Option<BackendUsage>,
 ) -> Result<BackendReply, String> {
     let mut prose = String::new();
     let mut reasoning = String::new();
@@ -1618,6 +1813,10 @@ fn read_chat_stream<R: std::io::BufRead>(
             .and_then(serde_json::Value::as_str)
         {
             return Err(format!("assistant stream error: {error}"));
+        }
+        // A usage frame may carry no choices at all, so read it before the delta.
+        if let Some(observed) = usage_from_body(&frame) {
+            merge_frame_usage(usage, observed);
         }
         let Some(delta) = frame.pointer("/choices/0/delta") else {
             continue;
@@ -1667,6 +1866,11 @@ fn read_chat_stream<R: std::io::BufRead>(
     }
     if !saw_data {
         // The gateway ignored `stream` and answered with one JSON body.
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(observed) = usage_from_body(&value) {
+                merge_frame_usage(usage, observed);
+            }
+        }
         return parse_chat_body(&raw);
     }
     let calls: Vec<NativeToolCall> = calls
@@ -2020,9 +2224,12 @@ mod tests {
             "data: [DONE]\n\n"
         );
         let mut deltas: Vec<String> = Vec::new();
-        let reply = read_chat_stream(std::io::Cursor::new(frames), &mut |text| {
-            deltas.push(text.to_owned())
-        })
+        let mut usage = None;
+        let reply = read_chat_stream(
+            std::io::Cursor::new(frames),
+            &mut |text| deltas.push(text.to_owned()),
+            &mut usage,
+        )
         .expect("stream");
         assert_eq!(deltas, vec!["Think ".to_owned(), "first.".to_owned()]);
         match reply {
@@ -2039,6 +2246,35 @@ mod tests {
     }
 
     #[test]
+    fn openai_usage_reads_provider_totals_and_detail_subsets() {
+        let body = serde_json::json!({
+            "model": "gpt-4o-mini",
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 340,
+                "total_tokens": 1540,
+                "prompt_tokens_details": { "cached_tokens": 800 },
+                "completion_tokens_details": { "reasoning_tokens": 120 }
+            }
+        });
+        let observed = usage_from_body(&body).expect("usage");
+        assert_eq!(observed.model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(observed.usage.input_tokens, 1200);
+        assert_eq!(observed.usage.output_tokens, 340);
+        assert_eq!(observed.usage.reasoning_tokens, 120);
+        assert_eq!(observed.usage.cached_tokens, 800);
+        assert_eq!(observed.usage.total_tokens, 1540);
+
+        // Some gateways put usage under the choice instead of the frame.
+        let nested = serde_json::json!({
+            "choices": [{ "usage": { "prompt_tokens": 10, "completion_tokens": 5 } }]
+        });
+        let observed = usage_from_body(&nested).expect("nested");
+        assert_eq!(observed.usage.total_tokens, 15);
+        assert!(usage_from_body(&serde_json::json!({ "choices": [] })).is_none());
+    }
+
+    #[test]
     fn a_stream_without_reasoning_forwards_content_and_a_plain_body_falls_back() {
         let mut deltas: Vec<String> = Vec::new();
         let frames = concat!(
@@ -2046,16 +2282,20 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n",
             "data: [DONE]\n\n"
         );
-        let reply = read_chat_stream(std::io::Cursor::new(frames), &mut |text| {
-            deltas.push(text.to_owned())
-        })
+        let mut usage = None;
+        let reply = read_chat_stream(
+            std::io::Cursor::new(frames),
+            &mut |text| deltas.push(text.to_owned()),
+            &mut usage,
+        )
         .expect("stream");
         assert_eq!(deltas.concat(), "Hello world");
         assert!(matches!(reply, BackendReply::Text { .. }));
 
         // A gateway that ignored `stream` answers with one JSON body.
         let body = r#"{"choices":[{"message":{"content":"plain"}}]}"#;
-        let reply = read_chat_stream(std::io::Cursor::new(body), &mut |_| {}).expect("plain body");
+        let reply = read_chat_stream(std::io::Cursor::new(body), &mut |_| {}, &mut None)
+            .expect("plain body");
         assert_eq!(
             reply,
             BackendReply::Text {

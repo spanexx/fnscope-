@@ -53,7 +53,7 @@ impl ExternalHarness for ChildHarness {
                 &request.description,
             )
             .map_err(|error| error.to_string())?;
-        let (outcome, _) = execute_scope_with_ui(
+        let (outcome, _, _) = execute_scope_with_ui(
             &scope_id,
             self.parent_seq,
             mode,

@@ -1152,7 +1152,7 @@ fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() 
         commands: Mutex::new(Vec::new()),
     });
     let terminal = Arc::new(crate::terminal::SessionRegistry::new());
-    let (outcome, _wrote) = execute_scope_with_ui(
+    let (outcome, _wrote, _usage) = execute_scope_with_ui(
         "s2",
         2,
         "build",
@@ -1390,7 +1390,7 @@ fn mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final() 
         step: std::sync::atomic::AtomicUsize::new(0),
         images: Mutex::new(Vec::new()),
     });
-    let (outcome, _wrote) = execute_scope_with_ui(
+    let (outcome, _wrote, _usage) = execute_scope_with_ui(
         "s2",
         2,
         "build",
@@ -1694,6 +1694,7 @@ fn flow_run_executes_a_four_step_dependent_chain_with_a_conditional_branch_and_l
         Vec::new(),
         "Scope: flow".to_owned(),
         None,
+        Arc::new(Mutex::new(TurnUsage::default())),
     );
     let mut gate = ServerPermission::new("s2", "build");
     let mut sink = super::sink::StoreSink {

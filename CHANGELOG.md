@@ -3,6 +3,16 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — assistant reply metadata
+
+### Added
+
+- Assistant replies show their model, duration and token usage on hover or focus next to
+  Copy/Reply, with the input/output/reasoning/cached breakdown in the tooltip. Values are
+  captured per engine, persisted on the turn (store schema 24:
+  `assistant_messages.model`, `usage_json`, `duration_ms`) and exposed by the ask response
+  and the session archive as optional `model`, `usage` and `durationMs`.
+
 ## v0.19.0 — model picker, tabbed AI settings and a working desktop window
 
 ### Added

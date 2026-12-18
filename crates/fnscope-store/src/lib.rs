@@ -29,7 +29,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 23;
+pub const STORE_SCHEMA_VERSION: i64 = 24;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -103,6 +103,12 @@ pub struct AssistantMessage {
     pub reply_to_seq: Option<i64>,
     /// Short excerpt of the replied-to message, frozen at send time.
     pub reply_snippet: Option<String>,
+    /// Engine-reported model id for this turn, when one was captured.
+    pub model: Option<String>,
+    /// Token usage JSON for this turn, when the engine reported it.
+    pub usage_json: Option<String>,
+    /// Wall time the engine spent on this turn in milliseconds.
+    pub duration_ms: Option<i64>,
 }
 
 /// One Execution Scope: a durable `s<assistantSeq>` or child `s<parent>.<k>` record.
@@ -565,6 +571,9 @@ impl Store {
                 created_at TEXT NOT NULL,
                 reply_to_seq INTEGER,
                 reply_snippet TEXT,
+                model TEXT,
+                usage_json TEXT,
+                duration_ms INTEGER,
                 UNIQUE(session_id, seq)
             );
             CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
@@ -899,6 +908,21 @@ impl Store {
                 "assistant_messages",
                 "reply_snippet",
                 "ALTER TABLE assistant_messages ADD COLUMN reply_snippet TEXT",
+            ),
+            (
+                "assistant_messages",
+                "model",
+                "ALTER TABLE assistant_messages ADD COLUMN model TEXT",
+            ),
+            (
+                "assistant_messages",
+                "usage_json",
+                "ALTER TABLE assistant_messages ADD COLUMN usage_json TEXT",
+            ),
+            (
+                "assistant_messages",
+                "duration_ms",
+                "ALTER TABLE assistant_messages ADD COLUMN duration_ms INTEGER",
             ),
         ] {
             let exists = connection
@@ -2565,6 +2589,9 @@ impl Store {
             created_at: now,
             reply_to_seq: None,
             reply_snippet: None,
+            model: None,
+            usage_json: None,
+            duration_ms: None,
         })
     }
 
@@ -2640,6 +2667,33 @@ impl Store {
         Ok(())
     }
 
+    /// Records the model, usage and wall time of one assistant turn.
+    pub fn set_assistant_message_meta(
+        &self,
+        session_id: &str,
+        seq: i64,
+        model: Option<&str>,
+        usage_json: Option<&str>,
+        duration_ms: Option<i64>,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages
+             SET model = ?3, usage_json = ?4, duration_ms = ?5
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, model, usage_json, duration_ms],
+        )?;
+        if changed == 0 {
+            bail!(
+                "unknown assistant message: {} in {session_id}",
+                message_ref(seq)
+            );
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Lists a session oldest-first, so callers can build a chronological window.
     pub fn list_assistant_messages(
         &self,
@@ -2649,7 +2703,7 @@ impl Store {
         let connection = self.lock();
         let mut statement = connection.prepare(
             "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
-                    reply_to_seq, reply_snippet,
+                    reply_to_seq, reply_snippet, model, usage_json, duration_ms,
                     created_at
              FROM assistant_messages
              WHERE session_id = ?1
@@ -2716,7 +2770,7 @@ impl Store {
             let pattern = format!("%{}%", escape_like(&text.to_lowercase()));
             let mut statement = connection.prepare(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
-                        reply_to_seq, reply_snippet,
+                        reply_to_seq, reply_snippet, model, usage_json, duration_ms,
                         created_at
                  FROM assistant_messages
                  WHERE session_id = ?1 AND LOWER(content) LIKE ?2 ESCAPE '\\'
@@ -2941,7 +2995,7 @@ impl Store {
         Ok(connection
             .query_row(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
-                        reply_to_seq, reply_snippet,
+                        reply_to_seq, reply_snippet, model, usage_json, duration_ms,
                         created_at
                  FROM assistant_messages WHERE session_id = ?1 AND seq = ?2",
                 params![session_id, seq],
@@ -6732,7 +6786,10 @@ fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantM
         source_msg_id: row.get(7)?,
         reply_to_seq: row.get(8)?,
         reply_snippet: row.get(9)?,
-        created_at: row.get(10)?,
+        model: row.get(10)?,
+        usage_json: row.get(11)?,
+        duration_ms: row.get(12)?,
+        created_at: row.get(13)?,
     })
 }
 
@@ -6809,7 +6866,7 @@ fn select_assistant_range(
 ) -> Result<Vec<AssistantMessage>> {
     let mut statement = connection.prepare(
         "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
-                reply_to_seq, reply_snippet,
+                reply_to_seq, reply_snippet, model, usage_json, duration_ms,
                 created_at
          FROM assistant_messages
          WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3
@@ -9299,6 +9356,56 @@ mod tests {
             .actions_json
             .as_deref()
             .is_some_and(|json| json.contains("deleteSchema")));
+    }
+
+    #[test]
+    fn assistant_message_meta_round_trips_and_defaults_for_older_rows() {
+        let dir = TestDir::new("assistant-meta");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/meta")
+            .expect("session");
+        let plain = store
+            .append_assistant_message(&session.id, "user", "hello", "complete", None, None)
+            .expect("plain");
+        assert_eq!(plain.model, None);
+        assert_eq!(plain.usage_json, None);
+        assert_eq!(plain.duration_ms, None);
+
+        let placeholder = store
+            .append_assistant_message(&session.id, "assistant", "", "streaming", None, None)
+            .expect("placeholder");
+        let usage = r#"{"inputTokens":469,"outputTokens":150,"reasoningTokens":496,"cachedTokens":23808,"totalTokens":24923}"#;
+        store
+            .set_assistant_message_meta(
+                &session.id,
+                placeholder.seq,
+                Some("fnscope/deepseek-v4.1-flash"),
+                Some(usage),
+                Some(1152),
+            )
+            .expect("meta");
+
+        let listed = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("list");
+        assert_eq!(
+            listed[1].model.as_deref(),
+            Some("fnscope/deepseek-v4.1-flash")
+        );
+        assert_eq!(listed[1].usage_json.as_deref(), Some(usage));
+        assert_eq!(listed[1].duration_ms, Some(1152));
+        assert_eq!(listed[0].model, None);
+
+        let fetched = store
+            .get_assistant_message(&session.id, placeholder.seq)
+            .expect("get")
+            .expect("row");
+        assert_eq!(fetched.duration_ms, Some(1152));
+
+        assert!(store
+            .set_assistant_message_meta(&session.id, 99, None, None, None)
+            .is_err());
     }
 
     #[test]
