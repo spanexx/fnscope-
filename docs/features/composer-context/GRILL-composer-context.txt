@@ -1,0 +1,150 @@
+# GRILL — Clean shared composer and explicit context targets
+
+Status: Locked
+Date: 2026-12-18
+Owner: orchestrator + composer-context
+Route: feature-pipeline (feature pack `composer-context`, Phase 0 of the annotations/types stack)
+
+## User request
+
+> My main concern is the user experience. When the user types into live operator it
+> grows. There are too many pills / options. I want a cleaner Ux. Also if a user pastes
+> a large text it should not go over 2000 characters. Allow it to auto grow or make
+> the composer resizable. In the assistant drawer the composer should be resizable
+> vertically and drag handle should persist. The live operator card should also be
+> resizable when expanded and draggable, with position and size persisted. I want
+> shared context between the assistant panel and the live operator: automatic current
+> canvas selection (function, schema, draft) or view/project, plus `@` mentions to
+> attach context chips for project, view, schema, draft, function, file, goal, skill,
+> and legacy messages. Selecting a mention should focus/select that target in the
+> current view. Add `/plan`, `/build`, `/goal`, `/skill`, `/clear`, `/clear-focus`.
+> Phase 0 first, then annotations/types in later phases; show verification before
+> moving on.
+
+## Decisions
+
+[agent decision] One shared clean composer for both surfaces
+WHY: The docked Assistant panel and the floating Live Operator duplicated the
+composer and accumulated pill clutter. One `AssistantComposer` component owns the
+textarea, auto-grow, character counter, context chips, `@`/`/` picker, resize grip
+and focusable chip row, so both surfaces behave the same and only one place knows
+the rules.
+SOURCE: user request; AGENTS.md modular rule.
+
+[agent decision] 50,000-character prompt ceiling with explicit error, no silent clip
+WHY: Long pasted prompts must be accepted up to a safe bound and rejected visibly
+above it. `MAX_QUESTION_CHARS` is 50,000; `normalize_question` returns
+`question is too long ({n} characters; limit 50000)` with HTTP 400 instead of
+clipping. The textarea has no browser `maxlength`; it auto-grows, scrolls past its
+visible cap, and shows a counter only from 40,000 characters.
+SOURCE: user request; existing server question validation.
+
+[agent decision] Docked composer and floating card geometries persist
+WHY: A manual resize must survive reloads and the expanded Live Operator card must
+stay fully inside the viewport. The docked composer stores `assistantComposerHeight`
+(0 = automatic grow, otherwise 64..360 px dragged from the grip; double-click
+returns to automatic). The floating card stores `liveOperatorCardPos` and
+`liveOperatorSize` (300..760 by 180..720, shrunk to the viewport on small windows)
+and is dragged by its header and resized from its corner grip; both clamp to the
+viewport margins.
+SOURCE: user request; existing `uiState` persistence pattern for panel bounds.
+
+[agent decision] Explicit `contextRefs` contract (max 4, 12k budget)
+WHY: The model should receive only the targets the user attached or selected.
+`AssistantRequest.contextRefs` is an additive array of `{kind, id}` with kinds
+`project`, `view`, `schema`, `draft`, `function`, `file`, `goal`, `skill`.
+`type` and `model` are reserved until the Types / Models phase and are rejected
+now with a clear 400 message. The server de-duplicates identical targets before
+applying the 4-target cap, resolves each against the stored project (never by raw
+absolute path), and clips the combined block to a shared 12,000-character budget
+with an explicit truncation marker.
+SOURCE: user request; locked additive contract rule.
+
+[agent decision] Automatic context and explicit priority
+WHY: The composer should work without extra clicking. The UI derives one automatic
+target from the current canvas selection (`schema`, `draft`, then `function`), else
+the current view, else the project; it is shown as a removable Focus chip. Explicit
+chips take priority over the automatic target in the request. If explicit chips are
+empty and the automatic target is the currently focused function, the existing
+function-context path is kept; otherwise `fnId` is cleared so the server builds
+scope context plus resolved context targets. Users can dismiss the automatic chip
+or clear it with `/clear-focus`.
+SOURCE: user request; existing selected-function prompt path.
+
+[agent decision] `@` picker groups, chip attachment and focus behaviour
+WHY: A mention must both attach context and take the user to the object. The `@`
+picker groups rows as In this view, Schemas, Drafts, Functions, Files,
+Goal & skills, and Messages (the newest archived `@mN` reference). Selecting an
+object inserts `@Label`, adds a removable chip (max 4) and calls the App focus
+callback: schema/draft selections open the existing inspector, functions select in
+the current view, views switch view, project clears selection, goal/skill opens the
+Goal workspace. A click on an attached chip re-focuses it. Chip removal removes the
+matching `@Label` token when the user deletes it from the text.
+SOURCE: user request; existing App selection callbacks.
+
+[agent decision] Slash commands
+WHY: Quick keyboard intents should not become prompt text. `/plan` and `/build`
+switch mode; `/goal` and `/skill` attach the active goal/skill; `/clear` removes
+explicit context chips; `/clear-focus` clears workspace agent focus and suppresses
+the automatic target. Unknown commands show an error and do not send.
+SOURCE: user request.
+
+[agent decision] Four refinements locked for the later annotations/types phases
+WHY: `resolved` is authority only for verified Change Blueprint apply/rescan or an
+explicit user click, never a free agent write. Annotation turns must guard against
+direct-edit bypass (Full Access and OpenCode native `bash`); the policy is stated
+plainly and is not claimed to be an OS-level hard block. All-open `@annotation`
+output is never silently clipped: it shows exact counts `showing X of Y open, Z
+stale`. Phase 3 Change Blueprint source patches are targeted span/hunk replacements
+against base hashes, never full-file rewrites in `proposed_json`.
+SOURCE: user-approved annotations/types plan (2026-12-18).
+
+[agent decision] Delivery gate
+WHY: Phase 0 ships and is verified on all surfaces before any schema 21 work starts,
+because the user asked to test each feature before the next phase. Phase 0 adds no
+store schema migration.
+SOURCE: user instruction "for each feature please install and let me test" and
+"start with Phase 0 and update with verification results before moving into Phase 1".
+
+## Follow-up after Phase 0 user test (2026-12-18)
+
+[agent decision] `@` picker filters by focus when opened with an empty query
+WHY: The user expects the context picker to depend on the current focus instead of always
+showing the same list. `AssistantProvider` computes `focusCandidates` from the canvas
+selection and its relations/edges/neighbours (schema: related schemas and touching drafts;
+draft: wired schema/draft peers; function: file, callers, callees; Node view: schemas and
+drafts; Map view: functions), plus current view/project. Clicking `@` or the `@` button
+shows only `In this view` rows and a "type to search all context" hint; typing a query
+searches the full project candidate list.
+SOURCE: user feedback after Phase 0 install.
+
+[agent decision] Skills are callable by name and folders use the skill name
+WHY: `/skill` silently attaching the active skill made it impossible to choose between
+builtin and custom skills. Slash mode now lists each project skill as `/teach` (or
+`/builtin-default`), accepts `/skill`, `/skill teach` and `/teach` filtering, and attaches
+a visible `Skill · teach` chip. The skill file folder/frontmatter name is the builtin id or
+the lowercased user-visible name (`teach` -> `.agents/skills/teach/SKILL.md`), custom names
+and slugs are unique per project, rename moves the folder, and legacy id-named folders are
+removed on write.
+SOURCE: user feedback; screenshot showing `.agents/skills/skill-000...` for UI skill `teach`.
+
+[agent decision] Live Operator is an attached checkpoint panel, not a detached card
+WHY: The Phase 0 detached resizable card ("caged container") contradicted the
+user-approved design: a floating round checkpoint that drags, with the expanded
+composer/reply surface attached beside it. The expanded panel keeps the checkpoint as
+its only anchor, chooses the side with room, flips below near the top, clamps to the
+viewport (`hudPanelLayout`), scrolls only the upper reply/progress area so the composer
+is always pinned at the bottom, and resizes only vertically through the composer's own
+top grip (persisted `liveOperatorComposerHeight`, double-click resets to auto). The
+detached card position/size state and header drag handle are removed.
+SOURCE: user feedback after Phase 0 install ("I don't want the Live Operator to be in a
+caged container"; composer must stick to the bottom; drag up/down the composer, not a
+side handle; do not detach it from the checkpoint).
+
+[agent decision] Context size transparency
+WHY: The user asked whether a file mention sends the whole file. It does not: a file target
+sends the path, function list and at most the first 4,000 characters with an explicit cap
+note; a function target trims source at 12,000 characters; schema/draft/goal/skill are
+compact summaries; all explicit targets share a 12,000-character block with a truncation
+marker. No full project or unbounded file is sent.
+SOURCE: user question after Phase 0 install.

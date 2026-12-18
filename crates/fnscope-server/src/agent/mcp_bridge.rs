@@ -60,6 +60,7 @@ impl McpContext {
             &self.terminal,
             &self.store,
             "build",
+            false,
             None,
             Arc::clone(&self.ui),
             &cancel,

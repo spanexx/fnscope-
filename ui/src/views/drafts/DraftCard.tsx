@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnnotateTargetButton } from '../../annotations/AnnotationsContext';
 import { isCompactDraftSize, type DraftBlockPosition } from '../../lib/drafts';
 import type { BlueprintSeverity } from '../../lib/blueprintCheck';
 import type { DraftFnRecord } from '../../lib/types';
@@ -95,16 +96,19 @@ export default function DraftCard({
       onDoubleClick={(event) => {
         event.stopPropagation();
         if ((event.target as HTMLElement).closest('[data-draft-resize]')) return;
+        if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
         onOpen(draft.id);
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         if ((event.target as HTMLElement).closest('[data-draft-port]')) return;
         if ((event.target as HTMLElement).closest('[data-draft-resize]')) return;
+        if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
         event.stopPropagation();
         onPointerDown(draft.id, event);
       }}
       onKeyDown={(event) => {
+        if ((event.target as HTMLElement).closest('[data-annotate-target]')) return;
         if (event.key === 'Enter') {
           event.preventDefault();
           onOpen(draft.id);
@@ -123,7 +127,13 @@ export default function DraftCard({
           className={`pointer-events-none absolute left-1 top-1 h-2 w-2 rounded-full ${SEVERITY_BADGE[severity]}`}
         />
       ) : null}
-      <div className="flex min-w-0 items-center gap-1.5">
+      <AnnotateTargetButton
+        targetKind="draft"
+        targetId={draft.id}
+        targetName={draft.name}
+        className="absolute right-1 top-1 z-20 h-5 px-1"
+      />
+      <div className="flex min-w-0 items-center gap-1.5 pr-7">
         <span className="shrink-0 border border-accent/40 bg-accent/10 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.12em] text-accent">
           DRAFT FN
         </span>

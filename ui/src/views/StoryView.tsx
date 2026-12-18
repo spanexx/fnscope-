@@ -7,6 +7,7 @@ import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';
 import { StepList } from './StepList';
 import { SchemaStory, ScopeStory } from './StorySelection';
 import DraftStory from './drafts/DraftStory';
+import type { TypeLinkTarget } from '../lib/typeLinks';
 import type { CanvasViewProps } from './props';
 
 /** Story canvas: function narrative, schema lifecycle, draft story, or scope overview. */
@@ -25,6 +26,10 @@ export default function StoryView(props: CanvasViewProps) {
   if (resolved.kind === 'scope') return <ScopeStory {...props} />;
   if (!fn) return null;
   const index = indexFunctions(graph);
+  const openType = (target: TypeLinkTarget) => {
+    if (target.kind === 'schema') props.onOpenSchema(target.id);
+    else props.onOpenDraft(target.id);
+  };
 
   return (
     <div className="ws-canvas-frame">
@@ -38,7 +43,12 @@ export default function StoryView(props: CanvasViewProps) {
             <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
           </section>
           <section className="overflow-hidden rounded-xl border border-line bg-panel">
-            <OutputsSection fn={fn} />
+            <OutputsSection
+              fn={fn}
+              schemas={props.schemas}
+              drafts={props.drafts}
+              onOpenType={openType}
+            />
           </section>
         </div>
 
@@ -47,7 +57,12 @@ export default function StoryView(props: CanvasViewProps) {
             <TriggeredBySection fn={fn} index={index} onCaller={onCaller} />
           </section>
           <section className="overflow-hidden rounded-xl border border-line bg-panel">
-            <InputsSection fn={fn} />
+            <InputsSection
+              fn={fn}
+              schemas={props.schemas}
+              drafts={props.drafts}
+              onOpenType={openType}
+            />
           </section>
         </aside>
       </div>

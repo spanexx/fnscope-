@@ -32,6 +32,12 @@ export const TERMINAL_MIN = 120;
 /** Leaves the canvas useful on a short window. */
 export const TERMINAL_MAX = 480;
 
+/** Assistant composer height limits shared by its drag grip and storage. */
+export const ASSISTANT_COMPOSER_MIN_HEIGHT = 64;
+export const ASSISTANT_COMPOSER_MAX_HEIGHT = 360;
+/** 0 means automatic grow; a positive value is a user-dragged textarea height. */
+export const ASSISTANT_COMPOSER_DEFAULT_HEIGHT = 0;
+
 /** Cards is the structured runner; PTY is the persistent interactive shell. */
 export type TerminalTab = 'cards' | 'pty';
 
@@ -191,6 +197,10 @@ export interface UiState {
   sidebarWidth: number;
   /** Right dock width chosen by the drag handle; independent of the explorer. */
   assistantWidth: number;
+  /** Manually dragged height of the assistant composer textarea (persisted). */
+  assistantComposerHeight: number;
+  /** Manually dragged height of the Live Operator composer textarea (0 = auto grow). */
+  liveOperatorComposerHeight: number;
   terminalOpen: boolean;
   terminalHeight: number;
   /** Whether the floating dock was left in full-workspace view. */
@@ -214,7 +224,7 @@ export interface UiState {
   panels: PanelStates;
   /** Whether the floating Live Operator surface is on. */
   liveOperatorEnabled: boolean;
-  /** Last pointer-up position of the floating icon; null means bottom-right. */
+  /** Last pointer-up position of the floating checkpoint; null means bottom-right. */
   liveOperatorPos: HudPoint | null;
   /** Shared auto-speak preference; the drawer and HUD read the same value. */
   liveOperatorSpeakReplies: boolean;
@@ -230,6 +240,8 @@ export function defaultUiState(): UiState {
     sidebarOpen: null,
     sidebarWidth: 270,
     assistantWidth: ASSISTANT_DEFAULT,
+    assistantComposerHeight: ASSISTANT_COMPOSER_DEFAULT_HEIGHT,
+    liveOperatorComposerHeight: ASSISTANT_COMPOSER_DEFAULT_HEIGHT,
     terminalOpen: false,
     terminalHeight: 240,
     terminalMaximized: false,
@@ -246,6 +258,15 @@ export function defaultUiState(): UiState {
     liveOperatorPos: null,
     liveOperatorSpeakReplies: true,
   };
+}
+
+/** Keep an assistant composer height inside its usable range. */
+export function clampAssistantComposerHeight(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(
+    ASSISTANT_COMPOSER_MAX_HEIGHT,
+    Math.max(ASSISTANT_COMPOSER_MIN_HEIGHT, Math.round(value))
+  );
 }
 
 /** Keep a width inside the panel's usable range. */
@@ -452,6 +473,16 @@ export function normalizeUiState(raw: unknown): UiState {
       typeof record.assistantWidth === 'number' && Number.isFinite(record.assistantWidth)
         ? clampAssistantWidth(record.assistantWidth)
         : base.assistantWidth,
+    assistantComposerHeight:
+      typeof record.assistantComposerHeight === 'number' &&
+      Number.isFinite(record.assistantComposerHeight)
+        ? clampAssistantComposerHeight(record.assistantComposerHeight)
+        : base.assistantComposerHeight,
+    liveOperatorComposerHeight:
+      typeof record.liveOperatorComposerHeight === 'number' &&
+      Number.isFinite(record.liveOperatorComposerHeight)
+        ? clampAssistantComposerHeight(record.liveOperatorComposerHeight)
+        : base.liveOperatorComposerHeight,
     terminalOpen: record.terminalOpen === true,
     terminalHeight:
       typeof record.terminalHeight === 'number' && Number.isFinite(record.terminalHeight)
@@ -521,6 +552,8 @@ function sameState(left: UiState, right: UiState): boolean {
     left.sidebarOpen === right.sidebarOpen &&
     left.sidebarWidth === right.sidebarWidth &&
     left.assistantWidth === right.assistantWidth &&
+    left.assistantComposerHeight === right.assistantComposerHeight &&
+    left.liveOperatorComposerHeight === right.liveOperatorComposerHeight &&
     left.terminalOpen === right.terminalOpen &&
     left.terminalHeight === right.terminalHeight &&
     left.terminalMaximized === right.terminalMaximized &&

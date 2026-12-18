@@ -18,6 +18,29 @@ export const HUD_MARGIN = 12;
 /** Below this distance a pointer gesture is a click, at or above it a drag. */
 export const HUD_DRAG_THRESHOLD = 4;
 
+/** Gap between the floating checkpoint icon and its attached side panel. */
+export const HUD_PANEL_GAP = 8;
+/** Floor for the panel width on tiny viewports. */
+export const HUD_PANEL_MIN_WIDTH = 160;
+/** Preferred panel width for a normal prompt. */
+export const HUD_PANEL_DESIRED_WIDTH = 420;
+/** Preferred panel width for a multi-line prompt so it stays readable. */
+export const HUD_PANEL_WIDE_WIDTH = 560;
+/** Below this much room above, the panel prefers to hang below the icon. */
+export const HUD_PANEL_MIN_ABOVE = 220;
+
+/** Placement of the expanded surface maintaining its attachment to the checkpoint. */
+export interface HudPanelLayout {
+  /** Panel sits to the left of the icon, right edges 8px apart. */
+  alignRight: boolean;
+  /** Panel width clamped to the available side. */
+  width: number;
+  /** Panel hangs below the icon instead of growing above it. */
+  placeBelow: boolean;
+  /** Maximum panel height that still stays inside the viewport margins. */
+  maxHeight: number;
+}
+
 /** Keeps the icon fully inside the viewport, even on a tiny window. */
 export function clampHudPosition(
   point: HudPoint,
@@ -42,6 +65,43 @@ export function defaultHudPosition(viewport: { width: number; height: number }):
 /** A hand tremor is still a click; only real travel starts a drag. */
 export function isHudDrag(start: HudPoint, end: HudPoint): boolean {
   return Math.hypot(end.x - start.x, end.y - start.y) >= HUD_DRAG_THRESHOLD;
+}
+
+/**
+ * Places the expanded panel beside the checkpoint without ever detaching it or
+ * letting reply content push the composer outside the viewport. Pure so the
+ * attachment, side choice, flip and clamping rules stay testable.
+ */
+export function hudPanelLayout(
+  icon: HudPoint,
+  preferredWidth: number,
+  viewport: { width: number; height: number }
+): HudPanelLayout {
+  // The panel stays 8px from the icon on whichever side has more room.
+  const roomLeft = Math.max(0, icon.x - HUD_PANEL_GAP - HUD_MARGIN);
+  const roomRight = Math.max(
+    0,
+    viewport.width - (icon.x + HUD_SIZE + HUD_PANEL_GAP) - HUD_MARGIN
+  );
+  const alignRight = roomLeft >= roomRight;
+  const sideRoom = alignRight ? roomLeft : roomRight;
+  const width = Math.max(HUD_PANEL_MIN_WIDTH, Math.min(preferredWidth, sideRoom));
+
+  // Above the icon the panel is bottom-aligned with it; below the icon it starts
+  // one gap under its bottom edge. Both keep HUD_MARGIN clear of the viewport.
+  const roomAbove = Math.max(0, icon.y + HUD_SIZE - HUD_MARGIN);
+  const roomBelow = Math.max(
+    0,
+    viewport.height - (icon.y + HUD_SIZE + HUD_PANEL_GAP) - HUD_MARGIN
+  );
+  const placeBelow = roomAbove < HUD_PANEL_MIN_ABOVE && roomBelow > roomAbove;
+  const verticalRoom = placeBelow ? roomBelow : roomAbove;
+  const maxHeight = Math.max(
+    120,
+    Math.min(viewport.height - HUD_MARGIN * 2, verticalRoom)
+  );
+
+  return { alignRight, width, placeBelow, maxHeight };
 }
 
 /** Reuses the voice summary cleanup so the HUD never shows a markdown block. */
@@ -71,39 +131,4 @@ export function latestReplySeq(turns: Turn[]): number | null {
 /** The floating surface yields to the full drawer; only one composer is visible. */
 export function hudVisible(enabled: boolean, drawerOpen: boolean): boolean {
   return enabled && !drawerOpen;
-}
-
-/** Height of one composer text line; 13 px at 1.5 line-height, rounded up. */
-export const COMPOSER_LINE_HEIGHT = 20;
-/** Vertical padding of the composer textarea, included by `scrollHeight`. */
-export const COMPOSER_PADDING_Y = 4;
-/** Rows a pasted prompt shows before it scrolls internally. */
-export const COMPOSER_MAX_ROWS = 6;
-/** Rows the explicit expand toggle exposes for a very long prompt. */
-export const COMPOSER_EXPANDED_ROWS = 16;
-
-/** Text height only, so the composer padding is not counted as a line. */
-export function composerContentHeight(scrollHeight: number): number {
-  const height = Number.isFinite(scrollHeight) ? scrollHeight : 0;
-  return Math.max(0, height - COMPOSER_PADDING_Y);
-}
-
-/**
- * Rows the textarea needs for `scrollHeight`, clamped so a long paste scrolls
- * instead of pushing the composer over the canvas.
- */
-export function composerRows(scrollHeight: number, expanded: boolean): number {
-  const max = expanded ? COMPOSER_EXPANDED_ROWS : COMPOSER_MAX_ROWS;
-  const raw = Number.isFinite(scrollHeight) ? Math.ceil(scrollHeight / COMPOSER_LINE_HEIGHT) : 1;
-  return Math.max(1, Math.min(max, raw));
-}
-
-/** A wrapped or multi-line prompt widens the floating card so every line is readable. */
-export function composerWide(value: string, rows: number): boolean {
-  return rows > 1 || value.includes('\n');
-}
-
-/** The expand/collapse control appears only when the prompt exceeds the six-row window. */
-export function showsComposerToggle(contentRows: number): boolean {
-  return contentRows > COMPOSER_MAX_ROWS;
 }

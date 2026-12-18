@@ -47,6 +47,45 @@ import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
 import { normalizeSchemaRecord } from './lib/schema';
 import { normalizeBlueprintCheck, type BlueprintCheckResult, type BlueprintPatch } from './lib/blueprintCheck';
+import {
+  normalizeSkill,
+  normalizeSkillList,
+  normalizeGoalDetail,
+  normalizeGoalList,
+  normalizeGoalRecord,
+  normalizeGoalRevision,
+  normalizeGoalState,
+  normalizePlanList,
+  normalizePlanRecord,
+  type SkillListResult,
+  type SkillRecord,
+  type GoalDetailResult,
+  type GoalListResult,
+  type GoalRecord,
+  type GoalRevision,
+  type GoalState,
+  type PlanRecord,
+} from './lib/goals';
+import {
+  normalizeTypeDefinition,
+  normalizeTypeList,
+  type TypeDefinition,
+} from './lib/typeDefs';
+import {
+  normalizeAnnotation,
+  normalizeAnnotationList,
+  normalizeAnnotationReply,
+  type Annotation,
+  type AnnotationListResult,
+  type AnnotationReply,
+} from './lib/annotations';
+import {
+  normalizeChangeBlueprint,
+  normalizeChangeList,
+  type ChangeBlueprint,
+  type ChangeListResult,
+  type ChangePreviewRequest,
+} from './lib/changeBlueprints';
 
 const SCOPES_URL = '/api/scopes';
 const DEFAULT_GRAPH_URL = '/api/fn-graph.json';
@@ -1565,4 +1604,478 @@ function buildObjectArg(
     built[name] = Object.prototype.hasOwnProperty.call(flatArgs, name) ? flatArgs[name] : value;
   }
   return built;
+}
+
+function goalScopeUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) throw new Error('goals are unavailable in compatibility mode');
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}`;
+}
+
+function goalRecordFrom(raw: unknown, label: string): GoalRecord {
+  const goal = normalizeGoalRecord(isRecord(raw) && 'goal' in raw ? raw.goal : raw);
+  if (!goal) throw new SyntaxError(`${label} did not return a goal`);
+  return goal;
+}
+
+/** Load every goal in the scope plus the active goal/skill pointers. */
+export async function fetchGoals(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<GoalListResult> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goals`, { signal });
+  return normalizeGoalList(raw);
+}
+
+/** Import a goal from `{ title, intent, constraints? }` or `{ text }`. */
+export async function createGoal(
+  scope: ScopeDescriptor,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return goalRecordFrom(raw, url);
+}
+
+/** Read one goal with its revisions and plans. */
+export async function fetchGoalDetail(
+  scope: ScopeDescriptor,
+  goalId: string,
+  signal?: AbortSignal
+): Promise<GoalDetailResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`,
+    { signal }
+  );
+  return normalizeGoalDetail(raw);
+}
+
+/** Apply a user edit as a new approved goal revision. */
+export async function updateGoal(
+  scope: ScopeDescriptor,
+  goalId: string,
+  payload: unknown,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return goalRecordFrom(raw, url);
+}
+
+/** Delete one goal with its revisions and plans. */
+export async function deleteGoal(
+  scope: ScopeDescriptor,
+  goalId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** Approve a proposed goal revision; it becomes the live goal. */
+export async function approveGoalRevision(
+  scope: ScopeDescriptor,
+  goalId: string,
+  revision: number,
+  signal?: AbortSignal
+): Promise<GoalRecord> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}/revisions/${revision}/approve`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return goalRecordFrom(raw, url);
+}
+
+/** Reject a proposed goal revision; the live goal stays unchanged. */
+export async function rejectGoalRevision(
+  scope: ScopeDescriptor,
+  goalId: string,
+  revision: number,
+  signal?: AbortSignal
+): Promise<GoalRevision> {
+  const url = `${goalScopeUrl(scope)}/goals/${encodeURIComponent(goalId)}/revisions/${revision}/reject`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  const parsed = normalizeGoalRevision(raw);
+  if (!parsed) throw new SyntaxError(`${url} did not return a goal revision`);
+  return parsed;
+}
+
+/** List the builtin and custom skills with the active skill id. */
+export async function fetchSkills(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<SkillListResult> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/skills`, { signal });
+  return normalizeSkillList(raw);
+}
+
+function skillFrom(raw: unknown, label: string): SkillRecord {
+  const skill = normalizeSkill(isRecord(raw) && 'skill' in raw ? raw.skill : raw);
+  if (!skill) throw new SyntaxError(`${label} did not return a skill`);
+  return skill;
+}
+
+/** Import a custom skill. */
+export async function createSkill(
+  scope: ScopeDescriptor,
+  payload: { name: string; description?: string; instructions: string },
+  signal?: AbortSignal
+): Promise<SkillRecord> {
+  const url = `${goalScopeUrl(scope)}/skills`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return skillFrom(raw, url);
+}
+
+/** Update a custom skill (the builtin skill is immutable). */
+export async function updateSkill(
+  scope: ScopeDescriptor,
+  skillId: string,
+  payload: { name: string; description?: string; instructions: string },
+  signal?: AbortSignal
+): Promise<SkillRecord> {
+  const url = `${goalScopeUrl(scope)}/skills/${encodeURIComponent(skillId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return skillFrom(raw, url);
+}
+
+/** Delete a custom skill. */
+export async function deleteSkill(
+  scope: ScopeDescriptor,
+  skillId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/skills/${encodeURIComponent(skillId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** List project type/model definitions (schema 21). */
+export async function fetchTypes(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<TypeDefinition[]> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/types`, { signal });
+  return normalizeTypeList(raw);
+}
+
+function typeFrom(raw: unknown, label: string): TypeDefinition {
+  const definition = normalizeTypeDefinition(raw);
+  if (!definition) throw new SyntaxError(`${label} did not return a type definition`);
+  return definition;
+}
+
+/** Create one project type/model definition. */
+export async function createType(
+  scope: ScopeDescriptor,
+  payload: Partial<TypeDefinition>,
+  signal?: AbortSignal
+): Promise<TypeDefinition> {
+  const url = `${goalScopeUrl(scope)}/types`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return typeFrom(raw, url);
+}
+
+/** Update one type/model definition. */
+export async function updateType(
+  scope: ScopeDescriptor,
+  typeId: string,
+  payload: Partial<TypeDefinition>,
+  signal?: AbortSignal
+): Promise<TypeDefinition> {
+  const url = `${goalScopeUrl(scope)}/types/${encodeURIComponent(typeId)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return typeFrom(raw, url);
+}
+
+/** Delete one type/model definition. */
+export async function deleteType(
+  scope: ScopeDescriptor,
+  typeId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/types/${encodeURIComponent(typeId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** List annotations and exact status counts; filter defaults to all. */
+export async function fetchAnnotations(
+  scope: ScopeDescriptor,
+  status: string = 'all',
+  signal?: AbortSignal
+): Promise<AnnotationListResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/annotations?status=${encodeURIComponent(status)}`,
+    { signal }
+  );
+  return normalizeAnnotationList(raw);
+}
+
+function annotationFrom(raw: unknown, label: string): Annotation {
+  const annotation = normalizeAnnotation(raw);
+  if (!annotation) throw new SyntaxError(`${label} did not return an annotation`);
+  return annotation;
+}
+
+/** Create one user annotation; the target id/kind should name an existing object. */
+export async function createAnnotation(
+  scope: ScopeDescriptor,
+  payload: {
+    targetKind: string;
+    targetId: string;
+    targetName?: string;
+    title: string;
+    body: string;
+  },
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return annotationFrom(raw, url);
+}
+
+/** Read one annotation with its replies. */
+export async function fetchAnnotationDetail(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<{ annotation: Annotation; replies: AnnotationReply[] }> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}`;
+  const raw = await requestJsonDetailed(url, { signal });
+  const record = isRecord(raw) ? raw : {};
+  const annotation = annotationFrom(record, url);
+  const replies = Array.isArray(record.replies)
+    ? record.replies
+        .map(normalizeAnnotationReply)
+        .filter((reply): reply is AnnotationReply => Boolean(reply))
+    : [];
+  return { annotation, replies };
+}
+
+/** Explicit user click: mark one annotation resolved. */
+export async function resolveAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/resolve`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** Explicit user click: dismiss one annotation (kept as history, not deleted). */
+export async function dismissAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/dismiss`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** Reopen a resolved or dismissed annotation. */
+export async function reopenAnnotation(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/reopen`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** Mark one annotation in progress when its prompt is actually sent to the assistant. */
+export async function markAnnotationInProgress(
+  scope: ScopeDescriptor,
+  annotationId: string,
+  signal?: AbortSignal
+): Promise<Annotation> {
+  const url = `${goalScopeUrl(scope)}/annotations/${encodeURIComponent(annotationId)}/in-progress`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return annotationFrom(raw, url);
+}
+
+/** List change blueprint previews/apply history with status counts. */
+export async function fetchChangeBlueprints(
+  scope: ScopeDescriptor,
+  status: string = 'all',
+  signal?: AbortSignal
+): Promise<ChangeListResult> {
+  const raw = await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/change-blueprints?status=${encodeURIComponent(status)}`,
+    { signal }
+  );
+  return normalizeChangeList(raw);
+}
+
+function changeBlueprintFrom(raw: unknown, label: string): ChangeBlueprint {
+  const blueprint = normalizeChangeBlueprint(raw);
+  if (!blueprint) throw new SyntaxError(`${label} did not return a change blueprint`);
+  return blueprint;
+}
+
+/** Always create a preview; the server fills base hashes from current files. */
+export async function createChangeBlueprint(
+  scope: ScopeDescriptor,
+  payload: ChangePreviewRequest,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Guarded apply: verifies base hashes/spans, writes spans, rescans, resolves annotations. */
+export async function applyChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/apply`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Explicit user promotion of an already-applied blueprint. */
+export async function promoteChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/promote`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** Reject a preview blueprint without touching files. */
+export async function rejectChangeBlueprint(
+  scope: ScopeDescriptor,
+  blueprintId: string,
+  signal?: AbortSignal
+): Promise<ChangeBlueprint> {
+  const url = `${goalScopeUrl(scope)}/change-blueprints/${encodeURIComponent(blueprintId)}/reject`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return changeBlueprintFrom(raw, url);
+}
+
+/** List saved plans, optionally for one goal. */
+export async function fetchPlans(
+  scope: ScopeDescriptor,
+  goalId?: string,
+  signal?: AbortSignal
+): Promise<PlanRecord[]> {
+  const base = `${goalScopeUrl(scope)}/plans`;
+  const url = goalId ? `${base}?goalId=${encodeURIComponent(goalId)}` : base;
+  const raw = await requestJsonDetailed(url, { signal });
+  return normalizePlanList(raw);
+}
+
+/** Read one plan with its ordered patches. */
+export async function fetchPlan(
+  scope: ScopeDescriptor,
+  planId: string,
+  signal?: AbortSignal
+): Promise<PlanRecord> {
+  const url = `${goalScopeUrl(scope)}/plans/${encodeURIComponent(planId)}`;
+  const raw = await requestJsonDetailed(url, { signal });
+  const plan = normalizePlanRecord(isRecord(raw) && 'plan' in raw ? raw.plan : raw);
+  if (!plan) throw new SyntaxError(`${url} did not return a plan`);
+  return plan;
+}
+
+/** Create or replace one plan; the server validates referenced blocks. */
+export async function savePlan(
+  scope: ScopeDescriptor,
+  plan: unknown,
+  signal?: AbortSignal
+): Promise<PlanRecord> {
+  const url = `${goalScopeUrl(scope)}/plans`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(plan),
+    signal,
+  });
+  const saved = normalizePlanRecord(isRecord(raw) && 'plan' in raw ? raw.plan : raw);
+  if (!saved) throw new SyntaxError(`${url} did not return a plan`);
+  return saved;
+}
+
+/** Delete one saved plan. */
+export async function deletePlan(
+  scope: ScopeDescriptor,
+  planId: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestJsonDetailed(
+    `${goalScopeUrl(scope)}/plans/${encodeURIComponent(planId)}`,
+    { method: 'DELETE', signal }
+  );
+}
+
+/** Read the active goal/skill pointers. */
+export async function fetchGoalState(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<GoalState> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goal-state`, { signal });
+  return normalizeGoalState(raw);
+}
+
+/** Select the active goal and/or skill. */
+export async function updateGoalState(
+  scope: ScopeDescriptor,
+  patch: { activeGoalId?: string | null; activeSkillId?: string | null },
+  signal?: AbortSignal
+): Promise<GoalState> {
+  const raw = await requestJsonDetailed(`${goalScopeUrl(scope)}/goal-state`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+    signal,
+  });
+  return normalizeGoalState(raw);
 }

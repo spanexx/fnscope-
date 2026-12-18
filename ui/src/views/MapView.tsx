@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Crosshair } from 'lucide-react';
 import Badge from '../components/Badge';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import { indexFunctions, isEntryPointCandidate, languageForPath } from '../lib/graph';
 import { resolveSelection } from '../lib/selection';
 import type { CallerRef, FnRecord, Step } from '../lib/types';
@@ -124,8 +125,16 @@ export default function MapView(props: CanvasViewProps) {
               </Badge>
               {isEntryPointCandidate(fn) ? <Badge tone="accent">entry point</Badge> : null}
             </div>
-            <div className="mt-2 break-words font-mono text-[16px] leading-6 text-ink">
-              {signature(fn)}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="break-words font-mono text-[16px] leading-6 text-ink">
+                {signature(fn)}
+              </span>
+              <AnnotateTargetButton
+                targetKind="function"
+                targetId={fn.id}
+                targetName={fn.name}
+                showLabel
+              />
             </div>
             <p className="mt-2 text-[13px] leading-5 text-muted">
               {fn.description || 'No description in the manifest.'}
@@ -201,20 +210,29 @@ function MapCallerCard({
           <div className="truncate font-mono text-[13px] text-ink">{caller.name}()</div>
           <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{caller.module}</div>
         </div>
-        {target ? (
-          <button
-            type="button"
-            onClick={() => onCaller(target.id)}
-            className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/10 px-1.5 py-0.5 font-mono text-[11px] text-info transition-colors hover:bg-info/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            Jump
-            <ArrowDownLeft className="h-2.5 w-2.5" aria-hidden="true" />
-          </button>
-        ) : (
-          <span className="shrink-0 rounded border border-line-strong px-1.5 py-0.5 font-mono text-[10px] text-faint">
-            {caller.fnId ? 'outside scope' : 'external'}
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {target ? (
+            <AnnotateTargetButton
+              targetKind="function"
+              targetId={target.id}
+              targetName={target.name}
+            />
+          ) : null}
+          {target ? (
+            <button
+              type="button"
+              onClick={() => onCaller(target.id)}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/10 px-1.5 py-0.5 font-mono text-[11px] text-info transition-colors hover:bg-info/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              Jump
+              <ArrowDownLeft className="h-2.5 w-2.5" aria-hidden="true" />
+            </button>
+          ) : (
+            <span className="shrink-0 rounded border border-line-strong px-1.5 py-0.5 font-mono text-[10px] text-faint">
+              {caller.fnId ? 'outside scope' : 'external'}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -246,23 +264,31 @@ function MapCalleeCard({
     );
   }
   return (
-    <button
-      type="button"
-      onClick={() => onCallee(target.id)}
+    <div
       data-run-active={active || undefined}
       data-highlighted={highlighted ? 'true' : undefined}
-      className={`w-full rounded-lg border bg-panel p-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+      className={`relative rounded-lg border bg-panel p-2.5 transition-colors ${
         active
           ? 'run-callee-active border-accent/50 bg-accent/[0.06]'
           : 'border-line hover:border-ok/30 hover:bg-ok/[0.04]'
       } ${highlighted ? 'ring-2 ring-warn' : ''}`}
     >
-      <div className="flex items-center justify-between gap-2">
+      <button
+        type="button"
+        onClick={() => onCallee(target.id)}
+        className="flex w-full items-center justify-between gap-2 pr-7 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      >
         <span className="truncate font-mono text-[13px] text-ink">{target.name}()</span>
         <ArrowRight className={`h-3 w-3 shrink-0 ${active ? 'text-accent' : 'text-ok/70'}`} aria-hidden="true" />
-      </div>
-      <div className="mt-0.5 truncate text-[11px] text-muted">{step.title}</div>
-    </button>
+      </button>
+      <div className="mt-0.5 truncate pr-7 text-[11px] text-muted">{step.title}</div>
+      <AnnotateTargetButton
+        targetKind="function"
+        targetId={target.id}
+        targetName={target.name}
+        className="absolute right-1 top-1.5 h-5 px-1"
+      />
+    </div>
   );
 }
 

@@ -15,18 +15,21 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    BlueprintSnapshot, CallerRef, DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache,
-    EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge, FunctionSchemaLink, Parameter,
-    ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField, SchemaRecord,
-    SchemaRelation, Step, StepKind, SymbolBreadcrumb,
+    default_skill, skill_folder_slug, skill_slug, Annotation, AnnotationCounts, AnnotationDetail,
+    AnnotationReply, BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch,
+    DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph,
+    FnRecord, FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState,
+    Parameter, PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape,
+    ScannedMerge, SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind,
+    SymbolBreadcrumb, TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 18;
+pub const STORE_SCHEMA_VERSION: i64 = 23;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -403,6 +406,9 @@ impl Store {
                 input_ids_json TEXT NOT NULL DEFAULT '[]',
                 output TEXT NOT NULL,
                 detail TEXT NOT NULL,
+                line INTEGER,
+                end_line INTEGER,
+                code_hash TEXT,
                 PRIMARY KEY (project_id, function_id, position)
             );
             CREATE TABLE IF NOT EXISTS callers (
@@ -653,8 +659,174 @@ impl Store {
                 ON symbol_breadcrumbs(def_file);
             CREATE INDEX IF NOT EXISTS symbol_breadcrumbs_caller_file
                 ON symbol_breadcrumbs(caller_file);
+            CREATE TABLE IF NOT EXISTS goals (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                constraints_json TEXT NOT NULL DEFAULT '[]',
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS goal_revisions (
+                project_id INTEGER NOT NULL,
+                id TEXT NOT NULL,
+                goal_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                constraints_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL,
+                author TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id),
+                UNIQUE(project_id, goal_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS skills (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                instructions TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS plans (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                goal_id TEXT NOT NULL,
+                goal_revision INTEGER NOT NULL,
+                skill_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS plan_patches (
+                project_id INTEGER NOT NULL,
+                plan_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'planned',
+                schema_ids_json TEXT NOT NULL DEFAULT '[]',
+                draft_ids_json TEXT NOT NULL DEFAULT '[]',
+                depends_on_json TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (project_id, plan_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS project_goal_state (
+                project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                active_goal_id TEXT,
+                active_skill_id TEXT NOT NULL DEFAULT 'builtin-default',
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS type_definitions (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'model',
+                description TEXT NOT NULL DEFAULT '',
+                fields_json TEXT NOT NULL DEFAULT '[]',
+                definition TEXT NOT NULL DEFAULT '',
+                source_file TEXT,
+                origin TEXT NOT NULL DEFAULT 'authored',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS annotations (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                target_kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                target_name TEXT,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                author TEXT NOT NULL DEFAULT 'user',
+                change_id TEXT,
+                resolved_by TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS annotation_replies (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                annotation_id TEXT NOT NULL,
+                author TEXT NOT NULL,
+                body TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'note',
+                change_id TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS change_blueprints (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                annotation_ids_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'preview',
+                created_by TEXT NOT NULL DEFAULT 'user',
+                applied_at TEXT,
+                promoted_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS change_blueprint_patches (
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                blueprint_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                id TEXT NOT NULL,
+                proposed_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'preview',
+                applied_at TEXT,
+                PRIMARY KEY (project_id, blueprint_id, position)
+            );
             "#,
         )?;
+        // Schema 20: concepts became project-local skills. Move old rows and columns in place
+        // so every existing goal/concept database survives the upgrade.
+        let has_old_skills_table: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_old_skills_table > 0 {
+            connection.execute_batch(
+                r#"
+                INSERT OR REPLACE INTO skills
+                    (project_id, id, name, description, instructions, created_at, updated_at)
+                SELECT project_id, id, name, description, instructions, created_at, updated_at
+                FROM concepts;
+                DROP TABLE concepts;
+                "#,
+            )?;
+        }
+        let plan_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(plans)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if plan_columns.iter().any(|name| name == "concept_id") {
+            connection.execute_batch("ALTER TABLE plans RENAME COLUMN concept_id TO skill_id")?;
+        }
+        let state_columns: Vec<String> = connection
+            .prepare("PRAGMA table_info(project_goal_state)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if state_columns.iter().any(|name| name == "active_concept_id") {
+            connection.execute_batch(
+                "ALTER TABLE project_goal_state RENAME COLUMN active_concept_id TO active_skill_id",
+            )?;
+        }
         // Add the ID columns in place so existing project history survives the upgrade.
         for (table, column, statement) in [
             (
@@ -706,6 +878,17 @@ impl Store {
                 "fn_schema_edges",
                 "target_id",
                 "ALTER TABLE fn_schema_edges ADD COLUMN target_id TEXT NOT NULL DEFAULT ''",
+            ),
+            ("steps", "line", "ALTER TABLE steps ADD COLUMN line INTEGER"),
+            (
+                "steps",
+                "end_line",
+                "ALTER TABLE steps ADD COLUMN end_line INTEGER",
+            ),
+            (
+                "steps",
+                "code_hash",
+                "ALTER TABLE steps ADD COLUMN code_hash TEXT",
             ),
             (
                 "assistant_messages",
@@ -987,8 +1170,8 @@ impl Store {
                 transaction.execute(
                     "INSERT INTO steps
                      (project_id, function_id, position, id, kind, calls_fn_id, title, code,
-                      inputs_json, input_ids_json, output, detail)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                      inputs_json, input_ids_json, output, detail, line, end_line, code_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         project_id,
                         function.id,
@@ -1002,6 +1185,9 @@ impl Store {
                         serde_json::to_string(&step.input_ids)?,
                         step.output,
                         step.detail,
+                        step.line.map(i64::from),
+                        step.end_line.map(i64::from),
+                        step.code_hash,
                     ],
                 )?;
             }
@@ -1186,6 +1372,7 @@ impl Store {
             ],
         )?;
         transaction.commit()?;
+        write_skill_file(Path::new(&root), &default_skill())?;
 
         Ok(summary)
     }
@@ -2104,7 +2291,8 @@ impl Store {
         function_id: &str,
     ) -> Result<Vec<Step>> {
         let mut statement = connection.prepare(
-            "SELECT id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail
+            "SELECT id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail,
+                    line, end_line, code_hash
              FROM steps
              WHERE project_id = (SELECT id FROM projects WHERE root = ?1)
                AND function_id = ?2 ORDER BY position",
@@ -2120,12 +2308,27 @@ impl Store {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         })?;
         let mut steps = Vec::new();
         for row in rows {
-            let (id, kind, calls_fn_id, title, code, inputs_json, input_ids_json, output, detail) =
-                row?;
+            let (
+                id,
+                kind,
+                calls_fn_id,
+                title,
+                code,
+                inputs_json,
+                input_ids_json,
+                output,
+                detail,
+                line,
+                end_line,
+                code_hash,
+            ) = row?;
             steps.push(Step {
                 id,
                 kind: parse_step_kind(&kind)?,
@@ -2136,6 +2339,9 @@ impl Store {
                 input_ids: serde_json::from_str(&input_ids_json).unwrap_or_default(),
                 output,
                 detail,
+                line: line.and_then(|value| u32::try_from(value).ok()),
+                end_line: end_line.and_then(|value| u32::try_from(value).ok()),
+                code_hash,
             });
         }
         Ok(steps)
@@ -3201,6 +3407,17 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "change_blueprint_patches",
+            "change_blueprints",
+            "annotation_replies",
+            "annotations",
+            "type_definitions",
+            "plan_patches",
+            "plans",
+            "goal_revisions",
+            "goals",
+            "skills",
+            "project_goal_state",
             "function_schema_links",
             "fn_schema_edges",
             "draft_fn_steps",
@@ -3318,11 +3535,2497 @@ impl Store {
         Ok(())
     }
 
+    /// Resolves a canonical project root to its numeric store key inside a transaction.
+    fn project_id_in(connection: &Connection, root: &Path) -> Result<i64> {
+        let key = canonical_root(root)?;
+        let id: Option<i64> = connection
+            .query_row("SELECT id FROM projects WHERE root = ?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        id.ok_or_else(|| anyhow!("unknown project: {key}"))
+    }
+
+    /// Reads one goal row with its normalized constraint list.
+    fn load_goal(
+        connection: &Connection,
+        project_id: i64,
+        goal_id: &str,
+    ) -> Result<Option<GoalRecord>> {
+        let row: Option<(String, String, String, String, i64, String, String)> = connection
+            .query_row(
+                "SELECT id, title, intent, constraints_json, revision, created_at, updated_at
+                 FROM goals WHERE project_id = ?1 AND id = ?2",
+                params![project_id, goal_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(id, title, intent, constraints, revision, created_at, updated_at)| GoalRecord {
+                id,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                revision,
+                created_at,
+                updated_at,
+            },
+        ))
+    }
+
+    /// Reads the active goal/skill row or the builtin defaults.
+    fn load_goal_state(connection: &Connection, project_id: i64) -> Result<GoalState> {
+        let row: Option<(Option<String>, String)> = connection
+            .query_row(
+                "SELECT active_goal_id, active_skill_id FROM project_goal_state WHERE project_id = ?1",
+                [project_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((active_goal_id, active_skill_id)) => GoalState {
+                active_goal_id,
+                active_skill_id,
+            },
+            None => GoalState::default(),
+        })
+    }
+
+    /// Upserts the project's active goal/skill pointers.
+    fn write_goal_state(
+        connection: &Connection,
+        project_id: i64,
+        state: &GoalState,
+        now: &str,
+    ) -> Result<()> {
+        connection.execute(
+            "INSERT INTO project_goal_state
+             (project_id, active_goal_id, active_skill_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(project_id) DO UPDATE SET
+                active_goal_id = excluded.active_goal_id,
+                active_skill_id = excluded.active_skill_id,
+                updated_at = excluded.updated_at",
+            params![project_id, state.active_goal_id, state.active_skill_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Loads one plan and its ordered patches.
+    fn load_plan(
+        connection: &Connection,
+        project_id: i64,
+        plan_id: &str,
+    ) -> Result<Option<PlanRecord>> {
+        let row: Option<(String, String, String, String, i64, String, String, String)> = connection
+            .query_row(
+                "SELECT id, goal_id, skill_id, title, goal_revision, summary, created_at,
+                            updated_at
+                     FROM plans WHERE project_id = ?1 AND id = ?2",
+                params![project_id, plan_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, goal_id, skill_id, title, goal_revision, summary, created_at, updated_at)) =
+            row
+        else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, title, summary, status, schema_ids_json, draft_ids_json, depends_on_json
+             FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2 ORDER BY position ASC",
+        )?;
+        let rows = statement.query_map(params![project_id, plan_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut patches = Vec::new();
+        for row in rows {
+            let (id, title, summary, status, schema_ids, draft_ids, depends_on) = row?;
+            patches.push(PlanPatch {
+                id,
+                title,
+                summary,
+                status,
+                schema_ids: parse_string_list(&schema_ids),
+                draft_ids: parse_string_list(&draft_ids),
+                depends_on: parse_string_list(&depends_on),
+            });
+        }
+        Ok(Some(PlanRecord {
+            id,
+            goal_id,
+            goal_revision,
+            skill_id,
+            title,
+            summary,
+            patches,
+            created_at,
+            updated_at,
+        }))
+    }
+
+    /// Lists every goal in creation order.
+    pub fn list_goals(&self, root: &Path) -> Result<Vec<GoalRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, title, intent, constraints_json, revision, created_at, updated_at
+             FROM goals WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut goals = Vec::new();
+        for row in rows {
+            let (id, title, intent, constraints, revision, created_at, updated_at) = row?;
+            goals.push(GoalRecord {
+                id,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                revision,
+                created_at,
+                updated_at,
+            });
+        }
+        drop(statement);
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(goals)
+    }
+
+    /// Reads one goal by id.
+    pub fn get_goal(&self, root: &Path, goal_id: &str) -> Result<Option<GoalRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_goal(&connection, project_id, goal_id)
+    }
+
+    /// Imports a user-owned goal, records revision 1 and activates it when none is active.
+    pub fn create_goal(
+        &self,
+        root: &Path,
+        title: &str,
+        intent: &str,
+        constraints: Vec<String>,
+        note: &str,
+    ) -> Result<GoalRecord> {
+        let title = title.trim();
+        let intent = intent.trim();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = normalize_string_list(constraints);
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let now = Utc::now().to_rfc3339();
+        let id = new_assistant_id("goal");
+        tx.execute(
+            "INSERT INTO goals
+             (project_id, id, title, intent, constraints_json, revision, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)",
+            params![project_id, id, title, intent, constraints_json, now],
+        )?;
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, 'approved', 'user', ?7, ?8)",
+            params![
+                project_id,
+                new_assistant_id("rev"),
+                id,
+                title,
+                intent,
+                constraints_json,
+                note.trim(),
+                now,
+            ],
+        )?;
+        let mut state = Self::load_goal_state(&tx, project_id)?;
+        if state.active_goal_id.is_none() {
+            state.active_goal_id = Some(id.clone());
+        }
+        Self::write_goal_state(&tx, project_id, &state, &now)?;
+        tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(GoalRecord {
+            id,
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints,
+            revision: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Applies a user edit as a new approved revision.
+    pub fn update_goal(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        title: &str,
+        intent: &str,
+        constraints: Vec<String>,
+        author: &str,
+        note: &str,
+    ) -> Result<Option<GoalRecord>> {
+        let title = title.trim();
+        let intent = intent.trim();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = normalize_string_list(constraints);
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        let next_revision: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE goals SET title = ?1, intent = ?2, constraints_json = ?3, revision = ?4,
+                              updated_at = ?5
+             WHERE project_id = ?6 AND id = ?7",
+            params![
+                title,
+                intent,
+                constraints_json,
+                next_revision,
+                now,
+                project_id,
+                goal_id
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'approved', ?8, ?9, ?10)",
+            params![
+                project_id,
+                new_assistant_id("rev"),
+                goal_id,
+                next_revision,
+                title,
+                intent,
+                constraints_json,
+                author.trim(),
+                note.trim(),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(Some(GoalRecord {
+            id: existing.id,
+            title: title.to_owned(),
+            intent: intent.to_owned(),
+            constraints,
+            revision: next_revision,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Appends an agent-proposed edit; the live goal stays unchanged until approved.
+    pub fn propose_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        title: Option<&str>,
+        intent: Option<&str>,
+        constraints: Option<Vec<String>>,
+        note: &str,
+    ) -> Result<Option<GoalRevision>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let title = title.unwrap_or(&existing.title).trim().to_owned();
+        let intent = intent.unwrap_or(&existing.intent).trim().to_owned();
+        if title.is_empty() || intent.is_empty() {
+            bail!("goal title and intent are required");
+        }
+        let constraints = constraints
+            .map(normalize_string_list)
+            .unwrap_or_else(|| existing.constraints.clone());
+        let constraints_json = serde_json::to_string(&constraints)?;
+        let now = Utc::now().to_rfc3339();
+        let revision: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+            |row| row.get(0),
+        )?;
+        let id = new_assistant_id("rev");
+        tx.execute(
+            "INSERT INTO goal_revisions
+             (project_id, id, goal_id, revision, title, intent, constraints_json, status, author,
+              note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'proposed', 'agent', ?8, ?9)",
+            params![
+                project_id,
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints_json,
+                note.trim(),
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRevision {
+            id,
+            goal_id: goal_id.to_owned(),
+            revision,
+            title,
+            intent,
+            constraints,
+            status: "proposed".to_owned(),
+            author: "agent".to_owned(),
+            note: note.trim().to_owned(),
+            created_at: now,
+        }))
+    }
+
+    /// Approves a proposed revision and makes it the current goal.
+    pub fn approve_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        revision: i64,
+    ) -> Result<Option<GoalRecord>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let Some(existing) = Self::load_goal(&tx, project_id, goal_id)? else {
+            return Ok(None);
+        };
+        let proposal: Option<(String, String, String, String)> = tx
+            .query_row(
+                "SELECT title, intent, constraints_json, status FROM goal_revisions
+                 WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3 AND status = 'proposed'",
+                params![project_id, goal_id, revision],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((title, intent, constraints_json, _)) = proposal else {
+            return Ok(None);
+        };
+        let constraints = parse_string_list(&constraints_json);
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "UPDATE goal_revisions SET status = 'approved'
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+        )?;
+        tx.execute(
+            "UPDATE goals SET title = ?1, intent = ?2, constraints_json = ?3, revision = ?4,
+                              updated_at = ?5
+             WHERE project_id = ?6 AND id = ?7",
+            params![
+                title,
+                intent,
+                constraints_json,
+                revision,
+                now,
+                project_id,
+                goal_id
+            ],
+        )?;
+        tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(Some(GoalRecord {
+            id: existing.id,
+            title,
+            intent,
+            constraints,
+            revision,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Rejects a proposed revision; the goal stays unchanged.
+    pub fn reject_goal_edit(
+        &self,
+        root: &Path,
+        goal_id: &str,
+        revision: i64,
+    ) -> Result<Option<GoalRevision>> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let row: Option<(String, i64, String, String, String, String, String, String)> = tx
+            .query_row(
+                "SELECT id, revision, title, intent, constraints_json, status, author, created_at
+                 FROM goal_revisions
+                 WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3 AND status = 'proposed'",
+                params![project_id, goal_id, revision],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, rev, title, intent, constraints_json, _, author, created_at)) = row else {
+            return Ok(None);
+        };
+        let note: String = tx.query_row(
+            "SELECT note FROM goal_revisions
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "UPDATE goal_revisions SET status = 'rejected'
+             WHERE project_id = ?1 AND goal_id = ?2 AND revision = ?3",
+            params![project_id, goal_id, revision],
+        )?;
+        tx.commit()?;
+        Ok(Some(GoalRevision {
+            id,
+            goal_id: goal_id.to_owned(),
+            revision: rev,
+            title,
+            intent,
+            constraints: parse_string_list(&constraints_json),
+            status: "rejected".to_owned(),
+            author,
+            note,
+            created_at,
+        }))
+    }
+
+    /// Returns every revision of one goal in ascending revision order.
+    pub fn goal_revisions(&self, root: &Path, goal_id: &str) -> Result<Vec<GoalRevision>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, goal_id, revision, title, intent, constraints_json, status, author,
+                    note, created_at
+             FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2
+             ORDER BY revision ASC",
+        )?;
+        let rows = statement.query_map(params![project_id, goal_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        let mut revisions = Vec::new();
+        for row in rows {
+            let (
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints,
+                status,
+                author,
+                note,
+                created_at,
+            ) = row?;
+            revisions.push(GoalRevision {
+                id,
+                goal_id,
+                revision,
+                title,
+                intent,
+                constraints: parse_string_list(&constraints),
+                status,
+                author,
+                note,
+                created_at,
+            });
+        }
+        Ok(revisions)
+    }
+
+    /// Deletes one goal with its revisions, plans and patches.
+    pub fn delete_goal(&self, root: &Path, goal_id: &str) -> Result<bool> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM goals WHERE project_id = ?1 AND id = ?2",
+                params![project_id, goal_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1
+             AND plan_id IN (SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2)",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM plans WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM goal_revisions WHERE project_id = ?1 AND goal_id = ?2",
+            params![project_id, goal_id],
+        )?;
+        tx.execute(
+            "DELETE FROM goals WHERE project_id = ?1 AND id = ?2",
+            params![project_id, goal_id],
+        )?;
+        let state = Self::load_goal_state(&tx, project_id)?;
+        if state.active_goal_id.as_deref() == Some(goal_id) {
+            let next: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM goals WHERE project_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                    [project_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let next_state = GoalState {
+                active_goal_id: next,
+                active_skill_id: state.active_skill_id,
+            };
+            let now = Utc::now().to_rfc3339();
+            Self::write_goal_state(&tx, project_id, &next_state, &now)?;
+        }
+        tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(true)
+    }
+
+    /// Lists the builtin skill followed by project custom skills.
+    pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut skills = vec![default_skill()];
+        let mut statement = connection.prepare(
+            "SELECT id, name, description, instructions, created_at, updated_at
+             FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, name, description, instructions, created_at, updated_at) = row?;
+            skills.push(SkillRecord {
+                id,
+                name,
+                description,
+                instructions,
+                builtin: false,
+                created_at,
+                updated_at,
+            });
+        }
+        sync_skill_files(Path::new(&canonical_root(root)?), &skills)?;
+        Ok(skills)
+    }
+
+    /// Reads one skill by id, including the builtin default.
+    pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
+        let project_root = PathBuf::from(canonical_root(root)?);
+        if skill_id == DEFAULT_SKILL_ID || skill_id.trim().is_empty() {
+            let skill = default_skill();
+            write_skill_file(&project_root, &skill)?;
+            return Ok(Some(skill));
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let row: Option<(String, String, String, String, String, String)> = connection
+            .query_row(
+                "SELECT id, name, description, instructions, created_at, updated_at
+                 FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let skill = row.map(
+            |(id, name, description, instructions, created_at, updated_at)| SkillRecord {
+                id,
+                name,
+                description,
+                instructions,
+                builtin: false,
+                created_at,
+                updated_at,
+            },
+        );
+        if let Some(skill) = &skill {
+            write_skill_file(&project_root, skill)?;
+        }
+        Ok(skill)
+    }
+
+    /// Imports a custom planning skill for one project.
+    pub fn create_skill(
+        &self,
+        root: &Path,
+        name: &str,
+        description: &str,
+        instructions: &str,
+    ) -> Result<SkillRecord> {
+        let name = name.trim();
+        let instructions = instructions.trim();
+        if name.is_empty() || instructions.is_empty() {
+            bail!("skill name and instructions are required");
+        }
+        let id = new_assistant_id("skill");
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let candidate = SkillRecord {
+            id: id.clone(),
+            name: name.to_owned(),
+            builtin: false,
+            ..SkillRecord::default()
+        };
+        let slug = skill_folder_slug(&candidate);
+        if slug == DEFAULT_SKILL_ID {
+            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        }
+        let existing = {
+            let mut statement =
+                connection.prepare("SELECT id, name FROM skills WHERE project_id = ?1")?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (existing_id, existing_name) in existing {
+            if existing_name.eq_ignore_ascii_case(name) {
+                bail!("a skill named `{name}` already exists");
+            }
+            let existing_skill = SkillRecord {
+                id: existing_id,
+                name: existing_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            if skill_folder_slug(&existing_skill) == slug {
+                bail!("a skill with the same folder name `{slug}` already exists");
+            }
+        }
+        connection.execute(
+            "INSERT INTO skills
+             (project_id, id, name, description, instructions, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![project_id, id, name, description.trim(), instructions, now],
+        )?;
+        let skill = SkillRecord {
+            id,
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        write_skill_file(Path::new(&canonical_root(root)?), &skill)?;
+        Ok(skill)
+    }
+
+    /// Updates a custom skill; the builtin skill is immutable.
+    pub fn update_skill(
+        &self,
+        root: &Path,
+        skill_id: &str,
+        name: &str,
+        description: &str,
+        instructions: &str,
+    ) -> Result<Option<SkillRecord>> {
+        if skill_id == DEFAULT_SKILL_ID {
+            bail!("the builtin skill cannot be edited");
+        }
+        let name = name.trim();
+        let instructions = instructions.trim();
+        if name.is_empty() || instructions.is_empty() {
+            bail!("skill name and instructions are required");
+        }
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let candidate = SkillRecord {
+            id: skill_id.to_owned(),
+            name: name.to_owned(),
+            builtin: false,
+            ..SkillRecord::default()
+        };
+        let slug = skill_folder_slug(&candidate);
+        if slug == DEFAULT_SKILL_ID {
+            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        }
+        let existing = {
+            let mut statement = connection
+                .prepare("SELECT id, name FROM skills WHERE project_id = ?1 AND id <> ?2")?;
+            let rows = statement.query_map(params![project_id, skill_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (existing_id, existing_name) in existing {
+            if existing_name.eq_ignore_ascii_case(name) {
+                bail!("a skill named `{name}` already exists");
+            }
+            let existing_skill = SkillRecord {
+                id: existing_id,
+                name: existing_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            if skill_folder_slug(&existing_skill) == slug {
+                bail!("a skill with the same folder name `{slug}` already exists");
+            }
+        }
+        let previous_name: Option<String> = connection
+            .query_row(
+                "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let changed = connection.execute(
+            "UPDATE skills SET name = ?1, description = ?2, instructions = ?3, updated_at = ?4
+             WHERE project_id = ?5 AND id = ?6",
+            params![
+                name,
+                description.trim(),
+                instructions,
+                now,
+                project_id,
+                skill_id
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let created_at: String = connection.query_row(
+            "SELECT created_at FROM skills WHERE project_id = ?1 AND id = ?2",
+            params![project_id, skill_id],
+            |row| row.get(0),
+        )?;
+        let skill = SkillRecord {
+            id: skill_id.to_owned(),
+            name: name.to_owned(),
+            description: description.trim().to_owned(),
+            instructions: instructions.to_owned(),
+            builtin: false,
+            created_at,
+            updated_at: now,
+        };
+        let canonical = canonical_root(root)?;
+        let root_path = Path::new(&canonical);
+        write_skill_file(root_path, &skill)?;
+        if let Some(previous_name) = previous_name {
+            let previous = SkillRecord {
+                id: skill_id.to_owned(),
+                name: previous_name,
+                builtin: false,
+                ..SkillRecord::default()
+            };
+            let previous_slug = skill_folder_slug(&previous);
+            if previous_slug != slug {
+                remove_skill_folder(root_path, &previous_slug);
+            }
+        }
+        let legacy_slug = skill_slug(skill_id);
+        if legacy_slug != slug {
+            remove_skill_folder(root_path, &legacy_slug);
+        }
+        Ok(Some(skill))
+    }
+
+    /// Deletes a custom skill; the builtin skill can never be deleted.
+    pub fn delete_skill(&self, root: &Path, skill_id: &str) -> Result<bool> {
+        if skill_id == DEFAULT_SKILL_ID {
+            bail!("the builtin skill cannot be deleted");
+        }
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let deleted_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let deleted = tx.execute(
+            "DELETE FROM skills WHERE project_id = ?1 AND id = ?2",
+            params![project_id, skill_id],
+        )?;
+        if deleted > 0 {
+            let mut state = Self::load_goal_state(&tx, project_id)?;
+            if state.active_skill_id == skill_id {
+                state.active_skill_id = DEFAULT_SKILL_ID.to_owned();
+                let now = Utc::now().to_rfc3339();
+                Self::write_goal_state(&tx, project_id, &state, &now)?;
+            }
+        }
+        tx.commit()?;
+        if deleted > 0 {
+            let canonical = canonical_root(root)?;
+            let root_path = Path::new(&canonical);
+            if let Some(name) = deleted_name {
+                let skill = SkillRecord {
+                    id: skill_id.to_owned(),
+                    name,
+                    builtin: false,
+                    ..SkillRecord::default()
+                };
+                remove_skill_folder(root_path, &skill_folder_slug(&skill));
+            }
+            remove_skill_folder(root_path, &skill_slug(skill_id));
+        }
+        Ok(deleted > 0)
+    }
+
+    /// Creates a project type/model definition; names are unique case-insensitively.
+    pub fn create_type(&self, root: &Path, input: &TypeDefinition) -> Result<TypeDefinition> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            bail!("type name is required");
+        }
+        let id = if input.id.trim().is_empty() {
+            new_assistant_id("type")
+        } else {
+            let id = input.id.trim().to_owned();
+            if id.len() > 128
+                || !id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')
+                })
+            {
+                bail!("invalid type id: {id}");
+            }
+            id
+        };
+        let kind = if input.kind.trim().is_empty() {
+            "model".to_owned()
+        } else {
+            input.kind.trim().to_ascii_lowercase()
+        };
+        let description = input
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let fields: Vec<SchemaField> = input
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let field_name = field.name.trim().to_owned();
+                if field_name.is_empty() {
+                    return Err(anyhow!("type field name is required"));
+                }
+                let field_id = if field.id.trim().is_empty() {
+                    format!("field-{}", index + 1)
+                } else {
+                    field.id.trim().to_owned()
+                };
+                Ok(SchemaField {
+                    id: field_id,
+                    name: field_name,
+                    field_type: field.field_type.trim().to_owned(),
+                    required: field.required,
+                    constraints: field.constraints.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let source_file = input
+            .source_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let existing = {
+            let mut statement = connection
+                .prepare("SELECT id, name FROM type_definitions WHERE project_id = ?1")?;
+            let rows = statement.query_map([project_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let key = fnscope_model::type_name_key(name);
+        for (existing_id, existing_name) in existing {
+            if existing_id == id {
+                bail!("type id already exists: {id}");
+            }
+            if fnscope_model::type_name_key(&existing_name) == key {
+                bail!("a type or model named `{name}` already exists");
+            }
+        }
+        let fields_json = serde_json::to_string(&fields)?;
+        connection.execute(
+            "INSERT INTO type_definitions
+             (project_id, id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                project_id,
+                id,
+                name,
+                kind,
+                description.clone().unwrap_or_default(),
+                fields_json,
+                input.definition.trim(),
+                source_file.clone(),
+                if input.origin.trim().is_empty() {
+                    "authored"
+                } else {
+                    input.origin.trim()
+                },
+                now,
+            ],
+        )?;
+        Ok(TypeDefinition {
+            id,
+            name: name.to_owned(),
+            kind,
+            description,
+            fields,
+            definition: input.definition.trim().to_owned(),
+            source_file,
+            origin: if input.origin.trim().is_empty() {
+                "authored".to_owned()
+            } else {
+                input.origin.trim().to_owned()
+            },
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Lists project type/model definitions in creation order.
+    pub fn list_types(&self, root: &Path) -> Result<Vec<TypeDefinition>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at
+             FROM type_definitions WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                id,
+                name,
+                kind,
+                description,
+                fields_json,
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            ) = row?;
+            out.push(TypeDefinition {
+                id,
+                name,
+                kind,
+                description: Some(description).filter(|text| !text.is_empty()),
+                fields: serde_json::from_str(&fields_json).unwrap_or_default(),
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Reads one type/model definition by id.
+    pub fn get_type(&self, root: &Path, id: &str) -> Result<Option<TypeDefinition>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let row = connection
+            .query_row(
+                "SELECT id, name, kind, description, fields_json, definition, source_file, origin, created_at, updated_at
+                 FROM type_definitions WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row.map(
+            |(
+                id,
+                name,
+                kind,
+                description,
+                fields_json,
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            )| TypeDefinition {
+                id,
+                name,
+                kind,
+                description: Some(description).filter(|text| !text.is_empty()),
+                fields: serde_json::from_str(&fields_json).unwrap_or_default(),
+                definition,
+                source_file,
+                origin,
+                created_at,
+                updated_at,
+            },
+        ))
+    }
+
+    /// Updates one type/model definition while keeping its creation timestamp.
+    pub fn update_type(
+        &self,
+        root: &Path,
+        id: &str,
+        input: &TypeDefinition,
+    ) -> Result<Option<TypeDefinition>> {
+        let existing = self.get_type(root, id)?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        let name = input.name.trim();
+        if name.is_empty() {
+            bail!("type name is required");
+        }
+        let key = fnscope_model::type_name_key(name);
+        let kind = if input.kind.trim().is_empty() {
+            existing.kind.clone()
+        } else {
+            input.kind.trim().to_ascii_lowercase()
+        };
+        let description = input
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let fields: Vec<SchemaField> = input
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let field_name = field.name.trim().to_owned();
+                if field_name.is_empty() {
+                    return Err(anyhow!("type field name is required"));
+                }
+                let field_id = if field.id.trim().is_empty() {
+                    format!("field-{}", index + 1)
+                } else {
+                    field.id.trim().to_owned()
+                };
+                Ok(SchemaField {
+                    id: field_id,
+                    name: field_name,
+                    field_type: field.field_type.trim().to_owned(),
+                    required: field.required,
+                    constraints: field.constraints.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let others = {
+            let mut statement = connection.prepare(
+                "SELECT id, name FROM type_definitions WHERE project_id = ?1 AND id <> ?2",
+            )?;
+            let rows = statement.query_map(params![project_id, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (other_id, other_name) in others {
+            if fnscope_model::type_name_key(&other_name) == key {
+                bail!("a type or model named `{name}` already exists");
+            }
+            let _ = other_id;
+        }
+        connection.execute(
+            "UPDATE type_definitions SET name = ?1, kind = ?2, description = ?3, fields_json = ?4,
+                definition = ?5, source_file = ?6, updated_at = ?7
+             WHERE project_id = ?8 AND id = ?9",
+            params![
+                name,
+                kind,
+                description.clone().unwrap_or_default(),
+                serde_json::to_string(&fields)?,
+                input.definition.trim(),
+                input
+                    .source_file
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty()),
+                now,
+                project_id,
+                id,
+            ],
+        )?;
+        Ok(Some(TypeDefinition {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+            description,
+            fields,
+            definition: input.definition.trim().to_owned(),
+            source_file: input
+                .source_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            origin: existing.origin,
+            created_at: existing.created_at,
+            updated_at: now,
+        }))
+    }
+
+    /// Deletes one type/model definition; returns false when it did not exist.
+    pub fn delete_type(&self, root: &Path, id: &str) -> Result<bool> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let deleted = connection.execute(
+            "DELETE FROM type_definitions WHERE project_id = ?1 AND id = ?2",
+            params![project_id, id],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Creates a user-owned annotation; agents never call this path.
+    pub fn create_annotation(&self, root: &Path, input: &Annotation) -> Result<Annotation> {
+        let target_kind = input.target_kind.trim().to_ascii_lowercase();
+        if !matches!(
+            target_kind.as_str(),
+            "schema" | "draft" | "function" | "type"
+        ) {
+            bail!("annotation target kind must be schema, draft, function or type");
+        }
+        let target_id = input.target_id.trim();
+        if target_id.is_empty() {
+            bail!("annotation target id is required");
+        }
+        let title = input.title.trim();
+        let body = input.body.trim();
+        if title.is_empty() || body.is_empty() {
+            bail!("annotation title and body are required");
+        }
+        let id = new_assistant_id("annotation");
+        let now = Utc::now().to_rfc3339();
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        connection.execute(
+            "INSERT INTO annotations
+             (project_id, id, target_kind, target_id, target_name, title, body, status, author,
+              change_id, resolved_by, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', 'user', NULL, NULL, ?8, ?8)",
+            params![
+                project_id,
+                id,
+                target_kind,
+                target_id,
+                input
+                    .target_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty()),
+                title,
+                body,
+                now,
+            ],
+        )?;
+        Ok(Annotation {
+            id,
+            target_kind,
+            target_id: target_id.to_owned(),
+            target_name: input
+                .target_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            title: title.to_owned(),
+            body: body.to_owned(),
+            status: "open".to_owned(),
+            author: "user".to_owned(),
+            change_id: None,
+            resolved_by: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Lists annotations, optionally filtered by `open`, `stale`, `resolved`,
+    /// `dismissed`, `active` (`open` + `stale`) or `all`.
+    pub fn list_annotations(&self, root: &Path, filter: Option<&str>) -> Result<Vec<Annotation>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let filter = filter.map(str::trim).filter(|value| !value.is_empty());
+        let (clause, exact) = match filter {
+            None | Some("all") => ("", None),
+            Some("active") => (" AND status IN ('open', 'stale', 'in_progress')", None),
+            Some(status @ ("open" | "stale" | "in_progress" | "resolved" | "dismissed")) => {
+                (" AND status = ?2", Some(status))
+            }
+            Some(other) => bail!("unknown annotation status filter: {other}"),
+        };
+        let sql = format!(
+            "SELECT id, target_kind, target_id, target_name, title, body, status, author,
+                    change_id, resolved_by, created_at, updated_at
+             FROM annotations WHERE project_id = ?1{clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+        let mut statement = connection.prepare(&sql)?;
+        let rows = match exact {
+            Some(status) => {
+                statement.query_map(params![project_id, status], annotation_from_row)?
+            }
+            None => statement.query_map(params![project_id], annotation_from_row)?,
+        };
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Returns one annotation by id.
+    pub fn get_annotation(&self, root: &Path, id: &str) -> Result<Option<Annotation>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let annotation = connection
+            .query_row(
+                "SELECT id, target_kind, target_id, target_name, title, body, status, author,
+                        change_id, resolved_by, created_at, updated_at
+                 FROM annotations WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                annotation_from_row,
+            )
+            .optional()?;
+        Ok(annotation)
+    }
+
+    /// Returns replies for one annotation in creation order.
+    pub fn annotation_replies(
+        &self,
+        root: &Path,
+        annotation_id: &str,
+    ) -> Result<Vec<AnnotationReply>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id, annotation_id, author, body, status, change_id, created_at
+             FROM annotation_replies WHERE project_id = ?1 AND annotation_id = ?2
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map(
+            params![project_id, annotation_id],
+            annotation_reply_from_row,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Returns one annotation together with its replies.
+    pub fn annotation_detail(&self, root: &Path, id: &str) -> Result<Option<AnnotationDetail>> {
+        let Some(annotation) = self.get_annotation(root, id)? else {
+            return Ok(None);
+        };
+        let replies = self.annotation_replies(root, id)?;
+        Ok(Some(AnnotationDetail {
+            annotation,
+            replies,
+        }))
+    }
+
+    /// Counts annotations by status; `active` is `open` plus `stale`.
+    pub fn annotation_counts(&self, root: &Path) -> Result<AnnotationCounts> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT status, COUNT(*) FROM annotations WHERE project_id = ?1 GROUP BY status",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = AnnotationCounts::default();
+        for row in rows {
+            let (status, count) = row?;
+            let count = usize::try_from(count).unwrap_or(0);
+            match status.as_str() {
+                "open" => counts.open = count,
+                "stale" => counts.stale = count,
+                "in_progress" => counts.in_progress = count,
+                "resolved" => counts.resolved = count,
+                "dismissed" => counts.dismissed = count,
+                _ => {}
+            }
+        }
+        counts.active = counts.open + counts.stale + counts.in_progress;
+        Ok(counts)
+    }
+
+    /// Updates the user-editable title and body of one annotation.
+    pub fn update_annotation(
+        &self,
+        root: &Path,
+        id: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<Option<Annotation>> {
+        let title = title.trim();
+        let body = body.trim();
+        if title.is_empty() || body.is_empty() {
+            bail!("annotation title and body are required");
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let changed = connection.execute(
+            "UPDATE annotations SET title = ?1, body = ?2, updated_at = ?3
+             WHERE project_id = ?4 AND id = ?5",
+            params![title, body, Utc::now().to_rfc3339(), project_id, id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        drop(connection);
+        self.get_annotation(root, id)
+    }
+
+    /// Sets an annotation status; `resolved_by` is `user` or `apply`, never `agent`.
+    pub fn set_annotation_status(
+        &self,
+        root: &Path,
+        id: &str,
+        status: &str,
+        resolved_by: Option<&str>,
+    ) -> Result<Option<Annotation>> {
+        let status = status.trim().to_ascii_lowercase();
+        if !matches!(
+            status.as_str(),
+            "open" | "stale" | "in_progress" | "resolved" | "dismissed"
+        ) {
+            bail!("unknown annotation status: {status}");
+        }
+        let resolved = if status == "resolved" {
+            let by = resolved_by
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("user");
+            if by != "apply" && by != "user" {
+                bail!("resolved_by must be user or apply");
+            }
+            Some(by.to_owned())
+        } else {
+            None
+        };
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let changed = connection.execute(
+            "UPDATE annotations SET status = ?1, resolved_by = ?2, updated_at = ?3
+             WHERE project_id = ?4 AND id = ?5",
+            params![status, resolved, Utc::now().to_rfc3339(), project_id, id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        drop(connection);
+        self.get_annotation(root, id)
+    }
+
+    /// Appends a reply to an active annotation. Agents may only add `planned`
+    /// proposals; `note` is reserved for user replies.
+    pub fn add_annotation_reply(
+        &self,
+        root: &Path,
+        annotation_id: &str,
+        author: &str,
+        body: &str,
+        status: &str,
+        change_id: Option<&str>,
+    ) -> Result<AnnotationReply> {
+        let author = author.trim().to_ascii_lowercase();
+        if author != "user" && author != "agent" {
+            bail!("annotation reply author must be user or agent");
+        }
+        let status = status.trim().to_ascii_lowercase();
+        if status != "planned" && status != "note" {
+            bail!("annotation reply status must be planned or note");
+        }
+        if author == "agent" && status != "planned" {
+            bail!("agent annotation replies must be planned proposals");
+        }
+        let body = body.trim();
+        if body.is_empty() {
+            bail!("annotation reply body is required");
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let existing = connection
+            .query_row(
+                "SELECT status FROM annotations WHERE project_id = ?1 AND id = ?2",
+                params![project_id, annotation_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(existing_status) = existing else {
+            bail!("unknown annotation: {annotation_id}");
+        };
+        if !matches!(existing_status.as_str(), "open" | "stale" | "in_progress") {
+            bail!("annotation is not active: {annotation_id}");
+        }
+        let id = new_assistant_id("reply");
+        let now = Utc::now().to_rfc3339();
+        let change_id = change_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        connection.execute(
+            "INSERT INTO annotation_replies
+             (project_id, id, annotation_id, author, body, status, change_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project_id,
+                id,
+                annotation_id,
+                author,
+                body,
+                status,
+                change_id,
+                now
+            ],
+        )?;
+        Ok(AnnotationReply {
+            id,
+            annotation_id: annotation_id.to_owned(),
+            author,
+            body: body.to_owned(),
+            status,
+            change_id,
+            created_at: now,
+        })
+    }
+
+    /// Creates a preview Change Blueprint with targeted patches only.
+    pub fn create_change_blueprint(
+        &self,
+        root: &Path,
+        input: &ChangeBlueprint,
+    ) -> Result<ChangeBlueprint> {
+        let title = input.title.trim();
+        if title.is_empty() {
+            bail!("change blueprint title is required");
+        }
+        if input.patches.is_empty() {
+            bail!("a change blueprint preview needs at least one targeted patch");
+        }
+        let mut patches = Vec::with_capacity(input.patches.len());
+        for (index, patch) in input.patches.iter().enumerate() {
+            let file_path = patch.file_path.trim();
+            if file_path.is_empty() {
+                bail!("patch {} file path is required", index + 1);
+            }
+            if patch.old_text.is_empty() {
+                bail!("patch {} needs a non-empty oldText hunk", index + 1);
+            }
+            if patch.base_hash.trim().is_empty() {
+                bail!("patch {} needs a base hash", index + 1);
+            }
+            if patch.start_line.is_some() != patch.end_line.is_some()
+                || matches!((patch.start_line, patch.end_line), (Some(start), Some(end)) if end < start || start == 0)
+            {
+                bail!("patch {} has an invalid line span", index + 1);
+            }
+            let id = if patch.id.trim().is_empty() {
+                format!("patch-{}", index + 1)
+            } else {
+                patch.id.trim().to_owned()
+            };
+            patches.push(ChangePatch {
+                id,
+                file_path: file_path.to_owned(),
+                base_hash: patch.base_hash.trim().to_owned(),
+                start_line: patch.start_line,
+                end_line: patch.end_line,
+                old_text: patch.old_text.clone(),
+                replacement: patch.replacement.clone(),
+                status: "preview".to_owned(),
+                applied_at: None,
+            });
+        }
+        let annotation_ids: Vec<String> = input
+            .annotation_ids
+            .iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        let id = new_assistant_id("change");
+        let now = Utc::now().to_rfc3339();
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id = Self::project_id_in(&transaction, root)?;
+        transaction.execute(
+            "INSERT INTO change_blueprints
+             (project_id, id, title, summary, annotation_ids_json, status, created_by,
+              applied_at, promoted_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'preview', 'user', NULL, NULL, ?6, ?6)",
+            params![
+                project_id,
+                id,
+                title,
+                input.summary.trim(),
+                serde_json::to_string(&annotation_ids)?,
+                now,
+            ],
+        )?;
+        for (position, patch) in patches.iter().enumerate() {
+            transaction.execute(
+                "INSERT INTO change_blueprint_patches
+                 (project_id, blueprint_id, position, id, proposed_json, status, applied_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'preview', NULL)",
+                params![
+                    project_id,
+                    id,
+                    position as i64,
+                    patch.id,
+                    serde_json::to_string(patch)?,
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(ChangeBlueprint {
+            id,
+            title: title.to_owned(),
+            summary: input.summary.trim().to_owned(),
+            annotation_ids,
+            status: "preview".to_owned(),
+            patches,
+            created_by: "user".to_owned(),
+            applied_at: None,
+            promoted_at: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    fn load_change_blueprint(
+        connection: &Connection,
+        project_id: i64,
+        id: &str,
+    ) -> Result<Option<ChangeBlueprint>> {
+        let row = connection
+            .query_row(
+                "SELECT id, title, summary, annotation_ids_json, status, created_by,
+                        applied_at, promoted_at, created_at, updated_at
+                 FROM change_blueprints WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            title,
+            summary,
+            annotation_ids_json,
+            status,
+            created_by,
+            applied_at,
+            promoted_at,
+            created_at,
+            updated_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, proposed_json, status, applied_at FROM change_blueprint_patches
+             WHERE project_id = ?1 AND blueprint_id = ?2 ORDER BY position ASC",
+        )?;
+        let patch_rows = statement.query_map(params![project_id, id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut patches = Vec::new();
+        for row in patch_rows {
+            let (patch_id, proposed_json, patch_status, patch_applied_at) = row?;
+            let mut patch: ChangePatch = serde_json::from_str(&proposed_json).unwrap_or_default();
+            patch.id = patch_id;
+            patch.status = patch_status;
+            patch.applied_at = patch_applied_at;
+            patches.push(patch);
+        }
+        Ok(Some(ChangeBlueprint {
+            id,
+            title,
+            summary,
+            annotation_ids: serde_json::from_str(&annotation_ids_json).unwrap_or_default(),
+            status,
+            patches,
+            created_by,
+            applied_at,
+            promoted_at,
+            created_at,
+            updated_at,
+        }))
+    }
+
+    /// Lists Change Blueprints newest first, optionally filtered by status.
+    pub fn list_change_blueprints(
+        &self,
+        root: &Path,
+        filter: Option<&str>,
+    ) -> Result<Vec<ChangeBlueprint>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let filter = filter.map(str::trim).filter(|value| !value.is_empty());
+        let (clause, exact) = match filter {
+            None | Some("all") => ("", None),
+            Some(status @ ("preview" | "applied" | "promoted" | "rejected" | "stale")) => {
+                (" AND status = ?2", Some(status))
+            }
+            Some(other) => bail!("unknown change blueprint status filter: {other}"),
+        };
+        let sql = format!(
+            "SELECT id FROM change_blueprints WHERE project_id = ?1{clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+        let mut statement = connection.prepare(&sql)?;
+        let ids: Vec<String> = match exact {
+            Some(status) => statement
+                .query_map(params![project_id, status], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+            None => statement
+                .query_map(params![project_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(blueprint) = Self::load_change_blueprint(&connection, project_id, &id)? {
+                out.push(blueprint);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads one Change Blueprint with its patches.
+    pub fn get_change_blueprint(&self, root: &Path, id: &str) -> Result<Option<ChangeBlueprint>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_change_blueprint(&connection, project_id, id)
+    }
+
+    /// Counts Change Blueprints by status.
+    pub fn change_blueprint_counts(&self, root: &Path) -> Result<ChangeCounts> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT status, COUNT(*) FROM change_blueprints WHERE project_id = ?1 GROUP BY status",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = ChangeCounts::default();
+        for row in rows {
+            let (status, count) = row?;
+            let count = usize::try_from(count).unwrap_or(0);
+            match status.as_str() {
+                "preview" => counts.preview = count,
+                "applied" => counts.applied = count,
+                "promoted" => counts.promoted = count,
+                "rejected" => counts.rejected = count,
+                "stale" => counts.stale = count,
+                _ => {}
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Moves a Change Blueprint to a new status; `applied` also stamps patches.
+    pub fn update_change_blueprint_status(
+        &self,
+        root: &Path,
+        id: &str,
+        status: &str,
+    ) -> Result<Option<ChangeBlueprint>> {
+        let status = status.trim().to_ascii_lowercase();
+        if !matches!(
+            status.as_str(),
+            "preview" | "applied" | "promoted" | "rejected" | "stale"
+        ) {
+            bail!("unknown change blueprint status: {status}");
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let project_id = Self::project_id_in(&transaction, root)?;
+        let exists: bool = transaction.query_row(
+            "SELECT COUNT(*) FROM change_blueprints WHERE project_id = ?1 AND id = ?2",
+            params![project_id, id],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
+        if !exists {
+            return Ok(None);
+        }
+        match status.as_str() {
+            "applied" => {
+                transaction.execute(
+                    "UPDATE change_blueprints
+                     SET status = 'applied', applied_at = ?1, updated_at = ?1
+                     WHERE project_id = ?2 AND id = ?3",
+                    params![now, project_id, id],
+                )?;
+                transaction.execute(
+                    "UPDATE change_blueprint_patches SET status = 'applied', applied_at = ?1
+                     WHERE project_id = ?2 AND blueprint_id = ?3",
+                    params![now, project_id, id],
+                )?;
+            }
+            "promoted" => {
+                transaction.execute(
+                    "UPDATE change_blueprints
+                     SET status = 'promoted', promoted_at = ?1, updated_at = ?1
+                     WHERE project_id = ?2 AND id = ?3",
+                    params![now, project_id, id],
+                )?;
+            }
+            "rejected" | "stale" => {
+                transaction.execute(
+                    "UPDATE change_blueprints SET status = ?1, updated_at = ?2
+                     WHERE project_id = ?3 AND id = ?4",
+                    params![status, now, project_id, id],
+                )?;
+                if status == "stale" {
+                    transaction.execute(
+                        "UPDATE change_blueprint_patches SET status = 'stale'
+                         WHERE project_id = ?1 AND blueprint_id = ?2 AND status = 'preview'",
+                        params![project_id, id],
+                    )?;
+                }
+            }
+            _ => {
+                transaction.execute(
+                    "UPDATE change_blueprints SET status = ?1, updated_at = ?2
+                     WHERE project_id = ?3 AND id = ?4",
+                    params![status, now, project_id, id],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        drop(connection);
+        self.get_change_blueprint(root, id)
+    }
+
+    /// Links one annotation to a Change Blueprint without changing its status.
+    pub fn link_annotation_change(
+        &self,
+        root: &Path,
+        annotation_id: &str,
+        change_id: &str,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        connection.execute(
+            "UPDATE annotations SET change_id = ?1, updated_at = ?2
+             WHERE project_id = ?3 AND id = ?4",
+            params![
+                change_id,
+                Utc::now().to_rfc3339(),
+                project_id,
+                annotation_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the project's active goal and skill pointers.
+    pub fn goal_state(&self, root: &Path) -> Result<GoalState> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_goal_state(&connection, project_id)
+    }
+
+    /// Updates active goal/skill pointers; `Some("")` clears the active goal.
+    pub fn set_goal_state(
+        &self,
+        root: &Path,
+        active_goal_id: Option<&str>,
+        active_skill_id: Option<&str>,
+    ) -> Result<GoalState> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let mut state = Self::load_goal_state(&tx, project_id)?;
+        if let Some(goal_id) = active_goal_id {
+            let goal_id = goal_id.trim();
+            if goal_id.is_empty() {
+                state.active_goal_id = None;
+            } else {
+                if Self::load_goal(&tx, project_id, goal_id)?.is_none() {
+                    bail!("unknown goal: {goal_id}");
+                }
+                state.active_goal_id = Some(goal_id.to_owned());
+            }
+        }
+        if let Some(skill_id) = active_skill_id {
+            let skill_id = skill_id.trim();
+            let skill_id = if skill_id.is_empty() {
+                DEFAULT_SKILL_ID
+            } else {
+                skill_id
+            };
+            let exists = if skill_id == DEFAULT_SKILL_ID {
+                true
+            } else {
+                tx.query_row(
+                    "SELECT 1 FROM skills WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, skill_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some()
+            };
+            if !exists {
+                bail!("unknown skill: {skill_id}");
+            }
+            state.active_skill_id = skill_id.to_owned();
+        }
+        let now = Utc::now().to_rfc3339();
+        Self::write_goal_state(&tx, project_id, &state, &now)?;
+        tx.commit()?;
+        drop(connection);
+        self.sync_goal_file(root)?;
+        Ok(state)
+    }
+
+    /// Materializes the active approved goal at `.agents/goals/GOAL.md` for agents to read.
+    pub fn sync_goal_file(&self, root: &Path) -> Result<()> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let state = Self::load_goal_state(&connection, project_id)?;
+        let goal = match state.active_goal_id.as_deref() {
+            Some(goal_id) => Self::load_goal(&connection, project_id, goal_id)?,
+            None => None,
+        };
+        drop(connection);
+        write_goal_file(Path::new(&canonical_root(root)?), goal.as_ref())
+    }
+
+    /// Assembles the active goal, skill, latest plan and proposals for prompt injection.
+    pub fn goal_context(&self, root: &Path) -> Result<GoalContext> {
+        let state = self.goal_state(root)?;
+        let goals = self.list_goals(root)?;
+        let skills = self.list_skills(root)?;
+        let goal = match &state.active_goal_id {
+            Some(id) => self.get_goal(root, id)?,
+            None => None,
+        };
+        let skill = skills
+            .iter()
+            .find(|skill| skill.id == state.active_skill_id)
+            .cloned()
+            .unwrap_or_else(default_skill);
+        let mut goal_context = GoalContext {
+            state,
+            goal,
+            skill,
+            plan: None,
+            proposals: Vec::new(),
+            goals,
+            skills,
+        };
+        if let Some(goal) = &goal_context.goal {
+            goal_context.proposals = self
+                .goal_revisions(root, &goal.id)?
+                .into_iter()
+                .filter(|revision| revision.status == "proposed")
+                .collect();
+            goal_context.plan = self.plans_for_goal(root, &goal.id)?.pop();
+        }
+        Ok(goal_context)
+    }
+
+    /// Lists every plan in the project.
+    pub fn list_plans(&self, root: &Path) -> Result<Vec<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id FROM plans WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let ids = statement
+            .query_map([project_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = Vec::new();
+        for id in ids {
+            if let Some(plan) = Self::load_plan(&connection, project_id, &id)? {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Lists plans for one goal, oldest update first so the last item is the latest plan.
+    pub fn plans_for_goal(&self, root: &Path, goal_id: &str) -> Result<Vec<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let mut statement = connection.prepare(
+            "SELECT id FROM plans WHERE project_id = ?1 AND goal_id = ?2
+             ORDER BY updated_at ASC, id ASC",
+        )?;
+        let ids = statement
+            .query_map(params![project_id, goal_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut plans = Vec::new();
+        for id in ids {
+            if let Some(plan) = Self::load_plan(&connection, project_id, &id)? {
+                plans.push(plan);
+            }
+        }
+        Ok(plans)
+    }
+
+    /// Reads one plan by id.
+    pub fn get_plan(&self, root: &Path, plan_id: &str) -> Result<Option<PlanRecord>> {
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        Self::load_plan(&connection, project_id, plan_id)
+    }
+
+    /// Creates or replaces a plan after validating goal, skill and patch references.
+    pub fn save_plan(&self, root: &Path, plan: &PlanRecord) -> Result<PlanRecord> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        let state = Self::load_goal_state(&tx, project_id)?;
+        let goal_id = if plan.goal_id.trim().is_empty() {
+            state
+                .active_goal_id
+                .clone()
+                .ok_or_else(|| anyhow!("goalId is required; import a goal first"))?
+        } else {
+            plan.goal_id.trim().to_owned()
+        };
+        let goal = Self::load_goal(&tx, project_id, &goal_id)?
+            .ok_or_else(|| anyhow!("unknown goal: {goal_id}"))?;
+        let skill_id = if plan.skill_id.trim().is_empty() {
+            state.active_skill_id.clone()
+        } else {
+            plan.skill_id.trim().to_owned()
+        };
+        let skill_ok = if skill_id == DEFAULT_SKILL_ID {
+            true
+        } else {
+            tx.query_row(
+                "SELECT 1 FROM skills WHERE project_id = ?1 AND id = ?2",
+                params![project_id, skill_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some()
+        };
+        if !skill_ok {
+            bail!("unknown skill: {skill_id}");
+        }
+        let plan_id = if plan.id.trim().is_empty() {
+            new_assistant_id("plan")
+        } else {
+            plan.id.trim().to_owned()
+        };
+        if !plan_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            bail!("plan id {plan_id:?} is not URL-safe");
+        }
+        let mut known_schemas = BTreeSet::new();
+        {
+            let mut statement = tx.prepare("SELECT id FROM schemas WHERE project_id = ?1")?;
+            for id in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+                known_schemas.insert(id?);
+            }
+        }
+        let mut known_drafts = BTreeSet::new();
+        {
+            let mut statement =
+                tx.prepare("SELECT id FROM draft_functions WHERE project_id = ?1")?;
+            for id in statement.query_map([project_id], |row| row.get::<_, String>(0))? {
+                known_drafts.insert(id?);
+            }
+        }
+        let mut patches = Vec::new();
+        let mut patch_ids = BTreeSet::new();
+        for (index, raw) in plan.patches.iter().enumerate() {
+            let title = raw.title.trim();
+            if title.is_empty() {
+                bail!("patch {} needs a title", index + 1);
+            }
+            let id = if raw.id.trim().is_empty() {
+                new_assistant_id("patch")
+            } else {
+                raw.id.trim().to_owned()
+            };
+            if !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+            {
+                bail!("patch id {id:?} is not URL-safe");
+            }
+            if !patch_ids.insert(id.clone()) {
+                bail!("duplicate patch id: {id}");
+            }
+            let status = if raw.status.trim().is_empty() {
+                "planned"
+            } else {
+                raw.status.trim()
+            };
+            if !matches!(status, "planned" | "in_progress" | "done") {
+                bail!("patch {id} has unknown status: {status}");
+            }
+            let mut schema_ids = Vec::new();
+            for schema_id in &raw.schema_ids {
+                let schema_id = schema_id.trim();
+                if schema_id.is_empty() {
+                    continue;
+                }
+                if !known_schemas.contains(schema_id) {
+                    bail!("patch {id} references unknown schema: {schema_id}");
+                }
+                schema_ids.push(schema_id.to_owned());
+            }
+            let mut draft_ids = Vec::new();
+            for draft_id in &raw.draft_ids {
+                let draft_id = draft_id.trim();
+                if draft_id.is_empty() {
+                    continue;
+                }
+                if !known_drafts.contains(draft_id) {
+                    bail!("patch {id} references unknown draft: {draft_id}");
+                }
+                draft_ids.push(draft_id.to_owned());
+            }
+            let depends_on = normalize_string_list(raw.depends_on.clone());
+            patches.push(PlanPatch {
+                id,
+                title: title.to_owned(),
+                summary: raw.summary.trim().to_owned(),
+                status: status.to_owned(),
+                schema_ids,
+                draft_ids,
+                depends_on,
+            });
+        }
+        for patch in &patches {
+            for dependency in &patch.depends_on {
+                if dependency == &patch.id {
+                    bail!("patch {} cannot depend on itself", patch.id);
+                }
+                if !patch_ids.contains(dependency) {
+                    bail!("patch {} depends on unknown patch: {dependency}", patch.id);
+                }
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let existing_created_at: Option<String> = tx
+            .query_row(
+                "SELECT created_at FROM plans WHERE project_id = ?1 AND id = ?2",
+                params![project_id, plan_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let created_at = existing_created_at.unwrap_or_else(|| now.clone());
+        let title = if plan.title.trim().is_empty() {
+            format!("Plan for {}", goal.title)
+        } else {
+            plan.title.trim().to_owned()
+        };
+        let summary = plan.summary.trim().to_owned();
+        let goal_revision = if plan.goal_revision > 0 {
+            plan.goal_revision
+        } else {
+            goal.revision
+        };
+        tx.execute(
+            "INSERT INTO plans
+             (project_id, id, goal_id, goal_revision, skill_id, title, summary, created_at,
+              updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(project_id, id) DO UPDATE SET
+                goal_id = excluded.goal_id,
+                goal_revision = excluded.goal_revision,
+                skill_id = excluded.skill_id,
+                title = excluded.title,
+                summary = excluded.summary,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                plan_id,
+                goal_id,
+                goal_revision,
+                skill_id,
+                title,
+                summary,
+                created_at,
+                now,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2",
+            params![project_id, plan_id],
+        )?;
+        for (position, patch) in patches.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO plan_patches
+                 (project_id, plan_id, id, position, title, summary, status, schema_ids_json,
+                  draft_ids_json, depends_on_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    project_id,
+                    plan_id,
+                    patch.id,
+                    position as i64,
+                    patch.title,
+                    patch.summary,
+                    patch.status,
+                    serde_json::to_string(&patch.schema_ids)?,
+                    serde_json::to_string(&patch.draft_ids)?,
+                    serde_json::to_string(&patch.depends_on)?,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(PlanRecord {
+            id: plan_id,
+            goal_id,
+            goal_revision,
+            skill_id,
+            title,
+            summary,
+            patches,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    /// Deletes one plan and its patches.
+    pub fn delete_plan(&self, root: &Path, plan_id: &str) -> Result<bool> {
+        let mut connection = self.lock();
+        let tx = connection.transaction()?;
+        let project_id = Self::project_id_in(&tx, root)?;
+        tx.execute(
+            "DELETE FROM plan_patches WHERE project_id = ?1 AND plan_id = ?2",
+            params![project_id, plan_id],
+        )?;
+        let deleted = tx.execute(
+            "DELETE FROM plans WHERE project_id = ?1 AND id = ?2",
+            params![project_id, plan_id],
+        )?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Maps one annotation row (columns in canonical order) to the model.
+fn annotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Annotation> {
+    Ok(Annotation {
+        id: row.get(0)?,
+        target_kind: row.get(1)?,
+        target_id: row.get(2)?,
+        target_name: row.get(3)?,
+        title: row.get(4)?,
+        body: row.get(5)?,
+        status: row.get(6)?,
+        author: row.get(7)?,
+        change_id: row.get(8)?,
+        resolved_by: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
+/// Maps one annotation reply row (columns in canonical order) to the model.
+fn annotation_reply_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AnnotationReply> {
+    Ok(AnnotationReply {
+        id: row.get(0)?,
+        annotation_id: row.get(1)?,
+        author: row.get(2)?,
+        body: row.get(3)?,
+        status: row.get(4)?,
+        change_id: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+/// Parses a JSON string-array column, falling back to an empty list for legacy rows.
+fn parse_string_list(text: &str) -> Vec<String> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// Trims, drops empty and deduplicates string lists while preserving order.
+fn normalize_string_list(items: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let item = item.trim().to_owned();
+        if !item.is_empty() && seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Writes one project skill as `.agents/skills/<slug>/SKILL.md` so coding agents discover it.
+fn write_skill_file(project_root: &Path, skill: &SkillRecord) -> Result<()> {
+    let slug = skill_folder_slug(skill);
+    let directory = project_root.join(".agents").join("skills").join(&slug);
+    fs::create_dir_all(&directory)
+        .with_context(|| format!("creating skill folder {}", directory.display()))?;
+    let description = if skill.description.trim().is_empty() {
+        skill.name.trim()
+    } else {
+        skill.description.trim()
+    };
+    let description_yaml = serde_json::to_string(description)?;
+    let body = format!(
+        "---\nname: {slug}\ndescription: {description_yaml}\n---\n\n# {}\n\n{}\n",
+        skill.name.trim(),
+        skill.instructions.trim()
+    );
+    let path = directory.join("SKILL.md");
+    if fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+        fs::write(&path, body).with_context(|| format!("writing skill file {}", path.display()))?;
+    }
+    let legacy = skill_slug(&skill.id);
+    if legacy != slug {
+        remove_skill_folder(project_root, &legacy);
+    }
+    Ok(())
+}
+
+/// Materializes every skill of one project into its `.agents/skills` folder.
+fn sync_skill_files(project_root: &Path, skills: &[SkillRecord]) -> Result<()> {
+    for skill in skills {
+        write_skill_file(project_root, skill)?;
+        if !skill.builtin {
+            let current = skill_folder_slug(skill);
+            let legacy = skill_slug(&skill.id);
+            if legacy != current {
+                remove_skill_folder(project_root, &legacy);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes one managed skill folder by slug when it exists.
+fn remove_skill_folder(project_root: &Path, slug: &str) {
+    let directory = project_root.join(".agents").join("skills").join(slug);
+    if directory.is_dir() {
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
+/// Drops a leading Markdown heading or plain line that only repeats the goal title.
+fn goal_intent_body(intent: &str, title: &str) -> String {
+    let normalized = intent.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) {
+        let trimmed = lines[first].trim();
+        let label = trimmed
+            .strip_prefix('#')
+            .map(|rest| rest.trim_start_matches('#').trim())
+            .unwrap_or(trimmed)
+            .trim_matches(&['*', '_', '`', '~'][..])
+            .trim();
+        if label.eq_ignore_ascii_case(title.trim()) {
+            return lines[first + 1..].join("\n").trim().to_owned();
+        }
+    }
+    normalized.trim().to_owned()
+}
+
+/// Markdown body written to `.agents/goals/GOAL.md` for the active goal.
+fn goal_file_body(goal: &GoalRecord) -> String {
+    let mut out = format!("# {}\n", goal.title.trim());
+    let body = goal_intent_body(&goal.intent, &goal.title);
+    if !body.is_empty() {
+        out.push_str(&format!("\n{body}\n"));
+    }
+    if !goal.constraints.is_empty() {
+        out.push_str("\n## Constraints\n");
+        for constraint in &goal.constraints {
+            out.push_str(&format!("- {}\n", constraint.trim()));
+        }
+    }
+    out
+}
+
+/// Syncs `.agents/goals/GOAL.md`: writes the active goal or removes a stale file.
+fn write_goal_file(project_root: &Path, goal: Option<&GoalRecord>) -> Result<()> {
+    let path = project_root.join(GOAL_FILE_PATH);
+    match goal {
+        Some(goal) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating goal folder {}", parent.display()))?;
+            }
+            let body = goal_file_body(goal);
+            if fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
+                fs::write(&path, body)
+                    .with_context(|| format!("writing goal file {}", path.display()))?;
+            }
+        }
+        None => {
+            if path.exists() {
+                fs::remove_file(&path)
+                    .with_context(|| format!("removing stale goal file {}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Canonical project key: absolute, symlink-free, forward slashes.
@@ -4226,6 +6929,9 @@ mod tests {
                         input_ids: vec!["demo-parse:input:input".to_owned()],
                         output: "raw".to_owned(),
                         detail: "Reads the input.".to_owned(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                     Step {
                         id: "step-2".to_owned(),
@@ -4237,6 +6943,9 @@ mod tests {
                         input_ids: Vec::new(),
                         output: "parsed".to_owned(),
                         detail: "Returns the value.".to_owned(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                 ],
                 returns: ReturnShape {
@@ -7331,5 +10040,990 @@ mod tests {
             .symbol_breadcrumbs("validate", None)
             .expect("empty")
             .is_empty());
+    }
+
+    #[test]
+    fn schema_twenty_migrates_goal_tables_from_a_v18_store() {
+        let dir = TestDir::new("goal-migrate");
+        let db = dir.path().join("fnscope.db");
+        {
+            let store = Store::open(&db).expect("open store");
+            let connection = store.lock();
+            for table in [
+                "plan_patches",
+                "plans",
+                "goal_revisions",
+                "goals",
+                "skills",
+                "project_goal_state",
+            ] {
+                connection
+                    .execute(&format!("DROP TABLE IF EXISTS {table}"), [])
+                    .expect("drop new table");
+            }
+            connection
+                .execute(
+                    "UPDATE meta SET value = '18' WHERE key = 'schema_version'",
+                    [],
+                )
+                .expect("rewind to 18");
+        }
+        let store = Store::open(&db).expect("reopen migrates");
+        let connection = store.lock();
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("version");
+        assert_eq!(version, STORE_SCHEMA_VERSION.to_string());
+        for table in [
+            "goals",
+            "goal_revisions",
+            "skills",
+            "plans",
+            "plan_patches",
+            "project_goal_state",
+        ] {
+            let exists: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(exists, 1, "{table} must exist after migration");
+        }
+    }
+
+    #[test]
+    fn schema_twenty_migrates_concept_rows_columns_and_plan_skill_ids() {
+        let dir = TestDir::new("skill-migrate-19");
+        let db = dir.path().join("fnscope.db");
+        let root = dir.path().join("project");
+        let skill_id;
+        let goal_id;
+        {
+            let store = Store::open(&db).expect("open store");
+            store
+                .create_project(&root, &sample_blueprint())
+                .expect("create project");
+            let skill = store
+                .create_skill(&root, "Domain first", "entities first", "Plan entities")
+                .expect("skill");
+            skill_id = skill.id.clone();
+            let goal = store
+                .create_goal(
+                    &root,
+                    "Book rooms",
+                    "Let guests reserve rooms",
+                    Vec::new(),
+                    "test",
+                )
+                .expect("goal");
+            goal_id = goal.id.clone();
+            store
+                .set_goal_state(&root, Some(&goal_id), Some(&skill_id))
+                .expect("state");
+            let plan = store
+                .save_plan(
+                    &root,
+                    &PlanRecord {
+                        title: "Reservations".to_owned(),
+                        patches: vec![PlanPatch {
+                            title: "First patch".to_owned(),
+                            ..PlanPatch::default()
+                        }],
+                        ..PlanRecord::default()
+                    },
+                )
+                .expect("plan");
+            assert_eq!(plan.skill_id, skill_id);
+            // Rewind the database to the schema-19 names used before skills.
+            let connection = store.lock();
+            connection
+                .execute_batch(
+                    "ALTER TABLE project_goal_state RENAME COLUMN active_skill_id TO active_concept_id;
+                     ALTER TABLE plans RENAME COLUMN skill_id TO concept_id;
+                     ALTER TABLE skills RENAME TO concepts;
+                     UPDATE meta SET value = '19' WHERE key = 'schema_version';",
+                )
+                .expect("rewind to 19");
+        }
+        let store = Store::open(&db).expect("reopen migrates");
+        let state = store.goal_state(&root).expect("state");
+        assert_eq!(state.active_goal_id.as_deref(), Some(goal_id.as_str()));
+        assert_eq!(state.active_skill_id, skill_id);
+        let skills = store.list_skills(&root).expect("skills");
+        assert!(skills
+            .iter()
+            .any(|skill| skill.id == skill_id && skill.name == "Domain first"));
+        let plans = store.list_plans(&root).expect("plans");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].skill_id, skill_id);
+        let connection = store.lock();
+        let old_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("lookup concepts");
+        assert_eq!(old_table, 0);
+    }
+
+    #[test]
+    fn skills_are_materialized_under_agent_skills_folder_and_cleaned_up() {
+        let dir = TestDir::new("skill-files");
+        let root = dir.path().join("project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .create_project(&root, &sample_blueprint())
+            .expect("create project");
+        let builtin_file = root
+            .join(".agents")
+            .join("skills")
+            .join("builtin-default")
+            .join("SKILL.md");
+        let builtin_text = fs::read_to_string(&builtin_file).expect("builtin skill file");
+        assert!(builtin_text.contains("name: builtin-default"));
+        assert!(builtin_text.contains("description: \"Goal-driven planning"));
+        assert!(builtin_text.contains("Schema-by-schema"));
+        assert!(builtin_text.contains("Gradual code generation"));
+
+        let custom = store
+            .create_skill(
+                &root,
+                "Domain first",
+                "entities before flows",
+                "Start with entities\nThen drafts",
+            )
+            .expect("skill");
+        assert_eq!(skill_folder_slug(&custom), "domain-first");
+        let custom_dir = root.join(".agents").join("skills").join("domain-first");
+        let custom_file = custom_dir.join("SKILL.md");
+        let custom_text = fs::read_to_string(&custom_file).expect("custom skill file");
+        assert!(custom_text.contains("name: domain-first"));
+        assert!(custom_text.contains("# Domain first"));
+        assert!(custom_text.contains("entities before flows"));
+        assert!(custom_text.contains("Start with entities"));
+        assert!(custom_text.contains("Then drafts"));
+        // A legacy id-named folder is removed once the name-named folder is written.
+        let legacy_dir = root
+            .join(".agents")
+            .join("skills")
+            .join(skill_slug(&custom.id));
+        fs::create_dir_all(&legacy_dir).expect("legacy folder");
+        fs::write(legacy_dir.join("SKILL.md"), "legacy").expect("legacy file");
+        store.get_skill(&root, &custom.id).expect("get");
+        assert!(!legacy_dir.exists());
+
+        // Duplicate names (case-insensitive) and slug collisions are rejected.
+        assert!(store
+            .create_skill(&root, "domain FIRST", "", "other")
+            .is_err());
+        assert!(store
+            .create_skill(&root, "Domain-first", "", "other")
+            .is_err());
+        assert!(store
+            .create_skill(&root, "Builtin Default", "", "other")
+            .is_err());
+
+        // Listing an existing project repairs a missing builtin skill file.
+        fs::remove_file(&builtin_file).expect("remove builtin file");
+        store.list_skills(&root).expect("list skills");
+        assert!(builtin_file.exists());
+
+        store
+            .update_skill(
+                &root,
+                &custom.id,
+                "Domain first v2",
+                "better",
+                "Entities, then patches",
+            )
+            .expect("update")
+            .expect("skill");
+        let updated_dir = root.join(".agents").join("skills").join("domain-first-v2");
+        let updated_text =
+            fs::read_to_string(updated_dir.join("SKILL.md")).expect("updated skill file");
+        assert!(updated_text.contains("name: domain-first-v2"));
+        assert!(updated_text.contains("Domain first v2"));
+        assert!(updated_text.contains("Entities, then patches"));
+        assert!(!custom_dir.exists(), "renamed skill removes its old folder");
+
+        assert!(store.delete_skill(&root, &custom.id).expect("delete"));
+        assert!(!updated_dir.exists());
+        assert!(builtin_file.exists());
+    }
+
+    #[test]
+    fn goal_revisions_stay_user_owned_and_require_approval() {
+        let (_dir, store, root) = project_with_store("goal-lifecycle");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                vec!["No overbooking".to_owned(), " ".to_owned()],
+                "imported",
+            )
+            .expect("create goal");
+        assert_eq!(goal.revision, 1);
+        assert_eq!(goal.constraints, vec!["No overbooking".to_owned()]);
+        assert_eq!(
+            store.goal_state(&root).unwrap().active_goal_id.as_deref(),
+            Some(goal.id.as_str())
+        );
+
+        let proposal = store
+            .propose_goal_edit(
+                &root,
+                &goal.id,
+                None,
+                Some("Let guests see availability before reserving"),
+                None,
+                "adds availability",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(proposal.revision, 2);
+        assert_eq!(proposal.status, "proposed");
+        assert_eq!(proposal.author, "agent");
+        assert_eq!(
+            store.get_goal(&root, &goal.id).unwrap().unwrap().intent,
+            "Let guests reserve rooms",
+            "a proposal must not change the live goal"
+        );
+
+        let edited = store
+            .update_goal(
+                &root,
+                &goal.id,
+                "Book rooms",
+                "Guests reserve rooms and see confirmation",
+                vec!["No overbooking".to_owned()],
+                "user",
+                "user edit",
+            )
+            .expect("update")
+            .expect("goal");
+        assert_eq!(edited.revision, 3);
+        assert_eq!(edited.intent, "Guests reserve rooms and see confirmation");
+        let revisions = store.goal_revisions(&root, &goal.id).expect("history");
+        assert_eq!(revisions.len(), 3);
+        assert_eq!(revisions[2].author, "user");
+        assert_eq!(revisions[2].status, "approved");
+
+        let rejected = store
+            .propose_goal_edit(&root, &goal.id, Some("Rewritten"), None, None, "try")
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(rejected.revision, 4);
+        let rejected_row = store
+            .reject_goal_edit(&root, &goal.id, rejected.revision)
+            .expect("reject")
+            .expect("row");
+        assert_eq!(rejected_row.status, "rejected");
+        assert_eq!(
+            store.get_goal(&root, &goal.id).unwrap().unwrap().intent,
+            "Guests reserve rooms and see confirmation"
+        );
+
+        let approved_proposal = store
+            .propose_goal_edit(
+                &root,
+                &goal.id,
+                None,
+                Some("Guests reserve rooms, see availability and pay"),
+                None,
+                "approved later",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(approved_proposal.revision, 5);
+        let approved = store
+            .approve_goal_edit(&root, &goal.id, approved_proposal.revision)
+            .expect("approve")
+            .expect("goal");
+        assert_eq!(
+            approved.intent,
+            "Guests reserve rooms, see availability and pay"
+        );
+        assert_eq!(approved.revision, 5);
+        assert!(store
+            .approve_goal_edit(&root, &goal.id, 1)
+            .expect("old revision")
+            .is_none());
+    }
+
+    #[test]
+    fn skills_include_builtin_and_support_custom_swap_and_delete() {
+        let (_dir, store, root) = project_with_store("skill-crud");
+        let skills = store.list_skills(&root).expect("list");
+        assert_eq!(skills[0].id, DEFAULT_SKILL_ID);
+        assert!(skills[0].builtin);
+        assert!(skills[0].instructions.contains("Schema-by-schema"));
+        assert!(store
+            .update_skill(&root, DEFAULT_SKILL_ID, "Builtin", "", "changed")
+            .is_err());
+        assert!(store.delete_skill(&root, DEFAULT_SKILL_ID).is_err());
+
+        let custom = store
+            .create_skill(
+                &root,
+                "Domain first",
+                "entities first",
+                "Start with entities\nThen drafts",
+            )
+            .expect("create skill");
+        assert!(!custom.builtin);
+        let state = store
+            .set_goal_state(&root, None, Some(&custom.id))
+            .expect("select custom");
+        assert_eq!(state.active_skill_id, custom.id);
+        let context = store.goal_context(&root).expect("context");
+        assert_eq!(context.skill.name, "Domain first");
+        assert!(context.skill.instructions.contains("Then drafts"));
+
+        let updated = store
+            .update_skill(
+                &root,
+                &custom.id,
+                "Domain first v2",
+                "better",
+                "Entities, then patches",
+            )
+            .expect("update")
+            .expect("skill");
+        assert_eq!(updated.name, "Domain first v2");
+        assert!(store
+            .get_skill(&root, &custom.id)
+            .unwrap()
+            .unwrap()
+            .instructions
+            .contains("patches"));
+
+        assert!(store.delete_skill(&root, &custom.id).expect("delete"));
+        let state = store.goal_state(&root).expect("state");
+        assert_eq!(state.active_skill_id, DEFAULT_SKILL_ID);
+        assert_eq!(store.list_skills(&root).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn plans_validate_patch_references_and_feed_goal_context() {
+        let (_dir, store, root) = project_with_store("goal-plan");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                Vec::new(),
+                "import",
+            )
+            .expect("goal");
+        let schema = match store
+            .create_schema(&root, &sample_schema())
+            .expect("schema")
+        {
+            CreateSchemaOutcome::Created(schema) => schema,
+            CreateSchemaOutcome::Duplicate => panic!("duplicate schema"),
+        };
+
+        let bad = store.save_plan(
+            &root,
+            &PlanRecord {
+                title: "Broken".to_owned(),
+                patches: vec![PlanPatch {
+                    title: "Ghost".to_owned(),
+                    schema_ids: vec!["schema_missing".to_owned()],
+                    ..PlanPatch::default()
+                }],
+                ..PlanRecord::default()
+            },
+        );
+        assert!(bad.is_err(), "unknown schemas must be rejected");
+
+        let bad_dependency = store.save_plan(
+            &root,
+            &PlanRecord {
+                title: "Broken dependency".to_owned(),
+                patches: vec![PlanPatch {
+                    id: "patch_first".to_owned(),
+                    title: "First".to_owned(),
+                    depends_on: vec!["patch_missing".to_owned()],
+                    ..PlanPatch::default()
+                }],
+                ..PlanRecord::default()
+            },
+        );
+        assert!(bad_dependency.is_err());
+
+        let saved = store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    title: "Reservations plan".to_owned(),
+                    summary: "Schema first, then flow".to_owned(),
+                    patches: vec![
+                        PlanPatch {
+                            id: "patch_schema".to_owned(),
+                            title: "Add reservation schema".to_owned(),
+                            summary: "dates, guest and room".to_owned(),
+                            schema_ids: vec![schema.id.clone()],
+                            ..PlanPatch::default()
+                        },
+                        PlanPatch {
+                            id: "patch_flow".to_owned(),
+                            title: "Draft create reservation".to_owned(),
+                            summary: "validate then insert".to_owned(),
+                            depends_on: vec!["patch_schema".to_owned()],
+                            ..PlanPatch::default()
+                        },
+                    ],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("save plan");
+        assert_eq!(saved.goal_id, goal.id);
+        assert_eq!(saved.goal_revision, 1);
+        assert_eq!(saved.skill_id, DEFAULT_SKILL_ID);
+        assert_eq!(saved.patches.len(), 2);
+        assert_eq!(saved.patches[0].status, "planned");
+        assert_eq!(store.list_plans(&root).expect("list").len(), 1);
+        assert_eq!(
+            store
+                .plans_for_goal(&root, &goal.id)
+                .expect("goal plans")
+                .len(),
+            1
+        );
+
+        let context = store.goal_context(&root).expect("context");
+        assert_eq!(
+            context.goal.as_ref().map(|g| g.id.as_str()),
+            Some(goal.id.as_str())
+        );
+        assert_eq!(
+            context.plan.as_ref().map(|plan| plan.id.as_str()),
+            Some(saved.id.as_str())
+        );
+        assert_eq!(
+            context.plan.as_ref().unwrap().patches[1].depends_on,
+            vec!["patch_schema"]
+        );
+
+        // Replacing keeps one plan id but swaps the patch list.
+        let replaced = store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    id: saved.id.clone(),
+                    title: "Reservations plan".to_owned(),
+                    patches: vec![PlanPatch {
+                        id: "patch_only".to_owned(),
+                        title: "Only patch".to_owned(),
+                        ..PlanPatch::default()
+                    }],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("replace");
+        assert_eq!(replaced.id, saved.id);
+        assert_eq!(replaced.patches.len(), 1);
+
+        // Deleting the goal removes its plans and clears the active pointer.
+        assert!(store.delete_goal(&root, &goal.id).expect("delete goal"));
+        assert!(store.list_plans(&root).expect("plans").is_empty());
+        assert!(store
+            .goal_state(&root)
+            .expect("state")
+            .active_goal_id
+            .is_none());
+        assert!(store.get_goal(&root, &goal.id).expect("get").is_none());
+    }
+
+    #[test]
+    fn forget_removes_goal_skill_and_plan_rows() {
+        let (_dir, store, root) = project_with_store("goal-forget");
+        let goal = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "Let guests reserve rooms",
+                Vec::new(),
+                "import",
+            )
+            .expect("goal");
+        let skill = store
+            .create_skill(&root, "Mine", "", "My planning method")
+            .expect("skill");
+        store
+            .set_goal_state(&root, Some(&goal.id), Some(&skill.id))
+            .expect("state");
+        store
+            .save_plan(
+                &root,
+                &PlanRecord {
+                    title: "Plan".to_owned(),
+                    patches: vec![PlanPatch {
+                        title: "First patch".to_owned(),
+                        ..PlanPatch::default()
+                    }],
+                    ..PlanRecord::default()
+                },
+            )
+            .expect("plan");
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        for table in [
+            "goals",
+            "goal_revisions",
+            "skills",
+            "plans",
+            "plan_patches",
+            "project_goal_state",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count rows");
+            assert_eq!(count, 0, "{table} must be empty after forget");
+        }
+    }
+
+    #[test]
+    fn active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one() {
+        let (_dir, store, root) = project_with_store("goal-file");
+        let file = root.join(".agents").join("goals").join("GOAL.md");
+        assert!(!file.exists());
+        let first = store
+            .create_goal(
+                &root,
+                "Book rooms",
+                "# Book rooms\n\nLet guests reserve rooms",
+                vec!["No overbooking".to_owned()],
+                "imported",
+            )
+            .expect("goal");
+        let created = fs::read_to_string(&file).expect("goal file");
+        assert_eq!(
+            created,
+            "# Book rooms\n\nLet guests reserve rooms\n\n## Constraints\n- No overbooking\n"
+        );
+
+        store
+            .update_goal(
+                &root,
+                &first.id,
+                "Book rooms",
+                "Let guests reserve and cancel",
+                Vec::new(),
+                "user",
+                "edit",
+            )
+            .expect("update")
+            .expect("goal");
+        let updated = fs::read_to_string(&file).expect("updated file");
+        assert!(updated.contains("reserve and cancel"));
+        assert!(!updated.contains("## Constraints"));
+
+        store
+            .propose_goal_edit(
+                &root,
+                &first.id,
+                None,
+                Some("Agent proposal for rooms"),
+                None,
+                "proposal",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert!(fs::read_to_string(&file)
+            .expect("file after proposal")
+            .contains("reserve and cancel"));
+        let proposed = store
+            .goal_revisions(&root, &first.id)
+            .expect("revisions")
+            .into_iter()
+            .find(|revision| revision.status == "proposed")
+            .expect("proposed revision");
+        store
+            .approve_goal_edit(&root, &first.id, proposed.revision)
+            .expect("approve")
+            .expect("goal");
+        assert!(fs::read_to_string(&file)
+            .expect("file after approval")
+            .contains("Agent proposal for rooms"));
+
+        let second = store
+            .create_goal(
+                &root,
+                "Staff tools",
+                "Staff mark rooms ready",
+                Vec::new(),
+                "imported",
+            )
+            .expect("second goal");
+        assert!(fs::read_to_string(&file)
+            .expect("active goal kept")
+            .contains("Agent proposal for rooms"));
+
+        store
+            .set_goal_state(&root, Some(&second.id), None)
+            .expect("switch");
+        let switched = fs::read_to_string(&file).expect("switched file");
+        assert!(switched.starts_with("# Staff tools"));
+        assert!(!switched.contains("Agent proposal for rooms"));
+
+        store
+            .set_goal_state(&root, Some(""), None)
+            .expect("clear active");
+        assert!(!file.exists());
+
+        store
+            .set_goal_state(&root, Some(&first.id), None)
+            .expect("reactivate");
+        assert!(file.exists());
+        store.delete_goal(&root, &first.id).expect("delete first");
+        let fallback = fs::read_to_string(&file).expect("fallback file");
+        assert!(fallback.starts_with("# Staff tools"));
+        store.delete_goal(&root, &second.id).expect("delete second");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn type_definitions_crud_validate_names_and_are_forgotten_with_the_project() {
+        let (_dir, store, root) = project_with_store("types-crud");
+        let created = store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Wallet".to_owned(),
+                    kind: "model".to_owned(),
+                    description: Some(" Guest credit ".to_owned()),
+                    fields: vec![SchemaField {
+                        id: String::new(),
+                        name: "balance".to_owned(),
+                        field_type: "money".to_owned(),
+                        required: true,
+                        constraints: Default::default(),
+                    }],
+                    definition: "type Wallet = { balance: money }".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("create type");
+        assert!(created.id.starts_with("type_"));
+        assert_eq!(created.kind, "model");
+        assert_eq!(created.description.as_deref(), Some("Guest credit"));
+        assert_eq!(created.fields[0].id, "field-1");
+        assert!(store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "wallet".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .is_err());
+        assert!(store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Builtin Default".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .is_ok());
+        let listed = store.list_types(&root).expect("list");
+        assert_eq!(listed.len(), 2);
+        let loaded = store
+            .get_type(&root, &created.id)
+            .expect("get")
+            .expect("found");
+        assert_eq!(loaded.name, "Wallet");
+        let updated = store
+            .update_type(
+                &root,
+                &created.id,
+                &TypeDefinition {
+                    name: "WalletModel".to_owned(),
+                    kind: "type".to_owned(),
+                    fields: Vec::new(),
+                    definition: "export type WalletModel = string".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("update")
+            .expect("updated");
+        assert_eq!(updated.name, "WalletModel");
+        assert_eq!(updated.kind, "type");
+        assert_eq!(updated.created_at, created.created_at);
+        assert!(store
+            .update_type(
+                &root,
+                "missing",
+                &TypeDefinition {
+                    name: "X".to_owned(),
+                    ..TypeDefinition::default()
+                }
+            )
+            .expect("missing update")
+            .is_none());
+        assert!(store.delete_type(&root, &created.id).expect("delete"));
+        assert!(!store
+            .delete_type(&root, &created.id)
+            .expect("second delete"));
+        assert!(store
+            .get_type(&root, &created.id)
+            .expect("get missing")
+            .is_none());
+
+        // A schema and type cross-link only by normalized name; storage stays separate.
+        store
+            .create_schema(&root, &sample_schema())
+            .expect("schema");
+        store
+            .create_type(
+                &root,
+                &TypeDefinition {
+                    name: "Room".to_owned(),
+                    ..TypeDefinition::default()
+                },
+            )
+            .expect("type same name");
+        assert_eq!(store.list_schemas(&root).expect("schemas").len(), 1);
+        assert_eq!(store.list_types(&root).expect("types").len(), 2);
+
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM type_definitions", [], |row| {
+                row.get(0)
+            })
+            .expect("count type rows");
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn annotations_keep_status_authorship_and_are_forgotten_with_the_project() {
+        let (_dir, store, root) = project_with_store("annotations-crud");
+        let annotation = store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "schema_room".to_owned(),
+                    target_name: Some("Room".to_owned()),
+                    title: "Add status enum".to_owned(),
+                    body: "Keep status constrained against the model.".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("create annotation");
+        assert_eq!(annotation.status, "open");
+        assert_eq!(annotation.author, "user");
+        assert!(store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "widget".to_owned(),
+                    target_id: "x".to_owned(),
+                    title: "Bad".to_owned(),
+                    body: "Bad".to_owned(),
+                    ..Annotation::default()
+                }
+            )
+            .is_err());
+        assert!(store
+            .add_annotation_reply(&root, &annotation.id, "agent", "Add enum.", "note", None)
+            .is_err());
+        let reply = store
+            .add_annotation_reply(
+                &root,
+                &annotation.id,
+                "agent",
+                "Add status enum values.",
+                "planned",
+                None,
+            )
+            .expect("planned reply");
+        assert_eq!(reply.status, "planned");
+        assert_eq!(store.annotation_counts(&root).unwrap().open, 1);
+        let detail = store
+            .annotation_detail(&root, &annotation.id)
+            .expect("detail")
+            .expect("found");
+        assert_eq!(detail.replies.len(), 1);
+        let updated = store
+            .update_annotation(&root, &annotation.id, "Add status values", "Updated body")
+            .expect("update")
+            .expect("updated");
+        assert_eq!(updated.title, "Add status values");
+        let resolved = store
+            .set_annotation_status(&root, &annotation.id, "resolved", Some("user"))
+            .expect("resolve")
+            .expect("resolved");
+        assert_eq!(resolved.resolved_by.as_deref(), Some("user"));
+        assert!(store
+            .add_annotation_reply(&root, &annotation.id, "agent", "Late", "planned", None)
+            .is_err());
+        assert!(store
+            .set_annotation_status(&root, &annotation.id, "resolved", Some("agent"))
+            .is_err());
+        let counts = store.annotation_counts(&root).unwrap();
+        assert_eq!((counts.open, counts.resolved, counts.active), (0, 1, 0));
+        let reopened = store
+            .set_annotation_status(&root, &annotation.id, "open", None)
+            .expect("reopen")
+            .expect("reopened");
+        assert_eq!(reopened.resolved_by, None);
+        let working = store
+            .set_annotation_status(&root, &annotation.id, "in_progress", None)
+            .expect("in progress")
+            .expect("working");
+        assert_eq!(working.status, "in_progress");
+        assert_eq!(store.annotation_counts(&root).unwrap().active, 1);
+        let dismissed = store
+            .set_annotation_status(&root, &annotation.id, "dismissed", None)
+            .expect("dismiss")
+            .expect("dismissed");
+        assert_eq!(dismissed.status, "dismissed");
+        let listed = store.list_annotations(&root, Some("all")).expect("list");
+        assert_eq!(listed.len(), 1);
+        assert!(store
+            .list_annotations(&root, Some("active"))
+            .expect("active")
+            .is_empty());
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        let remaining: i64 = connection
+            .query_row("SELECT COUNT(*) FROM annotations", [], |row| row.get(0))
+            .expect("count annotations");
+        let replies: i64 = connection
+            .query_row("SELECT COUNT(*) FROM annotation_replies", [], |row| {
+                row.get(0)
+            })
+            .expect("count replies");
+        assert_eq!((remaining, replies), (0, 0));
+    }
+
+    #[test]
+    fn change_blueprints_store_preview_patches_status_and_forget_cleanup() {
+        let (_dir, store, root) = project_with_store("change-blueprints");
+        let annotation = store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "schema_room".to_owned(),
+                    title: "Add status enum".to_owned(),
+                    body: "Constrain status values.".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("annotation");
+        let created = store
+            .create_change_blueprint(
+                &root,
+                &ChangeBlueprint {
+                    title: "Add status enum to Room".to_owned(),
+                    summary: "One targeted hunk".to_owned(),
+                    annotation_ids: vec![annotation.id.clone()],
+                    patches: vec![ChangePatch {
+                        file_path: "src/room.ts".to_owned(),
+                        base_hash: "fnv1a:base".to_owned(),
+                        start_line: Some(4),
+                        end_line: Some(4),
+                        old_text: "status: string;".to_owned(),
+                        replacement: "status: 'open' | 'ready';".to_owned(),
+                        ..ChangePatch::default()
+                    }],
+                    ..ChangeBlueprint::default()
+                },
+            )
+            .expect("create blueprint");
+        assert!(created.id.starts_with("change_"));
+        assert_eq!(created.status, "preview");
+        assert_eq!(created.patches.len(), 1);
+        assert_eq!(created.patches[0].status, "preview");
+        assert_eq!(created.patches[0].base_hash, "fnv1a:base");
+        assert_eq!(created.patches[0].start_line, Some(4));
+        assert_eq!(created.annotation_ids, vec![annotation.id.clone()]);
+        let counts = store.change_blueprint_counts(&root).unwrap();
+        assert_eq!((counts.preview, counts.applied), (1, 0));
+        let listed = store
+            .list_change_blueprints(&root, Some("preview"))
+            .expect("list preview");
+        assert_eq!(listed.len(), 1);
+        let applied = store
+            .update_change_blueprint_status(&root, &created.id, "applied")
+            .expect("apply")
+            .expect("applied");
+        assert_eq!(applied.status, "applied");
+        assert!(applied.applied_at.is_some());
+        assert_eq!(applied.patches[0].status, "applied");
+        assert!(applied.patches[0].applied_at.is_some());
+        let promoted = store
+            .update_change_blueprint_status(&root, &created.id, "promoted")
+            .expect("promote")
+            .expect("promoted");
+        assert_eq!(promoted.status, "promoted");
+        assert!(promoted.promoted_at.is_some());
+        store
+            .link_annotation_change(&root, &annotation.id, &created.id)
+            .expect("link");
+        let resolved = store
+            .set_annotation_status(&root, &annotation.id, "resolved", Some("apply"))
+            .expect("resolve")
+            .expect("resolved");
+        assert_eq!(resolved.change_id.as_deref(), Some(created.id.as_str()));
+        assert_eq!(resolved.resolved_by.as_deref(), Some("apply"));
+        let rejected = store
+            .create_change_blueprint(
+                &root,
+                &ChangeBlueprint {
+                    title: "Rejected preview".to_owned(),
+                    patches: vec![ChangePatch {
+                        file_path: "src/other.ts".to_owned(),
+                        base_hash: "fnv1a:other".to_owned(),
+                        old_text: "old".to_owned(),
+                        replacement: "new".to_owned(),
+                        ..ChangePatch::default()
+                    }],
+                    ..ChangeBlueprint::default()
+                },
+            )
+            .expect("second preview");
+        let rejected = store
+            .update_change_blueprint_status(&root, &rejected.id, "rejected")
+            .expect("reject")
+            .expect("rejected");
+        assert_eq!(rejected.status, "rejected");
+        assert!(store
+            .create_change_blueprint(
+                &root,
+                &ChangeBlueprint {
+                    title: "No patches".to_owned(),
+                    ..ChangeBlueprint::default()
+                }
+            )
+            .is_err());
+        assert!(store.forget(&root).expect("forget"));
+        let connection = store.lock();
+        let blueprints: i64 = connection
+            .query_row("SELECT COUNT(*) FROM change_blueprints", [], |row| {
+                row.get(0)
+            })
+            .expect("count blueprints");
+        let patches: i64 = connection
+            .query_row("SELECT COUNT(*) FROM change_blueprint_patches", [], |row| {
+                row.get(0)
+            })
+            .expect("count patches");
+        assert_eq!((blueprints, patches), (0, 0));
     }
 }

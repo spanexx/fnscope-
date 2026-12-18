@@ -950,6 +950,9 @@ mod tests {
                         inputs: Vec::new(),
                         output: "tokens: Token[]".to_owned(),
                         detail: String::new(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                     fnscope_model::Step {
                         input_ids: Vec::new(),
@@ -961,6 +964,9 @@ mod tests {
                         inputs: Vec::new(),
                         output: "RoleEvaluationResult".to_owned(),
                         detail: String::new(),
+                        line: None,
+                        end_line: None,
+                        code_hash: None,
                     },
                 ],
                 returns: ReturnShape {

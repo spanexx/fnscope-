@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { BookOpen, FileCode2, LayoutGrid, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
+import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import {
   buildBoundaryView,
   buildNodeView,
@@ -38,6 +39,7 @@ import RunStatus from './RunStatus';
 import BoundaryPins from './BoundaryPins';
 import SchemaLayer from './schema/SchemaLayer';
 import DraftLayer from './drafts/DraftLayer';
+import ModelsStrip from '../annotations/ModelsStrip';
 import type { CanvasViewProps } from './props';
 
 const CARD_W = 212;
@@ -159,6 +161,12 @@ function NodeCard({
           </span>
         ) : null}
       </button>
+      <AnnotateTargetButton
+        targetKind="function"
+        targetId={fn.id}
+        targetName={fn.name}
+        className="absolute bottom-1 right-1 z-10"
+      />
       <button
         type="button"
         onClick={(event) => {
@@ -916,6 +924,8 @@ export default function NodeView({
           ) : null}
         </div>
       </div>
+
+      <ModelsStrip scope={scope} />
 
       {showGraph && view.truncated ? (
         <p className="mt-2 shrink-0 border border-warn/35 bg-warn/10 px-2 py-1 text-[11.5px] text-warn">

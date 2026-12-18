@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
+import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
 import { terminalShowState } from './assistant/actions';
@@ -42,6 +43,7 @@ import {
 import { InvokeDrawer } from './invoke';
 import InvokeEmpty from './invoke/InvokeEmpty';
 import { NewProjectDialog } from './projects';
+import { GoalDialog } from './goals';
 import type { BlueprintDraft } from './lib/blueprint';
 import {
   applyBlueprintPatch,
@@ -89,6 +91,7 @@ import type { CanvasSelection } from './lib/selection';
 import { normalizeViewId } from './lib/viewId';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
+  ContextRef,
   DraftFnRecord,
   FnGraph,
   FnSchemaEdge,
@@ -243,6 +246,10 @@ function WorkspaceApp() {
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [goalOpen, setGoalOpen] = useState(false);
+  const [goalInitialTab, setGoalInitialTab] = useState<
+    'goal' | 'types' | 'annotations' | 'skill' | 'plan'
+  >('goal');
   /** Optional stack prefill from the assistant's ui.newProject action. */
   const [newProjectDraft, setNewProjectDraft] = useState<Partial<BlueprintDraft> | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -834,6 +841,9 @@ function WorkspaceApp() {
     setDraftEditor(null);
     setAssistantHighlightSeq(seq);
     setAssistantOpen(true);
+    // Sending from the Goal workspace modal must reveal the assistant, not leave
+    // it behind the dialog.
+    setGoalOpen(false);
   }, [schemaEditor, draftEditor]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
   const toggleAssistant = useCallback(() => {
@@ -890,6 +900,31 @@ function WorkspaceApp() {
   const graphError =
     graphLoad.status === 'error' && graphLoad.scopeId === scopeId ? graphLoad : null;
   const compatibility = boot.status === 'ready' ? boot.compatibility : false;
+
+  // Goals live inside projects: dropping the last project closes the goal dialog.
+  useEffect(() => {
+    if (!scope && goalOpen) setGoalOpen(false);
+  }, [scope, goalOpen]);
+
+  // In-view annotation popovers open the workspace overview when asked.
+  useEffect(() => {
+    const openOverview = () => {
+      if (!scope || scope.compatibility) return;
+      setGoalInitialTab('annotations');
+      setGoalOpen(true);
+    };
+    const openTypes = () => {
+      if (!scope || scope.compatibility) return;
+      setGoalInitialTab('types');
+      setGoalOpen(true);
+    };
+    window.addEventListener('fnscope:open-annotations', openOverview);
+    window.addEventListener('fnscope:open-types', openTypes);
+    return () => {
+      window.removeEventListener('fnscope:open-annotations', openOverview);
+      window.removeEventListener('fnscope:open-types', openTypes);
+    };
+  }, [scope]);
 
   /** A server-owned write in #sN changed files; reload the graph and keyed views. */
   useEffect(() => {
@@ -1711,6 +1746,49 @@ function WorkspaceApp() {
       setDrawerExpanded(true);
     },
     [schemaEditor]
+  );
+
+  const focusContextRef = useCallback(
+    (ref: ContextRef) => {
+      switch (ref.kind) {
+        case 'schema':
+          selectSchema(ref.id, false);
+          break;
+        case 'draft':
+          selectDraft(ref.id, false);
+          break;
+        case 'function':
+          selectFunction(ref.id);
+          break;
+        case 'view': {
+          const next = normalizeViewId(ref.id);
+          if (next) setView(next);
+          break;
+        }
+        case 'project':
+          clearSelection();
+          break;
+        case 'type':
+          setGoalInitialTab('types');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        case 'annotation':
+          setGoalInitialTab('annotations');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        case 'goal':
+          setGoalInitialTab('goal');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        case 'skill':
+          setGoalInitialTab('skill');
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        default:
+          break;
+      }
+    },
+    [selectSchema, selectDraft, selectFunction, clearSelection, scope]
   );
 
   const moveDrafts = useCallback(
@@ -2590,11 +2668,18 @@ function WorkspaceApp() {
         aiRevision={aiRevision}
         onFindingsChange={setBlueprintFindings}
         onShowTerminal={showTerminalSession}
+        onOpenAssistant={openAssistant}
         screenSnapshot={screenSnapshot}
         contextHeader={contextHeader}
+        view={view}
+        selection={selection}
+        schemas={schemas}
+        drafts={drafts}
+        onFocusContextRef={focusContextRef}
         autoSpeak={ui.liveOperatorSpeakReplies}
         onAutoSpeakChange={setAutoSpeakPreference}
       >
+      <AnnotationsProvider scope={scope}>
       <>
       <AppShell
         topBar={
@@ -2627,6 +2712,14 @@ function WorkspaceApp() {
           openingFolder={openingFolder}
           onOpenFolder={openFolder}
           onNewProject={openNewProject}
+          onOpenWorkspace={
+            scope && !scope.compatibility
+              ? (tab) => {
+                  setGoalInitialTab(tab);
+                  setGoalOpen(true);
+                }
+              : undefined
+          }
         />
       }
       sidebar={
@@ -2907,6 +3000,17 @@ function WorkspaceApp() {
         onCreated={newProjectCreated}
         initialDraft={newProjectDraft}
       />
+      {scope && !scope.compatibility ? (
+        <GoalDialog
+          open={goalOpen}
+          scope={scope}
+          initialTab={goalInitialTab}
+          onClose={() => setGoalOpen(false)}
+          onOpenSchema={openSchemaEditor}
+          onOpenDraft={openDraftEditor}
+          onAskAssistant={openAssistant}
+        />
+      ) : null}
       <GenerateDialog
         plan={generatePlan}
         onConfirm={confirmGenerate}
@@ -2939,6 +3043,7 @@ function WorkspaceApp() {
         />
       ) : null}
       </>
+      </AnnotationsProvider>
       </AssistantProvider>
     </AssistantActionsProvider>
   );

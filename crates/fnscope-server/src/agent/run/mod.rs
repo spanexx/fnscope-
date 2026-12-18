@@ -218,7 +218,20 @@ fn execute_scope_with_ui(
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
-    let registry = build_registry(scope_id, root, terminal, store, mode, harness, ui, &cancel);
+    let annotation_turn =
+        question.contains("@annotation") || context.contains("Annotation context (");
+    let harness = harness.filter(|_| !annotation_turn);
+    let registry = build_registry(
+        scope_id,
+        root,
+        terminal,
+        store,
+        mode,
+        annotation_turn,
+        harness,
+        ui,
+        &cancel,
+    );
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let mut model = FenceModel::new(backend, system, history, context, image);
@@ -258,14 +271,20 @@ pub(crate) fn build_registry(
     terminal: &Arc<crate::terminal::SessionRegistry>,
     store: &Arc<Store>,
     mode: &str,
+    annotation_turn: bool,
     harness: Option<Arc<dyn ExternalHarness>>,
     ui: Arc<dyn UiBridgeTransport>,
     cancel: &fnscope_agent::CancelToken,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     // Catalog first so its richer JSON Schemas win over the terse specs carried
-    // by the executable adapters.
-    for spec in crate::agent::catalog::tools_for_mode(mode) {
+    // by the executable adapters. Annotation turns advertise only the guarded set.
+    let specs = if annotation_turn {
+        crate::agent::catalog::tools_for_annotation_turn()
+    } else {
+        crate::agent::catalog::tools_for_mode(mode)
+    };
+    for spec in specs {
         registry.register_spec(spec);
     }
     registry.register(Box::new(
@@ -276,52 +295,54 @@ pub(crate) fn build_registry(
     ));
     registry.register(Box::new(DeleteTempFileTool::new()));
     registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
-    registry.register(Box::new(WriteFileTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(PatchFileTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(ScanTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-        cancel.clone(),
-    )));
-    registry.register(Box::new(GenerateTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-        cancel.clone(),
-    )));
-    registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
-    registry.register(Box::new(
-        TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal)).with_scope(scope_id),
-    ));
-    registry.register(Box::new(UpsertSchemaTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(UpsertDraftTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(DeleteSchemaTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(DeleteDraftTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(EdgeTool::new(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
-    registry.register(Box::new(EdgeTool::upsert_alias(
-        root.to_path_buf(),
-        Arc::clone(store),
-    )));
+    if !annotation_turn {
+        registry.register(Box::new(WriteFileTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(PatchFileTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(ScanTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+            cancel.clone(),
+        )));
+        registry.register(Box::new(GenerateTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+            cancel.clone(),
+        )));
+        registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
+        registry.register(Box::new(
+            TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal)).with_scope(scope_id),
+        ));
+        registry.register(Box::new(UpsertSchemaTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(UpsertDraftTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(DeleteSchemaTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(DeleteDraftTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(EdgeTool::new(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+        registry.register(Box::new(EdgeTool::upsert_alias(
+            root.to_path_buf(),
+            Arc::clone(store),
+        )));
+    }
     registry.register(Box::new(CheckBlueprintTool::new(
         root.to_path_buf(),
         Arc::clone(store),
@@ -342,6 +363,9 @@ pub(crate) fn build_registry(
         root.to_path_buf(),
         Arc::clone(store),
     )));
+    for tool in crate::agent::tools::goal::goal_tools(root.to_path_buf(), Arc::clone(store)) {
+        registry.register(tool);
+    }
     registry.register(Box::new(SearchFunctionsTool::new(
         root.to_path_buf(),
         Arc::clone(store),
@@ -360,11 +384,12 @@ pub(crate) fn build_registry(
         Arc::clone(store),
     )));
     registry.register(Box::new(ClearFocusTool));
-    if harness.is_some() {
-        // Only the parent spawns MCP children; nested scopes inherit nothing.
+    if harness.is_some() && !annotation_turn {
+        // Only the parent spawns MCP children; nested scopes inherit nothing,
+        // and annotation turns never delegate around the write guard.
         crate::agent::mcp::register_configured_mcp(&mut registry);
     }
-    if let Some(harness) = harness {
+    if let Some(harness) = harness.filter(|_| !annotation_turn) {
         registry.register(Box::new(TaskTool::new(harness)));
     }
     // Attach control-plane handlers after every spec exists; discovery must see

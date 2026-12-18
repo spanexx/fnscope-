@@ -842,9 +842,15 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let terminal = Arc::new(crate::terminal::SessionRegistry::new());
     let ui = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel = fnscope_agent::CancelToken::new();
-    let registry = build_registry("s2", &root, &terminal, &store, "build", None, ui, &cancel);
+    let registry = build_registry(
+        "s2", &root, &terminal, &store, "build", false, None, ui, &cancel,
+    );
 
     let expected = [
+        "annotation.get",
+        "annotation.list",
+        "annotation.markInProgress",
+        "annotation.reply",
         "app.focus",
         "app.highlight",
         "app.navigate",
@@ -862,6 +868,15 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "blueprint.upsertSchema",
         "blueprint.wireEdge",
         "flow.run",
+        "goal.get",
+        "goal.list",
+        "goal.proposeEdit",
+        "plan.delete",
+        "plan.get",
+        "plan.list",
+        "plan.upsert",
+        "skill.get",
+        "skill.list",
         "terminal.open",
         "terminal.read",
         "terminal.run",
@@ -922,6 +937,84 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     assert!(registry.is_executable("blueprint.listDrafts"));
     assert!(registry.is_executable("blueprint.getDraft"));
     assert!(registry.is_executable("blueprint.getSchema"));
+    assert!(registry.is_executable("goal.proposeEdit"));
+    assert!(registry.is_executable("skill.get"));
+    assert!(registry.is_executable("plan.upsert"));
+    assert!(registry.is_executable("plan.delete"));
+    let plan_tools: Vec<String> = crate::agent::catalog::tools_for_mode("plan")
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    for read_tool in [
+        "goal.list",
+        "goal.get",
+        "skill.list",
+        "skill.get",
+        "plan.list",
+        "plan.get",
+        "annotation.list",
+        "annotation.get",
+    ] {
+        assert!(
+            plan_tools.iter().any(|name| name == read_tool),
+            "plan mode advertises {read_tool}"
+        );
+    }
+    assert!(!plan_tools.iter().any(|name| name == "annotation.reply"));
+    assert!(!plan_tools
+        .iter()
+        .any(|name| name == "annotation.markInProgress"));
+
+    let ui_guard = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
+    let cancel_guard = fnscope_agent::CancelToken::new();
+    let guarded = build_registry(
+        "s3",
+        &root,
+        &terminal,
+        &store,
+        "build",
+        true,
+        None,
+        ui_guard,
+        &cancel_guard,
+    );
+    let guarded_names: Vec<String> = guarded.specs().into_iter().map(|spec| spec.name).collect();
+    for blocked in [
+        "workspace.write_file",
+        "workspace.patch_file",
+        "workspace.generateCode",
+        "workspace.scanProject",
+        "workspace.invokeFn",
+        "blueprint.upsertSchema",
+        "blueprint.deleteSchema",
+        "terminal.run",
+    ] {
+        assert!(
+            !guarded_names.iter().any(|name| name == blocked),
+            "annotation turn blocks {blocked}"
+        );
+        assert!(
+            !guarded.is_executable(blocked),
+            "annotation turn does not execute {blocked}"
+        );
+    }
+    for allowed in [
+        "workspace.read_file",
+        "workspace.list_dir",
+        "annotation.list",
+        "annotation.get",
+        "annotation.markInProgress",
+        "annotation.reply",
+        "goal.get",
+    ] {
+        assert!(
+            guarded.is_executable(allowed),
+            "annotation turn allows {allowed}"
+        );
+    }
+    assert!(!plan_tools.iter().any(|name| name == "goal.proposeEdit"));
+    assert!(!plan_tools.iter().any(|name| name == "plan.upsert"));
+    assert!(!plan_tools.iter().any(|name| name == "plan.delete"));
     assert!(registry.is_executable("terminal.run"));
     assert!(registry.is_executable("workspace.search_file"));
     assert!(registry.is_executable("workspace.delete_temp_file"));

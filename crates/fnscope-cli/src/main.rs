@@ -25,7 +25,10 @@ use fnscope_store::{
 };
 
 use crate::active_server::ActiveServer;
-use crate::cli::{Cli, Commands, DraftCommands, InvokeKind, SchemaCommands};
+use crate::cli::{
+    AnnotationCommands, ChangeCommands, Cli, Commands, DraftCommands, GoalCommands, InvokeKind,
+    PlanCommands, SchemaCommands, SkillCommands, TypeCommands,
+};
 use crate::workspace::WorkspaceSelection;
 
 /// Scans a tree into the store, or into `--out` when a file was requested.
@@ -722,6 +725,481 @@ pub fn run_draft(command: DraftCommands) -> Result<()> {
             db,
             json,
         } => run_draft_delete(&path, &fn_id, db, json),
+    }
+}
+
+/// Runs one `fnscope goal` subcommand.
+pub fn run_goal(command: GoalCommands) -> Result<()> {
+    match command {
+        GoalCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let goals = store.list_goals(Path::new(&root))?;
+            let state = store.goal_state(Path::new(&root))?;
+            let body = serde_json::json!({ "goals": goals, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if goals.is_empty() {
+                println!("no goals");
+            } else {
+                for goal in &goals {
+                    let active = if state.active_goal_id.as_deref() == Some(goal.id.as_str()) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "{}  revision {}  {}{}",
+                        goal.id, goal.revision, goal.title, active
+                    );
+                }
+            }
+            Ok(())
+        }
+        GoalCommands::Import {
+            path,
+            file,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading goal file {}", file.display()))?;
+            let (title, intent, constraints) = fnscope_model::parse_goal_text(&text);
+            let store = open_store(db)?;
+            let goal =
+                store.create_goal(Path::new(&root), &title, &intent, constraints, "imported")?;
+            let state = store.set_goal_state(Path::new(&root), Some(&goal.id), None)?;
+            let body = serde_json::json!({ "goal": goal, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("imported goal {}: {}", goal.title, goal.id);
+            }
+            Ok(())
+        }
+        GoalCommands::Show {
+            path,
+            goal_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let goal_id = match goal_id {
+                Some(id) => id,
+                None => store
+                    .goal_state(root)?
+                    .active_goal_id
+                    .ok_or_else(|| anyhow::anyhow!("no active goal; import one first"))?,
+            };
+            let goal = store
+                .get_goal(root, &goal_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown goal: {goal_id}"))?;
+            let revisions = store.goal_revisions(root, &goal_id)?;
+            let plans = store.plans_for_goal(root, &goal_id)?;
+            let body = serde_json::json!({
+                "goal": goal,
+                "revisions": revisions,
+                "plans": plans,
+            });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("{}  revision {}  {}", goal.id, goal.revision, goal.title);
+                println!("  intent: {}", goal.intent);
+                for revision in &revisions {
+                    println!(
+                        "  revision {}  {}  by {}",
+                        revision.revision, revision.status, revision.author
+                    );
+                }
+                for plan in &plans {
+                    println!("  plan {}  {} patch(es)", plan.title, plan.patches.len());
+                }
+            }
+            Ok(())
+        }
+        GoalCommands::Approve {
+            path,
+            goal_id,
+            revision,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let goal = store
+                .approve_goal_edit(Path::new(&root), &goal_id, revision)?
+                .ok_or_else(|| anyhow::anyhow!("proposed goal revision not found"))?;
+            if json {
+                println!("{}", serde_json::to_string(&goal)?);
+            } else {
+                println!("approved goal revision {revision}: {}", goal.title);
+            }
+            Ok(())
+        }
+        GoalCommands::Reject {
+            path,
+            goal_id,
+            revision,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let revision_row = store
+                .reject_goal_edit(Path::new(&root), &goal_id, revision)?
+                .ok_or_else(|| anyhow::anyhow!("proposed goal revision not found"))?;
+            if json {
+                println!("{}", serde_json::to_string(&revision_row)?);
+            } else {
+                println!("rejected goal revision {revision}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope skill` subcommand.
+pub fn run_skill(command: SkillCommands) -> Result<()> {
+    match command {
+        SkillCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let skills = store.list_skills(Path::new(&root))?;
+            let state = store.goal_state(Path::new(&root))?;
+            let body = serde_json::json!({
+                "skills": skills,
+                "activeSkillId": state.active_skill_id,
+            });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                for skill in &skills {
+                    let active = if skill.id == state.active_skill_id {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let kind = if skill.builtin { "builtin" } else { "custom" };
+                    println!("{}  {}  {}{}", skill.id, kind, skill.name, active);
+                }
+            }
+            Ok(())
+        }
+        SkillCommands::Import {
+            path,
+            file,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading skill file {}", file.display()))?;
+            let (name, description, instructions) = parse_skill_text(&text);
+            let store = open_store(db)?;
+            let skill = store.create_skill(Path::new(&root), &name, &description, &instructions)?;
+            let state = store.set_goal_state(Path::new(&root), None, Some(&skill.id))?;
+            let body = serde_json::json!({ "skill": skill, "state": state });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                println!("imported skill {}: {}", skill.name, skill.id);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Parses skill import text: JSON `{name,description,instructions}` or plain text
+/// whose first non-empty line is the name and the rest is the instructions.
+fn parse_skill_text(text: &str) -> (String, String, String) {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let name = value
+                .get("name")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let description = value
+                .get("description")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let instructions = value
+                .get("instructions")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_owned();
+            if !name.trim().is_empty() && !instructions.trim().is_empty() {
+                return (name, description, instructions);
+            }
+        }
+    }
+    let mut lines = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let name = lines.next().unwrap_or("").to_owned();
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let instructions = if rest.trim().is_empty() {
+        name.clone()
+    } else {
+        rest
+    };
+    (name, String::new(), instructions)
+}
+
+/// Runs one `fnscope type` read-only subcommand.
+pub fn run_type(command: TypeCommands) -> Result<()> {
+    match command {
+        TypeCommands::List { path, db, json } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let types = store.list_types(Path::new(&root))?;
+            let body = serde_json::json!({ "types": types });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if types.is_empty() {
+                println!("no types");
+            } else {
+                for definition in &types {
+                    println!(
+                        "{}  {}  {}",
+                        definition.id, definition.kind, definition.name
+                    );
+                }
+            }
+            Ok(())
+        }
+        TypeCommands::Show {
+            path,
+            type_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let definition = store
+                .get_type(Path::new(&root), &type_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown type: {type_id}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&definition)?);
+            } else {
+                println!(
+                    "{}  {}  {}",
+                    definition.id, definition.kind, definition.name
+                );
+                if let Some(description) = &definition.description {
+                    println!("  description: {description}");
+                }
+                for field in &definition.fields {
+                    let flag = if field.required {
+                        "required"
+                    } else {
+                        "optional"
+                    };
+                    println!("  {}: {} ({flag})", field.name, field.field_type);
+                }
+                if !definition.definition.trim().is_empty() {
+                    println!("  definition: {}", definition.definition.trim());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope annotation` read-only subcommand.
+pub fn run_annotation(command: AnnotationCommands) -> Result<()> {
+    match command {
+        AnnotationCommands::List {
+            path,
+            status,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let annotations = store.list_annotations(Path::new(&root), Some(&status))?;
+            let counts = store.annotation_counts(Path::new(&root))?;
+            let body = serde_json::json!({ "annotations": annotations, "counts": counts });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                if matches!(status.as_str(), "active" | "open" | "stale") {
+                    println!(
+                        "showing {} of {} open, {} stale",
+                        annotations.len(),
+                        counts.open + counts.stale,
+                        counts.stale
+                    );
+                } else {
+                    println!(
+                        "{} annotation(s) · {} open · {} stale · {} resolved · {} dismissed",
+                        annotations.len(),
+                        counts.open,
+                        counts.stale,
+                        counts.resolved,
+                        counts.dismissed
+                    );
+                }
+                for annotation in &annotations {
+                    println!(
+                        "{}  [{}]  {}  ({}:{})",
+                        annotation.id,
+                        annotation.status,
+                        annotation.title,
+                        annotation.target_kind,
+                        annotation.target_id
+                    );
+                }
+            }
+            Ok(())
+        }
+        AnnotationCommands::Show {
+            path,
+            annotation_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let detail = store
+                .annotation_detail(Path::new(&root), &annotation_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown annotation: {annotation_id}"))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "annotation": detail.annotation,
+                        "replies": detail.replies,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{}  [{}]  {}  ({}:{})",
+                    detail.annotation.id,
+                    detail.annotation.status,
+                    detail.annotation.title,
+                    detail.annotation.target_kind,
+                    detail.annotation.target_id
+                );
+                println!("  {}", detail.annotation.body);
+                for reply in &detail.replies {
+                    println!("  - {} [{}]: {}", reply.author, reply.status, reply.body);
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope change` read-only subcommand.
+pub fn run_change(command: ChangeCommands) -> Result<()> {
+    match command {
+        ChangeCommands::List {
+            path,
+            status,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let blueprints = store.list_change_blueprints(Path::new(&root), Some(&status))?;
+            let counts = store.change_blueprint_counts(Path::new(&root))?;
+            let body = serde_json::json!({ "changeBlueprints": blueprints, "counts": counts });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else {
+                for blueprint in &blueprints {
+                    println!(
+                        "{}  [{}]  {}  ({} patch(es))",
+                        blueprint.id,
+                        blueprint.status,
+                        blueprint.title,
+                        blueprint.patches.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        ChangeCommands::Show {
+            path,
+            change_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let blueprint = store
+                .get_change_blueprint(Path::new(&root), &change_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown change blueprint: {change_id}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&blueprint)?);
+            } else {
+                println!(
+                    "{}  [{}]  {}",
+                    blueprint.id, blueprint.status, blueprint.title
+                );
+                for patch in &blueprint.patches {
+                    println!(
+                        "  {}  [{}]  {}  base={}",
+                        patch.id, patch.status, patch.file_path, patch.base_hash
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs one `fnscope plan` subcommand.
+pub fn run_plan(command: PlanCommands) -> Result<()> {
+    match command {
+        PlanCommands::List {
+            path,
+            goal_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let plans = match goal_id {
+                Some(goal_id) => store.plans_for_goal(root, &goal_id)?,
+                None => store.list_plans(root)?,
+            };
+            let body = serde_json::json!({ "plans": plans });
+            if json {
+                println!("{}", serde_json::to_string(&body)?);
+            } else if plans.is_empty() {
+                println!("no plans");
+            } else {
+                for plan in &plans {
+                    println!(
+                        "{}  {} ({} patch(es), skill {})",
+                        plan.id,
+                        plan.title,
+                        plan.patches.len(),
+                        plan.skill_id
+                    );
+                    for (index, patch) in plan.patches.iter().enumerate() {
+                        println!(
+                            "  {}. [{}] {} — {}",
+                            index + 1,
+                            patch.status,
+                            patch.title,
+                            patch.summary
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1785,6 +2263,12 @@ async fn main() -> Result<()> {
         } => run_mcp(db, scope, port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
+        Commands::Goal { command } => run_goal(command),
+        Commands::Skill { command } => run_skill(command),
+        Commands::Plan { command } => run_plan(command),
+        Commands::Type { command } => run_type(command),
+        Commands::Annotation { command } => run_annotation(command),
+        Commands::Change { command } => run_change(command),
     }
 }
 

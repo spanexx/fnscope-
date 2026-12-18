@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnnotateTargetButton, type AnnotationTargetKind } from '../annotations/AnnotationsContext';
 import { parseSelectionKey, selectionKey } from '../lib/selection';
 import type { CanvasSelection } from '../lib/selection';
 import type { DraftFnRecord, FnGraph, SchemaRecord } from '../lib/types';
@@ -48,8 +49,21 @@ export default function InspectSwitcher({
     else onSelectDraft(parsed.id, false);
   }
 
+  let annotate: { kind: AnnotationTargetKind; id: string; name: string } | null = null;
+  if (selection?.kind === 'fn') {
+    const fn = functions.find((entry) => entry.id === selection.id);
+    if (fn) annotate = { kind: 'function', id: fn.id, name: fn.name };
+  } else if (selection?.kind === 'schema') {
+    const schema = schemas.find((entry) => entry.id === selection.id);
+    if (schema) annotate = { kind: 'schema', id: schema.id, name: schema.name };
+  } else if (selection?.kind === 'draft') {
+    const draft = drafts.find((entry) => entry.id === selection.id);
+    if (draft) annotate = { kind: 'draft', id: draft.id, name: draft.name };
+  }
+
   return (
-    <label className="inline-flex min-w-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <label className="inline-flex min-w-0 items-center gap-1.5">
       <span className="shrink-0 text-[10.5px] uppercase tracking-[0.12em] text-faint">
         Inspect
       </span>
@@ -83,6 +97,14 @@ export default function InspectSwitcher({
           ))}
         </optgroup>
       </select>
-    </label>
+      </label>
+      {annotate ? (
+        <AnnotateTargetButton
+          targetKind={annotate.kind}
+          targetId={annotate.id}
+          targetName={annotate.name}
+        />
+      ) : null}
+    </span>
   );
 }

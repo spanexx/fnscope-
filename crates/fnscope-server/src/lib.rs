@@ -41,12 +41,17 @@ use tokio_stream::StreamExt as _;
 
 pub mod agent;
 pub mod ai_settings;
+mod annotations;
 pub mod assistant;
 pub mod assistant_memory;
+mod changes;
+mod context_refs;
 pub mod env_probe;
+mod goals;
 mod runner;
 mod symbols;
 mod terminal;
+mod types;
 mod voice;
 mod workspace;
 
@@ -251,6 +256,102 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             put(update_scoped_schema).delete(delete_scoped_schema),
         )
         .route("/api/scopes/{id}/schema-links", get(scoped_schema_links))
+        .route(
+            "/api/scopes/{id}/goals",
+            get(goals::list_goals).post(goals::create_goal),
+        )
+        .route(
+            "/api/scopes/{id}/goals/{goal_id}",
+            get(goals::goal_detail)
+                .put(goals::update_goal)
+                .delete(goals::delete_goal),
+        )
+        .route(
+            "/api/scopes/{id}/goals/{goal_id}/revisions/{revision}/approve",
+            post(goals::approve_goal),
+        )
+        .route(
+            "/api/scopes/{id}/goals/{goal_id}/revisions/{revision}/reject",
+            post(goals::reject_goal),
+        )
+        .route(
+            "/api/scopes/{id}/skills",
+            get(goals::list_skills).post(goals::create_skill),
+        )
+        .route(
+            "/api/scopes/{id}/skills/{skill_id}",
+            put(goals::update_skill).delete(goals::delete_skill),
+        )
+        .route(
+            "/api/scopes/{id}/plans",
+            get(goals::list_plans).post(goals::save_plan),
+        )
+        .route(
+            "/api/scopes/{id}/plans/{plan_id}",
+            get(goals::plan_detail).delete(goals::delete_plan),
+        )
+        .route(
+            "/api/scopes/{id}/goal-state",
+            get(goals::get_goal_state).put(goals::put_goal_state),
+        )
+        .route(
+            "/api/scopes/{id}/types",
+            get(types::list_types).post(types::create_type),
+        )
+        .route(
+            "/api/scopes/{id}/types/{type_id}",
+            get(types::type_detail)
+                .put(types::update_type)
+                .delete(types::delete_type),
+        )
+        .route(
+            "/api/scopes/{id}/annotations",
+            get(annotations::list_annotations).post(annotations::create_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}",
+            get(annotations::annotation_detail).put(annotations::update_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/reply",
+            post(annotations::reply_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/resolve",
+            post(annotations::resolve_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/dismiss",
+            post(annotations::dismiss_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/in-progress",
+            post(annotations::in_progress_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/annotations/{annotation_id}/reopen",
+            post(annotations::reopen_annotation),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints",
+            get(changes::list_change_blueprints).post(changes::create_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}",
+            get(changes::change_blueprint_detail),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/apply",
+            post(changes::apply_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/promote",
+            post(changes::promote_change_blueprint),
+        )
+        .route(
+            "/api/scopes/{id}/change-blueprints/{change_id}/reject",
+            post(changes::reject_change_blueprint),
+        )
         .route("/api/scopes/{id}/breadcrumbs", get(scoped_breadcrumbs))
         .route("/api/scopes/{id}/file", get(scoped_file))
         .route(
@@ -2922,6 +3023,49 @@ async fn answer_in_scope(
         }
         context.push_str("\n\nScreen snapshot:\n");
         context.push_str(&serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_owned()));
+    }
+    // Every engine sees the same user-owned goal, active skill instructions and
+    // latest per-patch plan before the turn runs.
+    if let (Some(store), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) {
+        if let Ok(goal_context) = store.goal_context(Path::new(root)) {
+            context.push_str("\n\n");
+            context.push_str(&crate::agent::goal_context::render(&goal_context));
+        }
+    }
+    if !request.context_refs.is_empty() {
+        let (Some(store_ref), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) else {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                "context targets require a stored project scope".to_owned(),
+            );
+        };
+        match context_refs::resolve_context_refs(
+            store_ref,
+            Path::new(root),
+            &graph,
+            &label,
+            &request.context_refs,
+        ) {
+            Ok(block) if !block.is_empty() => {
+                context.push_str("\n\n");
+                context.push_str(&block);
+                // A turn actually accepted with annotation context moves those
+                // annotations to in-progress; resolved/dismissed history stays intact.
+                annotations::mark_sent_in_progress(
+                    store_ref,
+                    Path::new(root),
+                    &request.context_refs,
+                );
+            }
+            Ok(_) => {
+                annotations::mark_sent_in_progress(
+                    store_ref,
+                    Path::new(root),
+                    &request.context_refs,
+                );
+            }
+            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
+        }
     }
     let archived = match store.as_ref() {
         Some(store) => {
@@ -8751,6 +8895,335 @@ mod tests {
         .await;
         assert_eq!(session["messages"][1]["status"], "complete");
         assert!(session["messages"][1].get("actions").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn goal_skill_plan_routes_round_trip_and_map_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-goal-routes-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let base = format!("/api/scopes/{scope_id}");
+
+        let empty = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/goals"), None),
+        )
+        .await;
+        assert_eq!(empty.status(), StatusCode::OK);
+        let empty = body_json(empty).await;
+        assert_eq!(empty["goals"].as_array().unwrap().len(), 0);
+        assert!(empty["state"]["activeGoalId"].is_null());
+        assert_eq!(empty["state"]["activeSkillId"], "builtin-default");
+
+        let created = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("{base}/goals"),
+                Some(json!({
+                    "title": "Book rooms",
+                    "intent": "Let guests reserve rooms",
+                    "constraints": ["No overbooking"]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let created = body_json(created).await;
+        let goal_id = created["goal"]["id"].as_str().expect("goal id").to_owned();
+        assert_eq!(created["goal"]["revision"], 1);
+        assert_eq!(created["state"]["activeGoalId"], goal_id);
+
+        let listed = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/goals"), None),
+        )
+        .await;
+        let listed = body_json(listed).await;
+        assert_eq!(listed["goals"].as_array().unwrap().len(), 1);
+
+        let edited = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/goals/{goal_id}"),
+                Some(json!({ "intent": "Guests reserve rooms and see confirmation" })),
+            ),
+        )
+        .await;
+        assert_eq!(edited.status(), StatusCode::OK);
+        let edited = body_json(edited).await;
+        assert_eq!(edited["revision"], 2);
+        assert_eq!(
+            edited["intent"],
+            "Guests reserve rooms and see confirmation"
+        );
+
+        // The agent tool writes proposals through the store; the user approves or rejects by route.
+        let store = fnscope_store::Store::open(dir.join("fnscope.db")).expect("shared store");
+        let project_root = dir.join("demo");
+        let proposal = store
+            .propose_goal_edit(
+                &project_root,
+                &goal_id,
+                None,
+                Some("Guests reserve rooms, see availability and pay"),
+                None,
+                "agent proposal",
+            )
+            .expect("propose")
+            .expect("revision");
+        assert_eq!(proposal.revision, 3);
+        let approved = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("{base}/goals/{goal_id}/revisions/3/approve"),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(approved.status(), StatusCode::OK);
+        let approved = body_json(approved).await;
+        assert_eq!(approved["revision"], 3);
+        assert_eq!(
+            approved["intent"],
+            "Guests reserve rooms, see availability and pay"
+        );
+        assert_eq!(
+            body_json(
+                call(
+                    app.clone(),
+                    schema_request(
+                        "POST",
+                        &format!("{base}/goals/{goal_id}/revisions/3/approve"),
+                        None,
+                    ),
+                )
+                .await
+            )
+            .await["error"],
+            "proposed goal revision not found"
+        );
+
+        let proposal = store
+            .propose_goal_edit(
+                &project_root,
+                &goal_id,
+                None,
+                Some("A rejected rewrite"),
+                None,
+                "try again",
+            )
+            .expect("propose")
+            .expect("revision");
+        let rejected = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!(
+                    "{base}/goals/{goal_id}/revisions/{}/reject",
+                    proposal.revision
+                ),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::OK);
+        assert_eq!(body_json(rejected).await["status"], "rejected");
+        let detail = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/goals/{goal_id}"), None),
+        )
+        .await;
+        let detail = body_json(detail).await;
+        assert_eq!(
+            detail["goal"]["intent"],
+            "Guests reserve rooms, see availability and pay"
+        );
+        assert_eq!(detail["revisions"].as_array().unwrap().len(), 4);
+
+        let skills = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/skills"), None),
+        )
+        .await;
+        let skills = body_json(skills).await;
+        assert_eq!(skills["skills"][0]["id"], "builtin-default");
+        assert_eq!(skills["skills"][0]["builtin"], true);
+
+        let created_skill = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("{base}/skills"),
+                Some(json!({
+                    "name": "Domain first",
+                    "description": "entities before flows",
+                    "instructions": "Start with schemas, then drafts, then code"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created_skill.status(), StatusCode::OK);
+        let created_skill = body_json(created_skill).await;
+        let skill_id = created_skill["id"].as_str().expect("skill id").to_owned();
+
+        let selected = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/goal-state"),
+                Some(json!({ "activeSkillId": skill_id })),
+            ),
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        assert_eq!(body_json(selected).await["activeSkillId"], skill_id);
+
+        let updated_skill = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/skills/{skill_id}"),
+                Some(json!({
+                    "name": "Domain first v2",
+                    "description": "entities before flows",
+                    "instructions": "Entities, then patches"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated_skill.status(), StatusCode::OK);
+        assert_eq!(body_json(updated_skill).await["name"], "Domain first v2");
+
+        let builtin_edit = call(
+            app.clone(),
+            schema_request(
+                "PUT",
+                &format!("{base}/skills/builtin-default"),
+                Some(json!({ "name": "X", "instructions": "Y" })),
+            ),
+        )
+        .await;
+        assert_eq!(builtin_edit.status(), StatusCode::BAD_REQUEST);
+        let builtin_delete = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/skills/builtin-default"), None),
+        )
+        .await;
+        assert_eq!(builtin_delete.status(), StatusCode::BAD_REQUEST);
+
+        let saved_plan = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("{base}/plans"),
+                Some(json!({
+                    "title": "Reservations plan",
+                    "summary": "Schema then draft then code",
+                    "patches": [
+                        { "id": "patch_schema", "title": "Add reservation schema", "summary": "dates and guest" },
+                        { "id": "patch_flow", "title": "Draft create reservation", "dependsOn": ["patch_schema"] }
+                    ]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(saved_plan.status(), StatusCode::OK);
+        let saved_plan = body_json(saved_plan).await;
+        let plan_id = saved_plan["id"].as_str().expect("plan id").to_owned();
+        assert_eq!(saved_plan["goalId"], goal_id);
+        assert_eq!(saved_plan["goalRevision"], 3);
+        assert_eq!(saved_plan["skillId"], skill_id);
+        assert_eq!(saved_plan["patches"].as_array().unwrap().len(), 2);
+        assert_eq!(saved_plan["patches"][1]["dependsOn"][0], "patch_schema");
+
+        let bad_plan = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &format!("{base}/plans"),
+                Some(json!({
+                    "title": "Broken",
+                    "patches": [{ "title": "Ghost schema", "schemaIds": ["schema_missing"] }]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(bad_plan.status(), StatusCode::BAD_REQUEST);
+
+        let plans = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/plans?goalId={goal_id}"), None),
+        )
+        .await;
+        assert_eq!(plans.status(), StatusCode::OK);
+        assert_eq!(body_json(plans).await["plans"].as_array().unwrap().len(), 1);
+        let one_plan = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/plans/{plan_id}"), None),
+        )
+        .await;
+        assert_eq!(one_plan.status(), StatusCode::OK);
+        assert_eq!(body_json(one_plan).await["title"], "Reservations plan");
+
+        let deleted_plan = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/plans/{plan_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted_plan.status(), StatusCode::OK);
+        let missing_plan = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/plans/{plan_id}"), None),
+        )
+        .await;
+        assert_eq!(missing_plan.status(), StatusCode::NOT_FOUND);
+
+        let deleted_skill = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/skills/{skill_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted_skill.status(), StatusCode::OK);
+        let state = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/goal-state"), None),
+        )
+        .await;
+        assert_eq!(body_json(state).await["activeSkillId"], "builtin-default");
+
+        let bad_goal = call(
+            app.clone(),
+            schema_request("POST", &format!("{base}/goals"), Some(json!({}))),
+        )
+        .await;
+        assert_eq!(bad_goal.status(), StatusCode::BAD_REQUEST);
+        let deleted_goal = call(
+            app.clone(),
+            schema_request("DELETE", &format!("{base}/goals/{goal_id}"), None),
+        )
+        .await;
+        assert_eq!(deleted_goal.status(), StatusCode::OK);
+        let goals = call(
+            app.clone(),
+            schema_request("GET", &format!("{base}/goals"), None),
+        )
+        .await;
+        assert_eq!(body_json(goals).await["goals"].as_array().unwrap().len(), 0);
+        let unknown_scope = call(
+            app,
+            schema_request("GET", "/api/scopes/no-such-scope/goals", None),
+        )
+        .await;
+        assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

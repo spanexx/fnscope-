@@ -23,6 +23,24 @@ async function bundle(entry, name) {
 }
 
 const { shortPath, formatCount } = await bundle('src/lib/format.ts', 'format');
+const {
+  parseGoalText,
+  parseSkillText,
+  normalizeGoalList,
+  normalizeGoalDetail,
+  normalizeSkillList,
+  normalizePlanList,
+  planProgress,
+  patchStatusLabel,
+  latestPlan,
+  skillName,
+  plainSummary,
+  goalMarkdownBody,
+} = await bundle('src/lib/goals.ts', 'goals');
+const { resolveTypeLink, typeCandidates, typeKey } = await bundle(
+  'src/lib/typeLinks.ts',
+  'type-links'
+);
 const { entryPointCandidates } = await bundle('src/lib/graph.ts', 'graph');
 const { ENTRY_POINT_LIMIT, entryPointPage, searchFunctions } = await bundle(
   'src/explorer/entryPoints.ts',
@@ -95,6 +113,7 @@ const {
   ASSISTANT_MAX,
   ASSISTANT_MIN,
   clampAssistantWidth,
+  clampAssistantComposerHeight,
   clampPanelBounds,
   clampSidebarWidth,
   clampTerminalHeight,
@@ -165,19 +184,21 @@ const {
 const {
   HUD_DRAG_THRESHOLD,
   HUD_MARGIN,
+  HUD_PANEL_DESIRED_WIDTH,
+  HUD_PANEL_GAP,
+  HUD_PANEL_MIN_ABOVE,
+  HUD_PANEL_MIN_WIDTH,
+  HUD_PANEL_WIDE_WIDTH,
   HUD_SIZE,
   clampHudPosition,
   defaultHudPosition,
+  hudPanelLayout,
   hudPresentationText,
   hudVisible,
   isHudDrag,
   latestReply,
   latestReplySeq,
-  composerRows,
-  composerContentHeight,
-  composerWide,
   pendingChips,
-  showsComposerToggle,
 } = await bundle('src/assistant/hud.ts', 'assistant-hud');
 const {
   COMPLETION_HOLD_MS,
@@ -233,6 +254,50 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
 );
+const {
+  CONTEXT_REF_LIMIT,
+  QUESTION_CHAR_COUNTER_THRESHOLD,
+  QUESTION_CHAR_LIMIT,
+  contextKindLabel,
+  contextRefKey,
+  filterContextCandidates,
+  insertMentionText,
+  mentionTriggerAt,
+  mergeContextRefs,
+  questionCounterLabel,
+  removeContextRef,
+  skillCommandName,
+  skillCommandSlug,
+  slashTriggerAt,
+  stripSlashCommand,
+  viewContextLabel,
+} = await bundle('src/lib/contextRefs.ts', 'context-refs');
+const {
+  matchingSchemaForType,
+  normalizeTypeDefinition,
+  normalizeTypeList,
+  parseTypeFields,
+  typeFieldsText,
+  typeSummary,
+} = await bundle('src/lib/typeDefs.ts', 'type-defs');
+const {
+  annotationContextRef,
+  annotationCountsLine,
+  annotationReviewPrompt,
+  annotationStatusLabel,
+  allAnnotationsReviewPrompt,
+  isActiveAnnotation,
+  normalizeAnnotation,
+  normalizeAnnotationList,
+} = await bundle('src/lib/annotations.ts', 'annotations');
+const {
+  changeStatusLabel,
+  clipHunk,
+  isCompactPreview,
+  normalizeChangeBlueprint,
+  normalizeChangeList,
+  patchPreviewLine,
+} = await bundle('src/lib/changeBlueprints.ts', 'change-blueprints');
 const {
   buildSessionExport,
   collectThinking,
@@ -305,7 +370,10 @@ const {
   normalizeSchemaLinks,
   summarizeKinds,
 } = await bundle('src/lib/schemaLinks.ts', 'schema-links');
-const { normalizeSchemaPositions, normalizeSchemaSizes } = await bundle('src/state/uiState.ts', 'ui-state');
+const {
+  normalizeSchemaPositions,
+  normalizeSchemaSizes,
+} = await bundle('src/state/uiState.ts', 'ui-state');
 const {
   buildDraftPayload,
   checkDraftEdge,
@@ -534,6 +602,44 @@ test('live operator HUD clamps positions, sizes and the drag threshold', () => {
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 0, y: -3 }), false);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
+});
+
+test('live operator panel stays attached to its checkpoint and inside the viewport', () => {
+  const viewport = { width: 1000, height: 800 };
+  assert.equal(HUD_PANEL_GAP, 8);
+  assert.equal(HUD_PANEL_MIN_WIDTH, 160);
+  assert.equal(HUD_PANEL_DESIRED_WIDTH, 420);
+  assert.equal(HUD_PANEL_WIDE_WIDTH, 560);
+  assert.equal(HUD_PANEL_MIN_ABOVE, 220);
+
+  // Bottom-right default: panel sits to the left, bottom-aligned, growing upward.
+  assert.deepEqual(hudPanelLayout({ x: 944, y: 744 }, 420, viewport), {
+    alignRight: true,
+    width: 420,
+    placeBelow: false,
+    maxHeight: 776,
+  });
+  // Left edge: flips to the right side instead of leaving the viewport.
+  assert.deepEqual(hudPanelLayout({ x: 12, y: 744 }, 420, viewport), {
+    alignRight: false,
+    width: 420,
+    placeBelow: false,
+    maxHeight: 776,
+  });
+  // Near the top it hangs below the icon and limits height to the bottom margin.
+  assert.deepEqual(hudPanelLayout({ x: 400, y: 100 }, 420, viewport), {
+    alignRight: false,
+    width: 420,
+    placeBelow: true,
+    maxHeight: 636,
+  });
+  // On a narrow viewport the panel shrinks to the side that has room.
+  assert.deepEqual(hudPanelLayout({ x: 319, y: 544 }, 420, { width: 375, height: 600 }), {
+    alignRight: true,
+    width: 299,
+    placeBelow: false,
+    maxHeight: 576,
+  });
 });
 
 test('live operator HUD yields to the full drawer', () => {
@@ -1344,6 +1450,183 @@ test('session settings normalize the ceiling and compaction mode payload', () =>
     sessionSettingsPayload('bad', 'bad'),
     { tokenCeiling: 200000, compactionMode: 'deterministic' }
   );
+});
+
+test('composer context refs dedupe, cap at four and resolve triggers', () => {
+  assert.equal(CONTEXT_REF_LIMIT, 4);
+  const wallet = { kind: 'schema', id: 'sch_wallet' };
+  const draft = { kind: 'draft', id: 'draft_top_up' };
+  const fn = { kind: 'function', id: 'fn_top_up' };
+  const goal = { kind: 'goal', id: 'goal_1' };
+  const skill = { kind: 'skill', id: 'skill_default' };
+
+  assert.equal(contextRefKey(wallet), 'schema:sch_wallet');
+  assert.deepEqual(mergeContextRefs([], wallet), [wallet]);
+  assert.deepEqual(mergeContextRefs([wallet], wallet), [wallet]);
+  const four = mergeContextRefs(mergeContextRefs(mergeContextRefs(mergeContextRefs([], wallet), draft), fn), goal);
+  assert.equal(four.length, 4);
+  // The fifth distinct target is rejected, but duplicates still return the list.
+  assert.deepEqual(mergeContextRefs(four, skill), four);
+  assert.deepEqual(mergeContextRefs(four, wallet), four);
+  assert.deepEqual(removeContextRef(four, 'draft:draft_top_up'), [wallet, fn, goal]);
+
+  assert.deepEqual(mentionTriggerAt('ask @wal', 8), { start: 4, end: 8, query: 'wal' });
+  assert.deepEqual(mentionTriggerAt('@', 1), { start: 0, end: 1, query: '' });
+  assert.equal(mentionTriggerAt('mail me@example.com', 19), null);
+  assert.equal(mentionTriggerAt('@wallet please', 15), null);
+  assert.deepEqual(slashTriggerAt('/pla', 4), { start: 0, end: 4, query: 'pla' });
+  assert.deepEqual(slashTriggerAt('/clear-focus', 12), {
+    start: 0,
+    end: 12,
+    query: 'clear-focus',
+  });
+  assert.equal(slashTriggerAt('hello /plan', 11), null);
+
+  assert.deepEqual(insertMentionText('look at @wa now', 8, 11, 'Wallet'), {
+    value: 'look at @Wallet  now',
+    caret: 16,
+  });
+  assert.deepEqual(stripSlashCommand('/build fix it', 0, 6), {
+    value: ' fix it',
+    caret: 0,
+  });
+
+  const candidates = [
+    { kind: 'schema', id: 'sch_wallet', label: 'Wallet', detail: 'Schema · 2 fields', group: 'Schemas' },
+    { kind: 'function', id: 'fn_top_up', label: 'topUp()', detail: 'src/wallet.ts:4', group: 'Functions' },
+  ];
+  // `wal` also matches the function's file path, so both wallet-related rows stay.
+  assert.equal(filterContextCandidates(candidates, 'wal').length, 2);
+  assert.equal(filterContextCandidates(candidates, 'topup src').length, 1);
+  assert.equal(filterContextCandidates(candidates, '').length, 2);
+  assert.equal(filterContextCandidates(candidates, 'missing').length, 0);
+
+  assert.equal(contextKindLabel('schema'), 'Schema');
+  assert.equal(contextKindLabel('skill'), 'Skill');
+  assert.equal(contextKindLabel('type'), 'Type / Model');
+  assert.equal(contextKindLabel('annotation'), 'Annotation');
+  assert.equal(skillCommandSlug('Teach'), 'teach');
+  assert.equal(skillCommandSlug('Domain first'), 'domain-first');
+  assert.equal(skillCommandSlug('  '), 'skill');
+  assert.equal(skillCommandName('teach', 'skill_123'), 'teach');
+  assert.equal(skillCommandName('fnscope default planning skill', 'builtin-default'), 'builtin-default');
+  assert.equal(viewContextLabel('node'), 'Node view');
+  assert.equal(QUESTION_CHAR_LIMIT, 50_000);
+  assert.equal(QUESTION_CHAR_COUNTER_THRESHOLD, 40_000);
+  assert.equal(questionCounterLabel(120), null);
+  assert.equal(questionCounterLabel(40_000), '40,000 / 50,000');
+});
+
+test('type definitions normalize, parse fields and cross-link schemas by name', () => {
+  const fields = parseTypeFields('id: string\nbalance?: money\nnotes\n# ignored\nid: number');
+  assert.deepEqual(
+    fields.map((field) => [field.name, field.fieldType, field.required]),
+    [
+      ['id', 'string', true],
+      ['balance', 'money', false],
+      ['notes', 'any', true],
+    ]
+  );
+  assert.equal(typeFieldsText(fields), 'id: string\nbalance?: money\nnotes: any');
+  const definition = normalizeTypeDefinition({
+    id: 'type_wallet',
+    name: 'Wallet',
+    kind: 'model',
+    description: 'Guest credit',
+    fields: [{ name: 'balance', fieldType: 'money', required: true }],
+    definition: 'type Wallet = { balance: money }',
+  });
+  assert.ok(definition);
+  assert.equal(definition.kind, 'model');
+  assert.equal(definition.fields[0].name, 'balance');
+  assert.equal(definition.fields[0].required, true);
+  assert.equal(normalizeTypeDefinition({ name: '  ' }), null);
+  assert.equal(normalizeTypeList({ types: [definition, { name: '' }] }).length, 1);
+  assert.equal(typeSummary(definition).includes('1 field'), true);
+  assert.equal(
+    matchingSchemaForType(definition, [{ id: 'sch_1', name: 'wallet' }])?.id,
+    'sch_1'
+  );
+  assert.equal(matchingSchemaForType(definition, [{ id: 'sch_2', name: 'Room' }]), null);
+});
+
+test('annotation helpers keep exact counts and never auto-send prompts', () => {
+  const result = normalizeAnnotationList({
+    annotations: [
+      {
+        id: 'annotation_1',
+        targetKind: 'schema',
+        targetId: 'sch_room',
+        targetName: 'Room',
+        title: 'Add status enum',
+        body: 'Keep status constrained.',
+        status: 'open',
+        author: 'user',
+      },
+      { id: '', title: 'ignored' },
+    ],
+    counts: { open: 2, stale: 1, resolved: 4, dismissed: 1 },
+  });
+  assert.equal(result.annotations.length, 1);
+  assert.equal(result.counts.open, 2);
+  assert.equal(result.counts.active, 3);
+  assert.equal(isActiveAnnotation(result.annotations[0]), true);
+  assert.equal(isActiveAnnotation({ status: 'in_progress' }), true);
+  assert.equal(isActiveAnnotation({ status: 'resolved' }), false);
+  assert.equal(annotationCountsLine(25, { open: 25, stale: 5 }), 'showing 25 of 30 open, 5 stale');
+  assert.equal(
+    annotationCountsLine(25, { open: 24, stale: 5, inProgress: 1 }),
+    'showing 25 of 30 open, 5 stale, 1 in progress'
+  );
+  assert.equal(annotationStatusLabel('stale'), 'Stale');
+  assert.equal(annotationStatusLabel('in_progress'), 'In progress');
+  assert.deepEqual(annotationContextRef(result.annotations[0]), {
+    kind: 'annotation',
+    id: 'annotation_1',
+  });
+  assert.deepEqual(annotationContextRef(null), { kind: 'annotation', id: 'all' });
+  const prompt = annotationReviewPrompt(result.annotations[0]);
+  assert.match(prompt, /planned proposal only/);
+  assert.match(prompt, /schema "Room" \(sch_room\)/);
+  assert.match(allAnnotationsReviewPrompt({ open: 2, stale: 1 }), /2 open, 1 stale/);
+  assert.equal(normalizeAnnotation({ title: 'No id' }), null);
+});
+
+test('change blueprint helpers require targeted hunks and compact previews', () => {
+  const blueprint = normalizeChangeBlueprint({
+    id: 'change_1',
+    title: 'Add status enum',
+    summary: 'One hunk',
+    annotationIds: ['annotation_1'],
+    status: 'preview',
+    patches: [
+      {
+        id: 'patch_1',
+        filePath: 'src/room.ts',
+        baseHash: 'fnv1a:abc',
+        startLine: 10,
+        endLine: 10,
+        oldText: 'status: string;',
+        replacement: "status: 'open' | 'ready';",
+        status: 'preview',
+      },
+    ],
+  });
+  assert.ok(blueprint);
+  assert.equal(blueprint.patches.length, 1);
+  assert.equal(isCompactPreview(blueprint), true);
+  assert.equal(changeStatusLabel('preview'), 'Preview');
+  assert.match(patchPreviewLine(blueprint.patches[0]), /src\/room\.ts lines 10-10/);
+  assert.equal(clipHunk('a\nb', 20), 'a\\nb');
+  // A patch without an old hunk is rejected (no full-file content field).
+  assert.equal(normalizeChangeBlueprint({ id: 'x', title: 't', patches: [{ filePath: 'a', oldText: '' }] })?.patches.length, 0);
+  const list = normalizeChangeList({
+    changeBlueprints: [blueprint],
+    counts: { preview: 2, applied: 1, promoted: 0, rejected: 1, stale: 1 },
+  });
+  assert.equal(list.changeBlueprints.length, 1);
+  assert.equal(list.counts.preview, 2);
+  assert.equal(list.counts.stale, 1);
 });
 
 test('the composer pill names only the selected context and tracks the newest archive turn', () => {
@@ -2440,24 +2723,29 @@ test('ui state normalizes live operator HUD settings', () => {
   assert.equal(defaults.liveOperatorEnabled, false);
   assert.equal(defaults.liveOperatorPos, null);
   assert.equal(defaults.liveOperatorSpeakReplies, true);
+  assert.equal(defaults.liveOperatorComposerHeight, 0);
 
   const saved = normalizeUiState({
     liveOperatorEnabled: true,
     liveOperatorPos: { x: 12.6, y: 99.2 },
     liveOperatorSpeakReplies: false,
+    liveOperatorComposerHeight: 150,
   });
   assert.equal(saved.liveOperatorEnabled, true);
   assert.deepEqual(saved.liveOperatorPos, { x: 13, y: 99 });
   assert.equal(saved.liveOperatorSpeakReplies, false);
+  assert.equal(saved.liveOperatorComposerHeight, 150);
 
   const invalid = normalizeUiState({
     liveOperatorEnabled: 'yes',
     liveOperatorPos: { x: '12', y: 4 },
     liveOperatorSpeakReplies: 'yes',
+    liveOperatorComposerHeight: 'big',
   });
   assert.equal(invalid.liveOperatorEnabled, false);
   assert.equal(invalid.liveOperatorPos, null);
   assert.equal(invalid.liveOperatorSpeakReplies, true);
+  assert.equal(invalid.liveOperatorComposerHeight, 0);
 });
 
 test('takeover pub/sub reports the session once per event and unsubscribes', () => {
@@ -4568,32 +4856,31 @@ test('the mini-peek gets the latest four resolved rows', () => {
   );
 });
 
-test('the floating composer grows to six rows then scrolls, and expands on demand', () => {
-  assert.equal(composerRows(10, false), 1);
-  assert.equal(composerRows(70, false), 4);
-  assert.equal(composerRows(300, false), 6);
-  assert.equal(composerRows(300, true), 15);
-  assert.equal(composerRows(2000, true), 16);
-  assert.equal(showsComposerToggle(6), false);
-  assert.equal(showsComposerToggle(7), true);
-  assert.equal(composerWide('one line', 1), false);
-  assert.equal(composerWide('wrapped prompt text', 2), true);
-  assert.equal(composerWide('first\nsecond', 1), true);
+test('assistant composer heights persist per surface and legacy card fields are dropped', () => {
+  assert.equal(clampAssistantComposerHeight(0), 0);
+  assert.equal(clampAssistantComposerHeight(-10), 0);
+  assert.equal(clampAssistantComposerHeight(20), 64);
+  assert.equal(clampAssistantComposerHeight(120), 120);
+  assert.equal(clampAssistantComposerHeight(900), 360);
+  const defaults = normalizeUiState({});
+  assert.equal(defaults.assistantComposerHeight, 0);
+  assert.equal(defaults.liveOperatorComposerHeight, 0);
+  const saved = normalizeUiState({
+    assistantComposerHeight: 134,
+    liveOperatorComposerHeight: 180,
+    liveOperatorCardPos: { x: 10, y: 20 },
+    liveOperatorSize: { width: 520, height: 390 },
+  });
+  assert.equal(saved.assistantComposerHeight, 134);
+  assert.equal(saved.liveOperatorComposerHeight, 180);
+  assert.equal('liveOperatorCardPos' in saved, false);
+  assert.equal('liveOperatorSize' in saved, false);
 });
 
 test('an empty assistant reply renders no bubble under a working scope', () => {
   assert.equal(showsReplyBubble(''), false);
   assert.equal(showsReplyBubble('   \n\t'), false);
   assert.equal(showsReplyBubble('Here is the result.'), true);
-});
-
-test('the composer padding is not counted as an extra text row', () => {
-  assert.equal(composerContentHeight(24), 20);
-  assert.equal(composerContentHeight(164), 160);
-  assert.equal(composerContentHeight(0), 0);
-  assert.equal(composerRows(composerContentHeight(24), false), 1);
-  assert.equal(composerRows(composerContentHeight(164), false), 6);
-  assert.equal(composerWide('short', composerRows(composerContentHeight(24), false)), false);
 });
 
 test('draft edge targets dedupe verbs and prefer a draft over a schema', () => {
@@ -5111,5 +5398,132 @@ test('canvas gestures never start from a portal dialog or an interactive card', 
   assert.equal(
     canvasGestureFor({ insideCanvas: true, interactive: false, button: 2, space: false }),
     'none'
+  );
+});
+
+test('goal and skill text import accepts JSON and plain text', () => {
+  assert.deepEqual(
+    parseGoalText(
+      '{"title":"Book rooms","intent":"Let guests reserve rooms","constraints":["no overbooking"]}'
+    ),
+    {
+      title: 'Book rooms',
+      intent: 'Let guests reserve rooms',
+      constraints: ['no overbooking'],
+    }
+  );
+  assert.deepEqual(parseGoalText('Book rooms\nLet guests reserve rooms\nKeep it local'), {
+    title: 'Book rooms',
+    intent: 'Let guests reserve rooms\nKeep it local',
+    constraints: [],
+  });
+  assert.equal(parseGoalText('Single line goal').title, 'Single line goal');
+  assert.deepEqual(
+    parseSkillText(
+      '{"name":"Layers","description":"bottom up","instructions":"Plan data first then drafts"}'
+    ),
+    { name: 'Layers', description: 'bottom up', instructions: 'Plan data first then drafts' }
+  );
+  assert.deepEqual(parseSkillText('Layers\nSchema first\nThen drafts'), {
+    name: 'Layers',
+    description: '',
+    instructions: 'Schema first\nThen drafts',
+  });
+});
+
+test('goal, skill and plan payloads normalize plan-by-patch data', () => {
+  const list = normalizeGoalList({
+    goals: [
+      {
+        id: 'goal_1',
+        title: 'Book rooms',
+        intent: 'Reserve rooms for guests',
+        constraints: ['no double booking'],
+        revision: 3,
+      },
+    ],
+    state: { activeGoalId: 'goal_1', activeSkillId: 'skill_x' },
+  });
+  assert.equal(list.goals.length, 1);
+  assert.equal(list.goals[0].revision, 3);
+  assert.deepEqual(list.goals[0].constraints, ['no double booking']);
+  assert.equal(list.state.activeSkillId, 'skill_x');
+
+  const detail = normalizeGoalDetail({
+    goal: list.goals[0],
+    revisions: [
+      { id: 'rev_2', revision: 2, title: 'Book rooms', intent: 'Wider', status: 'proposed', author: 'agent' },
+    ],
+    plans: [
+      {
+        id: 'plan_1',
+        goalId: 'goal_1',
+        goalRevision: 1,
+        skillId: 'builtin-default',
+        title: 'Reservations',
+        patches: [
+          { id: 'p1', title: 'Schema', schemaIds: ['schema_1'], status: 'done' },
+          { id: 'p2', title: 'Draft', draftIds: ['draft_1'], dependsOn: ['p1'] },
+        ],
+      },
+    ],
+  });
+  assert.equal(detail.revisions[0].status, 'proposed');
+  const plan = detail.plans[0];
+  assert.equal(plan.patches.length, 2);
+  assert.equal(plan.patches[1].status, 'planned');
+  assert.deepEqual(planProgress(plan), { done: 1, total: 2 });
+  assert.equal(patchStatusLabel('in_progress'), 'in progress');
+
+  const skills = normalizeSkillList({
+    skills: [
+      { id: 'builtin-default', name: 'fnscope default skill', instructions: 'Schema-by-schema', builtin: true },
+      { id: 'skill_x', name: 'Custom', instructions: 'My method' },
+    ],
+    activeSkillId: 'skill_x',
+  });
+  assert.equal(skills.skills[0].builtin, true);
+  assert.equal(skills.skills[1].builtin, false);
+  assert.equal(skillName(skills.skills, 'skill_x'), 'Custom');
+  assert.equal(skills.activeSkillId, 'skill_x');
+
+  const older = { ...plan, id: 'plan_old', updatedAt: '2026-01-01T00:00:00Z' };
+  const newer = { ...plan, id: 'plan_new', updatedAt: '2026-02-01T00:00:00Z' };
+  assert.equal(latestPlan([newer, older])?.id, 'plan_new');
+  assert.equal(normalizePlanList({ plans: [newer] }).length, 1);
+  assert.equal(plainSummary('# Book rooms\n- Guests can **reserve** a room\n- Staff can mark it ready'), 'Book rooms Guests can reserve a room Staff can mark it ready');
+  assert.equal(plainSummary('a'.repeat(20), 10).endsWith('…'), true);
+  assert.equal(goalMarkdownBody('# Book rooms\n\nLet guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('Book rooms\n\nLet guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('Let guests reserve a room.', 'Book rooms'), 'Let guests reserve a room.');
+  assert.equal(goalMarkdownBody('## Other heading\nBody', 'Book rooms'), '## Other heading\nBody');
+});
+
+test('type labels resolve to schemas or drafts through wrappers and unions', () => {
+  const schemas = [
+    { id: 'schema_reservation', name: 'reservation' },
+    { id: 'schema_guest', name: 'GuestProfile' },
+    { id: 'schema_room', name: 'room' },
+  ];
+  const drafts = [{ id: 'draft_check', name: 'checkAvailability' }];
+  assert.equal(typeKey('create reservation'), 'createreservation');
+  assert.deepEqual(typeCandidates('Promise<reservation[] | null>'), ['reservation', 'null']);
+  assert.deepEqual(resolveTypeLink('reservation', schemas, drafts), {
+    kind: 'schema',
+    id: 'schema_reservation',
+    label: 'reservation',
+  });
+  assert.equal(resolveTypeLink('reservation[]', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('Array<Promise<reservation>>', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('reservation | null', schemas)?.id, 'schema_reservation');
+  assert.equal(resolveTypeLink('guest profile', schemas)?.id, 'schema_guest');
+  assert.equal(resolveTypeLink('check availability', schemas, drafts)?.kind, 'draft');
+  assert.equal(resolveTypeLink('checkAvailability[]', [], drafts)?.id, 'draft_check');
+  assert.equal(resolveTypeLink('string', schemas, drafts), null);
+  assert.equal(resolveTypeLink('{ roomId: string }', schemas, drafts), null);
+  // Exact id match beats fuzzy name matching.
+  assert.equal(
+    resolveTypeLink('schema_room', [{ id: 'schema_room', name: 'Other' }, { id: 'x', name: 'schema_room' }])?.id,
+    'schema_room'
   );
 });

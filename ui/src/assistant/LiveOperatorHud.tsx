@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -7,29 +7,23 @@ import {
   Loader2,
   Mic,
   MicOff,
-  Send,
   ShieldAlert,
   Volume2,
   VolumeX,
   XCircle,
 } from 'lucide-react';
 import {
-  COMPOSER_EXPANDED_ROWS,
-  COMPOSER_LINE_HEIGHT,
-  COMPOSER_MAX_ROWS,
-  COMPOSER_PADDING_Y,
+  HUD_PANEL_DESIRED_WIDTH,
+  HUD_PANEL_WIDE_WIDTH,
   HUD_SIZE,
   clampHudPosition,
-  composerContentHeight,
-  composerRows,
-  composerWide,
   defaultHudPosition,
+  hudPanelLayout,
   hudPresentationText,
   hudVisible,
   isHudDrag,
   latestReply,
   latestReplySeq,
-  showsComposerToggle,
   type HudPoint,
 } from './hud';
 import {
@@ -39,12 +33,13 @@ import {
   type LiveStatus,
 } from './liveStatus';
 import { useAssistant } from './AssistantProvider';
+import AssistantComposer from './AssistantComposer';
 import OperatorMark from '../components/OperatorMark';
 
 export interface LiveOperatorHudProps {
   /** App owns the toggle; false renders nothing at all. */
   enabled: boolean;
-  /** Saved pointer-up position; null means the bottom-right default. */
+  /** Saved pointer-up position of the floating checkpoint; null means bottom-right. */
   position: HudPoint | null;
   onPositionChange(position: HudPoint): void;
   /** Opens the full assistant drawer at the latest reply; never focuses a terminal. */
@@ -100,9 +95,11 @@ function PeekTask({ task }: { task: NonNullable<LiveStatus['tasks']>[number] }) 
 }
 
 /**
- * Minimized, draggable Live Operator. It reads the one shared assistant runtime,
- * so a reply or consent chip started here appears unchanged in the drawer. The
- * live ticker is a pure projection of the same events the drawer renders.
+ * Minimized, draggable Live Operator checkpoint. The expanded surface is not a
+ * detached card: it stays anchored beside the checkpoint, grows upward (or flips
+ * below when near the top), and lets only the reply/progress area scroll. The
+ * shared composer stays pinned to the bottom and grows up/down from its own grip,
+ * so working output can never push the input off-screen.
  */
 export default function LiveOperatorHud({
   enabled,
@@ -113,9 +110,6 @@ export default function LiveOperatorHud({
 }: LiveOperatorHudProps) {
   const assistant = useAssistant();
   const [expanded, setExpanded] = useState(false);
-  const [inputExpanded, setInputExpanded] = useState(false);
-  const [rows, setRows] = useState(1);
-  const [contentRows, setContentRows] = useState(1);
   const [peekOpen, setPeekOpen] = useState(false);
   const [viewport, setViewport] = useState(viewportSize);
   const [dragPos, setDragPos] = useState<HudPoint | null>(null);
@@ -128,18 +122,27 @@ export default function LiveOperatorHud({
   const suppressClickRef = useRef(false);
   viewportRef.current = viewport;
 
-  // Opening the full drawer ends the compact session. The next time the icon
-  // appears it is collapsed, not the bar that opened the drawer.
+  // Opening the full drawer ends the compact session. The next time the
+  // checkpoint appears it is collapsed, not the bar that opened the drawer.
   useEffect(() => {
     if (drawerOpen) setExpanded(false);
   }, [drawerOpen]);
 
+  useEffect(() => {
+    if (!expanded) return;
+    const frame = window.requestAnimationFrame(() => textareaRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [expanded]);
+
   const saved = position ? clampHudPosition(position, viewport) : defaultHudPosition(viewport);
   const shown = dragPos ?? saved;
-  const wide = composerWide(assistant.question, rows);
-  const barWidth = Math.min(wide ? 520 : 380, Math.max(280, viewport.width - 64));
-  const alignRight = shown.x + HUD_SIZE + 8 + barWidth > viewport.width;
-  const floatBelow = shown.y < 220;
+  const wide = assistant.question.length > 72 || assistant.question.includes('\n');
+  const panel = hudPanelLayout(
+    shown,
+    wide ? HUD_PANEL_WIDE_WIDTH : HUD_PANEL_DESIRED_WIDTH,
+    viewport
+  );
+  const sideClass = panel.alignRight ? 'right-[52px]' : 'left-[52px]';
   const reply = latestReply(assistant.turns);
   const chips = reply?.actions ?? [];
   const showReply = Boolean(expanded && reply && dismissedId !== reply.id);
@@ -180,29 +183,6 @@ export default function LiveOperatorHud({
   }, []);
 
   useEffect(() => () => detachRef.current?.(), []);
-
-  useEffect(() => {
-    if (!expanded) return;
-    const frame = window.requestAnimationFrame(() => textareaRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [expanded]);
-
-  // Grow the textarea with its content: one row at rest, six before scrolling,
-  // sixteen when the explicit expand toggle is on. `scrollHeight` includes the
-  // composer's vertical padding, which must not count as a text line.
-  useLayoutEffect(() => {
-    const element = textareaRef.current;
-    if (!element) return;
-    element.style.height = 'auto';
-    const padding = COMPOSER_PADDING_Y;
-    const content = composerContentHeight(element.scrollHeight);
-    const maxRows = inputExpanded ? COMPOSER_EXPANDED_ROWS : COMPOSER_MAX_ROWS;
-    const wanted = Math.min(content + padding, maxRows * COMPOSER_LINE_HEIGHT);
-    element.style.height = `${Math.max(COMPOSER_LINE_HEIGHT, wanted)}px`;
-    element.style.overflowY = content > maxRows * COMPOSER_LINE_HEIGHT ? 'auto' : 'hidden';
-    setRows(composerRows(content, inputExpanded));
-    setContentRows(composerRows(content, true));
-  }, [assistant.question, inputExpanded, expanded]);
 
   // Archived action chips are display-only; the live bridge executes tools
   // inside the turn, so the reply soft-dismisses on the normal 6 s hold.
@@ -340,7 +320,6 @@ export default function LiveOperatorHud({
 
   if (!hudVisible(enabled, drawerOpen)) return null;
 
-  const sideClass = alignRight ? 'right-[52px]' : 'left-[52px]';
   const hasFloat =
     expanded &&
     (assistant.configured === false ||
@@ -348,6 +327,8 @@ export default function LiveOperatorHud({
       Boolean(assistant.error) ||
       (showReply && chips.length > 0) ||
       assistant.listening);
+  const showPeek = peekOpen && Boolean(ticker);
+  const hasUpperContent = hasFloat || showPeek;
 
   const peekCard = ticker ? (
     <div
@@ -417,121 +398,95 @@ export default function LiveOperatorHud({
     >
       {expanded ? (
         <div
-          className={`absolute bottom-0 ${sideClass} flex flex-col gap-2`}
-          style={{ width: barWidth }}
+          data-live-operator-panel
+          className={`absolute ${panel.placeBelow ? 'top-[52px]' : 'bottom-0'} ${sideClass} flex flex-col gap-2`}
+          style={{ width: panel.width, maxHeight: panel.maxHeight }}
         >
-          {hasFloat ? (
+          {hasUpperContent ? (
             <div
-              className="rounded-lg bg-bg/60 px-2 py-1.5 text-ink backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none"
-              style={{ textShadow: '0 1px 3px rgba(0, 0, 0, 0.65)' }}
+              data-live-operator-content
+              className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain"
             >
-              {assistant.configured === false ? (
-                <p className="text-[12px] leading-5 text-ink">
-                  No AI provider is configured yet. Set the API URL, model and key in the drawer.
-                </p>
-              ) : null}
-              {assistant.scope ? null : (
-                <p role="status" className="text-[12px] leading-5 text-ink">
-                  No project open. Add or select a project to use the Live Operator.
-                </p>
-              )}
-              {replyText ? (
-                <p aria-live="polite" className="whitespace-pre-wrap text-[12.5px] leading-[1.5] text-ink">
-                  {replyText}
-                </p>
-              ) : null}
-              {assistant.error ? (
-                <p role="alert" className="whitespace-pre-wrap text-[12px] leading-5 text-err">
-                  {assistant.error}
-                </p>
-              ) : null}
-              {showReply && chips.length ? (
-                <ul className="mt-2 space-y-1.5" aria-label="Latest actions">
-                  {chips.map((chip) => {
-                    const needsConsent = chip.status === 'confirmation-required';
-                    return (
-                      <li
-                        key={chip.id}
-                        data-hud-chip={chip.status}
-                        className={`rounded border px-2 py-1.5 ${
-                          needsConsent
-                            ? 'border-warn/35 bg-warn/10'
-                            : chip.status === 'failed'
-                              ? 'border-err/35 bg-err/10'
-                              : 'border-line/70 bg-surface/90'
-                        }`}
-                      >
-                        {needsConsent ? (
-                          <>
-                            <div className="flex items-start gap-1.5">
-                              <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
-                              <p className="min-w-0 flex-1 text-[12px] leading-[1.5] text-ink">
-                                {chip.preview ?? chip.message}
+              {hasFloat ? (
+                <div
+                  className="rounded-xl border border-line/70 bg-surface/90 px-3 py-2.5 text-ink shadow-[0_8px_24px_rgba(0,0,0,0.18)] backdrop-blur"
+                >
+                  {assistant.configured === false ? (
+                    <p className="text-[12px] leading-5 text-ink">
+                      No AI provider is configured yet. Set the API URL, model and key in the drawer.
+                    </p>
+                  ) : null}
+                  {assistant.scope ? null : (
+                    <p role="status" className="text-[12px] leading-5 text-ink">
+                      No project open. Add or select a project to use the Live Operator.
+                    </p>
+                  )}
+                  {replyText ? (
+                    <p aria-live="polite" className="whitespace-pre-wrap text-[12.5px] leading-[1.5] text-ink">
+                      {replyText}
+                    </p>
+                  ) : null}
+                  {assistant.error ? (
+                    <p role="alert" className="whitespace-pre-wrap text-[12px] leading-5 text-err">
+                      {assistant.error}
+                    </p>
+                  ) : null}
+                  {showReply && chips.length ? (
+                    <ul className="mt-2 space-y-1.5" aria-label="Latest actions">
+                      {chips.map((chip) => {
+                        const needsConsent = chip.status === 'confirmation-required';
+                        return (
+                          <li
+                            key={chip.id}
+                            data-hud-chip={chip.status}
+                            className={`rounded border px-2 py-1.5 ${
+                              needsConsent
+                                ? 'border-warn/35 bg-warn/10'
+                                : chip.status === 'failed'
+                                  ? 'border-err/35 bg-err/10'
+                                  : 'border-line/70 bg-surface/90'
+                            }`}
+                          >
+                            {needsConsent ? (
+                              <div className="flex items-start gap-1.5">
+                                <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-warn" aria-hidden="true" />
+                                <p className="min-w-0 flex-1 text-[12px] leading-[1.5] text-ink">
+                                  {chip.preview ?? chip.message}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className={`text-[11.5px] leading-[1.5] ${chip.status === 'failed' ? 'text-err' : 'text-muted'}`}>
+                                {chip.message}
                               </p>
-                            </div>
-                          </>
-                        ) : (
-                          <p className={`text-[11.5px] leading-[1.5] ${chip.status === 'failed' ? 'text-err' : 'text-muted'}`}>
-                            {chip.message}
-                          </p>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                  {assistant.listening ? (
+                    <p role="status" className="mt-1 text-[11px] text-accent">
+                      Listening… click the mic to stop
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
-              {assistant.listening ? (
-                <p role="status" className="mt-1 text-[11px] text-accent">
-                  Listening… click the mic to stop
-                </p>
-              ) : null}
+
+              {showPeek ? peekCard : null}
             </div>
           ) : null}
 
-          {peekOpen ? peekCard : null}
-
-          <form
-            aria-label="Live Operator composer"
-            onSubmit={(event) => {
-              event.preventDefault();
-              send();
-            }}
-            className="flex flex-col gap-1 rounded-2xl border border-line/80 bg-surface/95 px-2.5 py-2 shadow-[0_6px_20px_rgba(0,0,0,0.16)] backdrop-blur"
-          >
-            {ticker ? (
-              <button
-                type="button"
-                data-live-status={ticker.phase}
-                aria-expanded={peekOpen}
-                aria-label={`Live progress: ${ticker.label}`}
-                title={peekOpen ? 'Hide live progress' : 'Show live progress'}
-                onClick={() => setPeekOpen((open) => !open)}
-                className="flex min-w-0 items-center gap-1.5 rounded-md px-0.5 py-0.5 text-left text-[11.5px] text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              >
-                <StatusIcon status={ticker} />
-                <span className="min-w-0 flex-1 truncate">{ticker.label}</span>
-                {peekOpen ? (
-                  <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                ) : (
-                  <ChevronUp className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                )}
-              </button>
-            ) : null}
-            <textarea
-              ref={textareaRef}
+          <div className="shrink-0">
+            <AssistantComposer
+              variant="floating"
+              textareaRef={textareaRef}
+              formLabel="Live Operator composer"
               value={assistant.question}
-              onChange={(event) => {
+              onChange={(next) => {
                 dismissReply();
-                assistant.setQuestion(event.target.value);
+                assistant.setQuestion(next);
               }}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                send();
-              }}
-              rows={1}
-              maxLength={2000}
-              disabled={assistant.busy || assistant.configured === false}
+              onSubmit={send}
               placeholder={
                 assistant.configured === false
                   ? 'Configure a model backend first'
@@ -539,92 +494,91 @@ export default function LiveOperatorHud({
                     ? 'Tell fnscope what to change…'
                     : 'Open a project first'
               }
-              aria-label={assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
-              className="w-full resize-none bg-transparent px-0.5 py-0.5 text-[13px] leading-5 text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
-              style={{
-                minHeight: COMPOSER_LINE_HEIGHT,
-                maxHeight: (inputExpanded ? COMPOSER_EXPANDED_ROWS : COMPOSER_MAX_ROWS) * COMPOSER_LINE_HEIGHT,
-              }}
+              ariaLabel={assistant.fn ? `Ask about ${assistant.fn.name}` : 'Live Operator question'}
+              disabled={!assistant.scope}
+              sendLabel="Send to Live Operator"
+              sendIcon="send"
+              header={
+                ticker ? (
+                  <button
+                    type="button"
+                    data-live-status={ticker.phase}
+                    aria-expanded={peekOpen}
+                    aria-label={`Live progress: ${ticker.label}`}
+                    title={peekOpen ? 'Hide live progress' : 'Show live progress'}
+                    onClick={() => setPeekOpen((open) => !open)}
+                    className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 py-0.5 text-left text-[11.5px] text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                  >
+                    <StatusIcon status={ticker} />
+                    <span className="min-w-0 flex-1 truncate">{ticker.label}</span>
+                    {peekOpen ? (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                    )}
+                  </button>
+                ) : undefined
+              }
+              leading={
+                <>
+                  {assistant.voicePlugin ? (
+                    <button
+                      type="button"
+                      aria-label={assistant.listening ? 'Stop voice input' : 'Start voice input'}
+                      aria-pressed={assistant.listening}
+                      onClick={() => void assistant.toggleVoice()}
+                      title={assistant.listening ? 'Stop dictation' : 'Dictate with your voice'}
+                      className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                        assistant.listening
+                          ? 'border-accent/40 bg-accent/15 text-accent'
+                          : 'border-transparent text-muted hover:bg-raised hover:text-ink'
+                      }`}
+                    >
+                      {assistant.listening ? (
+                        <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="Read replies aloud"
+                    aria-pressed={assistant.autoSpeak}
+                    onClick={() => assistant.setAutoSpeak(!assistant.autoSpeak)}
+                    title={assistant.autoSpeak ? 'Stop reading replies aloud' : 'Read replies aloud'}
+                    className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                      assistant.autoSpeak
+                        ? 'border-accent/40 bg-accent/15 text-accent'
+                        : 'border-transparent text-muted hover:bg-raised hover:text-ink'
+                    }`}
+                  >
+                    {assistant.autoSpeak ? (
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              }
+              trailing={
+                <button
+                  type="button"
+                  aria-label="Open assistant drawer"
+                  title="Open the full assistant"
+                  onClick={() => onExpand(latestReplySeq(assistant.turns))}
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-transparent text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              }
             />
-            <div className="flex items-center gap-1">
-              {assistant.voicePlugin ? (
-                <button
-                  type="button"
-                  aria-label={assistant.listening ? 'Stop voice input' : 'Start voice input'}
-                  aria-pressed={assistant.listening}
-                  onClick={() => void assistant.toggleVoice()}
-                  title={assistant.listening ? 'Stop dictation' : 'Dictate with your voice'}
-                  className={`grid h-8 w-8 shrink-0 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                    assistant.listening
-                      ? 'border-accent/40 bg-accent/15 text-accent'
-                      : 'border-transparent text-muted hover:bg-raised hover:text-ink'
-                  }`}
-                >
-                  {assistant.listening ? (
-                    <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label="Read replies aloud"
-                aria-pressed={assistant.autoSpeak}
-                onClick={() => assistant.setAutoSpeak(!assistant.autoSpeak)}
-                title={assistant.autoSpeak ? 'Stop reading replies aloud' : 'Read replies aloud'}
-                className={`grid h-8 w-8 shrink-0 place-items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                  assistant.autoSpeak
-                    ? 'border-accent/40 bg-accent/15 text-accent'
-                    : 'border-transparent text-muted hover:bg-raised hover:text-ink'
-                }`}
-              >
-                {assistant.autoSpeak ? (
-                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
-              {showsComposerToggle(contentRows) ? (
-                <button
-                  type="button"
-                  aria-label={inputExpanded ? 'Collapse prompt editor' : 'Expand prompt editor'}
-                  aria-pressed={inputExpanded}
-                  title={inputExpanded ? 'Collapse the prompt editor' : 'Expand the prompt editor'}
-                  onClick={() => setInputExpanded((value) => !value)}
-                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-transparent text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                >
-                  {inputExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label="Open assistant drawer"
-                title="Open the full assistant"
-                onClick={() => onExpand(latestReplySeq(assistant.turns))}
-                className="ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-full border border-transparent text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="submit"
-                aria-label="Send to Live Operator"
-                title="Send (Enter)"
-                disabled={!assistant.question.trim() || assistant.busy || assistant.configured === false || !assistant.scope}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-accent bg-accent text-accent-ink transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:border-line disabled:bg-raised disabled:text-faint"
-              >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </form>
+          </div>
         </div>
-      ) : peekOpen && ticker ? (
+      ) : showPeek ? (
         <div
-          className={`absolute ${floatBelow ? 'top-[54px]' : 'bottom-[54px]'} ${sideClass} w-[320px] max-w-[calc(100vw-64px)]`}
+          className={`absolute ${panel.placeBelow ? 'top-[52px]' : 'bottom-[52px]'} ${sideClass}`}
+          style={{ width: Math.min(320, panel.width) }}
         >
           {peekCard}
         </div>
@@ -646,7 +600,7 @@ export default function LiveOperatorHud({
                 : ticker.sealed
                   ? 'border-ok/40 bg-ok/10 text-ok'
                   : 'border-accent/30 bg-surface/95 text-muted hover:text-ink'
-          } ${alignRight ? 'right-[52px]' : 'left-[52px]'}`}
+          } ${sideClass}`}
         >
           <span className="flex items-center gap-1.5">
             <StatusIcon status={ticker} />
@@ -663,7 +617,7 @@ export default function LiveOperatorHud({
         aria-label={expanded ? 'Collapse Live Operator' : 'Open Live Operator'}
         aria-expanded={expanded}
         title={expanded ? 'Collapse Live Operator' : 'Open Live Operator'}
-        className="grid h-11 w-11 cursor-grab select-none touch-none place-items-center rounded-full border border-accent/40 bg-surface/95 text-accent shadow-[0_6px_18px_rgba(0,0,0,0.18)] backdrop-blur transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 active:cursor-grabbing motion-reduce:transition-none"
+        className="relative z-10 grid h-11 w-11 cursor-grab select-none touch-none place-items-center rounded-full border border-accent/40 bg-surface/95 text-accent shadow-[0_6px_18px_rgba(0,0,0,0.18)] backdrop-blur transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 active:cursor-grabbing motion-reduce:transition-none"
         style={{ width: HUD_SIZE, height: HUD_SIZE }}
       >
         {assistant.busy ? (

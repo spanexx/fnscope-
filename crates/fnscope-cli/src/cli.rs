@@ -279,6 +279,285 @@ pub enum Commands {
         #[command(subcommand)]
         command: SchemaCommands,
     },
+
+    /// Import and manage the user-owned project goal and its edit proposals.
+    Goal {
+        /// One goal operation (`list`, `import`, `show`, `approve`, `reject`).
+        #[command(subcommand)]
+        command: GoalCommands,
+    },
+
+    /// List and import detachable planning skills.
+    Skill {
+        /// One skill operation (`list`, `import`).
+        #[command(subcommand)]
+        command: SkillCommands,
+    },
+
+    /// List goal-driven per-patch plans.
+    Plan {
+        /// One plan operation (`list`).
+        #[command(subcommand)]
+        command: PlanCommands,
+    },
+
+    /// List and show project types/models (read-only in CLI v1).
+    Type {
+        /// One type operation (`list`, `show`).
+        #[command(subcommand)]
+        command: TypeCommands,
+    },
+
+    /// List and show project annotations (read-only in CLI v1).
+    Annotation {
+        /// One annotation operation (`list`, `show`).
+        #[command(subcommand)]
+        command: AnnotationCommands,
+    },
+
+    /// List and show Change Blueprints (read-only in CLI v1; apply/promote stay API/browser).
+    Change {
+        /// One change operation (`list`, `show`).
+        #[command(subcommand)]
+        command: ChangeCommands,
+    },
+}
+
+/// Goal subcommands; import accepts JSON (`title`, `intent`, `constraints`) or plain text.
+#[derive(Debug, Subcommand)]
+pub enum GoalCommands {
+    /// List every goal in a project and the active goal pointer.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a goal file and activate it.
+    Import {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Goal file: JSON or plain text (first line title, rest intent).
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one goal with revisions and plans (default: the active goal).
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Goal id; defaults to the active goal.
+        #[arg(long, value_name = "ID")]
+        goal_id: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a proposed goal revision.
+    Approve {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Goal id.
+        #[arg(long, value_name = "ID")]
+        goal_id: String,
+        /// Proposed revision number.
+        #[arg(long)]
+        revision: i64,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reject a proposed goal revision.
+    Reject {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Goal id.
+        #[arg(long, value_name = "ID")]
+        goal_id: String,
+        /// Proposed revision number.
+        #[arg(long)]
+        revision: i64,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Skill subcommands; the builtin default is always listed.
+#[derive(Debug, Subcommand)]
+pub enum SkillCommands {
+    /// List the builtin and custom skills and the active skill.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a custom skill from JSON or plain text and select it.
+    Import {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Skill file: JSON (`name`, `description`, `instructions`) or plain text.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Plan subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PlanCommands {
+    /// List saved plans, optionally for one goal.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Filter plans by goal id; defaults to every plan.
+        #[arg(long, value_name = "ID")]
+        goal_id: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Type/model subcommands (read-only parity v1).
+#[derive(Debug, Subcommand)]
+pub enum TypeCommands {
+    /// List every type/model definition in a project.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one type/model definition by id.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Type/model id.
+        #[arg(long = "id", value_name = "ID")]
+        type_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Annotation subcommands (read-only parity v1; apply/resolve stay API/browser).
+#[derive(Debug, Subcommand)]
+pub enum AnnotationCommands {
+    /// List annotations with exact status counts; optional status filter.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Status filter: active, open, stale, resolved, dismissed or all.
+        #[arg(long, value_name = "STATUS", default_value = "all")]
+        status: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one annotation with replies and planned proposals.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Annotation id.
+        #[arg(long = "id", value_name = "ID")]
+        annotation_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Change Blueprint subcommands (read-only parity v1).
+#[derive(Debug, Subcommand)]
+pub enum ChangeCommands {
+    /// List Change Blueprints with status counts.
+    List {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Status filter: all, preview, applied, promoted, rejected or stale.
+        #[arg(long, value_name = "STATUS", default_value = "all")]
+        status: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Change Blueprint with its targeted patches.
+    Show {
+        /// Project directory.
+        #[arg(long, value_name = "DIR")]
+        path: PathBuf,
+        /// Change Blueprint id.
+        #[arg(long = "id", value_name = "ID")]
+        change_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Schema subcommands; the create/update JSON is the same body the HTTP route takes.
@@ -1101,6 +1380,155 @@ mod tests {
                 assert!(!overwrite);
             }
             other => panic!("expected generate, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn goal_skill_and_plan_subcommands_parse_imports_and_revisions() {
+        let import = Cli::try_parse_from([
+            "fnscope",
+            "goal",
+            "import",
+            "--path",
+            "app",
+            "--file",
+            "goal.json",
+            "--json",
+        ])
+        .expect("goal import parses");
+        match import.command.expect("goal is a subcommand") {
+            Commands::Goal {
+                command:
+                    GoalCommands::Import {
+                        path,
+                        file,
+                        db,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(file, PathBuf::from("goal.json"));
+                assert!(db.is_none());
+                assert!(json);
+            }
+            other => panic!("expected goal import, got {other:?}"),
+        }
+
+        let approve = Cli::try_parse_from([
+            "fnscope",
+            "goal",
+            "approve",
+            "--path",
+            "app",
+            "--goal-id",
+            "goal_1",
+            "--revision",
+            "3",
+        ])
+        .expect("goal approve parses");
+        match approve.command.expect("goal is a subcommand") {
+            Commands::Goal {
+                command:
+                    GoalCommands::Approve {
+                        goal_id, revision, ..
+                    },
+            } => {
+                assert_eq!(goal_id, "goal_1");
+                assert_eq!(revision, 3);
+            }
+            other => panic!("expected goal approve, got {other:?}"),
+        }
+
+        let skill = Cli::try_parse_from([
+            "fnscope",
+            "skill",
+            "import",
+            "--path",
+            "app",
+            "--file",
+            "skill.json",
+            "--db",
+            "team.db",
+        ])
+        .expect("skill import parses");
+        assert!(matches!(
+            skill.command.expect("skill is a subcommand"),
+            Commands::Skill {
+                command: SkillCommands::Import { .. }
+            }
+        ));
+
+        let type_show =
+            Cli::try_parse_from(["fnscope", "type", "show", "--path", "app", "--id", "type_1"])
+                .expect("type show parses");
+        match type_show.command.expect("type is a subcommand") {
+            Commands::Type {
+                command:
+                    TypeCommands::Show {
+                        path, type_id, db, ..
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(type_id, "type_1");
+                assert!(db.is_none());
+            }
+            other => panic!("expected type show, got {other:?}"),
+        }
+
+        let annotation_list = Cli::try_parse_from([
+            "fnscope",
+            "annotation",
+            "list",
+            "--path",
+            "app",
+            "--status",
+            "active",
+            "--json",
+        ])
+        .expect("annotation list parses");
+        assert!(matches!(
+            annotation_list.command.expect("annotation subcommand"),
+            Commands::Annotation {
+                command: AnnotationCommands::List { status, json: true, .. }
+            } if status == "active"
+        ));
+        let change_show = Cli::try_parse_from([
+            "fnscope", "change", "show", "--path", "app", "--id", "change_1",
+        ])
+        .expect("change show parses");
+        assert!(matches!(
+            change_show.command.expect("change subcommand"),
+            Commands::Change {
+                command: ChangeCommands::Show { change_id, .. }
+            } if change_id == "change_1"
+        ));
+
+        let plans = Cli::try_parse_from([
+            "fnscope",
+            "plan",
+            "list",
+            "--path",
+            "app",
+            "--goal-id",
+            "goal_1",
+            "--json",
+        ])
+        .expect("plan list parses");
+        match plans.command.expect("plan is a subcommand") {
+            Commands::Plan {
+                command:
+                    PlanCommands::List {
+                        path,
+                        goal_id,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(path, PathBuf::from("app"));
+                assert_eq!(goal_id.as_deref(), Some("goal_1"));
+                assert!(json);
+            }
+            other => panic!("expected plan list, got {other:?}"),
         }
     }
 }

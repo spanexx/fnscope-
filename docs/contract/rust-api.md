@@ -2509,3 +2509,300 @@ the generated sidecar config omits the `fnscope` provider/model override and the
 `model: { providerID, modelID }` with `variant` from `thinking`. The `FNSCOPE_OPENCODE_MODEL`
 environment override still wins.
 
+## 46. Goal, detachable Skill and per-patch Plan (2026-12-18, additive)
+
+Store schema 20 adds project-scoped tables with foreign keys to `projects(id)`:
+`goals`, `goal_revisions`, `skills`, `plans`, `plan_patches` and `project_goal_state`.
+Existing v18 databases migrate by creating the missing tables; v19 databases also rename the
+old `concepts` rows into `skills` and rename `plans.concept_id` / `project_goal_state.active_concept_id`
+to `skill_id` / `active_skill_id`; both stamp `schema_version = 20`.
+
+Every project skill is materialized as `.agents/skills/<slug>/SKILL.md` (YAML frontmatter `name`
++ `description`, then a heading and the skill instructions) so OpenCode and other coding agents
+discover project skills automatically. The builtin skill is written on project creation and
+repaired on skill listing; custom skills are written on create/update and their managed folder is
+removed on delete. `<slug>` is `builtin-default` for the builtin skill and the lowercased
+user-visible name for custom skills (`teach` -> `teach`, `Domain first` -> `domain-first`);
+custom names are unique case-insensitively per project and folder slugs are unique, renaming a
+skill moves its folder and removes the old one, and legacy id-named folders are cleaned up when
+a skill file is written.
+
+The active approved goal is materialized at `.agents/goals/GOAL.md` (heading title, Markdown
+intent with a duplicate leading title heading stripped, then `## Constraints` bullets when
+present). Creation, update, approval, deletion, active-goal changes and goal listing sync the
+file; having no active goal removes a stale file. Goal proposals and rejections never change the
+file. Agents read the file when needed and never edit it directly.
+
+Model types (`fnscope-model`) and constants:
+
+- `DEFAULT_SKILL_ID = "builtin-default"`; `default_skill() -> SkillRecord` is the
+  code-owned planning skill that always exists and is immutable to users, with a workflow for
+  schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
+  `plan.upsert`, then gradual code generation.
+- `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a stable id to
+  its legacy folder name; `skill_folder_slug(&SkillRecord) -> String` maps a skill to its managed
+  folder/frontmatter name (`builtin-default` for the builtin skill, the lowercased name for
+  custom skills).
+- `GoalRecord { id, title, intent, constraints: Vec<String>, revision, created_at, updated_at }`.
+- `GoalRevision { id, goal_id, revision, title, intent, constraints, status, author, note, created_at }`
+  where `status` is `approved | proposed | rejected` and `author` is `user | agent`.
+- `SkillRecord { id, name, description, instructions, builtin, created_at, updated_at }`.
+- `GoalState { active_goal_id: Option<String>, active_skill_id }`.
+- `PlanPatch { id, title, summary, status, schema_ids, draft_ids, depends_on }` with status
+  `planned | in_progress | done`.
+- `PlanRecord { id, goal_id, goal_revision, skill_id, title, summary, patches, created_at, updated_at }`.
+- `GoalContext { state, goal, skill, plan, proposals, goals, skills }`.
+- `parse_goal_text(&str) -> (String, String, Vec<String>)` accepts JSON `{title,intent,constraints}`
+  or plain text where the first non-empty line is the title and the rest is the intent.
+
+Store API (`fnscope_store::Store`): `list_goals`, `get_goal`, `create_goal`, `update_goal`,
+`propose_goal_edit`, `approve_goal_edit`, `reject_goal_edit`, `goal_revisions`, `delete_goal`,
+`list_skills`, `get_skill`, `create_skill`, `update_skill`, `delete_skill`,
+`goal_state`, `set_goal_state`, `sync_goal_file`, `goal_context`, `list_plans`,
+`plans_for_goal`, `get_plan`, `save_plan`, `delete_plan`. `update_goal` appends an `approved`
+revision authored by the caller; `propose_goal_edit` appends a `proposed` revision authored by
+`agent` and never changes the live goal; approval copies that revision onto the goal, rejection
+leaves the goal unchanged. The builtin skill cannot be updated or deleted; deleting the active
+custom skill resets the active skill to builtin. `sync_goal_file` writes or removes
+`.agents/goals/GOAL.md` from the active goal, and is called by goal mutations and `list_goals`.
+`save_plan` fills omitted `goal_id`/`skill_id` from active state, validates schema/draft
+references against stored blueprint records and `depends_on` against patch ids.
+
+HTTP routes (same scope resolution as schemas; JSON error `{ error }`, 400 invalid, 404 unknown):
+
+- `GET /api/scopes/{id}/goals` -> `{ goals, state }`
+- `POST /api/scopes/{id}/goals` body goal fields or `{ text }` -> `{ goal, state }` (activates it)
+- `GET /api/scopes/{id}/goals/{goal_id}` -> `{ goal, revisions, plans }`
+- `PUT /api/scopes/{id}/goals/{goal_id}` -> updated goal (new approved user revision)
+- `DELETE /api/scopes/{id}/goals/{goal_id}` -> `{ ok, deleted }`
+- `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/approve` -> updated goal
+- `POST /api/scopes/{id}/goals/{goal_id}/revisions/{revision}/reject` -> rejected revision
+- `GET /api/scopes/{id}/skills` -> `{ skills, activeSkillId }`
+- `POST /api/scopes/{id}/skills` body `{ name, description?, instructions }` -> skill
+- `PUT /api/scopes/{id}/skills/{skill_id}` -> updated custom skill
+- `DELETE /api/scopes/{id}/skills/{skill_id}` -> `{ ok, deleted }`
+- `GET /api/scopes/{id}/plans?goalId=` -> `{ plans }`
+- `GET /api/scopes/{id}/plans/{plan_id}` -> plan
+- `POST /api/scopes/{id}/plans` body plan -> saved plan
+- `DELETE /api/scopes/{id}/plans/{plan_id}` -> `{ ok, deleted }`
+- `GET|PUT /api/scopes/{id}/goal-state` body `{ activeGoalId?, activeSkillId? }` -> state
+
+Agent tools (catalog + unified registry for builtin, OpenCode and external engines; read tools
+allowed in `plan` mode, mutations denied): `goal.list`, `goal.get`, `goal.proposeEdit`,
+`skill.list`, `skill.get`, `plan.list`, `plan.get`, `plan.upsert`, `plan.delete`.
+`goal.proposeEdit` is the only agent write to goals and always produces a proposed revision.
+`answer_in_scope` appends a compact `Goal workspace (project-scoped):` pointer to the shared turn
+context: the `.agents/goals/GOAL.md` path with approved goal title/revision (or a prompt to add
+one), active skill name/id and `.agents/skills/<slug>/SKILL.md` path, latest plan id and patch
+count, pending proposal count, and the planning rules. Full goal text, skill instructions and
+patch lists are not repeated on every turn; agents read the files or call
+`goal.get`/`skill.get`/`plan.get` when needed. `runtime_rules` carries the same rules and the
+`.agents/goals/GOAL.md` path for every engine.
+
+CLI: `fnscope goal list|import|show|approve|reject`, `fnscope skill list|import`, and
+`fnscope plan list` accept `--path` and optional `--db`/`--json`; `--file` on imports accepts JSON
+or plain text.
+
+UI: the top-bar Goal button appears only while an active stored project is selected; with no
+projects it is absent and removing the last project closes the workspace. Every Goal workspace
+names its active project and states that goals/skills/plans live inside that project while the
+assistant and operator stay global. The Goal tab is a folded list showing each goal's title and
+plain description (with a note that the active goal is written to `.agents/goals/GOAL.md`);
+clicking a goal opens the shared `MarkdownPreviewModal` (an `AppModal` shell)
+with rendered Markdown, constraints, prior revisions/pending proposals and Make active/Edit/
+Delete actions. New goal/Edit switches the Goal tab to a title + Markdown editor (Write/Preview)
+with constraints; JSON/plain-text import remains under a folded details row. The Skills tab is a
+folded list showing only each skill's name and description, with an Add Skill (+) button that
+opens an `AppModal` creation form; clicking a skill opens the same shared Markdown preview modal
+with its instructions and Use/Delete actions. The Plan by patch tab shows ordered patches 1, 2,
+3... with status and schema/draft ids that open the corresponding blocks. Type labels in
+function Inputs, Return type, Return fields and draft Story inputs/returns that resolve to a
+project schema or draft (case/separator-insensitive, unwrapping arrays, `<...>` wrappers, generics
+and unions via `ui/src/lib/typeLinks.ts`) render as buttons calling the existing schema/draft
+inspector navigation; non-matching labels stay plain text. The locked five `ViewId` canvas views
+are unchanged.
+
+## 47. Shared composer and explicit context targets (Phase 0)
+
+Additive request/model contract (no store schema change):
+
+- `ContextRef { kind, id }` in `fnscope-model` (camelCase JSON `kind`, `id`).
+- `AssistantRequest.contextRefs?: ContextRef[]` defaults to empty. Kinds accepted now:
+  `project`, `view` (`story|map|split|raw|node`), `schema`, `draft`, `function`, `file`
+  (safe relative path only), `goal`, `skill`. `type` and `model` are reserved and return
+  HTTP 400 with `type context targets are not available until the Types / Models phase`
+  until the schema 21 Types / Models phase.
+- `MAX_QUESTION_CHARS = 50_000`. `normalize_question` trims and rejects over-limit text
+  with `question is too long ({n} characters; limit 50000)` (HTTP 400); it never clips a
+  valid prompt. The UI textarea has no `maxlength`, auto-grows and scrolls, and shows a
+  counter from 40,000 characters (`"{n} / 50,000"`).
+- `resolve_context_refs(store, root, graph, scope_label, refs) -> Result<String, String>`:
+  dedupes `(kind, id)` pairs, rejects more than `MAX_CONTEXT_REFS = 4` unique targets with
+  `at most 4 context targets are allowed per prompt`, resolves every target against the
+  stored project (unknown/invalid targets are 400 errors), and clips the combined
+  `Mentioned context targets:` block to `CONTEXT_REF_BUDGET = 12_000` characters with an
+  explicit `[context truncated at 12000 chars...]` marker. `answer_in_scope` appends the
+  block after the shared goal context so every engine sees the same targets.
+- UI automatic context: canvas selection (`schema`, `draft`, `function`), else current
+  view, else project. Explicit chips take priority; with explicit chips the request uses
+  `fnId = ""` plus `contextRefs` so the server builds scope context and resolves the
+  mentions. The automatic target is dismissible; `/clear-focus` clears agent focus and
+  suppresses it.
+- UI slash commands: `/plan`, `/build`, `/goal`, `/skill`, `/clear`, `/clear-focus`.
+  `@` picker groups: In this view, Schemas, Drafts, Functions, Files, Goal & skills,
+  Messages (`@mN` newest archived turn). Selecting an object inserts `@Label`, attaches a
+  chip and focuses it through the App callbacks (schema/draft inspector, function
+  selection, view switch, project clear, Goal workspace).
+- Persisted geometry in `uiState`: `assistantComposerHeight` and
+  `liveOperatorComposerHeight` (0 = automatic grow, else 64..360 px). The floating
+  Live Operator is not a detached card: the round checkpoint stays the drag anchor and
+  click target, the expanded surface stays attached beside it (choosing the side with
+  room, flipping below near the top, width/height clamped to the viewport by
+  `hudPanelLayout`), only the reply/progress area scrolls, and the shared composer stays
+  pinned at the bottom and resizes vertically from its own top grip. `format` of
+  `GET /api/health` is unchanged; `ui_hash` carries the UI source stamp.
+
+## 48. Types / Models layer (Phase 1, schema 21)
+
+Additive store schema 21 keeps types separate from Blueprint schemas:
+
+- `TypeDefinition { id, name, kind, description?, fields: SchemaField[], definition?,
+  sourceFile?, origin, createdAt, updatedAt }`; `type_name_key(&str) -> String`
+  lowercases ASCII alphanumerics for cross-link name matching (`Guest Profile` ->
+  `guestprofile`). `skill_folder_slug(&SkillRecord)` is unchanged from §46.
+- `Step` gains optional `line`, `endLine`, `codeHash` fields (camelCase JSON; omitted
+  when absent), persisted in `steps` columns `line`, `end_line`, `code_hash`. The
+  TypeScript body adapter fills 1-based start/end lines and `fnv1a:<hex>` hash of the
+  step code; other adapters leave them absent.
+- Store table `type_definitions(project_id, id, name, kind, description, fields_json,
+  definition, source_file, origin, created_at, updated_at)`, removed with the project.
+  `create_type`/`update_type` require a non-empty name unique by `type_name_key`,
+  generate ids `type_<hex>`, default kind `model`, trim fields and generate empty
+  field ids `field-<n>`.
+- HTTP: `GET|POST /api/scopes/{id}/types`, `GET|PUT|DELETE /api/scopes/{id}/types/{type_id}`.
+- CLI (read-only parity): `fnscope type list --path DIR [--db FILE] [--json]` and
+  `fnscope type show --path DIR --id TYPE_ID [--db FILE] [--json]`.
+- Context refs: `kind: "type"` (input alias `"model"`) resolves a `TypeDefinition`
+  block with kind, name, description, fields, definition (clipped 2,000 chars),
+  source file and `Matching Blueprint schema` when `type_name_key` matches a schema.
+  Schema blocks include `Matching type/model` when a type matches.
+- UI: `@` picker group `Types / Models`; selecting a type inserts `@Name`, attaches a
+  `Type / Model · Name` chip and opens the Goal workspace `Types / Models` tab. That
+  tab lists folded rows (name, kind, summary, `links Schema <name>` badge), expands to
+  fields/definition, supports Add/Edit/Delete, and dispatches
+  `fnscope:context-library-changed` so the assistant picker refreshes without reload.
+
+## 49. Annotations and Change Blueprint (Phases 2-3, schema 22-23)
+
+Annotations (schema 22):
+
+- `Annotation { id, targetKind, targetId, targetName?, title, body, status, author,
+  changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | in_progress |
+  resolved | dismissed` (`open` + `stale` + `in_progress` are active). `resolvedBy` is
+  only `user` or `apply`; agents can never resolve, dismiss or edit annotations.
+  `AnnotationReply { id, annotationId, author, body, status, changeId?, createdAt }`;
+  agent replies must be `status: "planned"` proposals, user replies are `note`.
+  `AnnotationCounts { open, stale, inProgress, resolved, dismissed, active }`
+  (`active = open + stale + inProgress`). Every annotation ID is shown in popover and
+  overview rows. When an annotation context is actually sent with an assistant turn,
+  open/stale targets move to `in_progress` (UI marks on send, server auto-marks after
+  accepting a turn; resolved/dismissed history is never overwritten). Route
+  `POST /api/scopes/{id}/annotations/{annotation_id}/in-progress` exists for the UI
+  send path and agent tool `annotation.markInProgress` lets the assistant mark active
+  annotations working; no agent resolve/dismiss tool exists.
+- Store schema 22 adds `annotations` and `annotation_replies` (cascade/forget cleanup),
+  `create_annotation`, `list_annotations(root, Option<filter>)` (`active` includes
+  open+stale), `get_annotation`, `annotation_replies`, `annotation_detail`,
+  `annotation_counts`, `update_annotation`, `set_annotation_status`,
+  `add_annotation_reply`, `link_annotation_change`.
+- HTTP: `GET|POST /api/scopes/{id}/annotations`, `GET|PUT
+  /api/scopes/{id}/annotations/{annotation_id}`, `POST .../reply` (user note),
+  `POST .../resolve` (explicit user click, resolvedBy user), `POST .../dismiss`,
+  `POST .../reopen`. List returns `{ annotations, counts }`.
+- Context refs kind `annotation`: id `all` renders active annotations only (`open` +
+  `stale`, grouped by target) with exact counts `showing X of Y open, Z stale` and cap
+  `ANNOTATION_CONTEXT_LIMIT = 25` plus a truncation marker; id `<annotation_id>` renders
+  the annotation and replies. Every annotation block starts with the annotation-turn
+  policy marker: read-only files, planned proposals only, never resolve directly.
+- Annotation turn guard: `answer_in_scope` detects annotation context (context ref or
+  `@annotation`) and the built-in loop registers only `catalog::tools_for_annotation_turn()`
+  — read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
+  `annotation.list/get/reply`; workspace writes, schema mutations, terminal runs,
+  scan/generate/invoke, MCP and sub-agent delegation are hard-blocked for that turn.
+  External/OpenCode native `bash` is guarded by the same policy block in prompt
+  context (policy-level, not an OS hard block; stated in docs/UI).
+- Agent tools: `annotation.list`, `annotation.get`, `annotation.reply` (planned only;
+  no resolve/edit tool). Plan mode advertises annotation.list/get only.
+- CLI read-only: `fnscope annotation list --path DIR [--status active|all|...] [--json]`
+  and `fnscope annotation show --path DIR --id ID [--db FILE] [--json]`.
+- UI: Goal workspace `Annotations` tab with filters (Open & stale, Resolved, Dismissed,
+  All), exact counts line, Add annotation form (target kind/id/name, title, body),
+  folded rows with lazy replies, explicit Resolve/Dismiss/Reopen, and "Send to
+  assistant"/"Send all open to assistant" dispatching
+  `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
+  never auto-sends). Focused target annotations join `In this view` focus candidates.
+- Top-bar `Workspace` dropdown (follow-up): the former Goal trigger is replaced by a
+  `Workspace` menu (`aria-label="Workspace menu"`) with items Goal, Annotations,
+  Skills, Types / Models and Plan by patch; each opens the project workspace directly
+  on that section so Annotations/Types are not hidden under Goal. The Goal workspace
+  modal remains the shell with tabs Goal, Types / Models, Annotations, Skills, Plan by
+  patch.
+- In-view annotation UX (follow-up): a shared `AnnotationsProvider` +
+  `AnnotateTargetButton` + anchored `AnnotationPopover` let users annotate directly on
+  elements in every view. Annotate buttons and active counts appear on:
+  - Node: function node cards, schema cards (`SchemaLayer`), draft cards (`DraftCard`),
+    and a `ModelsStrip` of model/type chips on the canvas
+  - Story: function `HeaderCard` action row, `SchemaStory` header, scope overview
+    draft/schema rows, and `DraftStory` selected header
+  - 1-Hop: current function card and caller/callee function cards, `SchemaMapPane`
+    current schema and inbound/outbound neighbour rows, `DraftMap`, `ScopeMapPicker`
+    function/schema/draft rows
+  - Split: every pane header via shared `InspectSwitcher` annotation button
+  - Raw: selected target button in the header + `InspectSwitcher`
+  - Inspectors and Types tab: schema/draft inspector headers and every type/model row
+  The popover shows active annotations for that exact target with quick
+  Send to assistant / Resolve / Dismiss actions, creates a new open annotation from a
+  short note (title derived from first line), and links to the Annotations overview
+  (`fnscope:open-annotations`). Send to assistant attaches the annotation context chip,
+  fills the review prompt, closes the popover, and opens the full assistant drawer
+  (closing Goal workspace first so the drawer is visible). Buttons stop
+  pointer/drag propagation so dragging/selecting cards is unaffected. Composer picker
+  portal z-index is 70 (below Goal workspace 75 / AppModal 90) and closes on outside
+  pointerdown, fixing the picker empty-state banner appearing above modals.
+
+Change Blueprint (schema 23):
+
+- `ChangePatch { id, filePath, baseHash, startLine?, endLine?, oldText, replacement,
+  status, appliedAt? }` with `deny_unknown_fields`; full-file rewrite fields (such as
+  `content`) are rejected at deserialization. `ChangeBlueprint { id, title, summary,
+  annotationIds, status, patches, createdBy, appliedAt?, promotedAt?, createdAt,
+  updatedAt }`; statuses `preview | applied | promoted | rejected | stale`.
+  `ChangeCounts { preview, applied, promoted, rejected, stale }`.
+- Store schema 23 adds `change_blueprints` and `change_blueprint_patches`
+  (`proposed_json` stores only the targeted patch fields), CRUD/list/counts,
+  `update_change_blueprint_status` (applied stamps patches; promoted stamps
+  promotedAt; stale marks preview patches stale), `link_annotation_change`, cascade and
+  forget cleanup. A preview requires at least one patch, safe relative file path,
+  non-empty `oldText` and `baseHash`, and valid start/end pair.
+- HTTP: `GET|POST /api/scopes/{id}/change-blueprints`, `GET .../{change_id}`, `POST
+  .../{change_id}/apply|promote|reject`. `POST /change-blueprints` always creates a
+  `preview` (compact one-item preview is still a normal preview; no threshold bypass);
+  it reads each file, rejects full-file rewrites (`oldText == file content`), verifies
+  the hunk exists uniquely or matches the requested `startLine..endLine`, and fills
+  `baseHash = step_code_hash(file contents)`.
+- Apply validates every patch before writing anything: path safety, base hash match,
+  exact hunk match (with optional line span); any mismatch marks the blueprint `stale`
+  and returns 400 without touching files. On success it writes only the targeted
+  replacements (sequential hunks per file), calls
+  `agent::tools::filesystem::rescan`, marks blueprint/patches `applied`, then links and
+  resolves each `annotationId` with `resolvedBy = "apply"`. Promote requires `applied`
+  and marks `promoted`; reject accepts preview/stale only. No agent tool can apply,
+  promote or reject.
+- CLI read-only: `fnscope change list --path DIR [--status ...] [--db FILE] [--json]`
+  and `fnscope change show --path DIR --id CHANGE_ID [--db FILE] [--json]`.
+- UI: `Annotations` tab includes Change Blueprint previews: "Preview edit" form
+  (linked annotation, title, project-relative file path, exact old hunk, replacement,
+  optional start/end lines) -> Generate preview; folded blueprint rows with compact
+  one-patch preview, old/new hunk snippets, base hash, and Apply / Reject / Promote
+  actions; verified apply refreshes annotations and picker metadata.
+

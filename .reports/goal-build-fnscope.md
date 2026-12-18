@@ -1281,3 +1281,182 @@ NSIS desktop bundle, `check-surfaces.sh` returned `SURFACES_OK` and the installe
 was verified through WebView2 devtools: UI mounted with no console errors, the composer model pill
 opened the shared picker (OpenCode group, Free badges, Default/None/High variant panel), and
 `/api/health` reported `ui_hash: 8908aa915fb8e8a4`.
+
+### 119 — 2026-12-18 (Goal workspace: user-owned goal, detachable concepts, per-patch plans, clickable types)
+
+User request (verbatim): " I want the user to be able to set up their goal for the project. The
+
+### 119 — 2026-12-18 (Goal workspace: user-owned goal, detachable concepts, per-patch plans, clickable types)
+
+User request (verbatim): "I want the user to be able to set up their goal for the project. The
+goal should be persistent and user-owned. The agent should build plans from the goal, and it may
+only propose edits to a goal for the user to approve. Also I want concepts to be detachable/
+pluggable: the user can swap in their own concept. Ship an original default concept that guides
+planning schema-by-schema, function-by-function, draft-by-draft, then gradual code generation. I
+want the plans shown per patch of the goal and to see how the AI plans from a goal. Also make the
+input parameter types like `create reservation` clickable to view the referenced model/type.
+Install locally and let me walk through it in the browser: create a project, import a goal, and
+prompt the in-browser AI to produce schema/function/draft plans."
+
+Decisions recorded at decision time in `docs/features/goal-concepts/GRILL-goal-concepts.txt`
+(`Status: Locked`, each `[agent decision]` with WHY/SOURCE): goal persistence/revisions (schema
+19), pluggable concepts with code-owned builtin, ordered per-patch plans validated against real
+schemas/drafts, unified agent tools + shared prompt context for every engine, HTTP/CLI/Goal
+dialog surface, clickable input/return type labels resolved to schemas/drafts. Why: preserve the
+user-owned goal boundary while making planning work identically in builtin/OpenCode/external
+engines and reviewable patch by patch. Source: user request + AGENTS.md lock/three-surface rules.
+
+Action: Feature pack `docs/features/goal-concepts/` (GRILL/PRD-TRD/IMPL/pre+post sims/VERIFY);
+drift D-50 and contract §46 added. Store schema 19 adds goals, goal_revisions, concepts, plans,
+plan_patches, project_goal_state with v18→v19 migration and forget cleanup. Server adds goal/
+concept/plan/goal-state routes, agent tools `goal.*`/`concept.*`/`plan.*` (plan-mode read-only),
+shared `Goal workspace:` context injected in `answer_in_scope`, and guidance rules. CLI adds
+`goal`/`concept`/`plan` commands. UI adds top-bar Goal dialog (goal import/edit, proposal
+approve/reject, concept swap/import, plans per patch with schema/draft links) and clickable
+Inputs/Return/Return-field type badges via `typeLinks.ts`.
+
+Verification: `cargo fmt --all -- --check`; `cargo test --workspace` green (store 65, server 323,
+UI bundle test 177, all workspace suites); `npm --prefix ui test` 177 passed (3 new goal/type-link
+tests); `npm --prefix ui run check` -> `UI_CHECK_OK (160 source files)`; `bash ui/build.sh`
+rebuilt dist; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash
+docs/features/goal-concepts/simulate-post.sh` -> `POST_SIM_OK`. Feature commit `3a51cf0` pushed
+on `feature/goal-concepts`; Desktop workflow run `50284476236` started for Windows CLI + Tauri
+artifacts.
+
+### 120 — 2026-12-18 (Goal workspace follow-up: project-scoped Goal UI, Markdown editor, concepts become skills in `.agents/skills`)
+
+User corrections after the first browser review, recorded in updated
+`docs/features/goal-concepts/GRILL-goal-concepts.txt` with `[agent decision]`/WHY/SOURCE:
+
+1. "See that the goals are not scoped to project... when there are no projects, there are no
+   goals... existing projects that we scanned should also be able to have a goal." Decision: keep
+   the Goal button and Goal workspace absent when no stored project is active; close the dialog
+   when the last project is removed; show the active project label and project-scoped wording in
+   the Goal workspace; every stored/scanned project has a `project_root` so it can set its own
+   goal while the assistant/operator stay global.
+2. "I don't like the way the modal... it should have this sort of MD viewer... compacted...
+   user-friendly." Decision: rewrote the Goal workspace modal (`GoalDialog.tsx`) with roomy
+   spacing, project badge, larger tabs, Markdown Write/Preview editor (`MarkdownEditor.tsx`) for
+   goal title/intent/constraints, Markdown viewer for the active goal and history, and clearer
+   skill/plan cards. `plainSummary` strips Markdown for goal list previews.
+3. "change the concept to skills... position these skills inside `.agents/skills`... agents will
+   discover the skills auto." Decision: renamed concepts to skills across model/store/API/CLI/UI
+   (store schema 20 with in-place v19 concept table/column migration); skills are materialized as
+   `.agents/skills/<slug>/SKILL.md` with YAML frontmatter `name`/`description` + instructions on
+   project create, skill create/update/list, and removed on delete; default planning skill has an
+   explicit workflow (schema-by-schema, function-by-function, draft-by-draft, `plan.upsert`,
+   gradual code generation); agent tools are `skill.list`/`skill.get` and guidance/context say so.
+4. "make input/return types clickable": extended clickable type labels from function Story
+   Inputs/Return fields to draft Story input/return tables via `resolveTypeLink`.
+
+Verification: `cargo fmt --all -- --check`; `cargo test --workspace` green (store 67 passed);
+`npm --prefix ui test` 177 passed; `npm --prefix ui run check` -> `UI_CHECK_OK (161 source
+files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` -> `CULTURE_OK`; `bash
+docs/features/goal-concepts/simulate-post.sh` -> `POST_SIM_OK`; `bash scripts/check-surfaces.sh`
+-> `SURFACES_OK` with UI stamp `895f1973a61162d2`; workflow run `50305663407` succeeded.
+Browser walkthrough on rebuilt WSL server: empty store shows no Goal button; created `Goal
+Walkthrough`; wrote Markdown goal via Write/Preview and saved revision 1; custom skill imported
+and deleted; asked OpenCode assistant to follow goal + active skill, which created Room and
+Reservation schemas, createReservation and checkAvailability drafts, and saved `Reservations
+plan` with three linked patches; Plan by patch showed schema/draft links (schema click opened
+Room inspector); Draft Story `Room` input label was a button that opened the Room schema
+inspector; `.agents/skills/builtin-default/SKILL.md` was present after v19→v20 migration on the
+real store. Desktop installed and health reports `ui_hash: 895f1973a61162d2`, `version: 0.19.0`.
+
+### 121 — 2026-12-18 (Goal workspace: stop repeating the same goal preview)
+
+User feedback: "goal and goal history shows same goal preview thats just careless." Fix: added
+`goalMarkdownBody(markdown, title)` so the goal viewer drops a leading Markdown heading (or plain
+line) that only repeats the title already shown in the header; moved New goal into the active goal
+header and show the project goals list only when more than one goal exists; Goal history now
+filters out the current approved revision already shown above and lists only previous revisions
+and pending proposals (with duplicate title heading stripped there too), keeping Approve/Reject
+for proposals. Added `goalMarkdownBody` UI assertions. UI tests 177 passed; `UI_CHECK_OK (161
+source files)`; rebuilt `ui/dist` (stamp `d750d2996255e650`). Surface delivery: workflow run
+`50332750421` succeeded; WSL CLI, Windows CLI and Tauri desktop reinstalled and
+`check-surfaces.sh` -> `SURFACES_OK`; desktop health `ui_hash: d750d2996255e650`.
+
+### 122 — 2026-12-18 (Shared Markdown preview modal; folded goal and skill lists; Add Skill modal)
+
+User feedback asked for goals and skills to read as folded lists (name + description only),
+clicking either to open a shared Markdown Preview modal reused across the application, and the
+skill creation form moved behind an Add Skill (+) modal instead of sitting inline; Plan by patch
+stays ordered 1, 2, 3 patches. Spoken back with `say`.
+
+Action: added `ui/src/components/AppModal.tsx` (shared modal shell: overlay, focus trap, header,
+scroll body, footer) and `ui/src/components/MarkdownPreviewModal.tsx` (shared Markdown preview
+built on AppModal). Rewrote `GoalDialog.tsx`: Goal tab is a folded list (title + plain
+description + active badge) with New goal (+) and a preview modal carrying Markdown body,
+constraints, prior revisions/pending proposals and Make active/Edit/Delete actions; New goal/Edit
+swaps the list to the inline editor. Skills tab is a folded list (name + description + active
+badge) with Add Skill (+) opening an AppModal form (name, description, Markdown instructions);
+clicking a skill opens the same Markdown preview modal with Use this skill / Delete skill.
+Goals/skills history no longer duplicates the current preview; goal body strips a leading title
+heading. Browser-verified folded Goal list -> preview modal, folded Skills list -> preview modal,
+Add Skill modal creates a skill file under `.agents/skills/<slug>/SKILL.md` and closes, and
+deleting the custom skill via preview restores builtin active.
+\nVerification: UI 177 tests passed; UI_CHECK_OK (163 source files); ash ui/build.sh stamp d750d2996255e650; workflow run 50332750421 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: d750d2996255e650.\n
+### 123 — 2026-12-18 (Goal context tokens: materialize `.agents/goals/GOAL.md`, compact prompt pointer)
+
+User directive after reviewing OpenCode session prompts: the goal was injected with every user
+prompt; make it live at `.agents/goals/GOAL.md` like skills so agents can read it when needed and
+cut repeated context tokens.
+
+Action: model adds `GOAL_FILE_PATH = ".agents/goals/GOAL.md"` and public `skill_slug`; store
+materializes the active approved goal (heading title, Markdown intent with a duplicate leading
+title heading stripped, `## Constraints` bullets) on `create_goal`, `update_goal`,
+`approve_goal_edit`, `delete_goal`, `set_goal_state` and `list_goals`, removing a stale file when
+no goal is active; proposals/rejections leave the file unchanged. `goal_context::render` now emits
+only a compact pointer (goal file path + approved title/revision, active skill file path, latest
+plan id/patch count, pending proposal count, rules) instead of full goal/skill/plan content;
+guidance names `.agents/goals/GOAL.md` and forbids direct edits; Goal tab copy notes the goal
+file path. Decision recorded in GRILL; drift D-52 added; contract §46/PRD/VERIFY updated. Tests:
+`active_goal_is_materialized_at_agent_goal_file_and_cleared_without_one`,
+`renders_compact_goal_file_pointer_not_full_goal_text`,
+`renders_no_goal_and_no_plan_guidance`; full workspace and UI gates run before commit.
+
+Surface verification: UI stamp d750d2996255e650; workflow run 50332750421 succeeded; WSL CLI, Windows CLI and Tauri desktop installed; check-surfaces.sh -> SURFACES_OK; desktop health ui_hash: d750d2996255e650. Live check on Goal Walkthrough: requesting goals wrote .agents/goals/GOAL.md with heading, Markdown intent and ## Constraints bullets; goal context prompt tests prove only the compact pointer is injected.
+
+### 124 — 2026-12-18 (Phase 0 composer-context: shared clean composer, resize/drag, 50k bound, explicit context refs)
+
+User request: clean up composer pill clutter, remove the 2,000-character cap, allow auto-grow/resizable composers with persisted geometry, share context between Assistant panel and Live Operator, add `@` picks and slash commands, and install/test each feature before the next phase.
+
+Action: feature pack `docs/features/composer-context` (GRILL/PRD-TRD/IMPL/VERIFY), contract §47, drift D-53. Server: additive `ContextRef`/`AssistantRequest.contextRefs`; `MAX_QUESTION_CHARS = 50_000` with explicit 400 error and no clipping; `context_refs::resolve_context_refs` resolving project/view/schema/draft/function/file/goal/skill (dedupe then max 4, shared 12k budget with truncation marker, safe relative paths, `type`/`model` reserved 400). UI: shared `AssistantComposer` for `AssistantPanel` and `LiveOperatorHud`; auto-grow textarea with counter only from 40,000 chars; persisted docked composer height; draggable/resizable viewport-clamped Live Operator card with persisted card position and size; `@` picker portal with groups In this view/Schemas/Drafts/Functions/Files/Goal & skills/Messages and object focus; slash `/plan`, `/build`, `/goal`, `/skill`, `/clear`, `/clear-focus`; restore too-long prompt and chips after server rejection. Annotations/types plan and four refinements locked in `docs/features/annotations-types/GRILL-annotations-types.txt` + `PLAN.md` (resolved authority only apply/rescan or user click; direct-edit bypass guard policy vs hard block; all-open `@annotation` exact counts; Phase 3 targeted span/hunk patches against base hashes, no full-file rewrites).
+
+Verification (commit f914ec2): `cargo fmt --all -- --check`; `cargo test --workspace` green (store 68, server 328 including 4 new context_refs tests, all suites); `npm --prefix ui test` 179 passed (2 new); `npm --prefix ui run check` -> `UI_CHECK_OK (165 source files)`; `bash ui/build.sh` stamp `cd5ecd768c924ca9`; `bash scripts/check-culture.sh` -> `CULTURE_OK`. Browser on rebuilt WSL server: both composers no maxlength; 42,000 chars shows counter and scrolls; docked resize 44->134 persisted across reload and double-click reset; `@Ro` picker groups and selecting Room attached chip + selected Room schema card in Node view; `/plan` `/build` `/goal` `/clear` `/clear-focus` behavior; Live Operator card moved 420x320 at (588,554) -> (468,484) and resized to 520x390, persisted across reload; picker portal rect inside viewport; mock-stubbed `POST /assistant` capture confirmed `contextRefs:[{kind:"schema",id:"sch_18f25750caf475400000"}]` with `fnId:""`; API validation returned 400 for 50,001 chars, five refs, unknown schema/view and reserved type. A first synthetic resize probe exposed an unnecessary `setPointerCapture` call; removed it, rebuilt/reinstalled, retested green.
+
+Surface verification: workflow 50356620402 succeeded; WSL CLI, Windows CLI and Tauri desktop installed and `check-surfaces.sh` -> `SURFACES_OK` at UI stamp `cd5ecd768c924ca9`; desktop loopback health on port 62354 reports `ui_hash: cd5ecd768c924ca9`, `version: 0.19.0`, `ok: true`; browser server on 4310 running the same build. Live browser and API checks are recorded in `docs/features/composer-context/VERIFY-composer-context.md`.
+
+Route note: Goal Contract/ledger source was `.reports/goal-build-fnscope.md` + `feature-pipeline` docs pack because the repo has no `.agents/skills/goal`; Phase 0 delivered and verified first; Phase 1 Types/Models (schema 21) intentionally not started until this report is shown and the user tests.
+
+### 125 — 2026-12-18 (Goal-stack continuous run: Phase 0 feedback + Phase 1 Types/Models + Phase 2 Annotations + Phase 3 Change Blueprint)
+
+User clarified the goal-stack rule is not to stop between stages and reported Phase 0 gaps: `@` picker ignored focus; `/skill` silently attached active skill with no way to call `/teach`; custom skill folder was `skill-<id>` instead of `teach`; asked whether file context sends the whole file. Fix commit `364f26d`: focus-scoped `focusCandidates` (selection relations/edges/file/callers/callees, Node view schemas/drafts, Map functions, view/project) shown on empty-query `@` with footer hint while typed queries search all; slash mode lists each skill as `/teach`/`/builtin-default` with `/skill` aliases and selects exact skill chip `Skill · teach`; `skill_folder_slug` uses the lowercased user-visible name for custom skills, unique names/slugs, rename moves folders, legacy id-named folders removed; file context block notes first 4,000-of-N chars when clipped. Context sizing answer: file target = path + function list + first 4,000 chars (never whole file); function source trimmed at 12,000; all explicit targets share 12k with truncation marker. Browser verified Room focus footer change, both skills listed, `/teach` selection chip, `.agents/skills/teach/SKILL.md` with `name: teach`.
+
+Phase 1 commit `d1fb8fd`: schema 21 `type_definitions` (separate from Blueprint schemas, cross-link by `type_name_key`), `TypeDefinition` model/store CRUD/forget, `types.rs` routes, read-only CLI `type list|show`, context refs `type`/`model` alias, optional persisted Step `line`/`end_line`/`code_hash` (TypeScript adapter fills spans + fnv1a hash), Goal workspace `Types / Models` tab (folded rows, add/edit/delete, matching Schema badge), `@` Types / Models group focusing the tab, context-library refresh event. Browser created `Room` type linked to schema, selected via `@` picker, chip `Type / Model · Room` and Types tab opened.
+
+Phase 2/3 final commit (this entry): schema 22 `annotations`/`annotation_replies` with statuses open/stale/resolved/dismissed, user creation, agent `planned` replies only, resolved_by user/apply only, routes list/create/get/update/reply/resolve/dismiss/reopen, CLI `annotation list|show`; `@annotation` all-open context excludes resolved/dismissed, exits early on exact counts `showing X of Y open, Z stale` with cap 25, policy marker; annotation turns hard-block built-in writes/shell/scan/generate/invoke/schema mutations/MCP/delegation via `tools_for_annotation_turn` while OpenCode bash is explicit policy-level guard; UI Annotations tab with filters, counts, create form, lazy replies, Resolve/Dismiss/Reopen and Send to assistant (chip + prompt, no auto-send); `@annotation` picker row and focus. Schema 23 `change_blueprints`/`change_blueprint_patches` with targeted `ChangePatch` (`deny_unknown_fields`, no full-file payload), routes list/create-preview/detail/apply/promote/reject; preview validates full-file rewrite, exact/line hunk, fills base hash; apply validates hashes/hunks before writing any file (stale on mismatch, no writes), writes targeted spans, rescans, marks applied and resolves linked annotations `resolvedBy: apply`; promote requires applied; CLI `change list|show`; UI preview form + compact preview + Apply/Reject/Promote.
+
+Verification: `cargo fmt --all -- --check`; `cargo test --workspace` green (store 71 incl. type/annotation/change tests; server 331 incl. context_refs, changes locate_hunk, annotation tools, golden manifest + annotation-turn registry guard; all suites); `npm --prefix ui test` 182 passed; `npm --prefix ui run check` -> `UI_CHECK_OK (171 source files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` -> `CULTURE_OK`. Browser on WSL server (stamp `6d7055f64eea2bc5` before final header/CLI text fix): created annotation on type Room; Send to assistant filled prompt + chip without send; `@annotation` listed all-open and individual rows; preview `blueprint-demo.txt` filled base hash and compact 1-patch row; apply changed file `status: 'open' | 'ready';`, resolved annotation `resolvedBy:"apply"` with changeId, Promote -> PROMOTED; API negative checks: full-file rewrite 400, unknown `content` field 400, stale base-hash apply 400 with blueprint stale and file unchanged. CLI `type list`, `annotation list`, `change list` live verified. Demo annotation/blueprint rows and `blueprint-demo.txt` cleaned after evidence; Room type + teach skill kept.
+
+Surface verification: workflow 50376127773 Windows CLI + Windows x64 + macOS arm64/intel jobs succeeded (Linux x64 failed in Tauri bundler downloading the AppImage helper with `io: Connection refused`); WSL CLI, Windows CLI and Tauri desktop installed; `check-surfaces.sh` -> `SURFACES_OK` at UI stamp `cf1bf274b63d899b`; desktop loopback health on port 49677 reports `ui_hash: cf1bf274b63d899b`, `version: 0.19.0`, `ok: true`; browser server on 4310 running the same build.
+
+### 126 — 2026-12-18 (In-view annotations on elements + picker overlay fix)
+
+User feedback: annotations must be addable directly on elements in Story, 1-Hop, Split, Raw and Node (function/schema/draft/model), not only via Goals → Annotations; the `No matching command.` picker banner appeared above modals. Action: shared `AnnotationsProvider` + `AnnotateTargetButton` + anchored `AnnotationPopover` (active list with Resolve/Dismiss + quick note create + overview link), inline buttons on Node cards + `ModelsStrip` models, Story HeaderCard/SchemaStory/ScopeStory/DraftStory, 1-Hop function/schema/draft panes + caller/callee/neighbour rows, Split/Raw via InspectSwitcher + Raw target, inspector headers and Types rows; composer picker z-index 120 -> 70 (below Goal 75/AppModal 90) and closes on outside pointerdown. Docs: GRILL follow-up, contract §49, drift D-58, PRD/IMPL/VERIFY. Browser re-check on build `7777a31950067daa`: Node view showed 5 annotate targets (model/schema/drafts), created inline annotation from Room schema card popover (`badge 1`, `ON THIS SCHEMA · 1 ACTIVE`); Story 2, 1-Hop 2, Split 1, Raw 2 annotate targets with selected Room schema; `/zzz` picker z-index 70 closed on pointerdown+Goal click and dialog z-75 had no floating banner. UI 182 tests, `UI_CHECK_OK (173 source files)`. Surface delivery: PENDING final workflow for this build.
+
+### 127 — 2026-12-18 (Send-to-assistant flow, visible annotation IDs + in-progress status, Workspace dropdown)
+
+User feedback: in-view annotation rows lacked Send to assistant; sending did not open the assistant drawer and stayed behind the Goal modal; annotations need visible IDs and a sent/in-progress state the assistant can set; nesting annotation/type inside Goal was confusing — top bar should be a dropdown of Goal/Annotations/Skills/Types/Plans.
+
+Action: `AnnotationsContext` popover rows now show the monospace annotation ID plus Send to assistant / Resolve / Dismiss; Send closes the popover, dispatches the chip+prompt event, and `AssistantProvider` calls new `onOpenAssistant` (App `openAssistant`), while `openAssistantAt` closes Goal workspace so the drawer is visible. Service: `AnnotationCounts` gains `inProgress`, status `in_progress` is active (`active = open+stale+inProgress`), store filter/counts/status updates, `POST /annotations/{id}/in-progress`, `answer_in_scope` auto-marks sent annotation context open/stale -> in_progress, provider marks on actual send; agent tool `annotation.markInProgress` registered in goal tools/catalog/annotation-turn guard (no resolve/dismiss). Context `@annotation` exact line stays `showing X of Y open, Z stale` (+`, W in progress` when W>0). TopBar replaces Goal button with `Workspace` menu (Goal, Annotations, Skills, Types / Models, Plan by patch) opening the workspace on each tab. Docs: GRILL follow-ups, contract §49, drift D-59/D-60/D-61, PRD/IMPL/VERIFY.
+
+Verification: store annotations test (incl. in_progress), context_refs 5 tests (counts with in-progress), annotation tools test (markInProgress), golden tool manifest; UI 182 tests, `UI_CHECK_OK (173 source files)`, build stamp `60ba7d2b4a67bf58`. Browser on rebuilt WSL server (health `ui_hash: 60ba7d2b4a67bf58`): Workspace menu lists Goal/Annotations/Skills/Types / Models/Plan by patch and opens Annotations directly; overview row shows annotation ID + Send to assistant/Resolve/Dismiss; clicking Send closes Goal dialog, opens assistant with chip + prompt; inline popover row shows ID + Send to assistant/Resolve/Dismiss; clicking Send closes popover, opens assistant with prompt; stub-captured send includes `contextRefs:[{kind:"annotation",id:"annotation_...0000"}]`, annotation becomes `in_progress` (`counts.inProgress=1`) and popover shows `IN PROGRESS` + ID; sample reset to `open`. Surface delivery: workflow run `50387448524` (commit `9f4bc8c`) completed success (all five package jobs succeeded, publish skipped); Windows CLI installed at ui stamp `60ba7d2b4a67bf58`; Tauri NSIS installed exit 0, desktop health port 49672 `ui_hash: 60ba7d2b4a67bf58`; `check-surfaces.sh` all four `[PASS]` -> `SURFACES_OK` at `60ba7d2b4a67bf58`; WSL server on 4310 same build.
+
+### 128 — 2026-12-18 (Live Operator restored to attached checkpoint panel; composer vertical resize only)
+
+User feedback: the Phase 0 Live Operator became a detached "caged container" with a header drag handle and corner resize; the user wanted the floating round checkpoint kept and the expanded composer/reply surface attached to it, the composer pinned at the bottom (never pushed off-screen by replies) and vertically draggable itself rather than via a side handle.
+
+Action: removed the detached card (`cardPosition`/`cardSize` props, `liveOperatorCardPos`/`liveOperatorSize` state, `HudSize`, `HUD_CARD_*`, card fit/clamp helpers, header drag handle, corner resize). `LiveOperatorHud` again renders the round checkpoint as the only drag anchor/click target and an attached panel 8 px beside it: `hudPanelLayout` chooses the side with room, clamps width 160..420 (560 wide prompt), flips below when under 220 px above, clamps max height to viewport margins; only the upper reply/progress area scrolls (`overflow-y-auto`) while the shared `AssistantComposer` sits `shrink-0` at the bottom. `AssistantComposer` floating grip is always available, `cursor-ns-resize`, persists `liveOperatorComposerHeight` (0 = auto, 64..360) and resets on double-click. Tests replaced card helpers with `hudPanelLayout` and composer-height persistence/legacy-field-drop coverage. Docs: GRILL follow-up, PRD-TRD, IMPL, VERIFY, contract §47, drift D-62.
+
+Verification: `npm --prefix ui test` 181 passed; `npm --prefix ui run check` -> `UI_CHECK_OK (173 source files)`; `bash ui/build.sh`; `bash scripts/check-culture.sh` -> `CULTURE_OK`; WSL CLI reinstalled, browser server restarted on 4310 with `ui_hash: 5e2820cb4e43f2b1`. Browser on 1072x886: attached panel `(227,572)` 420px right of icon `(175,734)` with 8 px gap, bottom-aligned at 778, composer bottom 778; grip drag 44 -> 129 px stored `liveOperatorComposerHeight: 129` and survived reload, double-click -> 0; wide prompt widened to 560 px keeping 8 px gap; checkpoint drag moved icon+panel together `(115,254)`/`(167,12)`; near-top icon `(155,14)` flipped panel below (`top-[52px]`, gap 8, maxHeight 808). Console errors none. Surface delivery: workflow run `50392572160` (commit `a0786ab`) completed success (all five package jobs succeeded, publish skipped); Windows CLI installed at ui stamp `5e2820cb4e43f2b1`; Tauri NSIS installed and desktop health on port 50434 reports `ui_hash: 5e2820cb4e43f2b1`, `version: 0.19.0`, `ok: true`; `check-surfaces.sh` all four `[PASS]` -> `SURFACES_OK` at `5e2820cb4e43f2b1`; WSL server on 4310 same build.

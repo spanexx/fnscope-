@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use fnscope_model::{ErrorSpec, Parameter, Purity, Step, StepKind};
+use fnscope_model::{step_code_hash, ErrorSpec, Parameter, Purity, Step, StepKind};
 use tree_sitter::{Language, Node, Parser};
 
 use crate::types::{BodyAnalysis, DiscoveredFn};
@@ -278,16 +278,24 @@ fn build_step(
     let title = comment_title.unwrap_or_else(|| fallback_title(&facts, &output));
     let detail = comment_detail.unwrap_or_else(|| fallback_detail(&facts, &output));
 
+    let start_line = statement.start_position().row.saturating_add(1) as u32;
+    let end_line = statement.end_position().row.saturating_add(1) as u32;
+    let code = facts.code;
+    let hash = step_code_hash(&code);
     let step = Step {
         input_ids: Vec::new(),
         id: format!("step-{}", index),
         kind: facts.kind,
         calls_fn_id,
         title,
-        code: facts.code,
+        code,
         inputs: facts.inputs,
         output,
         detail,
+        line: Some(start_line),
+        end_line: Some(end_line),
+        code_hash: Some(hash),
+        ..Default::default()
     };
     (step, callee_names)
 }

@@ -426,6 +426,15 @@ pub struct Step {
     pub output: String,
     /// Longer explanation added by enrichment or deterministic fallbacks.
     pub detail: String,
+    /// Optional 1-based source line where this step begins (populated where an adapter knows it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Optional 1-based source line where this step ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Optional content hash of the step's source snippet for safe targeted patches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_hash: Option<String>,
 }
 
 /// Shape of the value a function returns, including object fields when known.
@@ -1429,6 +1438,641 @@ pub struct GeneratePlan {
     pub applied: bool,
 }
 
+/// Built-in skill that guides goal-driven planning when the user has not swapped skills.
+pub const DEFAULT_SKILL_ID: &str = "builtin-default";
+
+/// Project-relative path where the active approved goal is materialized for agents.
+pub const GOAL_FILE_PATH: &str = ".agents/goals/GOAL.md";
+
+/// Lowercase ASCII folder-safe slug; empty input falls back to `skill`.
+fn slugify(value: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(ch.to_ascii_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "skill".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// Filesystem-safe slug derived from a stable identifier (legacy/fallback path).
+pub fn skill_slug(skill_id: &str) -> String {
+    slugify(skill_id)
+}
+
+/// Folder/frontmatter name for a skill: the builtin keeps `builtin-default`; custom
+/// skills use their user-visible name (`teach` -> `teach`).
+pub fn skill_folder_slug(skill: &SkillRecord) -> String {
+    if skill.builtin || skill.id == DEFAULT_SKILL_ID {
+        return DEFAULT_SKILL_ID.to_owned();
+    }
+    let slug = slugify(&skill.name);
+    if slug == "skill" && skill.name.trim().is_empty() {
+        skill_slug(&skill.id)
+    } else {
+        slug
+    }
+}
+
+/// The original fnscope planning skill, always present and never stored per project.
+///
+/// It walks planning schema-by-schema, then function-by-function, then draft-by-draft,
+/// before gradual code generation so any engine following it produces reviewable plans.
+pub fn default_skill() -> SkillRecord {
+    SkillRecord {
+        id: DEFAULT_SKILL_ID.to_owned(),
+        name: "fnscope default planning skill".to_owned(),
+        description: "Goal-driven planning from data model to gradual code generation.".to_owned(),
+        instructions: "Plan from the user's goal, one patch at a time.\n\
+Workflow:\n\
+1. Schema-by-schema: name the persistent entities, fields, relations and constraints needed by \
+each goal patch. Create real schemas before drafting behaviour.\n\
+2. Function-by-function: for each goal patch list the draft functions (kind, name, inputs, \
+outputs, errors and which schemas they read or mutate). Wire each draft to those schemas.\n\
+3. Draft-by-draft: detail ordered steps, validation, branch cases and error paths inside each \
+draft so the behaviour is complete before code exists.\n\
+4. Save the ordered patches with plan.upsert, linking the real schemaIds and draftIds and \
+listing dependsOn patch ids.\n\
+5. Gradual code generation: order patches so foundational schemas and drafts land first; only \
+then generate code for one coherent patch at a time, verify it, and move to the next.\n\
+Base every patch on the current approved goal; propose goal edits for approval instead of \
+changing the goal yourself."
+            .to_owned(),
+        builtin: true,
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// One project-owned type or model definition, separate from Blueprint schemas.
+///
+/// Types and schemas cross-link by normalized name (`type_name_key`) without
+/// sharing storage, so a domain type can exist before or without a schema block.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeDefinition {
+    /// Stable id (`type_<hex>`); optional on create.
+    #[serde(default)]
+    pub id: String,
+    /// Human display name; unique case-insensitively within one project.
+    #[serde(default)]
+    pub name: String,
+    /// `model`, `type`, `interface` or `enum`; defaults to `model`.
+    #[serde(default)]
+    pub kind: String,
+    /// Short purpose note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Typed fields; freeform type text like SchemaField.
+    #[serde(default)]
+    pub fields: Vec<SchemaField>,
+    /// Optional raw definition text/code when the type is not a field list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub definition: String,
+    /// Optional project-relative source path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    /// `authored` by default.
+    #[serde(default)]
+    pub origin: String,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Normalizes a schema or type name for cross-link matching (`Guest Profile` -> `guestprofile`).
+pub fn type_name_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+/// FNV-1a content hash used for step source spans (`fnv1a:...`).
+pub fn step_code_hash(code: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in code.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a:{hash:016x}")
+}
+
+/// One user-owned annotation attached to a schema, draft, function or type.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Annotation {
+    /// Stable id (`annotation_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// `schema`, `draft`, `function` or `type`.
+    #[serde(default)]
+    pub target_kind: String,
+    /// Stable id of the annotated object.
+    #[serde(default)]
+    pub target_id: String,
+    /// Optional display name snapshot of the annotated object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Short summary shown in folded lists and `@annotation` context.
+    #[serde(default)]
+    pub title: String,
+    /// Full markdown/plain detail written by the user.
+    #[serde(default)]
+    pub body: String,
+    /// `open`, `stale`, `in_progress`, `resolved` or `dismissed`.
+    #[serde(default)]
+    pub status: String,
+    /// `user` for user-created annotations.
+    #[serde(default)]
+    pub author: String,
+    /// Optional Change Blueprint linked to this annotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// `apply` (verified Change Blueprint) or `user` (explicit click); never `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl Annotation {
+    /// True while the annotation is actionable (`open`, `stale` or assistant working).
+    pub fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "open" | "stale" | "in_progress")
+    }
+}
+
+/// One reply or planned proposal attached to an annotation.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationReply {
+    /// Stable id (`reply_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// Owning annotation id.
+    #[serde(default)]
+    pub annotation_id: String,
+    /// `user` or `agent`.
+    #[serde(default)]
+    pub author: String,
+    /// Reply body or proposed change description.
+    #[serde(default)]
+    pub body: String,
+    /// `planned` for agent proposals, `note` for plain replies.
+    #[serde(default)]
+    pub status: String,
+    /// Optional linked Change Blueprint id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_id: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// Status counts for one project's annotations.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationCounts {
+    /// Open annotations.
+    #[serde(default)]
+    pub open: usize,
+    /// Stale annotations (still actionable).
+    #[serde(default)]
+    pub stale: usize,
+    /// Annotations sent to the assistant and currently being worked on.
+    #[serde(default)]
+    pub in_progress: usize,
+    /// Resolved annotations (history).
+    #[serde(default)]
+    pub resolved: usize,
+    /// Dismissed annotations (history).
+    #[serde(default)]
+    pub dismissed: usize,
+    /// Open plus stale plus in-progress annotations.
+    #[serde(default)]
+    pub active: usize,
+}
+
+/// One annotation with its replies, returned by detail routes/tools.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationDetail {
+    /// The annotation row.
+    pub annotation: Annotation,
+    /// Replies in creation order.
+    #[serde(default)]
+    pub replies: Vec<AnnotationReply>,
+}
+
+/// One targeted span/hunk replacement inside one project file.
+///
+/// `old_text` is the exact existing fragment and `replacement` is what replaces
+/// it; `base_hash` guards against concurrent file edits. Unknown fields are
+/// rejected so a full-file `content` rewrite payload cannot be smuggled in.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePatch {
+    /// Stable patch id (`patch_<hex>` or positional fallback).
+    #[serde(default)]
+    pub id: String,
+    /// Project-relative file path.
+    #[serde(default)]
+    pub file_path: String,
+    /// Content hash of the file when the preview was created.
+    #[serde(default)]
+    pub base_hash: String,
+    /// Optional 1-based start line of the targeted hunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    /// Optional 1-based end line of the targeted hunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Exact old fragment to find; must not equal the entire file.
+    #[serde(default)]
+    pub old_text: String,
+    /// Replacement text for the old fragment (may be empty for deletion).
+    #[serde(default)]
+    pub replacement: String,
+    /// `preview`, `applied`, `stale` or `rejected`.
+    #[serde(default)]
+    pub status: String,
+    /// Apply instant when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<String>,
+}
+
+/// One Change Blueprint: preview, guarded apply and promotion record.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeBlueprint {
+    /// Stable id (`change_<hex>`).
+    #[serde(default)]
+    pub id: String,
+    /// Short preview title.
+    #[serde(default)]
+    pub title: String,
+    /// Optional summary of the proposed edit.
+    #[serde(default)]
+    pub summary: String,
+    /// Linked annotation ids resolved by verified apply.
+    #[serde(default)]
+    pub annotation_ids: Vec<String>,
+    /// `preview`, `applied`, `promoted`, `rejected` or `stale`.
+    #[serde(default)]
+    pub status: String,
+    /// Ordered targeted patches.
+    #[serde(default)]
+    pub patches: Vec<ChangePatch>,
+    /// `user` for browser/API previews (agents never apply or promote).
+    #[serde(default)]
+    pub created_by: String,
+    /// Apply instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<String>,
+    /// Promotion instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted_at: Option<String>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Status counts for one project's Change Blueprints.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCounts {
+    /// Preview blueprints not yet applied.
+    #[serde(default)]
+    pub preview: usize,
+    /// Verified applied blueprints.
+    #[serde(default)]
+    pub applied: usize,
+    /// Promoted blueprints.
+    #[serde(default)]
+    pub promoted: usize,
+    /// Rejected previews.
+    #[serde(default)]
+    pub rejected: usize,
+    /// Previews invalidated by a base hash/hunk mismatch.
+    #[serde(default)]
+    pub stale: usize,
+}
+
+/// One Change Blueprint with linked annotations and patch rows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeDetail {
+    /// The blueprint row with patches.
+    pub blueprint: ChangeBlueprint,
+}
+
+/// One explicit context target attached to an assistant turn.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextRef {
+    /// Target kind: `project`, `view`, `schema`, `draft`, `function`, `file`, `goal` or `skill`.
+    #[serde(default)]
+    pub kind: String,
+    /// Stable target id for the kind (view id, schema id, draft id, function id, path or goal/skill id).
+    #[serde(default)]
+    pub id: String,
+}
+
+/// Persistent user-owned project goal; `revision` points at the current approved revision.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRecord {
+    /// Stable `goal_<hex>` id.
+    #[serde(default)]
+    pub id: String,
+    /// Short goal title.
+    #[serde(default)]
+    pub title: String,
+    /// Full intent describing the outcome the user wants.
+    #[serde(default)]
+    pub intent: String,
+    /// User constraints and non-goals kept with the goal.
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    /// Current approved revision number.
+    #[serde(default)]
+    pub revision: i64,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// One immutable goal revision; proposals stay `proposed` until the user decides.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRevision {
+    /// Stable `rev_<hex>` id.
+    #[serde(default)]
+    pub id: String,
+    /// Owning goal id.
+    #[serde(default)]
+    pub goal_id: String,
+    /// Monotonic revision number within one goal.
+    #[serde(default)]
+    pub revision: i64,
+    /// Proposed or approved title.
+    #[serde(default)]
+    pub title: String,
+    /// Proposed or approved intent.
+    #[serde(default)]
+    pub intent: String,
+    /// Proposed or approved constraints.
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    /// `approved`, `proposed` or `rejected`.
+    #[serde(default)]
+    pub status: String,
+    /// `user` or `agent`.
+    #[serde(default)]
+    pub author: String,
+    /// Optional edit note.
+    #[serde(default)]
+    pub note: String,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// Detachable planning skill; `builtin-default` is provided by code, others are per project.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRecord {
+    /// Stable id; `builtin-default` for the shipped skill.
+    #[serde(default)]
+    pub id: String,
+    /// Display name.
+    #[serde(default)]
+    pub name: String,
+    /// Short description of the planning method.
+    #[serde(default)]
+    pub description: String,
+    /// Full instructions injected into every agent turn when this skill is active.
+    #[serde(default)]
+    pub instructions: String,
+    /// True only for the code-owned default skill.
+    #[serde(default)]
+    pub builtin: bool,
+    /// Creation instant; empty for the builtin skill.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant; empty for the builtin skill.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Project-level active goal and skill pointers.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalState {
+    /// Currently active goal id, when the project has one.
+    #[serde(default)]
+    pub active_goal_id: Option<String>,
+    /// Currently active skill id.
+    #[serde(default = "default_skill_id")]
+    pub active_skill_id: String,
+}
+
+impl Default for GoalState {
+    fn default() -> Self {
+        Self {
+            active_goal_id: None,
+            active_skill_id: default_skill_id(),
+        }
+    }
+}
+
+/// Supplies the builtin skill id when older payloads omit it.
+fn default_skill_id() -> String {
+    DEFAULT_SKILL_ID.to_owned()
+}
+
+/// One ordered planning patch inside a plan; references real blueprint records.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPatch {
+    /// Stable `patch_<hex>` id; generated when omitted.
+    #[serde(default)]
+    pub id: String,
+    /// One-line patch title.
+    #[serde(default)]
+    pub title: String,
+    /// What this patch changes and why it follows from the goal.
+    #[serde(default)]
+    pub summary: String,
+    /// `planned`, `in_progress` or `done`.
+    #[serde(default = "default_patch_status")]
+    pub status: String,
+    /// Schemas this patch creates or changes.
+    #[serde(default)]
+    pub schema_ids: Vec<String>,
+    /// Draft functions this patch creates or changes.
+    #[serde(default)]
+    pub draft_ids: Vec<String>,
+    /// Patch ids that must land before this one.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
+/// Default patch status for inputs that omit it.
+fn default_patch_status() -> String {
+    "planned".to_owned()
+}
+
+/// A goal-driven plan made of ordered patches; stored per goal and skill.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRecord {
+    /// Stable `plan_<hex>` id; generated when omitted.
+    #[serde(default)]
+    pub id: String,
+    /// Goal this plan was built from.
+    #[serde(default)]
+    pub goal_id: String,
+    /// Goal revision the plan targets.
+    #[serde(default)]
+    pub goal_revision: i64,
+    /// Skill used to produce the plan.
+    #[serde(default)]
+    pub skill_id: String,
+    /// Plan title.
+    #[serde(default)]
+    pub title: String,
+    /// Short summary of the route through the patches.
+    #[serde(default)]
+    pub summary: String,
+    /// Ordered plan patches.
+    #[serde(default)]
+    pub patches: Vec<PlanPatch>,
+    /// Creation instant.
+    #[serde(default)]
+    pub created_at: String,
+    /// Last update instant.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Everything the store knows about the active goal, skill and latest plan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalContext {
+    /// Active goal/skill pointers.
+    #[serde(default)]
+    pub state: GoalState,
+    /// Active approved goal, when any.
+    #[serde(default)]
+    pub goal: Option<GoalRecord>,
+    /// Active skill record (falls back to the builtin default).
+    #[serde(default)]
+    pub skill: SkillRecord,
+    /// Latest plan for the active goal, when any.
+    #[serde(default)]
+    pub plan: Option<PlanRecord>,
+    /// Pending agent edit proposals for the active goal.
+    #[serde(default)]
+    pub proposals: Vec<GoalRevision>,
+    /// Every goal in the project.
+    #[serde(default)]
+    pub goals: Vec<GoalRecord>,
+    /// Builtin plus custom skills.
+    #[serde(default)]
+    pub skills: Vec<SkillRecord>,
+}
+
+/// Parses goal import text: JSON goal (`title`, `intent`, `constraints`) or plain text
+/// where the first non-empty line is the title and the remaining lines are the intent.
+pub fn parse_goal_text(text: &str) -> (String, String, Vec<String>) {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let title = value
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let intent = value
+                .get("intent")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let constraints = value
+                .get("constraints")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(|item| item.trim().to_owned())
+                        .filter(|item| !item.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !title.is_empty() || !intent.is_empty() {
+                let title = if title.is_empty() {
+                    intent.lines().next().unwrap_or("Goal").trim().to_owned()
+                } else {
+                    title
+                };
+                let intent = if intent.is_empty() {
+                    title.clone()
+                } else {
+                    intent
+                };
+                return (title, intent, constraints);
+            }
+        }
+    }
+    let mut lines = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let title = lines
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('#')
+        .trim()
+        .to_owned();
+    let rest = lines.collect::<Vec<_>>().join("\n");
+    let intent = if rest.trim().is_empty() {
+        title.clone()
+    } else {
+        rest.trim().to_owned()
+    };
+    (title, intent, Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1476,6 +2120,9 @@ mod tests {
                     inputs: vec!["input".to_owned()],
                     output: "tokens".to_owned(),
                     detail: "Splits text into tokens.".to_owned(),
+                    line: None,
+                    end_line: None,
+                    code_hash: None,
                 },
                 Step {
                     input_ids: Vec::new(),
@@ -1487,6 +2134,9 @@ mod tests {
                     inputs: vec!["tokens".to_owned()],
                     output: "verdict".to_owned(),
                     detail: "Returns the selected role.".to_owned(),
+                    line: None,
+                    end_line: None,
+                    code_hash: None,
                 },
             ],
             returns: ReturnShape {

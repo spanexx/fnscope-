@@ -4,6 +4,7 @@ pub mod app;
 pub mod blueprint;
 pub mod filesystem;
 pub mod focus;
+pub mod goal;
 pub mod graph;
 pub mod terminal;
 pub mod trace;
