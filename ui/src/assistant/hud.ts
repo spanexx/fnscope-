@@ -11,6 +11,12 @@ export interface HudPoint {
   y: number;
 }
 
+/** Persisted width and height of the expanded floating operator card. */
+export interface HudSize {
+  width: number;
+  height: number;
+}
+
 /** Collapsed circular operator button; also the drag anchor. */
 export const HUD_SIZE = 44;
 /** Keeps the icon clear of every viewport edge. */
@@ -42,6 +48,51 @@ export function defaultHudPosition(viewport: { width: number; height: number }):
 /** A hand tremor is still a click; only real travel starts a drag. */
 export function isHudDrag(start: HudPoint, end: HudPoint): boolean {
   return Math.hypot(end.x - start.x, end.y - start.y) >= HUD_DRAG_THRESHOLD;
+}
+
+/** Gap between the floating icon and its expanded card. */
+export const HUD_CARD_GAP = 8;
+/** First-open card footprint before the user drags its resize grip. */
+export const HUD_CARD_DEFAULT_WIDTH = 420;
+export const HUD_CARD_DEFAULT_HEIGHT = 320;
+
+/** Shrinks a saved card size so the whole card stays inside the current viewport. */
+export function fitHudCardSize(
+  size: HudSize,
+  viewport: { width: number; height: number }
+): HudSize {
+  const maxWidth = Math.max(160, viewport.width - HUD_MARGIN * 2);
+  const maxHeight = Math.max(120, viewport.height - HUD_MARGIN * 2);
+  return {
+    width: Math.min(Math.max(160, Math.round(size.width)), maxWidth),
+    height: Math.min(Math.max(120, Math.round(size.height)), maxHeight),
+  };
+}
+
+/** Keeps the whole expanded card inside the viewport, including its resize grip. */
+export function clampHudCardPosition(
+  point: HudPoint,
+  size: HudSize,
+  viewport: { width: number; height: number }
+): HudPoint {
+  const maxX = Math.max(HUD_MARGIN, viewport.width - size.width - HUD_MARGIN);
+  const maxY = Math.max(HUD_MARGIN, viewport.height - size.height - HUD_MARGIN);
+  return {
+    x: Math.min(maxX, Math.max(HUD_MARGIN, Math.round(point.x))),
+    y: Math.min(maxY, Math.max(HUD_MARGIN, Math.round(point.y))),
+  };
+}
+
+/** First-open card sits beside the icon with a preference for the left side. */
+export function defaultHudCardPosition(
+  icon: HudPoint,
+  size: HudSize,
+  viewport: { width: number; height: number }
+): HudPoint {
+  let x = icon.x - HUD_CARD_GAP - size.width;
+  if (x < HUD_MARGIN) x = icon.x + HUD_SIZE + HUD_CARD_GAP;
+  const y = icon.y + HUD_SIZE - size.height;
+  return clampHudCardPosition({ x, y }, size, viewport);
 }
 
 /** Reuses the voice summary cleanup so the HUD never shows a markdown block. */

@@ -1,0 +1,118 @@
+# GRILL — Types/Models, annotations and Change Blueprint
+
+Status: Locked
+Date: 2026-12-18
+Owner: orchestrator + annotations-types
+Route: feature-pipeline (schema 21 types, schema 22 annotations, schema 23 change blueprints)
+
+## User request
+
+> I want a lightweight type/model layer, annotations on schemas/drafts/functions
+> with `@annotation` context, and a separate preview/apply/promotion flow for
+> changes. Keep the composer and context work as Phase 0 and verify it before
+> moving on. Approved plan answers and refinements are recorded below.
+
+## Approved answers
+
+[agent decision] Q1 canonical target kind
+A: The canonical target kind is `type`; the UI label is "Type / Model"; `model` is
+accepted as an input alias.
+WHY: One canonical identifier avoids duplicate stores and tool schemas while the UI
+can still speak the user's model vocabulary.
+SOURCE: user-approved plan answer 1.
+
+[agent decision] Q2 type definitions vs Blueprint schemas
+A: Keep `type_definitions` separate from Blueprint `schemas` and cross-link them on
+name match.
+WHY: A model/type layer must hold domain types that are not database schema blocks
+and must not rewrite the blueprint silently.
+SOURCE: user-approved plan answer 2.
+
+[agent decision] Q3 source spans on steps
+A: Add optional `line`, `end_line`, `code_hash` spans to `Step` (and `steps` payloads).
+WHY: Annotation anchors need a stable source span and hash before targeted source
+patches can be verified.
+SOURCE: user-approved plan answer 3.
+
+[agent decision] Q4 annotation authorship
+A: Users create annotations in the UI; agents may only reply to or link annotations
+with `planned` proposals, not author resolved facts.
+WHY: Annotations are user intent; agent actions stay proposals until verified.
+SOURCE: user-approved plan answer 4.
+
+[agent decision] Q5 resolved history
+A: Resolved annotations stay collapsed/filterable history, are never auto-deleted,
+and the user may dismiss them.
+WHY: Resolution history is useful evidence; deletion hides why a change happened.
+SOURCE: user-approved plan answer 5.
+
+[agent decision] Q6 all-open `@annotation` truncation
+A: All-open `@annotation` shows exact counts `showing X of Y open, Z stale`; it
+includes `open` and `stale`, excludes `resolved` and `dismissed`, summarizes/groups
+and asks which to handle first.
+WHY: A silently clipped list hides actionable work and makes counts untrustworthy.
+SOURCE: user-approved plan answer 6 plus refinement 3 (exact counts).
+
+[agent decision] Q7 send to assistant
+A: "Send to assistant" attaches a context chip and inserts a review prompt; it
+never auto-sends.
+WHY: The user stays in control of the turn and can edit the prompt before sending.
+SOURCE: user-approved plan answer 7.
+
+[agent decision] Q8 Change Blueprint preview
+A: Always generate a Change Blueprint preview for annotation-driven edits,
+including compact one-item previews for small edits; no size threshold bypass.
+WHY: Every edit path must be reviewable before apply, even when only one file or
+one hunk is involved.
+SOURCE: user-approved plan answer 8.
+
+[agent decision] Q9 apply mechanism
+A: Apply through guarded targeted text replacement with a base hash and rescan;
+never rewrite whole ASTs across the 15 adapters.
+WHY: Targeted span/hunk replacement is adapter-neutral and keeps the base hash
+check honest; AST rewriting would require fifteen fragile codewriters.
+SOURCE: user-approved plan answer 9.
+
+[agent decision] Q10 phase order
+A: Build and verify the Phase 0 composer/context work first, then schema 21 types,
+schema 22 annotations, schema 23 change blueprints.
+WHY: Later phases depend on the context chip and target plumbing and the user asked
+to test each phase before the next begins.
+SOURCE: user-approved plan answer 10 and user instruction "for each feature please
+install and let me test".
+
+[agent decision] Q11 CLI parity v1
+A: CLI parity v1 exposes read/list/show only: `type list|show`,
+`annotation list|show`, `change list|show`; apply stays browser/API approval only.
+WHY: Writes need the guarded browser/API approval path; read commands give script
+and terminal users visibility without a second write surface.
+SOURCE: user-approved plan answer 11.
+
+## Four locked refinements
+
+[agent decision] R1 resolved authority
+A: `resolved` authority comes only from verified Change Blueprint apply/rescan or an
+explicit user click; agents cannot freely resolve annotations.
+WHY: Resolution must mean the change was verified, not merely claimed by a model.
+SOURCE: user refinement 1.
+
+[agent decision] R2 direct-edit bypass guard
+A: Annotation turns guard against direct-edit bypass during annotation work
+(including Full Access and OpenCode native `bash`); the product states clearly what
+is policy and what is a hard block, without overclaiming enforcement.
+WHY: An annotation workflow that forbids edits can be bypassed by a shell otherwise;
+honest policy plus best-effort tool guards is safer than pretending it is impossible.
+SOURCE: user refinement 2.
+
+[agent decision] R3 all-open exact counts
+A: All-open `@annotation` output that would truncate must show the exact counts
+`showing X of Y open, Z stale`; truncation is never silent.
+WHY: The user needs to know how much remains and whether stale items exist.
+SOURCE: user refinement 3.
+
+[agent decision] R4 targeted source patches
+A: Phase 3 source patches are targeted span/hunk replacements against base hashes;
+`proposed_json` never carries full-file rewrites.
+WHY: Small reviewable hunks with hash guards avoid clobbering concurrent edits and
+remain adapter-neutral.
+SOURCE: user refinement 4.

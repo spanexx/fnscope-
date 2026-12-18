@@ -181,11 +181,17 @@ const {
   terminalShowState,
 } = await bundle('src/assistant/actions.ts', 'assistant-actions');
 const {
+  HUD_CARD_DEFAULT_HEIGHT,
+  HUD_CARD_DEFAULT_WIDTH,
+  HUD_CARD_GAP,
   HUD_DRAG_THRESHOLD,
   HUD_MARGIN,
   HUD_SIZE,
+  clampHudCardPosition,
   clampHudPosition,
+  defaultHudCardPosition,
   defaultHudPosition,
+  fitHudCardSize,
   hudPresentationText,
   hudVisible,
   isHudDrag,
@@ -251,6 +257,22 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'src/assistant/composer.ts',
   'assistant-composer'
 );
+const {
+  CONTEXT_REF_LIMIT,
+  QUESTION_CHAR_COUNTER_THRESHOLD,
+  QUESTION_CHAR_LIMIT,
+  contextKindLabel,
+  contextRefKey,
+  filterContextCandidates,
+  insertMentionText,
+  mentionTriggerAt,
+  mergeContextRefs,
+  questionCounterLabel,
+  removeContextRef,
+  slashTriggerAt,
+  stripSlashCommand,
+  viewContextLabel,
+} = await bundle('src/lib/contextRefs.ts', 'context-refs');
 const {
   buildSessionExport,
   collectThinking,
@@ -552,6 +574,44 @@ test('live operator HUD clamps positions, sizes and the drag threshold', () => {
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 0, y: -3 }), false);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 4, y: 0 }), true);
   assert.equal(isHudDrag({ x: 0, y: 0 }, { x: 3, y: 3 }), true);
+});
+
+test('live operator expanded card stays inside the viewport and resizes cleanly', () => {
+  const viewport = { width: 1000, height: 800 };
+  assert.equal(HUD_CARD_GAP, 8);
+  assert.equal(HUD_CARD_DEFAULT_WIDTH, 420);
+  assert.equal(HUD_CARD_DEFAULT_HEIGHT, 320);
+  assert.equal(typeof fitHudCardSize, 'function');
+  assert.deepEqual(fitHudCardSize({ width: 420, height: 320 }, viewport), {
+    width: 420,
+    height: 320,
+  });
+  // Saved sizes larger than the viewport shrink so the card never overflows.
+  assert.deepEqual(fitHudCardSize({ width: 2000, height: 2000 }, viewport), {
+    width: 976,
+    height: 776,
+  });
+  // Card clamp keeps the full card inside the margins.
+  assert.deepEqual(
+    clampHudCardPosition({ x: -40, y: -40 }, { width: 420, height: 320 }, viewport),
+    { x: 12, y: 12 }
+  );
+  assert.deepEqual(
+    clampHudCardPosition({ x: 2000, y: 2000 }, { width: 420, height: 320 }, viewport),
+    { x: 568, y: 468 }
+  );
+  // Default placement prefers the left of the icon, bottom-aligned, clamped.
+  const icon = { x: 944, y: 744 };
+  assert.deepEqual(
+    defaultHudCardPosition(icon, { width: 420, height: 320 }, viewport),
+    { x: 516, y: 468 }
+  );
+  // Near the left edge it flips to the right of the icon.
+  const leftIcon = { x: 12, y: 744 };
+  assert.deepEqual(
+    defaultHudCardPosition(leftIcon, { width: 420, height: 320 }, viewport),
+    { x: 64, y: 468 }
+  );
 });
 
 test('live operator HUD yields to the full drawer', () => {
@@ -1362,6 +1422,64 @@ test('session settings normalize the ceiling and compaction mode payload', () =>
     sessionSettingsPayload('bad', 'bad'),
     { tokenCeiling: 200000, compactionMode: 'deterministic' }
   );
+});
+
+test('composer context refs dedupe, cap at four and resolve triggers', () => {
+  assert.equal(CONTEXT_REF_LIMIT, 4);
+  const wallet = { kind: 'schema', id: 'sch_wallet' };
+  const draft = { kind: 'draft', id: 'draft_top_up' };
+  const fn = { kind: 'function', id: 'fn_top_up' };
+  const goal = { kind: 'goal', id: 'goal_1' };
+  const skill = { kind: 'skill', id: 'skill_default' };
+
+  assert.equal(contextRefKey(wallet), 'schema:sch_wallet');
+  assert.deepEqual(mergeContextRefs([], wallet), [wallet]);
+  assert.deepEqual(mergeContextRefs([wallet], wallet), [wallet]);
+  const four = mergeContextRefs(mergeContextRefs(mergeContextRefs(mergeContextRefs([], wallet), draft), fn), goal);
+  assert.equal(four.length, 4);
+  // The fifth distinct target is rejected, but duplicates still return the list.
+  assert.deepEqual(mergeContextRefs(four, skill), four);
+  assert.deepEqual(mergeContextRefs(four, wallet), four);
+  assert.deepEqual(removeContextRef(four, 'draft:draft_top_up'), [wallet, fn, goal]);
+
+  assert.deepEqual(mentionTriggerAt('ask @wal', 8), { start: 4, end: 8, query: 'wal' });
+  assert.deepEqual(mentionTriggerAt('@', 1), { start: 0, end: 1, query: '' });
+  assert.equal(mentionTriggerAt('mail me@example.com', 19), null);
+  assert.equal(mentionTriggerAt('@wallet please', 15), null);
+  assert.deepEqual(slashTriggerAt('/pla', 4), { start: 0, end: 4, query: 'pla' });
+  assert.deepEqual(slashTriggerAt('/clear-focus', 12), {
+    start: 0,
+    end: 12,
+    query: 'clear-focus',
+  });
+  assert.equal(slashTriggerAt('hello /plan', 11), null);
+
+  assert.deepEqual(insertMentionText('look at @wa now', 8, 11, 'Wallet'), {
+    value: 'look at @Wallet  now',
+    caret: 16,
+  });
+  assert.deepEqual(stripSlashCommand('/build fix it', 0, 6), {
+    value: ' fix it',
+    caret: 0,
+  });
+
+  const candidates = [
+    { kind: 'schema', id: 'sch_wallet', label: 'Wallet', detail: 'Schema · 2 fields', group: 'Schemas' },
+    { kind: 'function', id: 'fn_top_up', label: 'topUp()', detail: 'src/wallet.ts:4', group: 'Functions' },
+  ];
+  // `wal` also matches the function's file path, so both wallet-related rows stay.
+  assert.equal(filterContextCandidates(candidates, 'wal').length, 2);
+  assert.equal(filterContextCandidates(candidates, 'topup src').length, 1);
+  assert.equal(filterContextCandidates(candidates, '').length, 2);
+  assert.equal(filterContextCandidates(candidates, 'missing').length, 0);
+
+  assert.equal(contextKindLabel('schema'), 'Schema');
+  assert.equal(contextKindLabel('skill'), 'Skill');
+  assert.equal(viewContextLabel('node'), 'Node view');
+  assert.equal(QUESTION_CHAR_LIMIT, 50_000);
+  assert.equal(QUESTION_CHAR_COUNTER_THRESHOLD, 40_000);
+  assert.equal(questionCounterLabel(120), null);
+  assert.equal(questionCounterLabel(40_000), '40,000 / 50,000');
 });
 
 test('the composer pill names only the selected context and tracks the newest archive turn', () => {

@@ -26,7 +26,8 @@ pub const MAX_INCLUDED: usize = 3;
 /// Most prior chat messages forwarded.
 pub const MAX_HISTORY: usize = 12;
 /// Longest accepted question.
-pub const MAX_QUESTION_CHARS: usize = 2_000;
+/// Longest accepted user question; matched by the UI counter and server validation.
+pub const MAX_QUESTION_CHARS: usize = 50_000;
 /// Largest accepted data-URL image, roughly two megabytes decoded.
 pub const MAX_IMAGE_CHARS: usize = 2_800_000;
 /// Longest source slice kept for an included neighbour.
@@ -92,6 +93,9 @@ pub struct AssistantRequest {
     /// Compact snapshot of the active screen; prompt-only, never archived.
     #[serde(default)]
     pub screen_snapshot: Option<ScreenSnapshot>,
+    /// Explicit context targets attached by the composer; prompt-only, never archived.
+    #[serde(default)]
+    pub context_refs: Vec<fnscope_model::ContextRef>,
 }
 
 /// Canvas view ids accepted in a browser screen snapshot.
@@ -1708,7 +1712,13 @@ pub fn normalize_question(question: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("question must not be empty".to_owned());
     }
-    Ok(clip(trimmed, MAX_QUESTION_CHARS))
+    let length = trimmed.chars().count();
+    if length > MAX_QUESTION_CHARS {
+        return Err(format!(
+            "question is too long ({length} characters; limit {MAX_QUESTION_CHARS})"
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Joins the hidden focus and context blocks with the typed question for the prompt tail.
@@ -1978,6 +1988,16 @@ mod tests {
         // Oversized hidden blocks are clipped like the question.
         let huge = compose_tail_question("q", Some(&"x".repeat(MAX_QUESTION_CHARS + 50)), None);
         assert_eq!(huge.chars().count(), MAX_QUESTION_CHARS + 4);
+        let too_long = normalize_question(&"y".repeat(MAX_QUESTION_CHARS + 1))
+            .expect_err("over-limit questions must be rejected, not silently clipped");
+        assert!(too_long.contains("limit 50000"));
+        assert_eq!(
+            normalize_question(&"z".repeat(MAX_QUESTION_CHARS))
+                .expect("limit itself is allowed")
+                .chars()
+                .count(),
+            MAX_QUESTION_CHARS
+        );
     }
 
     #[test]

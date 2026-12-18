@@ -1,0 +1,67 @@
+# PRD-TRD — Clean shared composer and explicit context targets
+
+Pack: `composer-context` (Phase 0 of the annotations/types stack)
+Route: feature-pipeline
+
+## Outcome
+
+The Assistant drawer and the floating Live Operator use one clean composer. Long
+prompts are accepted up to 50,000 characters with an explicit error above that
+bound, auto-grow internally and expose a counter only near the limit. The docked
+composer is vertically resizable with a persisted height. The expanded Live
+Operator card is draggable and resizable with persisted position and size, clamped
+to the viewport. Both surfaces share context state: automatic canvas
+selection/view/project plus up to four explicit `@` mention chips that focus the
+target. Slash commands switch mode or attach/clear context.
+
+## Server (additive, no schema change)
+
+- `AssistantRequest.contextRefs?: ContextRef[]`, `ContextRef { kind, id }`
+  (camelCase JSON fields, default empty).
+- `MAX_QUESTION_CHARS = 50_000`; `normalize_question` rejects with
+  `question is too long ({n} characters; limit 50000)` (HTTP 400); no silent clip.
+- `context_refs::resolve_context_refs(store, root, graph, scope_label, refs)`:
+  - kinds `project`, `view` (`story|map|split|raw|node`), `schema`, `draft`,
+    `function`, `file` (safe relative path only), `goal`, `skill`;
+  - `type`/`model` return 400 until the Types / Models phase;
+  - duplicate `(kind, id)` pairs are collapsed before enforcing `MAX_CONTEXT_REFS = 4`;
+  - each target resolves against the project store/graph; unknown targets return 400;
+  - combined block is clipped to `CONTEXT_REF_BUDGET = 12_000` characters with an
+    explicit `[context truncated at 12000 chars...]` marker;
+  - `answer_in_scope` appends the block after the shared goal/context context, so
+    built-in, OpenCode and external engines all see the same targets.
+
+## UI
+
+- `ui/src/assistant/AssistantComposer.tsx` is the single composer used by
+  `AssistantPanel` (variant `docked`) and `LiveOperatorHud` (variant `floating`).
+  It renders the quiet context row (scope label, automatic Focus chip, explicit
+  chips, `@` button), the auto-growing textarea, optional counter near 40,000
+  characters, header/trailing slots, send/stop controls and the grouped `@`/`/`
+  picker. No `maxLength` attribute is applied.
+- `ui/src/lib/contextRefs.ts` owns pure helpers: target key/merge/remove (limit 4),
+  `@` and `/` trigger detection, mention insertion, slash stripping, candidate
+  filtering, labels, 50,000 limit and counter threshold.
+- `AssistantProvider` derives the automatic target (`schema`/`draft`/`function`
+  selection, else view, else project), loads project goals/skills for the picker,
+  exposes `contextRefs` state and commands, and sends explicit refs with priority
+  (clearing `fnId` for scope+refs when the target is not the focused function).
+- `App` passes `view`, `selection`, `schemas`, `drafts` and a `focusContextRef`
+  callback into `AssistantProvider`; focusing selects schemas/drafts/functions,
+  switches views, clears selection or opens the Goal workspace.
+- `uiState` persists `assistantComposerHeight` (0 = auto, 64..360),
+  `liveOperatorCardPos` and `liveOperatorSize` (300..760 x 180..720); the card and
+  docked composer clamp to the viewport. `hud.ts` owns fit/clamp/default card
+  placement helpers.
+- `AssistantPanel` composer uses the shared component; the old 2,000-character
+  limit and duplicate form are removed. `LiveOperatorHud` renders the expanded
+  card with a header drag handle, bottom-right resize grip, shared composer,
+  live ticker/peek and reply/approval content; pointer drag/resize update the
+  persisted state on release.
+
+## Non-goals for Phase 0
+
+- Types / Models schema 21, annotations schema 22, Change Blueprint schema 23 and
+  `@annotation` are later phases; their refinements are locked in
+  `docs/features/annotations-types/`.
+- No new store tables or migrations.

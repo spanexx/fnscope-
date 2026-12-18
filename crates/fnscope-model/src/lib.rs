@@ -1489,6 +1489,18 @@ changing the goal yourself."
     }
 }
 
+/// One explicit context target attached to an assistant turn.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextRef {
+    /// Target kind: `project`, `view`, `schema`, `draft`, `function`, `file`, `goal` or `skill`.
+    #[serde(default)]
+    pub kind: String,
+    /// Stable target id for the kind (view id, schema id, draft id, function id, path or goal/skill id).
+    #[serde(default)]
+    pub id: String,
+}
+
 /// Persistent user-owned project goal; `revision` points at the current approved revision.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

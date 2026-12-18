@@ -90,6 +90,7 @@ import type { CanvasSelection } from './lib/selection';
 import { normalizeViewId } from './lib/viewId';
 import { isTypingTarget, viewForShortcut } from './lib/shortcuts';
 import type {
+  ContextRef,
   DraftFnRecord,
   FnGraph,
   FnSchemaEdge,
@@ -1720,6 +1721,37 @@ function WorkspaceApp() {
     [schemaEditor]
   );
 
+  const focusContextRef = useCallback(
+    (ref: ContextRef) => {
+      switch (ref.kind) {
+        case 'schema':
+          selectSchema(ref.id, false);
+          break;
+        case 'draft':
+          selectDraft(ref.id, false);
+          break;
+        case 'function':
+          selectFunction(ref.id);
+          break;
+        case 'view': {
+          const next = normalizeViewId(ref.id);
+          if (next) setView(next);
+          break;
+        }
+        case 'project':
+          clearSelection();
+          break;
+        case 'goal':
+        case 'skill':
+          if (scope && !scope.compatibility) setGoalOpen(true);
+          break;
+        default:
+          break;
+      }
+    },
+    [selectSchema, selectDraft, selectFunction, clearSelection, scope]
+  );
+
   const moveDrafts = useCallback(
     (positions: Record<string, { x: number; y: number }>) => {
       if (!scope) return;
@@ -2599,6 +2631,11 @@ function WorkspaceApp() {
         onShowTerminal={showTerminalSession}
         screenSnapshot={screenSnapshot}
         contextHeader={contextHeader}
+        view={view}
+        selection={selection}
+        schemas={schemas}
+        drafts={drafts}
+        onFocusContextRef={focusContextRef}
         autoSpeak={ui.liveOperatorSpeakReplies}
         onAutoSpeakChange={setAutoSpeakPreference}
       >
@@ -2952,6 +2989,10 @@ function WorkspaceApp() {
           enabled
           position={ui.liveOperatorPos}
           onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
+          cardPosition={ui.liveOperatorCardPos}
+          onCardPositionChange={(cardPos) => setUiState({ liveOperatorCardPos: cardPos })}
+          size={ui.liveOperatorSize}
+          onSizeChange={(size) => setUiState({ liveOperatorSize: size })}
           onExpand={openAssistantAt}
           drawerOpen={assistantOpen}
         />

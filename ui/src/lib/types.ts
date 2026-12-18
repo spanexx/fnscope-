@@ -479,11 +479,38 @@ export interface ScopeTraceResponse {
 }
 
 /** Request body; `include` names direct neighbours whose source may join this turn. */
+export type ContextTargetKind =
+  | 'project'
+  | 'view'
+  | 'schema'
+  | 'draft'
+  | 'function'
+  | 'file'
+  | 'goal'
+  | 'skill';
+
+/** One explicit composer context target sent with an assistant turn. */
+export interface ContextRef {
+  kind: ContextTargetKind;
+  id: string;
+}
+
+/** One selectable row in the composer `@`/`/` picker. */
+export interface ContextCandidate {
+  kind: ContextTargetKind | 'message';
+  id: string;
+  label: string;
+  detail: string;
+  group: string;
+}
+
 export interface AssistantRequest {
   fnId: string;
   question: string;
   history: AssistantMessage[];
   include: string[];
+  /** Explicit composer context targets; prompt-only and never archived. */
+  contextRefs?: ContextRef[];
   /** Compact `data:image/jpeg;base64,...` viewport, only for a vision model. */
   image?: string;
   /** ANSI-stripped terminal tail for the active PTY session; never archived. */

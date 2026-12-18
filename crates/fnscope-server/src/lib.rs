@@ -43,6 +43,7 @@ pub mod agent;
 pub mod ai_settings;
 pub mod assistant;
 pub mod assistant_memory;
+mod context_refs;
 pub mod env_probe;
 mod goals;
 mod runner;
@@ -2968,6 +2969,28 @@ async fn answer_in_scope(
         if let Ok(goal_context) = store.goal_context(Path::new(root)) {
             context.push_str("\n\n");
             context.push_str(&crate::agent::goal_context::render(&goal_context));
+        }
+    }
+    if !request.context_refs.is_empty() {
+        let (Some(store_ref), Some(root)) = (store.as_ref(), scope.project_root.as_deref()) else {
+            return assistant_error(
+                StatusCode::BAD_REQUEST,
+                "context targets require a stored project scope".to_owned(),
+            );
+        };
+        match context_refs::resolve_context_refs(
+            store_ref,
+            Path::new(root),
+            &graph,
+            &label,
+            &request.context_refs,
+        ) {
+            Ok(block) if !block.is_empty() => {
+                context.push_str("\n\n");
+                context.push_str(&block);
+            }
+            Ok(_) => {}
+            Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
         }
     }
     let archived = match store.as_ref() {

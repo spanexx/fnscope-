@@ -16,8 +16,10 @@ import {
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
+  fetchGoals,
   fetchHealth,
   fetchScopeEvents,
+  fetchSkills,
   fetchTerminalOutput,
   fetchAgentCatalog,
   replyScopePermission,
@@ -50,11 +52,24 @@ import type {
   AssistantContextSummary,
   AssistantMessage,
   AssistantMessageStatus,
+  ContextCandidate,
+  ContextRef,
+  DraftFnRecord,
   FnGraph,
   FnRecord,
+  SchemaRecord,
   ScopeDescriptor,
   ScreenSnapshot,
+  ViewId,
 } from '../lib/types';
+import type { GoalRecord, SkillRecord } from '../lib/goals';
+import type { CanvasSelection } from '../lib/selection';
+import {
+  contextRefKey,
+  mergeContextRefs,
+  removeContextRef,
+  viewContextLabel,
+} from '../lib/contextRefs';
 import { assistantNeighbours } from './context';
 import { scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';
@@ -244,6 +259,24 @@ export interface AssistantRuntime {
   agentFocus: AgentFocus | null;
   /** Clears the composer focus chip without touching the canvas selection. */
   clearAgentFocus(): void;
+  /** Explicit object context chips attached by @ mentions or slash commands. */
+  contextRefs: ContextRef[];
+  /** Automatic target from canvas selection/view; null when none. */
+  autoContextRef: ContextRef | null;
+  /** Searchable candidates for the @ picker. */
+  contextCandidates: ContextCandidate[];
+  /** Attach one target; false when the 4-target limit or dedupe rejects it. */
+  addContextRef(ref: ContextRef): boolean;
+  /** Remove one explicit context target by its `kind:id` key. */
+  removeContextRef(key: string): void;
+  /** Clear every explicit target (slash /clear). */
+  clearContextRefs(): void;
+  /** Suppress the automatic selection/view target for this selection. */
+  dismissAutoContext(): void;
+  /** Focus or open one target through the App selection callbacks. */
+  focusContextRef(ref: ContextRef): void;
+  /** Run a local slash command (`plan`, `build`, `goal`, `skill`, `clear`, `clear-focus`). */
+  runSlashCommand(command: string): void;
   /** Message the next question replies to, when the user clicked Reply. */
   replyTo: { seq: number; content: string } | null;
   /** Sets or clears the reply target shown above the composer. */
@@ -265,6 +298,16 @@ export interface AssistantProviderProps {
   screenSnapshot?: ScreenSnapshot | null;
   /** Compact surface header describing scope, view, selection and open drawer. */
   contextHeader?: ActiveContextHeader | null;
+  /** Current canvas view used for automatic context targets. */
+  view?: ViewId;
+  /** Primary canvas selection used for automatic context targets. */
+  selection?: CanvasSelection;
+  /** Project schemas available to the @ picker. */
+  schemas?: SchemaRecord[];
+  /** Project drafts available to the @ picker. */
+  drafts?: DraftFnRecord[];
+  /** Focuses a mentioned object on the canvas (or opens its workspace). */
+  onFocusContextRef?: (ref: ContextRef) => void;
   /** Auto-speak preference owned by App so both surfaces share one value. */
   autoSpeak: boolean;
   onAutoSpeakChange(value: boolean): void;
@@ -308,6 +351,11 @@ export function AssistantProvider({
   onShowTerminal,
   screenSnapshot,
   contextHeader,
+  view,
+  selection,
+  schemas = [],
+  drafts = [],
+  onFocusContextRef,
   autoSpeak,
   onAutoSpeakChange,
   children,
@@ -323,6 +371,12 @@ export function AssistantProvider({
   const [access, setAccessState] = useState<AgentAccess>('full');
   const [mentions, setMentions] = useState<AssistantMention[]>([]);
   const [include, setInclude] = useState<string[]>([]);
+  const [contextRefs, setContextRefs] = useState<ContextRef[]>([]);
+  const [contextGoals, setContextGoals] = useState<GoalRecord[]>([]);
+  const [contextActiveGoalId, setContextActiveGoalId] = useState<string | null>(null);
+  const [contextSkills, setContextSkills] = useState<SkillRecord[]>([]);
+  const [contextActiveSkillId, setContextActiveSkillId] = useState('builtin-default');
+  const [dismissedAutoKey, setDismissedAutoKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<BlueprintCheckResult | null>(null);
@@ -856,6 +910,226 @@ export function AssistantProvider({
     [onAutoSpeakChange]
   );
 
+  // Goal and skill names are small picker metadata; failures never block asking.
+  useEffect(() => {
+    setContextRefs([]);
+    setDismissedAutoKey(null);
+    if (!scope || scope.compatibility) {
+      setContextGoals([]);
+      setContextActiveGoalId(null);
+      setContextSkills([]);
+      setContextActiveSkillId('builtin-default');
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([fetchGoals(scope), fetchSkills(scope)])
+      .then(([goalsResult, skillsResult]) => {
+        if (cancelled) return;
+        setContextGoals(goalsResult.goals);
+        setContextActiveGoalId(goalsResult.state.activeGoalId);
+        setContextSkills(skillsResult.skills);
+        setContextActiveSkillId(skillsResult.activeSkillId);
+      })
+      .catch(() => {
+        // Picker metadata is optional; the assistant still works without it.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope?.id, scope?.compatibility]);
+
+  const autoContextRef = useMemo<ContextRef | null>(() => {
+    if (selection?.kind === 'schema') return { kind: 'schema', id: selection.id };
+    if (selection?.kind === 'draft') return { kind: 'draft', id: selection.id };
+    if (selection?.kind === 'fn') return { kind: 'function', id: selection.id };
+    if (view) return { kind: 'view', id: view };
+    if (scope) return { kind: 'project', id: scope.id };
+    return null;
+  }, [selection?.kind, selection?.id, view, scope?.id]);
+  const autoContextKey = autoContextRef ? contextRefKey(autoContextRef) : '';
+  const activeAutoContextRef =
+    autoContextRef && dismissedAutoKey !== autoContextKey ? autoContextRef : null;
+  useEffect(() => {
+    setDismissedAutoKey(null);
+  }, [autoContextKey]);
+
+  const contextCandidates = useMemo<ContextCandidate[]>(() => {
+    const out: ContextCandidate[] = [];
+    if (scope) {
+      out.push({
+        kind: 'project',
+        id: scope.id,
+        label: `Project · ${scope.label || scope.id}`,
+        detail: 'Whole project overview',
+        group: 'In this view',
+      });
+    }
+    if (view) {
+      out.push({
+        kind: 'view',
+        id: view,
+        label: viewContextLabel(view),
+        detail: 'Current canvas view',
+        group: 'In this view',
+      });
+    }
+    for (const schema of schemas) {
+      out.push({
+        kind: 'schema',
+        id: schema.id,
+        label: schema.name,
+        detail: `Schema · ${schema.fields.length} field${schema.fields.length === 1 ? '' : 's'}`,
+        group: 'Schemas',
+      });
+    }
+    for (const draft of drafts) {
+      out.push({
+        kind: 'draft',
+        id: draft.id,
+        label: draft.name,
+        detail: `Draft ${draft.kind} · ${draft.steps.length} step${draft.steps.length === 1 ? '' : 's'}`,
+        group: 'Drafts',
+      });
+    }
+    const fileCounts = new Map<string, number>();
+    for (const fn of graph?.functions ?? []) {
+      out.push({
+        kind: 'function',
+        id: fn.id,
+        label: `${fn.name}()`,
+        detail: `${fn.filePath}:${fn.line}`,
+        group: 'Functions',
+      });
+      if (fn.filePath) fileCounts.set(fn.filePath, (fileCounts.get(fn.filePath) ?? 0) + 1);
+    }
+    for (const [path, count] of fileCounts) {
+      out.push({
+        kind: 'file',
+        id: path,
+        label: path.split('/').pop() || path,
+        detail: `${path} · ${count} function${count === 1 ? '' : 's'}`,
+        group: 'Files',
+      });
+    }
+    for (const goal of contextGoals) {
+      out.push({
+        kind: 'goal',
+        id: goal.id,
+        label: goal.title,
+        detail: `Goal · revision ${goal.revision}${goal.id === contextActiveGoalId ? ' · active' : ''}`,
+        group: 'Goal & skills',
+      });
+    }
+    for (const skill of contextSkills) {
+      out.push({
+        kind: 'skill',
+        id: skill.id,
+        label: skill.name,
+        detail: `Skill · ${skill.description || (skill.builtin ? 'built-in' : 'custom')}`,
+        group: 'Goal & skills',
+      });
+    }
+    return out;
+  }, [
+    scope,
+    view,
+    schemas,
+    drafts,
+    graph,
+    contextGoals,
+    contextActiveGoalId,
+    contextSkills,
+  ]);
+
+  const addContextRef = useCallback(
+    (ref: ContextRef): boolean => {
+      const next = mergeContextRefs(contextRefs, ref);
+      if (next === contextRefs) {
+        if (!contextRefs.some((entry) => contextRefKey(entry) === contextRefKey(ref))) {
+          setError('Up to 4 context targets are allowed per prompt.');
+        }
+        return false;
+      }
+      setContextRefs(next);
+      setError(null);
+      return true;
+    },
+    [contextRefs]
+  );
+
+  const removeContextRefByKey = useCallback((key: string) => {
+    setContextRefs((previous) => removeContextRef(previous, key));
+  }, []);
+
+  const clearContextRefs = useCallback(() => setContextRefs([]), []);
+
+  const dismissAutoContext = useCallback(() => {
+    if (autoContextKey) setDismissedAutoKey(autoContextKey);
+  }, [autoContextKey]);
+
+  const focusContextRef = useCallback(
+    (ref: ContextRef) => {
+      setDismissedAutoKey(null);
+      onFocusContextRef?.(ref);
+    },
+    [onFocusContextRef]
+  );
+
+  const runSlashCommand = useCallback(
+    (raw: string) => {
+      const command = raw.trim().toLowerCase().replace(/^\//, '');
+      switch (command) {
+        case 'plan':
+          setMode('plan');
+          break;
+        case 'build':
+          setMode('build');
+          break;
+        case 'clear':
+          setContextRefs([]);
+          break;
+        case 'clear-focus':
+          setAgentFocus(null);
+          if (autoContextKey) setDismissedAutoKey(autoContextKey);
+          break;
+        case 'goal': {
+          const goal =
+            contextGoals.find((entry) => entry.id === contextActiveGoalId) ??
+            contextGoals[0] ??
+            null;
+          if (!goal) {
+            setError('No project goal yet; open Goal workspace to add one.');
+            break;
+          }
+          addContextRef({ kind: 'goal', id: goal.id });
+          break;
+        }
+        case 'skill': {
+          const skill =
+            contextSkills.find((entry) => entry.id === contextActiveSkillId) ??
+            contextSkills[0] ??
+            null;
+          if (!skill) {
+            setError('No project skill is available.');
+            break;
+          }
+          addContextRef({ kind: 'skill', id: skill.id });
+          break;
+        }
+        default:
+          setError(`Unknown slash command: /${command}`);
+      }
+    },
+    [
+      autoContextKey,
+      contextGoals,
+      contextActiveGoalId,
+      contextSkills,
+      contextActiveSkillId,
+      addContextRef,
+    ]
+  );
+
   const ask = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
@@ -873,6 +1147,24 @@ export function AssistantProvider({
         focusParts.push(
           `The user's active workspace focus is ${agentFocus.kind} "${agentFocus.name}" (${agentFocus.id}). Treat it as the subject unless the question says otherwise.`
         );
+      }
+      const explicitRefs = contextRefs;
+      const autoRef = activeAutoContextRef;
+      let requestFnId = fn?.id ?? '';
+      let requestContextRefs: ContextRef[] = [];
+      if (explicitRefs.length) {
+        requestContextRefs = explicitRefs;
+        requestFnId = '';
+      } else if (autoRef) {
+        if (autoRef.kind === 'function' && fn && autoRef.id === fn.id) {
+          requestContextRefs = [];
+        } else {
+          requestContextRefs = [autoRef];
+          requestFnId = '';
+        }
+      } else {
+        requestFnId = '';
+        requestContextRefs = scope ? [{ kind: 'project', id: scope.id }] : [];
       }
       const focus = focusParts.join('\n');
       const note = contextNote(contextHeader ?? null);
@@ -920,6 +1212,7 @@ export function AssistantProvider({
       ]);
       setQuestion('');
       setMentions([]);
+      setContextRefs([]);
       setReplyToState(null);
       setBusy(true);
       setError(null);
@@ -932,10 +1225,11 @@ export function AssistantProvider({
         const response = await askAssistant(
           scope,
           {
-            fnId: fn?.id ?? '',
+            fnId: requestFnId,
             question: serverQuestion,
             history,
             include,
+            ...(requestContextRefs.length ? { contextRefs: requestContextRefs } : {}),
             ...(focus ? { focus } : {}),
             ...(note ? { activeContext: note } : {}),
             agentLoop: true,
@@ -1003,6 +1297,12 @@ export function AssistantProvider({
           setConfigured(false);
           setError(null);
         } else {
+          if (/question is too long/i.test(message)) {
+            // The rejected prompt was never archived; keep it in the composer so the
+            // user can trim it instead of losing a long paste.
+            setQuestion((current) => (current.trim() ? current : trimmed));
+            setContextRefs((current) => (current.length ? current : explicitRefs));
+          }
           setError(message);
         }
       } catch (caught) {
@@ -1041,6 +1341,8 @@ export function AssistantProvider({
       fn,
       include,
       mentions,
+      contextRefs,
+      activeAutoContextRef,
       scope,
       turns,
       contextHeader,
@@ -1142,6 +1444,7 @@ export function AssistantProvider({
     setError(null);
     setQuestion('');
     setMentions([]);
+    setContextRefs([]);
     setAgentFocus(null);
     setReplyToState(null);
     try {
@@ -1204,6 +1507,15 @@ export function AssistantProvider({
       showTerminal,
       agentFocus,
       clearAgentFocus,
+      contextRefs,
+      autoContextRef: activeAutoContextRef,
+      contextCandidates,
+      addContextRef,
+      removeContextRef: removeContextRefByKey,
+      clearContextRefs,
+      dismissAutoContext,
+      focusContextRef,
+      runSlashCommand,
       replyTo,
       setReplyTo: setReplyToState,
     }),
@@ -1211,6 +1523,7 @@ export function AssistantProvider({
       scope,
       fn,
       graph,
+      view,
       neighbours,
       configured,
       agentRuntime,
@@ -1253,6 +1566,15 @@ export function AssistantProvider({
       showTerminal,
       agentFocus,
       clearAgentFocus,
+      contextRefs,
+      activeAutoContextRef,
+      contextCandidates,
+      addContextRef,
+      removeContextRefByKey,
+      clearContextRefs,
+      dismissAutoContext,
+      focusContextRef,
+      runSlashCommand,
       replyTo,
     ]
   );

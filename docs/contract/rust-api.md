@@ -2617,3 +2617,39 @@ and unions via `ui/src/lib/typeLinks.ts`) render as buttons calling the existing
 inspector navigation; non-matching labels stay plain text. The locked five `ViewId` canvas views
 are unchanged.
 
+## 47. Shared composer and explicit context targets (Phase 0)
+
+Additive request/model contract (no store schema change):
+
+- `ContextRef { kind, id }` in `fnscope-model` (camelCase JSON `kind`, `id`).
+- `AssistantRequest.contextRefs?: ContextRef[]` defaults to empty. Kinds accepted now:
+  `project`, `view` (`story|map|split|raw|node`), `schema`, `draft`, `function`, `file`
+  (safe relative path only), `goal`, `skill`. `type` and `model` are reserved and return
+  HTTP 400 with `type context targets are not available until the Types / Models phase`
+  until the schema 21 Types / Models phase.
+- `MAX_QUESTION_CHARS = 50_000`. `normalize_question` trims and rejects over-limit text
+  with `question is too long ({n} characters; limit 50000)` (HTTP 400); it never clips a
+  valid prompt. The UI textarea has no `maxlength`, auto-grows and scrolls, and shows a
+  counter from 40,000 characters (`"{n} / 50,000"`).
+- `resolve_context_refs(store, root, graph, scope_label, refs) -> Result<String, String>`:
+  dedupes `(kind, id)` pairs, rejects more than `MAX_CONTEXT_REFS = 4` unique targets with
+  `at most 4 context targets are allowed per prompt`, resolves every target against the
+  stored project (unknown/invalid targets are 400 errors), and clips the combined
+  `Mentioned context targets:` block to `CONTEXT_REF_BUDGET = 12_000` characters with an
+  explicit `[context truncated at 12000 chars...]` marker. `answer_in_scope` appends the
+  block after the shared goal context so every engine sees the same targets.
+- UI automatic context: canvas selection (`schema`, `draft`, `function`), else current
+  view, else project. Explicit chips take priority; with explicit chips the request uses
+  `fnId = ""` plus `contextRefs` so the server builds scope context and resolves the
+  mentions. The automatic target is dismissible; `/clear-focus` clears agent focus and
+  suppresses it.
+- UI slash commands: `/plan`, `/build`, `/goal`, `/skill`, `/clear`, `/clear-focus`.
+  `@` picker groups: In this view, Schemas, Drafts, Functions, Files, Goal & skills,
+  Messages (`@mN` newest archived turn). Selecting an object inserts `@Label`, attaches a
+  chip and focuses it through the App callbacks (schema/draft inspector, function
+  selection, view switch, project clear, Goal workspace).
+- Persisted geometry in `uiState`: `assistantComposerHeight` (0 = automatic grow, else
+  64..360 px), `liveOperatorCardPos` (top-left, viewport-clamped on render) and
+  `liveOperatorSize` (300..760 x 180..720, fitted to the viewport). `format` of
+  `GET /api/health` is unchanged; `ui_hash` carries the UI source stamp.
+

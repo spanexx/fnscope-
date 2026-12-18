@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  ArrowUp,
   Camera,
   Check,
   ChevronDown,
@@ -33,6 +32,7 @@ import {
 import IconButton from '../components/IconButton';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
+import AssistantComposer from './AssistantComposer';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
 import { fetchAssistantEngine, fetchScopeEvents, fetchScopeTrace } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
@@ -86,8 +86,6 @@ export interface AssistantPanelProps {
 }
 
 const MAX_INCLUDED = 3;
-/** The composer grows to this height, then scrolls internally. */
-const COMPOSER_MAX_HEIGHT = 140;
 
 /** One chip tone per severity, shared by the summary list and each row. */
 const SEVERITY_CHIP: Record<BlueprintSeverity, string> = {
@@ -398,15 +396,6 @@ export default function AssistantPanel({
     wasListening.current = listening;
     return undefined;
   }, [listening, open]);
-
-  // The textarea grows with its draft and collapses back after a send clears it.
-  useEffect(() => {
-    const field = inputRef.current;
-    if (!field) return;
-    field.style.height = 'auto';
-    field.style.height = `${Math.min(field.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
-    field.style.overflowY = field.scrollHeight > COMPOSER_MAX_HEIGHT ? 'auto' : 'hidden';
-  }, [question, open]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -1739,264 +1728,222 @@ export default function AssistantPanel({
           </div>
         ) : null}
 
-        <form
-          className="shrink-0 border-t border-line bg-surface px-2.5 py-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void ask(question);
-          }}
-        >
-          <div className="rounded-xl border border-line bg-panel/80 px-3 pb-2 pt-2.5 focus-within:border-accent/60">
-            {replyTo ? (
-              <div
-                data-reply-bar={replyTo.seq}
-                className="mb-1.5 flex min-w-0 items-center gap-1.5 rounded border border-accent/30 bg-accent/[0.07] px-2 py-1"
-              >
-                <Reply className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate text-[10px] text-muted">
-                  Replying to #m{replyTo.seq} {'\u00b7'} {replySnippet(replyTo.content)}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Cancel reply"
-                  title="Cancel reply"
-                  onClick={() => setReplyTo(null)}
-                  className="shrink-0 rounded p-0.5 text-faint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+        <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
+          <AssistantComposer
+            variant="docked"
+            value={question}
+            onChange={setQuestion}
+            onSubmit={() => void ask(question)}
+            placeholder={
+              configured === false
+                ? 'Configure a model backend first'
+                : fn
+                  ? `Ask about ${fn.name}()\u2026`
+                  : 'Tell fnscope what to change\u2026'
+            }
+            ariaLabel={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
+            textareaRef={inputRef}
+            header={
+              replyTo ? (
+                <div
+                  data-reply-bar={replyTo.seq}
+                  className="flex min-w-0 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.07] px-2.5 py-1.5"
                 >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-            <textarea
-              ref={inputRef}
-              value={question}
-              onChange={(event) => setQuestion(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void ask(question);
-                }
-              }}
-              rows={1}
-              maxLength={2000}
-              disabled={busy || configured === false}
-              placeholder={
-                configured === false
-                  ? 'Configure a model backend first'
-                  : fn
-                    ? `Ask about ${fn.name}()\u2026`
-                    : 'Tell fnscope what to change\u2026'
-              }
-              aria-label={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
-              className="max-h-[140px] min-h-[24px] w-full resize-none bg-transparent px-0 py-0 text-[14.5px] leading-[1.55] text-ink placeholder:text-faint focus-visible:outline-none disabled:opacity-60"
-            />
-            <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {showModelControls ? (
-                <div className="relative flex shrink-0 items-center gap-1">
+                  <Reply className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-muted">
+                    Replying to #m{replyTo.seq} {'\u00b7'} {replySnippet(replyTo.content)}
+                  </span>
                   <button
                     type="button"
-                    aria-haspopup="listbox"
-                    aria-expanded={modelMenuOpen}
-                    aria-label="Model"
-                    title={currentModelId}
-                    onClick={() => {
-                      setVariantMenuOpen(false);
-                      setModelMenuOpen((open) => !open);
-                    }}
-                    className="inline-flex h-6 max-w-[210px] items-center gap-1 rounded-full border border-line bg-raised/60 px-2 text-[10.5px] font-medium text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                  >
-                    <span className="truncate">
-                      {modelOptionLabel(selectedModelOption, currentModelId)}
-                    </span>
-                    {selectedModelOption?.free ? (
-                      <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
-                        Free
-                      </span>
-                    ) : null}
-                    <ChevronDown className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
-                  </button>
-                  {currentVariantOptions.length > 1 ? (
-                    <button
-                      type="button"
-                      aria-haspopup="menu"
-                      aria-expanded={variantMenuOpen}
-                      aria-label="Thinking"
-                      title="Reasoning effort"
-                      onClick={() => {
-                        setModelMenuOpen(false);
-                        setVariantMenuOpen((open) => !open);
-                      }}
-                      className="inline-flex h-6 items-center gap-0.5 rounded-full border border-line bg-raised/60 px-2 text-[10.5px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      {activeVariantLabel(currentThinking)}
-                      <ChevronDown className="h-3 w-3 text-muted" aria-hidden="true" />
-                    </button>
-                  ) : null}
-                  {modelMenuOpen ? (
-                    <>
-                      <button
-                        type="button"
-                        className="fixed inset-0 z-40 cursor-default"
-                        aria-label="Close model picker"
-                        onClick={() => setModelMenuOpen(false)}
-                      />
-                      <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
-                        <ModelBrowser
-                          className="h-[300px] rounded-none border-0"
-                          models={catalog?.models ?? []}
-                          selectedModel={currentModelId}
-                          selectedThinking={currentThinking}
-                          engineId={effectiveModelEngine}
-                          onChoose={(choice) => {
-                            saveComposerChoice(choice.model, choice.thinking, choice.source);
-                          }}
-                          onDone={() => setModelMenuOpen(false)}
-                        />
-                      </div>
-                    </>
-                  ) : null}
-                  {variantMenuOpen ? (
-                    <>
-                      <button
-                        type="button"
-                        className="fixed inset-0 z-40 cursor-default"
-                        aria-label="Close thinking menu"
-                        onClick={() => setVariantMenuOpen(false)}
-                      />
-                      <div
-                        role="menu"
-                        aria-label="Thinking"
-                        className="absolute bottom-full right-0 z-50 mb-2 w-[128px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
-                      >
-                        {currentVariantOptions.map((option) => (
-                          <button
-                            key={option}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={variantLabel(currentThinking) === variantLabel(option)}
-                            onClick={() => {
-                              setVariantMenuOpen(false);
-                              saveComposerChoice(
-                                currentModelId,
-                                option === 'default' ? '' : option,
-                                selectedModelOption
-                                  ? modelSourceOf(selectedModelOption)
-                                  : aiSettings?.modelSource
-                              );
-                            }}
-                            className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                              variantLabel(currentThinking) === variantLabel(option)
-                                ? 'bg-accent/10 font-medium text-ink'
-                                : 'text-muted'
-                            }`}
-                          >
-                            {variantLabel(option)}
-                          </button>
-                        ))}
-                      </div>
-                    </>
-                  ) : null}
-                </div>
-              ) : null}
-              <button
-                type="button"
-                aria-label="Agent mode"
-                aria-pressed={mode === 'plan'}
-                title={
-                  mode === 'plan'
-                    ? 'Plan mode: read and inspect only'
-                    : 'Build mode: tools may change the workspace'
-                }
-                onClick={() => setMode(mode === 'plan' ? 'build' : 'plan')}
-                className={`inline-flex h-6 shrink-0 items-center rounded-full border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                  mode === 'plan'
-                    ? 'border-warn/40 bg-warn/10 text-warn'
-                    : 'border-line bg-raised/60 text-muted hover:text-ink'
-                }`}
-              >
-                {mode === 'plan' ? 'Plan' : 'Build'}
-              </button>
-              <button
-                type="button"
-                aria-label="Tool access"
-                aria-pressed={access === 'limited'}
-                title={
-                  access === 'limited'
-                    ? 'Limited Access: writes and shells pause for approval'
-                    : 'Full Access: standard workspace tools run without prompting'
-                }
-                onClick={() => setAccess(access === 'limited' ? 'full' : 'limited')}
-                className={`inline-flex h-6 shrink-0 items-center rounded-full border px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                  access === 'limited'
-                    ? 'border-warn/40 bg-warn/10 text-warn'
-                    : 'border-line bg-raised/60 text-muted hover:text-ink'
-                }`}
-              >
-                {access === 'limited' ? 'Limited Access' : 'Full Access'}
-              </button>
-              <span
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-raised/60 px-2 py-0.5 text-[10.5px] text-muted"
-                title={
-                  agentFocus
-                    ? `${agentFocus.kind} ${agentFocus.id}`
-                    : 'Only the selected context is sent'
-                }
-              >
-                {agentFocus ? (
-                  <Focus className="h-2.5 w-2.5 shrink-0 text-accent" aria-hidden="true" />
-                ) : (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-                )}
-                <span className="truncate">
-                  {agentFocus ? `${agentFocus.name} \u00b7 selected` : composerLabel}
-                </span>
-                {agentFocus ? (
-                  <button
-                    type="button"
-                    aria-label="Clear agent focus"
-                    title="Clear focus"
-                    onClick={clearAgentFocus}
+                    aria-label="Cancel reply"
+                    title="Cancel reply"
+                    onClick={() => setReplyTo(null)}
                     className="shrink-0 rounded p-0.5 text-faint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
                   >
-                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
+                </div>
+              ) : undefined
+            }
+            leading={
+              <>
+                {showModelControls ? (
+                  <div className="relative flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      aria-haspopup="listbox"
+                      aria-expanded={modelMenuOpen}
+                      aria-label="Model"
+                      title={currentModelId}
+                      onClick={() => {
+                        setVariantMenuOpen(false);
+                        setModelMenuOpen((open) => !open);
+                      }}
+                      className="inline-flex h-6 max-w-[190px] items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    >
+                      <span className="truncate">
+                        {modelOptionLabel(selectedModelOption, currentModelId)}
+                      </span>
+                      {selectedModelOption?.free ? (
+                        <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
+                          Free
+                        </span>
+                      ) : null}
+                      <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                    </button>
+                    {currentVariantOptions.length > 1 ? (
+                      <button
+                        type="button"
+                        aria-haspopup="menu"
+                        aria-expanded={variantMenuOpen}
+                        aria-label="Thinking"
+                        title="Reasoning effort"
+                        onClick={() => {
+                          setModelMenuOpen(false);
+                          setVariantMenuOpen((open) => !open);
+                        }}
+                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        {activeVariantLabel(currentThinking)}
+                        <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    {modelMenuOpen ? (
+                      <>
+                        <button
+                          type="button"
+                          className="fixed inset-0 z-40 cursor-default"
+                          aria-label="Close model picker"
+                          onClick={() => setModelMenuOpen(false)}
+                        />
+                        <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
+                          <ModelBrowser
+                            className="h-[300px] rounded-none border-0"
+                            models={catalog?.models ?? []}
+                            selectedModel={currentModelId}
+                            selectedThinking={currentThinking}
+                            engineId={effectiveModelEngine}
+                            onChoose={(choice) => {
+                              saveComposerChoice(choice.model, choice.thinking, choice.source);
+                            }}
+                            onDone={() => setModelMenuOpen(false)}
+                          />
+                        </div>
+                      </>
+                    ) : null}
+                    {variantMenuOpen ? (
+                      <>
+                        <button
+                          type="button"
+                          className="fixed inset-0 z-40 cursor-default"
+                          aria-label="Close thinking menu"
+                          onClick={() => setVariantMenuOpen(false)}
+                        />
+                        <div
+                          role="menu"
+                          aria-label="Thinking"
+                          className="absolute bottom-full left-0 z-50 mb-2 w-[132px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
+                        >
+                          {currentVariantOptions.map((option) => (
+                            <button
+                              key={option}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={variantLabel(currentThinking) === variantLabel(option)}
+                              onClick={() => {
+                                setVariantMenuOpen(false);
+                                saveComposerChoice(
+                                  currentModelId,
+                                  option === 'default' ? '' : option,
+                                  selectedModelOption
+                                    ? modelSourceOf(selectedModelOption)
+                                    : aiSettings?.modelSource
+                                );
+                              }}
+                              className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                                variantLabel(currentThinking) === variantLabel(option)
+                                  ? 'bg-accent/10 font-medium text-ink'
+                                  : 'text-muted'
+                              }`}
+                            >
+                              {variantLabel(option)}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
                 ) : null}
-              </span>
-              <button
-                type="button"
-                aria-label="Insert message reference"
-                title={
-                  latestSeq
-                    ? `Insert @m${latestSeq} from the archive`
-                    : 'No archived message to reference yet'
-                }
-                disabled={latestSeq == null}
-                onClick={() => {
-                  if (latestSeq == null) return;
-                  setQuestion(insertMessageRef(question, latestSeq));
-                  window.requestAnimationFrame(() => inputRef.current?.focus());
-                }}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-transparent font-mono text-[12px] text-muted transition-colors hover:border-line hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                @
-              </button>
-              {vision ? (
                 <button
                   type="button"
-                  aria-label="Attach viewport"
-                  aria-pressed={attachViewport}
-                  title="Attach a compact screenshot to the next question"
-                  onClick={() => setAttachViewport(!attachViewport)}
-                  className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                    attachViewport
-                      ? 'border-accent/30 bg-accent/15 text-accent'
-                      : 'border-transparent text-muted hover:border-line hover:bg-raised hover:text-ink'
+                  aria-label="Agent mode"
+                  aria-pressed={mode === 'plan'}
+                  title={
+                    mode === 'plan'
+                      ? 'Plan mode: read and inspect only'
+                      : 'Build mode: tools may change the workspace'
+                  }
+                  onClick={() => setMode(mode === 'plan' ? 'build' : 'plan')}
+                  className={`inline-flex h-6 items-center rounded-md px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    mode === 'plan'
+                      ? 'bg-warn/15 text-warn'
+                      : 'text-muted hover:bg-raised hover:text-ink'
                   }`}
                 >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  {mode === 'plan' ? 'Plan' : 'Build'}
                 </button>
-              ) : null}
-              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Tool access"
+                  aria-pressed={access === 'limited'}
+                  title={
+                    access === 'limited'
+                      ? 'Limited Access: writes and shells pause for approval'
+                      : 'Full Access: standard workspace tools run without prompting'
+                  }
+                  onClick={() => setAccess(access === 'limited' ? 'full' : 'limited')}
+                  className={`inline-flex h-6 items-center rounded-md px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    access === 'limited'
+                      ? 'bg-warn/15 text-warn'
+                      : 'text-muted hover:bg-raised hover:text-ink'
+                  }`}
+                >
+                  {access === 'limited' ? 'Limited' : 'Full'}
+                </button>
+                {agentFocus ? (
+                  <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-line/70 bg-raised/60 px-1.5 py-0.5 text-[10.5px] text-muted">
+                    <span className="max-w-[120px] truncate">{agentFocus.name}</span>
+                    <button
+                      type="button"
+                      aria-label="Clear agent focus"
+                      title="Clear agent focus"
+                      onClick={clearAgentFocus}
+                      className="rounded p-0.5 text-faint hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                    >
+                      <X className="h-2.5 w-2.5" aria-hidden="true" />
+                    </button>
+                  </span>
+                ) : null}
+              </>
+            }
+            trailing={
+              <>
+                {vision ? (
+                  <button
+                    type="button"
+                    aria-label="Attach viewport"
+                    aria-pressed={attachViewport}
+                    title="Attach a compact screenshot to the next question"
+                    onClick={() => setAttachViewport(!attachViewport)}
+                    className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                      attachViewport
+                        ? 'border-accent/30 bg-accent/15 text-accent'
+                        : 'border-transparent text-muted hover:bg-raised hover:text-ink'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
                 {voicePlugin ? (
                   <button
                     type="button"
@@ -2004,10 +1951,10 @@ export default function AssistantPanel({
                     aria-pressed={listening}
                     title={listening ? 'Stop dictation' : 'Dictate with your voice'}
                     onClick={() => void toggleVoice()}
-                    className={`grid h-6 w-6 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                       listening
                         ? 'animate-pulse border-accent/30 bg-accent/15 text-accent'
-                        : 'border-transparent text-muted hover:border-line hover:bg-raised hover:text-ink'
+                        : 'border-transparent text-muted hover:bg-raised hover:text-ink'
                     }`}
                   >
                     {listening ? (
@@ -2017,35 +1964,10 @@ export default function AssistantPanel({
                     )}
                   </button>
                 ) : null}
-                {busy ? (
-                  <button
-                    type="button"
-                    onClick={stop}
-                    aria-label="Stop assistant"
-                    title="Stop the current answer"
-                    className="grid h-7 w-7 place-items-center rounded-md border border-line bg-raised text-ink transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                  >
-                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={configured === false || !question.trim()}
-                    aria-label="Send question"
-                    title={'Enter to send \u00b7 Shift+Enter for newline'}
-                    className={`grid h-7 w-7 place-items-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed ${
-                      canSend
-                        ? 'border-accent bg-accent text-accent-ink hover:bg-accent/90'
-                        : 'border-line bg-raised text-faint disabled:opacity-40'
-                    }`}
-                  >
-                    <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </form>
+              </>
+            }
+          />
+        </div>
       {logOpen ? (
         <div
           role="dialog"
