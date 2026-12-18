@@ -2754,13 +2754,14 @@ fn run_sidecar_turn(
             .filter(|provider| !provider.model.trim().is_empty())
             .map(|provider| ("fnscope".to_owned(), provider.model.trim().to_owned()))
     });
-    let mut body = json!({
-        "parts": [{ "type": "text", "text": prompt }],
-        "agent": manager.settings.agent,
-    });
-    if let Some((provider, model)) = &prompt_model {
-        body["model"] = json!({ "providerID": provider, "modelID": model });
-    }
+    let body = sidecar_prompt_body(
+        &prompt,
+        &input.mode,
+        &manager.settings.agent,
+        prompt_model
+            .as_ref()
+            .map(|(provider, model)| (provider.as_str(), model.as_str())),
+    );
     trace(
         "prompt.send",
         format!(
@@ -3100,6 +3101,24 @@ where
     }
 }
 
+/// Builds the OpenCode prompt request with fnscope's shared system guidance.
+fn sidecar_prompt_body(
+    prompt: &str,
+    mode: &str,
+    agent: &str,
+    model: Option<(&str, &str)>,
+) -> Value {
+    let mut body = json!({
+        "parts": [{ "type": "text", "text": prompt }],
+        "agent": agent,
+        "system": crate::agent::guidance::native_guidance(mode),
+    });
+    if let Some((provider, model)) = model {
+        body["model"] = json!({ "providerID": provider, "modelID": model });
+    }
+    body
+}
+
 /// Builds the prompt sent to OpenCode with project context and fnscope guidance.
 fn compose_prompt(context: &str, question: &str, mode: &str) -> String {
     let mut prompt = String::new();
@@ -3277,6 +3296,24 @@ mod tests {
         assert!(!kinds.iter().any(|kind| kind == "ThoughtCompleted"));
         assert!(kinds.iter().any(|kind| kind == "StepStarted"));
         assert!(kinds.iter().any(|kind| kind == "Observation"));
+    }
+
+    #[test]
+    fn prompt_request_carries_shared_native_guidance() {
+        let body = sidecar_prompt_body(
+            "User request",
+            "plan",
+            "build",
+            Some(("fnscope", "model-x")),
+        );
+        let system = body["system"].as_str().expect("system guidance");
+        assert!(system.contains("fnscope runtime rules"));
+        assert!(system.contains("blueprint.upsertDraft"));
+        assert!(system.contains("Mode: plan"));
+        assert_eq!(body["agent"], "build");
+        assert_eq!(body["model"]["providerID"], "fnscope");
+        assert_eq!(body["model"]["modelID"], "model-x");
+        assert_eq!(body["parts"][0]["text"], "User request");
     }
 
     #[test]

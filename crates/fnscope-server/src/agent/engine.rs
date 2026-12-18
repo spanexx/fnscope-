@@ -587,6 +587,8 @@ pub struct ExternalTurnInput<'a> {
     pub context: String,
     /// Cooperative cancel flag.
     pub cancel: fnscope_agent::CancelToken,
+    /// Transport used for the comparison arm (`mcp` or `cli`); defaults to `mcp`.
+    pub tool_transport: Option<String>,
     /// Registered adapter.
     pub engine: &'a ExternalEngine,
 }
@@ -807,6 +809,12 @@ fn drive_external_adapter(
         input.mcp_base_url.trim_end_matches('/'),
         input.project_scope_id
     );
+    let tool_transport = input
+        .tool_transport
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("mcp");
     let mut command = Command::new(&program);
     command
         .args(&engine.manifest.args)
@@ -814,6 +822,11 @@ fn drive_external_adapter(
         .env("FNSCOPE_ENGINE_ID", engine_id)
         .env("FNSCOPE_PROJECT_ROOT", &input.root)
         .env("FNSCOPE_MCP_URL", &mcp_url)
+        .env("FNSCOPE_TOOL_TRANSPORT", tool_transport)
+        .env(
+            "FNSCOPE_CLI_COMMAND",
+            env::var("FNSCOPE_CLI_COMMAND").unwrap_or_else(|_| "fnscope".to_owned()),
+        )
         .env("FNSCOPE_ASSISTANT_SESSION_ID", &input.session_id)
         .env("FNSCOPE_EXECUTION_SCOPE_ID", &scope_id)
         .stdin(Stdio::piped())
@@ -851,10 +864,13 @@ fn drive_external_adapter(
         "projectScopeId": input.project_scope_id,
         "question": input.question,
         "context": input.context,
+        "system": crate::agent::guidance::native_guidance(&input.mode),
         "mode": input.mode,
         "access": input.access,
         "root": input.root.to_string_lossy(),
         "mcpUrl": mcp_url,
+        "toolTransport": tool_transport,
+        "cliCommand": env::var("FNSCOPE_CLI_COMMAND").unwrap_or_else(|_| "fnscope".to_owned()),
     });
     if let Some(mut stdin) = child.stdin.take() {
         let line = format!("{}\n", request);
@@ -1240,6 +1256,14 @@ mod tests {
             &script,
             r#"#!/bin/sh
 read line
+case "$line" in
+  *'"system":"You are fnscope'*'Mode: build'*) ;;
+  *) printf '%s\n' '{"type":"error","message":"missing native system guidance"}'; exit 0;;
+esac
+case "$line" in
+  *'"toolTransport":"mcp"'*) ;;
+  *) printf '%s\n' '{"type":"error","message":"missing tool transport"}'; exit 0;;
+esac
 printf '%s\n' '{"type":"trace","stage":"adapter.start","message":"adapter saw turn"}'
 printf '%s\n' '{"type":"session","id":"thread_42"}'
 printf '%s\n' '{"type":"event","event":{"kind":"ThoughtDelta","payload":{"step":1,"text":"Think"}}}'
@@ -1292,6 +1316,7 @@ printf '%s\n' '{"type":"final","content":"external done"}'
                 question: "do it".to_owned(),
                 context: String::new(),
                 cancel: fnscope_agent::CancelToken::new(),
+                tool_transport: None,
                 engine: &engine,
             },
         )
