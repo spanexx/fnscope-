@@ -10,6 +10,7 @@ use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
 use crate::agent::stream;
 use crate::agent::trace::Tracer;
+use crate::assistant::{AssistantUsage, TurnUsage};
 use fnscope_agent::events::args_preview;
 use fnscope_agent::{
     AgentEvent, CancelToken, Effect, PermissionGate, PermissionReply, TaskItem, ToolCall,
@@ -1661,6 +1662,30 @@ fn invalidated_paths(input: &Value, data: &Value) -> Vec<String> {
     paths
 }
 
+/// Maps an OpenCode `tokens` object; cache reads are reported separately.
+fn tokens_usage(tokens: Option<&Value>) -> Option<AssistantUsage> {
+    let tokens = tokens?;
+    let number = |key: &str| tokens.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let input = number("input");
+    let output = number("output");
+    let reasoning = number("reasoning");
+    let cached = tokens
+        .pointer("/cache/read")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = tokens
+        .get("total")
+        .and_then(Value::as_u64)
+        .unwrap_or(input + output + reasoning);
+    Some(AssistantUsage {
+        input_tokens: input,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        cached_tokens: cached,
+        total_tokens: total,
+    })
+}
+
 /// Per-call bookkeeping so polling snapshots emit each event exactly once.
 #[derive(Default)]
 struct ToolTrack {
@@ -1700,6 +1725,12 @@ struct TurnState {
     next_step: usize,
     tools: HashMap<String, ToolTrack>,
     tasks: Vec<TaskItem>,
+    /// Newest model id reported by message info (`provider/model`).
+    model: Option<String>,
+    /// Per-message token totals; later snapshots replace earlier ones.
+    usage_messages: HashMap<String, AssistantUsage>,
+    /// Per-step-finish token totals, the fallback when message info has none.
+    usage_steps: HashMap<String, AssistantUsage>,
 }
 
 impl TurnState {
@@ -1712,6 +1743,65 @@ impl TurnState {
             next_step: 1,
             tools: HashMap::new(),
             tasks: Vec::new(),
+            model: None,
+            usage_messages: HashMap::new(),
+            usage_steps: HashMap::new(),
+        }
+    }
+
+    /// Records the model and token snapshot carried by one message info object.
+    fn observe_message_usage(&mut self, message_id: &str, info: &Value) {
+        let provider = info
+            .get("providerID")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let model = info
+            .get("modelID")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !model.is_empty() {
+            self.model = Some(if provider.is_empty() {
+                model.to_owned()
+            } else {
+                format!("{provider}/{model}")
+            });
+        }
+        if let Some(usage) = tokens_usage(info.get("tokens")) {
+            if !usage.is_empty() {
+                self.usage_messages.insert(message_id.to_owned(), usage);
+            }
+        }
+    }
+
+    /// Records one step-finish part's token snapshot, deduped by part id.
+    fn observe_step_usage(&mut self, part_id: &str, part: &Value) {
+        if let Some(usage) = tokens_usage(part.get("tokens")) {
+            if !usage.is_empty() {
+                self.usage_steps.insert(part_id.to_owned(), usage);
+            }
+        }
+    }
+
+    /// Turn totals: per-message snapshots win, step-finish parts are the fallback.
+    fn turn_usage(&self) -> TurnUsage {
+        let source = if self.usage_messages.is_empty() {
+            &self.usage_steps
+        } else {
+            &self.usage_messages
+        };
+        let mut usage = AssistantUsage::default();
+        for entry in source.values() {
+            usage.input_tokens += entry.input_tokens;
+            usage.output_tokens += entry.output_tokens;
+            usage.reasoning_tokens += entry.reasoning_tokens;
+            usage.cached_tokens += entry.cached_tokens;
+            usage.total_tokens += entry.total_tokens;
+        }
+        TurnUsage {
+            model: self.model.clone(),
+            usage,
         }
     }
 
@@ -2047,6 +2137,10 @@ impl TurnState {
     }
 
     fn observe_step_finish(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
+        let part_id = part.get("id").and_then(Value::as_str).unwrap_or("");
+        if !part_id.is_empty() {
+            self.observe_step_usage(part_id, part);
+        }
         let reason = part
             .get("reason")
             .and_then(Value::as_str)
@@ -2107,6 +2201,7 @@ impl TurnState {
                 continue;
             }
             self.assistant_messages.insert(message_id.to_owned());
+            self.observe_message_usage(message_id, info);
             self.ensure_step(message_id, emitter);
             let parts = message
                 .get("parts")
@@ -2144,6 +2239,7 @@ impl TurnState {
                 }
                 if info.get("role").and_then(Value::as_str) == Some("assistant") {
                     self.assistant_messages.insert(message_id.to_owned());
+                    self.observe_message_usage(message_id, info);
                     self.ensure_step(message_id, emitter);
                 }
             }
@@ -2228,6 +2324,7 @@ pub fn run_turn(
     manager: &OpencodeManager,
     input: OpencodeTurnInput,
 ) -> anyhow::Result<AgentTurnResult> {
+    let started = Instant::now();
     let scope_id = format!("s{}", input.assistant_seq);
     input.store.open_agent_scope(
         &scope_id,
@@ -2283,14 +2380,20 @@ pub fn run_turn(
 
     let result = run_sidecar_turn(manager, &input, &mut emitter);
     manager.clear_active_tracer(&input.project_scope_id);
-    let (reason, answer) = match result {
-        Ok((reason, answer)) => {
+    let (reason, answer, turn_usage) = match result {
+        Ok(done) => {
+            let (reason, answer, usage) = done;
             tracer.record(
                 "turn.finish",
-                format!("reason={reason} answerChars={}", answer.chars().count()),
+                format!(
+                    "reason={reason} answerChars={} model={} tokens={}",
+                    answer.chars().count(),
+                    usage.model.as_deref().unwrap_or("none"),
+                    usage.usage.total_tokens
+                ),
                 None,
             );
-            (reason, answer)
+            (reason, answer, usage)
         }
         Err(error) => {
             tracer.record(
@@ -2298,7 +2401,11 @@ pub fn run_turn(
                 clip_text(&error.to_string(), 600),
                 Some(json!({ "error": error.to_string() })),
             );
-            ("error", format!("OpenCode sidecar failed: {error}"))
+            (
+                "error",
+                format!("OpenCode sidecar failed: {error}"),
+                TurnUsage::default(),
+            )
         }
     };
     let status = if reason == "final" {
@@ -2312,6 +2419,16 @@ pub fn run_turn(
         status,
         Some(&answer),
         None,
+    )?;
+    let usage_json = (!turn_usage.usage.is_empty())
+        .then(|| serde_json::to_string(&turn_usage.usage).ok())
+        .flatten();
+    input.store.set_assistant_message_meta(
+        &input.session_id,
+        input.assistant_seq,
+        turn_usage.model.as_deref(),
+        usage_json.as_deref(),
+        Some(started.elapsed().as_millis() as i64),
     )?;
     emitter.emit(AgentEvent::ScopeSealed {
         reason: reason.to_owned(),
@@ -2339,6 +2456,9 @@ pub fn run_turn(
             _ => "error",
         },
         wrote: emitter.wrote,
+        model: turn_usage.model,
+        usage: (!turn_usage.usage.is_empty()).then_some(turn_usage.usage),
+        duration_ms: started.elapsed().as_millis() as i64,
     })
 }
 
@@ -2817,7 +2937,7 @@ fn run_sidecar_turn(
     manager: &OpencodeManager,
     input: &OpencodeTurnInput,
     emitter: &mut Emitter,
-) -> anyhow::Result<(&'static str, String)> {
+) -> anyhow::Result<(&'static str, String, TurnUsage)> {
     let tracer = emitter.tracer.clone();
     let trace = |stage: &str, message: String, data: Option<Value>| {
         if let Some(tracer) = tracer.as_deref() {
@@ -2980,6 +3100,7 @@ fn run_sidecar_turn(
             return Ok((
                 "error",
                 "OpenCode turn timed out before the session became idle.".to_owned(),
+                state.turn_usage(),
             ));
         }
 
@@ -3192,7 +3313,8 @@ fn run_sidecar_turn(
         );
         answer
     });
-    Ok((reason, answer))
+    let usage = state.turn_usage();
+    Ok((reason, answer, usage))
 }
 
 /// Maps the loop's terminal state to the sealed scope reason.
@@ -4071,6 +4193,28 @@ mod tests {
         assert_eq!(prune_stale_in(&root, Duration::ZERO), 2);
         assert!(!stale.exists() && !fresh.exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tokens_usage_maps_cache_reads_and_provider_total() {
+        let tokens = json!({
+            "total": 24923,
+            "input": 469,
+            "output": 150,
+            "reasoning": 496,
+            "cache": { "write": 0, "read": 23808 }
+        });
+        let usage = tokens_usage(Some(&tokens)).expect("usage");
+        assert_eq!(usage.input_tokens, 469);
+        assert_eq!(usage.output_tokens, 150);
+        assert_eq!(usage.reasoning_tokens, 496);
+        assert_eq!(usage.cached_tokens, 23808);
+        assert_eq!(usage.total_tokens, 24923);
+
+        // Older snapshots may omit `total`; the components still add up.
+        let fallback = tokens_usage(Some(&json!({ "input": 10, "output": 5 }))).expect("fallback");
+        assert_eq!(fallback.total_tokens, 15);
+        assert!(tokens_usage(None).is_none());
     }
 
     #[test]

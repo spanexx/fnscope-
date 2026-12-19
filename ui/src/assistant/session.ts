@@ -188,6 +188,11 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
       content,
       seq: message.seq,
       status: message.status,
+      ...(message.model ? { model: message.model } : {}),
+      ...(message.usage ? { usage: message.usage } : {}),
+      ...(typeof message.durationMs === 'number' && message.durationMs > 0
+        ? { durationMs: message.durationMs }
+        : {}),
       ...(actions.length ? { actions } : {}),
       ...(message.role === 'user' && message.replyToSeq
         ? {

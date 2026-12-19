@@ -3273,6 +3273,9 @@ async fn answer_in_scope(
                         assistant_seq: Some(archived.assistant_seq),
                         assistant_status: Some(result.status),
                         wrote: result.wrote,
+                        model: result.model,
+                        usage: result.usage,
+                        duration_ms: Some(result.duration_ms),
                     })
                     .into_response(),
                     Ok(Err(error)) => assistant_error(
@@ -3365,6 +3368,9 @@ async fn answer_in_scope(
                         assistant_seq: Some(archived.assistant_seq),
                         assistant_status: Some(result.status),
                         wrote: result.wrote,
+                        model: result.model,
+                        usage: result.usage,
+                        duration_ms: Some(result.duration_ms),
                     })
                     .into_response(),
                     Ok(Err(error)) => assistant_error(
@@ -3424,6 +3430,9 @@ async fn answer_in_scope(
                     assistant_seq: Some(archived.assistant_seq),
                     assistant_status: Some(result.status),
                     wrote: result.wrote,
+                    model: result.model,
+                    usage: result.usage,
+                    duration_ms: Some(result.duration_ms),
                 })
                 .into_response(),
                 Ok(Err(error)) => assistant_error(
@@ -3579,6 +3588,9 @@ async fn answer_in_scope(
         assistant_seq,
         assistant_status,
         wrote: false,
+        model: None,
+        usage: None,
+        duration_ms: None,
     })
     .into_response()
 }
@@ -4250,6 +4262,9 @@ fn assistant_error(status: StatusCode, message: String) -> Response {
             assistant_seq: None,
             assistant_status: None,
             wrote: false,
+            model: None,
+            usage: None,
+            duration_ms: None,
         }),
     )
         .into_response()
@@ -4274,6 +4289,9 @@ fn assistant_error_archived(
             assistant_seq: archived.map(|archived| archived.assistant_seq),
             assistant_status: archived.map(|_| assistant_status.to_owned()),
             wrote: false,
+            model: None,
+            usage: None,
+            duration_ms: None,
         }),
     )
         .into_response()

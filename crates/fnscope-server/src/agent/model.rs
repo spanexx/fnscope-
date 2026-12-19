@@ -3,9 +3,9 @@
 //! Providers receive the native tool list from the one registry; prose is final
 //! and is never parsed for a fenced action block.
 
-use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply};
+use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply, TurnUsage};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
 const MAX_TRANSCRIPT_CHARS: usize = 240_000;
@@ -27,6 +27,8 @@ pub struct FenceModel {
     mode: String,
     /// Signature of the newest tool observation whose images were delivered.
     last_image_signature: Option<String>,
+    /// Model and token usage accumulated across this turn's backend calls.
+    usage: Arc<Mutex<TurnUsage>>,
 }
 
 impl FenceModel {
@@ -37,6 +39,7 @@ impl FenceModel {
         history: Vec<AssistantMessage>,
         context: String,
         image: Option<String>,
+        usage: Arc<Mutex<TurnUsage>>,
     ) -> Self {
         Self {
             backend,
@@ -47,7 +50,20 @@ impl FenceModel {
             last_reasoning: None,
             mode: "build".to_owned(),
             last_image_signature: None,
+            usage,
         }
+    }
+
+    /// Adds the backend's latest model/token report to the turn total.
+    fn record_usage(&self) {
+        let Some(observed) = self.backend.last_usage() else {
+            return;
+        };
+        let mut accumulated = self
+            .usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        accumulated.merge(observed);
     }
 }
 
@@ -71,6 +87,7 @@ impl AgentModel for FenceModel {
                 .collect::<Vec<_>>(),
             &images,
         )?;
+        self.record_usage();
         self.interpret(raw)
     }
 
@@ -95,6 +112,7 @@ impl AgentModel for FenceModel {
             &images,
             on_delta,
         )?;
+        self.record_usage();
         self.interpret(raw)
     }
 
@@ -325,6 +343,66 @@ mod tests {
     }
 
     #[test]
+    fn fence_model_accumulates_backend_usage_across_steps() {
+        struct UsageBackend;
+        impl AssistantBackend for UsageBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+
+            fn answer_with_tools(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                _tools: &[serde_json::Value],
+            ) -> Result<BackendReply, String> {
+                Ok(BackendReply::Text {
+                    text: "ok".to_owned(),
+                    reasoning: None,
+                })
+            }
+
+            fn last_usage(&self) -> Option<crate::assistant::BackendUsage> {
+                Some(crate::assistant::BackendUsage {
+                    model: Some("model-x".to_owned()),
+                    usage: crate::assistant::AssistantUsage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        total_tokens: 15,
+                        ..crate::assistant::AssistantUsage::default()
+                    },
+                })
+            }
+        }
+
+        let usage = Arc::new(Mutex::new(TurnUsage::default()));
+        let mut model = FenceModel::new(
+            Arc::new(UsageBackend),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::clone(&usage),
+        );
+        let transcript = vec![TranscriptMessage::user("hi")];
+        model.complete(&transcript, &[], &[]).expect("first");
+        model.complete(&transcript, &[], &[]).expect("second");
+        let total = usage.lock().expect("usage").clone();
+        assert_eq!(total.model.as_deref(), Some("model-x"));
+        assert_eq!(total.usage.input_tokens, 20);
+        assert_eq!(total.usage.output_tokens, 10);
+        assert_eq!(total.usage.total_tokens, 30);
+    }
+
+    #[test]
     fn tool_image_content_reaches_the_next_model_step_once() {
         let capture = Arc::new(CaptureBackend {
             images: Mutex::new(Vec::new()),
@@ -336,6 +414,7 @@ mod tests {
             Vec::new(),
             "ctx".to_owned(),
             None,
+            Arc::new(Mutex::new(TurnUsage::default())),
         );
         let mut tool = TranscriptMessage::tool("ui.captureViewport: ok -> captured");
         tool.attachments.push(ToolContent::Image {

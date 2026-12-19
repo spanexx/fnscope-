@@ -662,6 +662,7 @@ pub fn run_external_turn(
 ) -> anyhow::Result<AgentTurnResult> {
     let engine = input.engine;
     let engine_id = engine.manifest.id.clone();
+    let started = Instant::now();
     let scope_id = format!("s{}", input.assistant_seq);
     input.store.open_agent_scope(
         &scope_id,
@@ -753,6 +754,13 @@ pub fn run_external_turn(
         Some(&answer),
         None,
     )?;
+    input.store.set_assistant_message_meta(
+        &input.session_id,
+        input.assistant_seq,
+        Some(&engine_id),
+        None,
+        Some(started.elapsed().as_millis() as i64),
+    )?;
     emit_raw(
         &input.store,
         &tracer,
@@ -782,6 +790,9 @@ pub fn run_external_turn(
             _ => "error",
         },
         wrote,
+        model: Some(engine_id),
+        usage: None,
+        duration_ms: started.elapsed().as_millis() as i64,
     })
 }
 

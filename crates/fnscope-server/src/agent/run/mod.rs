@@ -30,7 +30,7 @@ use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::trace::TraceSymbolTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::agent::ui_bridge::{SseUiBridge, UiBridgeTransport};
-use crate::assistant::{AssistantBackend, AssistantMessage};
+use crate::assistant::{AssistantBackend, AssistantMessage, AssistantUsage, TurnUsage};
 use fnscope_agent::{
     controller, AgentEvent, ControllerConfig, DiscoverHandler, EventSink, ExternalHarness,
     SealingReason, TaskOutcome, TaskRequest, TaskTool, TodoWriteHandler, ToolHandler, ToolRegistry,
@@ -38,7 +38,8 @@ use fnscope_agent::{
 use fnscope_store::Store;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Everything one turn needs from the already-built assistant layers.
 pub struct TurnInput {
@@ -84,6 +85,12 @@ pub struct AgentTurnResult {
     pub reason: &'static str,
     /// True when a write/patch tool changed the workspace.
     pub wrote: bool,
+    /// Engine-reported model for this turn, when captured.
+    pub model: Option<String>,
+    /// Token usage for this turn, when the engine reported it.
+    pub usage: Option<AssistantUsage>,
+    /// Wall time spent inside the turn in milliseconds.
+    pub duration_ms: i64,
 }
 
 /// Runs one bounded ReAct turn and persists its scope, events and reply.
@@ -99,6 +106,7 @@ pub fn run_turn_with_ui(
     input: TurnInput,
     ui: Option<Arc<dyn UiBridgeTransport>>,
 ) -> anyhow::Result<AgentTurnResult> {
+    let started = Instant::now();
     let scope_id = format!("s{}", input.assistant_seq);
     let ui = ui.unwrap_or_else(|| {
         Arc::new(SseUiBridge::new(
@@ -144,7 +152,7 @@ pub fn run_turn_with_ui(
         cancel: input.cancel.clone(),
         ui: Arc::clone(&ui),
     });
-    let (outcome, wrote) = execute_scope_with_ui(
+    let (outcome, wrote, turn_usage) = execute_scope_with_ui(
         &scope_id,
         input.assistant_seq,
         &input.mode,
@@ -171,12 +179,23 @@ pub fn run_turn_with_ui(
         SealingReason::Final => "complete",
         _ => "interrupted",
     };
+    let duration_ms = started.elapsed().as_millis() as i64;
     input.store.update_assistant_message(
         &input.session_id,
         input.assistant_seq,
         status,
         Some(&outcome.answer),
         None,
+    )?;
+    let usage_json = (!turn_usage.usage.is_empty())
+        .then(|| serde_json::to_string(&turn_usage.usage).ok())
+        .flatten();
+    input.store.set_assistant_message_meta(
+        &input.session_id,
+        input.assistant_seq,
+        turn_usage.model.as_deref(),
+        usage_json.as_deref(),
+        Some(duration_ms),
     )?;
     input.store.seal_agent_scope(
         &input.session_id,
@@ -191,6 +210,9 @@ pub fn run_turn_with_ui(
         status: status.to_owned(),
         reason: outcome.reason.as_str(),
         wrote,
+        model: turn_usage.model,
+        usage: (!turn_usage.usage.is_empty()).then_some(turn_usage.usage),
+        duration_ms,
     })
 }
 
@@ -217,7 +239,7 @@ fn execute_scope_with_ui(
     cancel: fnscope_agent::CancelToken,
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
-) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool)> {
+) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool, TurnUsage)> {
     let annotation_turn =
         question.contains("@annotation") || context.contains("Annotation context (");
     let harness = harness.filter(|_| !annotation_turn);
@@ -234,7 +256,8 @@ fn execute_scope_with_ui(
     );
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
-    let mut model = FenceModel::new(backend, system, history, context, image);
+    let usage = Arc::new(Mutex::new(TurnUsage::default()));
+    let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage));
     let mut sink = StoreSink {
         store: Arc::clone(store),
         session_id: session_id.to_owned(),
@@ -261,7 +284,11 @@ fn execute_scope_with_ui(
     if let Some(error) = sink.error {
         anyhow::bail!("could not persist an agent event: {error}");
     }
-    Ok((outcome, sink.wrote))
+    let turn_usage = usage
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    Ok((outcome, sink.wrote, turn_usage))
 }
 
 /// Builds the tool registry for one scope; only the parent gets `task`.
