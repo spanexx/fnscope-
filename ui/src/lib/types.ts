@@ -935,3 +935,79 @@ export interface AiTestResult {
   error?: string;
   latencyMs: number;
 }
+
+/** How a watcher reacts to a check verdict. */
+export type WatcherMode = 'nudge' | 'auto_continue' | 'audit_only';
+
+/** One manual-check outcome; a malformed server answer reads as halt. */
+export type WatcherVerdict = 'continue' | 'nudge' | 'halt' | 'complete';
+
+/** One finding stored by a watcher run; `key` is stable across re-runs. */
+export interface WatcherFinding {
+  key: string;
+  severity: 'error' | 'warn' | 'info';
+  title: string;
+  detail: string;
+}
+
+/** One watcher profile as the server returns it (camelCase view). */
+export interface WatcherProfileView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  engineId: string;
+  model?: string | null;
+  thinking?: string | null;
+  instructions: string;
+  allowedTools: string[];
+  mode: WatcherMode;
+  countdownSeconds: number;
+  presenceAware: boolean;
+  maxConsecutiveTurns: number;
+  sessionPolicy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One profile joined with this project's enablement and last run state. */
+export interface WatcherScopeView {
+  profile: WatcherProfileView;
+  enabled: boolean;
+  lastSessionId?: string;
+  consecutiveTurns: number;
+  lastFinding?: string;
+}
+
+/** Body of GET /api/watchers. */
+export interface WatcherProfileListResponse {
+  watchers: WatcherProfileView[];
+}
+
+/** Body of GET /api/scopes/{id}/watchers. */
+export interface WatcherScopeListResponse {
+  watchers: WatcherScopeView[];
+}
+
+/** Body of POST /api/scopes/{id}/watchers/{watcher_id}/run. */
+export interface WatcherRunResponse {
+  ok: boolean;
+  verdict: WatcherVerdict;
+  rationale: string;
+  nextPrompt?: string;
+  findings: WatcherFinding[];
+  sessionId?: string;
+}
+
+/** All-optional body for PUT /api/watchers/{id}; omitted fields keep their value. */
+export interface WatcherProfileUpdate {
+  name?: string;
+  engineId?: string;
+  model?: string;
+  thinking?: string;
+  instructions?: string;
+  allowedTools?: string[];
+  mode?: WatcherMode;
+  countdownSeconds?: number;
+  presenceAware?: boolean;
+  maxConsecutiveTurns?: number;
+}

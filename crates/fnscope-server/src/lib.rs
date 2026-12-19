@@ -55,6 +55,7 @@ mod terminal;
 mod types;
 mod voice;
 mod watcher;
+mod watchers;
 mod workspace;
 
 pub use workspace::{
@@ -418,6 +419,27 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/changes/review",
             post(scoped_review_changes),
+        )
+        .route(
+            "/api/watchers",
+            get(watcher_profiles).post(watcher_profile_create),
+        )
+        .route(
+            "/api/watchers/{id}",
+            put(watcher_profile_update).delete(watcher_profile_delete),
+        )
+        .route("/api/scopes/{id}/watchers", get(scoped_watchers))
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/enable",
+            post(scoped_watcher_enable),
+        )
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/run",
+            post(scoped_watcher_run),
+        )
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/reset",
+            post(scoped_watcher_reset),
         )
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
         .route(
@@ -4377,6 +4399,328 @@ async fn scoped_review_changes(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("review task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/watchers - every watcher profile.
+async fn watcher_profiles(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = state.registry.store() else {
+        return Json(json!({ "watchers": [] })).into_response();
+    };
+    match tokio::task::spawn_blocking(move || store.list_watcher_profiles()).await {
+        Ok(Ok(profiles)) => {
+            let watchers: Vec<Value> = profiles.iter().map(watchers::profile_view).collect();
+            Json(json!({ "watchers": watchers })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list watchers: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher list task failed: {error}"),
+        ),
+    }
+}
+
+/// Keeps a watcher mode inside the documented set.
+fn watcher_mode(value: Option<&str>) -> Result<String, String> {
+    match value.map(str::trim).unwrap_or("") {
+        "" | "nudge" => Ok("nudge".to_owned()),
+        "auto_continue" => Ok("auto_continue".to_owned()),
+        "audit_only" => Ok("audit_only".to_owned()),
+        other => Err(format!("unknown watcher mode: {other}")),
+    }
+}
+
+/// POST /api/watchers - create one watcher profile.
+async fn watcher_profile_create(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<watchers::WatcherProfileBody>,
+) -> Response {
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let name = body.name.as_deref().map(str::trim).unwrap_or("");
+    if name.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "name is required".to_owned());
+    }
+    let mode = match watcher_mode(body.mode.as_deref()) {
+        Ok(mode) => mode,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let profile = fnscope_store::WatcherProfile {
+        id: String::new(),
+        name: name.to_owned(),
+        enabled: true,
+        engine_id: body.engine_id.unwrap_or_default().trim().to_owned(),
+        model: body.model.filter(|value| !value.trim().is_empty()),
+        thinking: body.thinking.filter(|value| !value.trim().is_empty()),
+        instructions: body.instructions.unwrap_or_default(),
+        allowed_tools_json: watchers::tools_json(body.allowed_tools.as_deref()),
+        mode,
+        countdown_seconds: body.countdown_seconds.unwrap_or(20).clamp(5, 3600),
+        presence_aware: body.presence_aware.unwrap_or(true),
+        max_consecutive_turns: body.max_consecutive_turns.unwrap_or(5).clamp(1, 50),
+        session_policy: "persistent".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    match tokio::task::spawn_blocking(move || store.create_watcher_profile(&profile)).await {
+        Ok(Ok(stored)) => Json(watchers::profile_view(&stored)).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create the watcher: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher create task failed: {error}"),
+        ),
+    }
+}
+
+/// PUT /api/watchers/{id} - update one watcher profile.
+async fn watcher_profile_update(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<watchers::WatcherProfileBody>,
+) -> Response {
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    let mode = match watcher_mode(body.mode.as_deref()) {
+        Ok(mode) => mode,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let name = body.name.as_deref().map(str::trim).map(str::to_owned);
+    let engine = body.engine_id.as_deref().map(str::trim).map(str::to_owned);
+    let model = body.model.filter(|value| !value.trim().is_empty());
+    let thinking = body.thinking.filter(|value| !value.trim().is_empty());
+    let instructions = body.instructions;
+    let tools = body
+        .allowed_tools
+        .as_deref()
+        .map(|tools| watchers::tools_json(Some(tools)));
+    let countdown = body.countdown_seconds.map(|value| value.clamp(5, 3600));
+    let max_turns = body.max_consecutive_turns.map(|value| value.clamp(1, 50));
+    let presence_aware = body.presence_aware;
+    let updated = tokio::task::spawn_blocking(move || {
+        store.update_watcher_profile(
+            &id,
+            name.as_deref(),
+            None,
+            engine.as_deref(),
+            model.as_deref(),
+            thinking.as_deref(),
+            instructions.as_deref(),
+            tools.as_deref(),
+            Some(&mode),
+            countdown,
+            presence_aware,
+            max_turns,
+        )
+    })
+    .await;
+    match updated {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not update the watcher: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher update task failed: {error}"),
+        ),
+    }
+}
+
+/// DELETE /api/watchers/{id} - remove one watcher profile.
+async fn watcher_profile_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(store) = state.registry.store() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the system store is unavailable".to_owned(),
+        );
+    };
+    match tokio::task::spawn_blocking(move || store.delete_watcher_profile(&id)).await {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not delete the watcher: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher delete task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/scopes/{id}/watchers - profiles joined with this project's state.
+async fn scoped_watchers(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return Json(json!({ "watchers": [] })).into_response();
+    };
+    let project_scope = scope.id.clone();
+    let listed = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
+        let profiles = store.list_watcher_profiles()?;
+        let states = store.list_watcher_scope_states(&project_scope)?;
+        Ok(profiles
+            .iter()
+            .map(|profile| {
+                let state = states.iter().find(|state| state.watcher_id == profile.id);
+                watchers::scope_watcher_view(profile, state)
+            })
+            .collect())
+    })
+    .await;
+    match listed {
+        Ok(Ok(rows)) => Json(json!({ "watchers": rows })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list project watchers: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher scope task failed: {error}"),
+        ),
+    }
+}
+
+/// Body of the enable route.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatcherEnableBody {
+    /// Whether this watcher runs on this project.
+    #[serde(default)]
+    enabled: bool,
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/enable - per-project switch.
+async fn scoped_watcher_enable(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+    Json(body): Json<WatcherEnableBody>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let project_scope = scope.id.clone();
+    let enabled = body.enabled;
+    match tokio::task::spawn_blocking(move || {
+        store.set_watcher_scope_enabled(&project_scope, &watcher_id, enabled)
+    })
+    .await
+    {
+        Ok(Ok(())) => Json(json!({ "ok": true, "enabled": enabled })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not toggle the watcher: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher toggle task failed: {error}"),
+        ),
+    }
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/run - zero-token manual check.
+async fn scoped_watcher_run(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let profile = match store.get_watcher_profile(&watcher_id) {
+        Ok(Some(profile)) => profile,
+        Ok(None) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                format!("unknown watcher: {watcher_id}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not load the watcher: {error}"),
+            )
+        }
+    };
+    match tokio::task::spawn_blocking(move || watchers::run_manual_check(&store, &scope, &profile))
+        .await
+    {
+        Ok(Ok(run)) => Json(run).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher check failed: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher check task failed: {error}"),
+        ),
+    }
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/reset - forget the mapped session.
+async fn scoped_watcher_reset(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let project_scope = scope.id.clone();
+    match tokio::task::spawn_blocking(move || {
+        store.reset_watcher_scope_state(&project_scope, &watcher_id)
+    })
+    .await
+    {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not reset the watcher session: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher reset task failed: {error}"),
         ),
     }
 }
