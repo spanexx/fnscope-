@@ -162,6 +162,7 @@ fn external_defaults() -> EngineCapabilities {
         ui_tools: true,
         images: false,
         resume: true,
+        subagents: false,
     }
 }
 

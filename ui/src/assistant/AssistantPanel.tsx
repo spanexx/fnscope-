@@ -5,6 +5,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Circle,
   Copy,
@@ -34,9 +35,20 @@ import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
-import { fetchAssistantEngine, fetchScopeEvents, fetchScopeTrace } from '../api';
+import {
+  fetchAgentSessionEvents,
+  fetchAgentSessions,
+  fetchAssistantEngine,
+  fetchScopeEvents,
+  fetchScopeTrace,
+} from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
-import { executionScopes, showsReplyBubble, type ExecutionScopeMeta } from './scopes';
+import {
+  executionScopeEventMeta,
+  executionScopes,
+  showsReplyBubble,
+  type ExecutionScopeMeta,
+} from './scopes';
 import {
   pendingPermissions,
   scopeEventSteps,
@@ -45,6 +57,13 @@ import {
   type ScopeEventStep,
 } from './agentEvents';
 import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import {
+  sessionBreadcrumb,
+  sessionIsReadOnly,
+  sessionKindLabel,
+  sessionSiblings,
+  sessionStatusLabel,
+} from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
 import ModelBrowser from '../ai/ModelBrowser';
 import {
@@ -57,7 +76,12 @@ import {
   variantLabel,
 } from '../ai/models';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
-import type { AgentTraceEntry, AssistantEngineInfo } from '../lib/types';
+import type {
+  AgentEventView,
+  AgentSessionView,
+  AgentTraceEntry,
+  AssistantEngineInfo,
+} from '../lib/types';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
 import { composerContextLabel, latestArchivedSeq, replySnippet } from './composer';
@@ -195,6 +219,15 @@ export default function AssistantPanel({
   const [copiedSession, setCopiedSession] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+  /** fnscope session tree for this project, loaded while the drawer is open. */
+  const [sessions, setSessions] = useState<AgentSessionView[]>([]);
+  /** Whether the compact Sessions strip under the header is expanded. */
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  /** Non-main session opened read-only in the thread area; null is the orchestrator. */
+  const [viewingSessionId, setViewingSessionId] = useState<string | null>(null);
+  const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
+  const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
+  const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
 
   const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
   const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
@@ -258,6 +291,55 @@ export default function AssistantPanel({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId, sessionId, turns.length, busy]);
+
+  // The session tree is drawer state: reload it on open and on every project
+  // switch, and drop a selection that belonged to the previous project.
+  useEffect(() => {
+    setViewingSessionId(null);
+    setSessionsOpen(false);
+    if (!open || !scope || scope.compatibility) {
+      setSessions([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    fetchAgentSessions(scope, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setSessions(rows);
+      })
+      .catch(() => {
+        // Older servers have no session route; the drawer simply lists none.
+        if (!controller.signal.aborted) setSessions([]);
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId]);
+
+  // A selected session reads through the same event projection as a turn scope.
+  useEffect(() => {
+    if (!open || !scope || scope.compatibility || !viewingSessionId) {
+      setSessionEvents([]);
+      setSessionEventsError(null);
+      setSessionEventsLoading(false);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setSessionEventsLoading(true);
+    setSessionEventsError(null);
+    fetchAgentSessionEvents(scope, viewingSessionId, controller.signal)
+      .then((response) => {
+        if (!controller.signal.aborted) setSessionEvents(response.events);
+      })
+      .catch((caught: unknown) => {
+        if (controller.signal.aborted) return;
+        setSessionEvents([]);
+        setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSessionEventsLoading(false);
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId, viewingSessionId]);
 
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
   const engineName =
@@ -449,6 +531,14 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
   const scopes = useMemo(() => executionScopes(turns), [turns]);
+  /** Only non-main rows get a pill; the orchestrator is the default view. */
+  const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
+  const viewingSession = viewingSessionId
+    ? sessions.find((row) => row.id === viewingSessionId)
+    : undefined;
+  const sessionSiblingRows = viewingSession
+    ? sessionSiblings(sessions, viewingSession.id)
+    : [];
   const composerLabel = composerContextLabel(fn);
   const latestSeq = latestArchivedSeq(turns);
   const canSend = configured !== false && question.trim().length > 0;
@@ -1265,6 +1355,17 @@ export default function AssistantPanel({
               {shortenSessionId(externalSessionId)}
             </button>
           ) : null}
+          {nonMainSessions.length ? (
+            <button
+              type="button"
+              aria-expanded={sessionsOpen}
+              onClick={() => setSessionsOpen((current) => !current)}
+              title="Open a sub-agent or watcher session read-only"
+              className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted transition-colors hover:border-accent/50 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              Sessions {nonMainSessions.length}
+            </button>
+          ) : null}
           <div className="flex shrink-0 items-center gap-0.5">
             <IconButton
               label="Clear Working Focus"
@@ -1350,6 +1451,33 @@ export default function AssistantPanel({
             </IconButton>
           </div>
         </header>
+
+        {sessionsOpen && nonMainSessions.length ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line bg-panel/60 px-3 py-1.5">
+            <span className="mr-1 font-mono text-[9px] uppercase tracking-[0.12em] text-faint">
+              Sessions
+            </span>
+            {nonMainSessions.map((row) => (
+              <button
+                key={row.id}
+                type="button"
+                data-session-entry={row.id}
+                onClick={() => {
+                  setViewingSessionId(row.id);
+                  setSessionsOpen(false);
+                }}
+                title={`${sessionKindLabel(row.sessionKind)} \u00b7 ${sessionStatusLabel(row.status)}`}
+                className={`max-w-[240px] truncate rounded border px-1.5 py-0.5 font-mono text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  viewingSessionId === row.id
+                    ? 'border-accent/40 bg-accent/15 text-accent'
+                    : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
+                }`}
+              >
+                {sessionKindLabel(row.sessionKind)} {'\u00b7'} {row.label.trim() || row.id}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <section
           data-blueprint-panel
@@ -1459,6 +1587,69 @@ export default function AssistantPanel({
           aria-live="polite"
         >
           <div ref={contentRef} className="space-y-3">
+          {viewingSession ? (
+            <div data-session-viewer={viewingSession.id} className="min-w-0">
+              <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 border-b border-line bg-surface/95 px-3 py-2 backdrop-blur">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-session-back
+                    onClick={() => setViewingSessionId(null)}
+                    title="Back to the orchestrator"
+                    className="inline-flex min-w-0 items-center gap-1 rounded border border-line bg-panel/70 px-1.5 py-0.5 text-[11.5px] text-muted transition-colors hover:border-accent/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 truncate">
+                      {sessionBreadcrumb(sessions, viewingSession.id)}
+                    </span>
+                  </button>
+                  <span className="ml-auto shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted">
+                    {sessionKindLabel(viewingSession.sessionKind)} {'\u00b7'}{' '}
+                    {sessionStatusLabel(viewingSession.status)}
+                  </span>
+                </div>
+                {sessionSiblingRows.length ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {sessionSiblingRows.map((row) => (
+                      <button
+                        key={row.id}
+                        type="button"
+                        data-session-sibling={row.id}
+                        onClick={() => setViewingSessionId(row.id)}
+                        title={`${sessionKindLabel(row.sessionKind)} \u00b7 ${sessionStatusLabel(row.status)}`}
+                        className="max-w-[220px] truncate rounded border border-line bg-panel px-1.5 py-0.5 font-mono text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        {sessionKindLabel(row.sessionKind)} {'\u00b7'} {row.label.trim() || row.id}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              {sessionEventsLoading ? (
+                <p className="flex items-center gap-2 px-1 text-[11.5px] text-muted">
+                  <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
+                  Reading session events…
+                </p>
+              ) : sessionEventsError ? (
+                <p
+                  role="alert"
+                  className="rounded border border-err/35 bg-err/10 px-2 py-1 text-[11.5px] leading-4 text-ink"
+                >
+                  {sessionEventsError}
+                </p>
+              ) : sessionEvents.length ? (
+                renderScope(
+                  { id: -1, role: 'assistant', content: '', events: sessionEvents },
+                  executionScopeEventMeta(sessionEvents, viewingSession.eventScopeId || 's1')
+                )
+              ) : (
+                <p className="px-1 text-[11.5px] text-faint">
+                  No events recorded for this session yet.
+                </p>
+              )}
+            </div>
+          ) : (
+          <>
           {configured === false ? (
             <div className="rounded-md border border-warn/35 bg-warn/10 p-2.5 text-[13.5px] leading-[1.55] text-ink">
               <div className="mb-1 flex items-center gap-1.5 font-medium">
@@ -1619,6 +1810,8 @@ export default function AssistantPanel({
               ) : null}
             </div>
           ) : null}
+          </>
+          )}
           </div>
         </div>
 
@@ -1740,6 +1933,17 @@ export default function AssistantPanel({
         ) : null}
 
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
+          {sessionIsReadOnly(viewingSession) ? (
+            <div
+              data-session-readonly
+              className="flex items-start gap-2 rounded-lg border border-line bg-panel px-2.5 py-2"
+            >
+              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
+              <p className="min-w-0 text-[11.5px] leading-4 text-muted">
+                Read-only sub-agent session - message the orchestrator to steer or redirect.
+              </p>
+            </div>
+          ) : (
           <AssistantComposer
             variant="docked"
             value={question}
@@ -1978,6 +2182,7 @@ export default function AssistantPanel({
               </>
             }
           />
+          )}
         </div>
       {logOpen ? (
         <div

@@ -409,6 +409,11 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             get(scoped_agent_stream),
         )
         .route("/api/scopes/{id}/events", get(scoped_graph_events))
+        .route("/api/scopes/{id}/sessions", get(scoped_agent_sessions))
+        .route(
+            "/api/scopes/{id}/sessions/{session_id}/events",
+            get(scoped_agent_session_events),
+        )
         .route("/api/scopes/{id}/changes", get(scoped_project_changes))
         .route(
             "/api/scopes/{id}/changes/review",
@@ -2850,6 +2855,38 @@ async fn answer_in_scope(
     let Some(scope) = state.registry.scope(scope_id) else {
         return unknown_scope(scope_id);
     };
+    // A sub-agent (or watcher) session is read-only: only the orchestrator may steer it.
+    if let Some(target) = request
+        .target_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let Some(store) = state.registry.store() else {
+            return unknown_scope(scope_id);
+        };
+        match store.get_agent_session(&scope.id, target) {
+            Ok(Some(session)) if session.interaction_mode != "interactive" => {
+                return assistant_error(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "session {target} is read-only ({}); message the orchestrator to steer it",
+                        session.interaction_mode
+                    ),
+                )
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return assistant_error(StatusCode::NOT_FOUND, format!("unknown session: {target}"))
+            }
+            Err(error) => {
+                return assistant_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not resolve the target session: {error}"),
+                )
+            }
+        }
+    }
     let question = match assistant::normalize_question(&request.question) {
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
@@ -3741,6 +3778,27 @@ fn persist_ask_start(
         None,
         Some(&user.id),
     )?;
+    // One navigable tree row per project: the orchestrator row follows the newest
+    // turn's scope, so the drawer can always open the live session.
+    let now = chrono::Utc::now().to_rfc3339();
+    store.register_agent_session(&fnscope_store::AgentSession {
+        id: String::new(),
+        project_scope_id: session.scope_id.clone(),
+        session_kind: "main".to_owned(),
+        parent_session_id: None,
+        parent_action_id: None,
+        owner_key: Some("main".to_owned()),
+        engine_id: String::new(),
+        external_session_id: None,
+        event_scope_id: format!("s{}", assistant.seq),
+        label: "Orchestrator".to_owned(),
+        interaction_mode: "interactive".to_owned(),
+        model: None,
+        thinking: None,
+        status: "idle".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+    })?;
     let session_id = session.id.clone();
     let messages = store.list_assistant_messages(&session_id, MAX_SESSION_MESSAGES)?;
     Ok(ArchivedAsk {
@@ -3864,6 +3922,130 @@ async fn scoped_agent_scope_events(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("scope event task failed: {error}"),
+        ),
+    }
+}
+
+/// One session row as the browser consumes it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentSessionView {
+    id: String,
+    project_scope_id: String,
+    session_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_key: Option<String>,
+    engine_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    external_session_id: Option<String>,
+    event_scope_id: String,
+    label: String,
+    interaction_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<String>,
+    status: String,
+    created_at: String,
+    updated_at: String,
+}
+
+impl From<fnscope_store::AgentSession> for AgentSessionView {
+    fn from(session: fnscope_store::AgentSession) -> Self {
+        Self {
+            id: session.id,
+            project_scope_id: session.project_scope_id,
+            session_kind: session.session_kind,
+            parent_session_id: session.parent_session_id,
+            parent_action_id: session.parent_action_id,
+            owner_key: session.owner_key,
+            engine_id: session.engine_id,
+            external_session_id: session.external_session_id,
+            event_scope_id: session.event_scope_id,
+            label: session.label,
+            interaction_mode: session.interaction_mode,
+            model: session.model,
+            thinking: session.thinking,
+            status: session.status,
+            created_at: session.created_at,
+            updated_at: session.updated_at,
+        }
+    }
+}
+
+/// GET /api/scopes/{id}/sessions - the project's session tree.
+async fn scoped_agent_sessions(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return Json(json!({ "sessions": [] })).into_response();
+    };
+    let project_scope = scope.id.clone();
+    let listed =
+        tokio::task::spawn_blocking(move || store.list_agent_sessions(&project_scope)).await;
+    match listed {
+        Ok(Ok(sessions)) => {
+            let sessions: Vec<AgentSessionView> =
+                sessions.into_iter().map(AgentSessionView::from).collect();
+            Json(json!({ "sessions": sessions })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list sessions: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("session list task failed: {error}"),
+        ),
+    }
+}
+
+/// GET /api/scopes/{id}/sessions/{session_id}/events - one session's event rows.
+async fn scoped_agent_session_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, session_id)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let key = session_scope_key(&scope);
+    let project_scope = scope.id.clone();
+    let session_id = session_id.trim().to_owned();
+    let loaded = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<agent::store::ScopeEventsResponse> {
+            let Some(session) = store.get_assistant_session(&key)? else {
+                anyhow::bail!("no assistant session for this project");
+            };
+            let Some(target) = store.get_agent_session(&project_scope, &session_id)? else {
+                anyhow::bail!("unknown session: {session_id}");
+            };
+            agent::store::load_scope_events(&store, &session.id, &target.event_scope_id, 0)
+        },
+    )
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(StatusCode::NOT_FOUND, error.to_string()),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("session event task failed: {error}"),
         ),
     }
 }
@@ -5966,6 +6148,72 @@ mod tests {
         )
         .expect("temporary AI config must be writable");
         path.to_path_buf()
+    }
+
+    #[tokio::test]
+    async fn session_routes_list_the_tree_and_reject_read_only_prompts() {
+        let (state, _root, dir) = assistant_store_state(None);
+        let store = state.registry.store().expect("store");
+        let project_scope = state.registry.scopes().first().expect("scope").id.clone();
+        let child = store
+            .register_agent_session(&fnscope_store::AgentSession {
+                id: String::new(),
+                project_scope_id: project_scope.clone(),
+                session_kind: "subagent".to_owned(),
+                parent_session_id: Some("parent".to_owned()),
+                parent_action_id: Some("call-1".to_owned()),
+                owner_key: Some("subagent:ses_child".to_owned()),
+                engine_id: "opencode".to_owned(),
+                external_session_id: Some("ses_child".to_owned()),
+                event_scope_id: "s1.1".to_owned(),
+                label: "Ledger drafts".to_owned(),
+                interaction_mode: "read_only".to_owned(),
+                model: None,
+                thinking: None,
+                status: "running".to_owned(),
+                created_at: "2026-12-19T00:00:00Z".to_owned(),
+                updated_at: "2026-12-19T00:00:00Z".to_owned(),
+            })
+            .expect("child session");
+        let app = build_router(state);
+
+        let listed = body_json(
+            call(
+                app.clone(),
+                Request::builder()
+                    .uri(format!("/api/scopes/{project_scope}/sessions"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await,
+        )
+        .await;
+        let rows = listed["sessions"].as_array().expect("sessions");
+        assert!(
+            rows.iter()
+                .any(|row| row["id"] == child.id.as_str() && row["interactionMode"] == "read_only"),
+            "child row missing: {listed}"
+        );
+
+        let refused = call(
+            app,
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/scopes/{project_scope}/assistant"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "fnId": "",
+                        "question": "steer the child",
+                        "targetSessionId": child.id,
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

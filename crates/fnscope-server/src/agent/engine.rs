@@ -48,6 +48,8 @@ pub struct EngineCapabilities {
     pub images: bool,
     /// Can resume a durable external session across turns.
     pub resume: bool,
+    /// Can spawn and report sub-agent sessions this engine exposes.
+    pub subagents: bool,
 }
 
 impl Default for EngineCapabilities {
@@ -59,6 +61,7 @@ impl Default for EngineCapabilities {
             ui_tools: true,
             images: false,
             resume: true,
+            subagents: false,
         }
     }
 }
@@ -421,6 +424,7 @@ impl EngineRegistry {
                     ui_tools: true,
                     images: true,
                     resume: true,
+                    subagents: false,
                 },
             },
             EngineDescriptor {
@@ -442,6 +446,7 @@ impl EngineRegistry {
                     ui_tools: true,
                     images: false,
                     resume: true,
+                    subagents: true,
                 },
             },
         ];
@@ -592,7 +597,7 @@ pub struct ExternalTurnInput<'a> {
     /// Registered adapter.
     pub engine: &'a ExternalEngine,
     /// Coordinator that syncs external edits before sealing; tests may omit it.
-    pub rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
+    pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
 
 /// Last-resort trace log path for an external adapter turn.
@@ -1151,6 +1156,7 @@ impl EngineDriver for BuiltinDriver {
                 ui_tools: true,
                 images: true,
                 resume: true,
+                subagents: false,
             },
         }
     }

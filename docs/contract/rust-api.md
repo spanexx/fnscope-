@@ -2926,3 +2926,65 @@ Server rescan coordination:
   get a left accent bar and wash. `ToastProvider.push` accepts an optional
   `{ label, onClick }` action.
 
+## 52. Session tree, read-only sub-agent viewer and orchestrator guidance (2026-12-19, additive)
+
+Store schema 26 adds one table; `engine_sessions` is unchanged:
+
+```rust
+pub struct AgentSession {
+    pub id: String, pub project_scope_id: String,
+    pub session_kind: String,            // main | subagent | watcher
+    pub parent_session_id: Option<String>,
+    pub parent_action_id: Option<String>,
+    pub owner_key: Option<String>,       // main, subagent:<sid>, watcher:<id>
+    pub engine_id: String,
+    pub external_session_id: Option<String>,
+    pub event_scope_id: String,          // s4 or s2.1
+    pub label: String,
+    pub interaction_mode: String,        // interactive | read_only | supervised
+    pub model: Option<String>, pub thinking: Option<String>,
+    pub status: String,                 // running | idle | completed | failed | cancelled
+    pub created_at: String, pub updated_at: String,
+}
+
+pub fn register_agent_session(&self, session: &AgentSession) -> Result<AgentSession>;
+pub fn list_agent_sessions(&self, project_scope_id: &str) -> Result<Vec<AgentSession>>;
+pub fn get_agent_session(&self, project_scope_id: &str, id: &str) -> Result<Option<AgentSession>>;
+pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
+    status: Option<&str>, label: Option<&str>,
+    external_session_id: Option<&str>, event_scope_id: Option<&str>) -> Result<()>;
+```
+
+- `agent_sessions` has an index on `project_scope_id` and a unique partial index on
+  `(project_scope_id, owner_key) WHERE owner_key IS NOT NULL`; registering an existing
+  owner updates that row. An empty `id` gets `fs_<hex>` from the store.
+- Every ask upserts the `main` row (`owner_key = "main"`, interactive, event scope
+  `s<assistantSeq>`).
+- HTTP: `GET /api/scopes/{id}/sessions` -> `{ sessions: AgentSessionView[] }`;
+  `GET /api/scopes/{id}/sessions/{session_id}/events` -> the `ScopeEventsResponse`
+  projection of that session's event scope (404 unknown).
+- `AssistantRequest.targetSessionId?: String`: a `read_only` (subagent) or
+  `supervised` (watcher) target returns HTTP 403 `{ok:false,error}`; unknown 404;
+  interactive main proceeds. This enforces read-only on the server, not only the UI.
+- `EngineCapabilities.subagents: bool` (serde default false; OpenCode true; built-in and
+  external false). `agent/guidance.rs` appends a capability-gated orchestrator block:
+  the direct path for tiny jobs, the orchestrator path (decompose, delegate, verify)
+  only when sub-agents exist, or a sequential fallback that forbids naming a spawn
+  tool. `native_guidance(mode)` keeps the no-subagent behavior; OpenCode uses
+  `native_guidance_with(mode, true)`.
+- OpenCode child sessions: a `task` tool part carrying `state.metadata.sessionId`
+  registers a `subagent` row (`read_only`, `parentActionId = call id`,
+  `eventScopeId = s<parent>.<k>`) and opens that child scope. Child message/part
+  frames are routed through a separate emitter into the child scope and excluded
+  from the parent's final answer; the `task`'s own rows stay in the parent. Cancelling
+  the parent aborts every child session and marks its row `cancelled`.
+- UI: `AgentSessionView` types, `fetchAgentSessions`/`fetchAgentSessionEvents`,
+  pure `ui/src/assistant/sessionViewer.ts` (breadcrumb, siblings, read-only,
+  kind/status labels). The drawer opens any session with the same scope renderer, a
+  sticky breadcrumb/sibling header and Back; a `read_only` session replaces the
+  composer with a read-only banner. The five `ViewId` values are unchanged.
+- Deviations from the source prompt: actor identity is carried by the child scope and
+  its `agent_sessions` row instead of new `StreamEvent` fields (no envelope change,
+  so the following watcher work can extend it deliberately); Step ids are positional
+  `step-N` (1-based) in this tree.
+

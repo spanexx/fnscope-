@@ -29,7 +29,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 25;
+pub const STORE_SCHEMA_VERSION: i64 = 26;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -212,6 +212,43 @@ pub struct AssistantMessage {
     pub usage_json: Option<String>,
     /// Wall time the engine spent on this turn in milliseconds.
     pub duration_ms: Option<i64>,
+}
+
+/// One session in a project's session tree: the main assistant, a sub-agent or a watcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSession {
+    /// Stable `fs_<hex>` identity; generated when the caller leaves it empty.
+    pub id: String,
+    /// Canonical project root that owns this session.
+    pub project_scope_id: String,
+    /// `main`, `subagent` or `watcher`.
+    pub session_kind: String,
+    /// Parent session for a delegated child.
+    pub parent_session_id: Option<String>,
+    /// Tool call that spawned a child session.
+    pub parent_action_id: Option<String>,
+    /// Stable owner key such as `watcher:<profile_id>`; repeats upsert this row.
+    pub owner_key: Option<String>,
+    /// Engine that runs the session, e.g. `opencode`, `codex` or `builtin`.
+    pub engine_id: String,
+    /// Engine-owned session id, when the engine reports one.
+    pub external_session_id: Option<String>,
+    /// Execution scope id (`s4` or `s2.1`) whose events belong to this session.
+    pub event_scope_id: String,
+    /// Human-readable label shown in the drawer.
+    pub label: String,
+    /// `interactive`, `read_only` or `supervised`.
+    pub interaction_mode: String,
+    /// Model id used for the session, when known.
+    pub model: Option<String>,
+    /// Thinking level used for the session, when known.
+    pub thinking: Option<String>,
+    /// `running`, `idle`, `completed`, `failed` or `cancelled`.
+    pub status: String,
+    /// Creation instant.
+    pub created_at: String,
+    /// Last write instant.
+    pub updated_at: String,
 }
 
 /// One Execution Scope: a durable `s<assistantSeq>` or child `s<parent>.<k>` record.
@@ -759,6 +796,28 @@ impl Store {
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (session_id, tool, pattern)
             );
+            CREATE TABLE IF NOT EXISTS agent_sessions (
+                id TEXT PRIMARY KEY,
+                project_scope_id TEXT NOT NULL,
+                session_kind TEXT NOT NULL,
+                parent_session_id TEXT,
+                parent_action_id TEXT,
+                owner_key TEXT,
+                engine_id TEXT NOT NULL,
+                external_session_id TEXT,
+                event_scope_id TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                interaction_mode TEXT NOT NULL,
+                model TEXT,
+                thinking TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS agent_sessions_project
+                ON agent_sessions(project_scope_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_owner
+                ON agent_sessions(project_scope_id, owner_key) WHERE owner_key IS NOT NULL;
             CREATE TABLE IF NOT EXISTS symbol_breadcrumbs (
                 root TEXT NOT NULL,
                 scope_id TEXT NOT NULL,
@@ -3596,6 +3655,178 @@ impl Store {
         Ok(())
     }
 
+    /// Registers one session in a project's session tree, upserting by owner key.
+    ///
+    /// A row with the same `(project_scope_id, owner_key)` keeps its id and
+    /// creation instant; only its mutable fields are refreshed. An empty id is
+    /// filled with a generated `fs_<hex>` value.
+    pub fn register_agent_session(&self, session: &AgentSession) -> Result<AgentSession> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        if let Some(owner_key) = session.owner_key.as_deref() {
+            let changed = transaction.execute(
+                "UPDATE agent_sessions
+                 SET label = ?3,
+                     interaction_mode = ?4,
+                     model = ?5,
+                     thinking = ?6,
+                     status = ?7,
+                     external_session_id = ?8,
+                     event_scope_id = ?9,
+                     updated_at = ?10
+                 WHERE project_scope_id = ?1 AND owner_key = ?2",
+                params![
+                    &session.project_scope_id,
+                    owner_key,
+                    &session.label,
+                    &session.interaction_mode,
+                    &session.model,
+                    &session.thinking,
+                    &session.status,
+                    &session.external_session_id,
+                    &session.event_scope_id,
+                    &now
+                ],
+            )?;
+            if changed > 0 {
+                let stored = transaction
+                    .query_row(
+                        "SELECT id, project_scope_id, session_kind, parent_session_id,
+                                parent_action_id, owner_key, engine_id, external_session_id,
+                                event_scope_id, label, interaction_mode, model, thinking,
+                                status, created_at, updated_at
+                         FROM agent_sessions
+                         WHERE project_scope_id = ?1 AND owner_key = ?2",
+                        params![&session.project_scope_id, owner_key],
+                        map_agent_session,
+                    )
+                    .optional()?
+                    .context("agent session disappeared during register")?;
+                transaction.commit()?;
+                return Ok(stored);
+            }
+        }
+        let id = if session.id.trim().is_empty() {
+            new_assistant_id("fs")
+        } else {
+            session.id.clone()
+        };
+        transaction.execute(
+            "INSERT INTO agent_sessions
+                 (id, project_scope_id, session_kind, parent_session_id, parent_action_id,
+                  owner_key, engine_id, external_session_id, event_scope_id, label,
+                  interaction_mode, model, thinking, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                &id,
+                &session.project_scope_id,
+                &session.session_kind,
+                &session.parent_session_id,
+                &session.parent_action_id,
+                &session.owner_key,
+                &session.engine_id,
+                &session.external_session_id,
+                &session.event_scope_id,
+                &session.label,
+                &session.interaction_mode,
+                &session.model,
+                &session.thinking,
+                &session.status,
+                &session.created_at,
+                &session.updated_at
+            ],
+        )?;
+        let stored = transaction
+            .query_row(
+                "SELECT id, project_scope_id, session_kind, parent_session_id, parent_action_id,
+                        owner_key, engine_id, external_session_id, event_scope_id, label,
+                        interaction_mode, model, thinking, status, created_at, updated_at
+                 FROM agent_sessions WHERE project_scope_id = ?1 AND id = ?2",
+                params![&session.project_scope_id, &id],
+                map_agent_session,
+            )
+            .optional()?
+            .context("agent session disappeared during register")?;
+        transaction.commit()?;
+        Ok(stored)
+    }
+
+    /// Lists a project's sessions with the main session first, then created_at ascending.
+    pub fn list_agent_sessions(&self, project_scope_id: &str) -> Result<Vec<AgentSession>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, project_scope_id, session_kind, parent_session_id, parent_action_id,
+                    owner_key, engine_id, external_session_id, event_scope_id, label,
+                    interaction_mode, model, thinking, status, created_at, updated_at
+             FROM agent_sessions
+             WHERE project_scope_id = ?1
+             ORDER BY CASE WHEN session_kind = 'main' THEN 0 ELSE 1 END, created_at ASC",
+        )?;
+        let rows = statement.query_map([project_scope_id], map_agent_session)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    /// Reads one session from a project's tree by id.
+    pub fn get_agent_session(
+        &self,
+        project_scope_id: &str,
+        id: &str,
+    ) -> Result<Option<AgentSession>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT id, project_scope_id, session_kind, parent_session_id, parent_action_id,
+                        owner_key, engine_id, external_session_id, event_scope_id, label,
+                        interaction_mode, model, thinking, status, created_at, updated_at
+                 FROM agent_sessions WHERE project_scope_id = ?1 AND id = ?2",
+                params![project_scope_id, id],
+                map_agent_session,
+            )
+            .optional()?)
+    }
+
+    /// Updates only the named mutable fields of one session and stamps `updated_at`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_agent_session(
+        &self,
+        project_scope_id: &str,
+        id: &str,
+        status: Option<&str>,
+        label: Option<&str>,
+        external_session_id: Option<&str>,
+        event_scope_id: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE agent_sessions
+             SET status = COALESCE(?3, status),
+                 label = COALESCE(?4, label),
+                 external_session_id = COALESCE(?5, external_session_id),
+                 event_scope_id = COALESCE(?6, event_scope_id),
+                 updated_at = ?7
+             WHERE project_scope_id = ?1 AND id = ?2",
+            params![
+                project_scope_id,
+                id,
+                status,
+                label,
+                external_session_id,
+                event_scope_id,
+                now
+            ],
+        )?;
+        if changed == 0 {
+            bail!("unknown agent session: {id} in {project_scope_id}");
+        }
+        Ok(())
+    }
+
     /// Replaces the workspace-wide breadcrumb index after one linking pass.
     pub fn replace_symbol_breadcrumbs(&self, rows: &[SymbolBreadcrumb]) -> Result<()> {
         let mut connection = self.lock();
@@ -3985,6 +4216,10 @@ impl Store {
         transaction.execute(
             "DELETE FROM agent_scopes
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
+            [&key],
+        )?;
+        transaction.execute(
+            "DELETE FROM agent_sessions WHERE project_scope_id = ?1",
             [&key],
         )?;
         transaction.execute(
@@ -7674,6 +7909,28 @@ fn map_agent_scope(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentScope> {
         opened_at: row.get(7)?,
         sealed_at: row.get(8)?,
         seal_reason: row.get(9)?,
+    })
+}
+
+/// Maps one `agent_sessions` row in the shared column order.
+fn map_agent_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentSession> {
+    Ok(AgentSession {
+        id: row.get(0)?,
+        project_scope_id: row.get(1)?,
+        session_kind: row.get(2)?,
+        parent_session_id: row.get(3)?,
+        parent_action_id: row.get(4)?,
+        owner_key: row.get(5)?,
+        engine_id: row.get(6)?,
+        external_session_id: row.get(7)?,
+        event_scope_id: row.get(8)?,
+        label: row.get(9)?,
+        interaction_mode: row.get(10)?,
+        model: row.get(11)?,
+        thinking: row.get(12)?,
+        status: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
@@ -12042,10 +12299,10 @@ mod tests {
     }
 
     #[test]
-    fn schema_25_has_the_change_ledger_tables_and_indexes() {
-        let dir = TestDir::new("schema-25");
+    fn schema_26_has_the_change_ledger_tables_and_indexes() {
+        let dir = TestDir::new("schema-26");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
-        assert_eq!(STORE_SCHEMA_VERSION, 25);
+        assert_eq!(STORE_SCHEMA_VERSION, 26);
         let connection = store.lock();
         for table in ["graph_change_events", "graph_function_changes"] {
             let count: i64 = connection
@@ -12346,5 +12603,314 @@ mod tests {
         .expect("parse step ids");
         assert_eq!(step_ids["added"], serde_json::json!(["step-3"]));
         assert_eq!(step_ids["removed"], serde_json::json!([]));
+    }
+
+    /// Builds a complete agent session; tests override one field at a time.
+    fn sample_agent_session(project_scope_id: &str, id: &str) -> AgentSession {
+        AgentSession {
+            id: id.to_owned(),
+            project_scope_id: project_scope_id.to_owned(),
+            session_kind: "main".to_owned(),
+            parent_session_id: None,
+            parent_action_id: None,
+            owner_key: None,
+            engine_id: "opencode".to_owned(),
+            external_session_id: Some("ses_main".to_owned()),
+            event_scope_id: "s1".to_owned(),
+            label: "Orchestrator".to_owned(),
+            interaction_mode: "interactive".to_owned(),
+            model: Some("openai/gpt-5".to_owned()),
+            thinking: Some("high".to_owned()),
+            status: "running".to_owned(),
+            created_at: "2026-12-19T08:00:00Z".to_owned(),
+            updated_at: "2026-12-19T08:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn agent_session_round_trips_every_field() {
+        let dir = TestDir::new("agent-session-round-trip");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut session = sample_agent_session("/projects/one", "fs_roundtrip");
+        session.session_kind = "subagent".to_owned();
+        session.parent_session_id = Some("fs_parent".to_owned());
+        session.parent_action_id = Some("call_7".to_owned());
+        session.owner_key = Some("watcher:profile".to_owned());
+        session.engine_id = "codex".to_owned();
+        session.external_session_id = Some("ext_9".to_owned());
+        session.event_scope_id = "s2.1".to_owned();
+        session.label = "Child".to_owned();
+        session.interaction_mode = "read_only".to_owned();
+        session.model = Some("gpt-5".to_owned());
+        session.thinking = Some("low".to_owned());
+        session.status = "idle".to_owned();
+        session.created_at = "2026-12-19T09:00:00Z".to_owned();
+        session.updated_at = "2026-12-19T09:30:00Z".to_owned();
+
+        let stored = store.register_agent_session(&session).expect("register");
+        assert_eq!(stored, session);
+        assert_eq!(
+            store
+                .get_agent_session("/projects/one", "fs_roundtrip")
+                .expect("get"),
+            Some(session.clone())
+        );
+        assert_eq!(
+            store.list_agent_sessions("/projects/one").expect("list"),
+            vec![session]
+        );
+        assert!(store
+            .get_agent_session("/projects/other", "fs_roundtrip")
+            .expect("other project")
+            .is_none());
+    }
+
+    #[test]
+    fn owner_key_register_upserts_instead_of_duplicating() {
+        let dir = TestDir::new("agent-session-owner");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut first = sample_agent_session("/projects/owner", "");
+        first.owner_key = Some("watcher:profile".to_owned());
+        first.updated_at = "2020-01-01T00:00:00Z".to_owned();
+        let stored = store
+            .register_agent_session(&first)
+            .expect("first register");
+        assert!(
+            stored.id.starts_with("fs_"),
+            "an empty id must be generated, got {:?}",
+            stored.id
+        );
+        assert_eq!(stored.updated_at, first.updated_at);
+
+        let mut second = first.clone();
+        second.id = "fs_ignored".to_owned();
+        second.label = "Renamed".to_owned();
+        second.interaction_mode = "supervised".to_owned();
+        second.model = Some("new-model".to_owned());
+        second.thinking = Some("max".to_owned());
+        second.status = "completed".to_owned();
+        second.external_session_id = Some("ext_new".to_owned());
+        second.event_scope_id = "s4".to_owned();
+        let upserted = store.register_agent_session(&second).expect("upsert");
+        assert_eq!(upserted.id, stored.id, "the owner row keeps its id");
+        assert_eq!(
+            upserted.created_at, stored.created_at,
+            "the creation instant must survive an upsert"
+        );
+        assert_ne!(
+            upserted.updated_at, stored.updated_at,
+            "an upsert must refresh updated_at"
+        );
+        assert_eq!(upserted.label, "Renamed");
+        assert_eq!(upserted.interaction_mode, "supervised");
+        assert_eq!(upserted.model.as_deref(), Some("new-model"));
+        assert_eq!(upserted.thinking.as_deref(), Some("max"));
+        assert_eq!(upserted.status, "completed");
+        assert_eq!(upserted.external_session_id.as_deref(), Some("ext_new"));
+        assert_eq!(upserted.event_scope_id, "s4");
+        assert_eq!(
+            store
+                .list_agent_sessions("/projects/owner")
+                .expect("list")
+                .len(),
+            1,
+            "the owner key must not duplicate the row"
+        );
+
+        let mut anonymous = sample_agent_session("/projects/owner", "fs_a");
+        anonymous.owner_key = None;
+        store
+            .register_agent_session(&anonymous)
+            .expect("anonymous one");
+        anonymous.id = "fs_b".to_owned();
+        store
+            .register_agent_session(&anonymous)
+            .expect("anonymous two");
+        assert_eq!(
+            store
+                .list_agent_sessions("/projects/owner")
+                .expect("list")
+                .len(),
+            3,
+            "a missing owner key always inserts"
+        );
+    }
+
+    #[test]
+    fn empty_agent_session_ids_are_generated_distinctly_and_keep_fields() {
+        let dir = TestDir::new("agent-session-generated-id");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let template = sample_agent_session("/projects/generated", "");
+        let first = store
+            .register_agent_session(&template)
+            .expect("first register");
+        let second = store
+            .register_agent_session(&template)
+            .expect("second register");
+        assert!(first.id.starts_with("fs_"), "got {:?}", first.id);
+        assert!(second.id.starts_with("fs_"), "got {:?}", second.id);
+        assert_ne!(
+            first.id, second.id,
+            "two empty ids must be generated distinctly"
+        );
+        assert_eq!(first.project_scope_id, template.project_scope_id);
+        assert_eq!(first.session_kind, template.session_kind);
+        assert_eq!(first.engine_id, template.engine_id);
+        assert_eq!(first.label, template.label);
+        assert_eq!(first.interaction_mode, template.interaction_mode);
+        assert_eq!(first.status, template.status);
+        assert_eq!(first.created_at, template.created_at);
+        assert_eq!(first.updated_at, template.updated_at);
+    }
+
+    #[test]
+    fn agent_session_list_puts_main_first_then_oldest() {
+        let dir = TestDir::new("agent-session-order");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut child_late = sample_agent_session("/projects/order", "fs_child_late");
+        child_late.session_kind = "subagent".to_owned();
+        child_late.created_at = "2026-12-19T10:00:00Z".to_owned();
+        let mut main = sample_agent_session("/projects/order", "fs_main");
+        main.created_at = "2026-12-19T11:00:00Z".to_owned();
+        let mut child_early = sample_agent_session("/projects/order", "fs_child_early");
+        child_early.session_kind = "watcher".to_owned();
+        child_early.created_at = "2026-12-19T09:00:00Z".to_owned();
+        for session in [&child_late, &main, &child_early] {
+            store.register_agent_session(session).expect("register");
+        }
+        let ids: Vec<String> = store
+            .list_agent_sessions("/projects/order")
+            .expect("list")
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(ids, vec!["fs_main", "fs_child_early", "fs_child_late"]);
+    }
+
+    #[test]
+    fn agent_session_update_changes_only_named_fields() {
+        let dir = TestDir::new("agent-session-update");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut original = sample_agent_session("/projects/update", "fs_update");
+        original.updated_at = "2020-01-01T00:00:00Z".to_owned();
+        let stored = store.register_agent_session(&original).expect("register");
+        store
+            .update_agent_session(
+                "/projects/update",
+                &stored.id,
+                Some("completed"),
+                Some("Done"),
+                None,
+                None,
+            )
+            .expect("first update");
+        let updated = store
+            .get_agent_session("/projects/update", &stored.id)
+            .expect("get")
+            .expect("row");
+        assert_eq!(updated.status, "completed");
+        assert_eq!(updated.label, "Done");
+        assert_eq!(updated.external_session_id, stored.external_session_id);
+        assert_eq!(updated.event_scope_id, stored.event_scope_id);
+        assert_eq!(updated.model, stored.model);
+        assert_ne!(updated.updated_at, stored.updated_at);
+
+        store
+            .update_agent_session(
+                "/projects/update",
+                &stored.id,
+                None,
+                None,
+                Some("ext_2"),
+                Some("s9"),
+            )
+            .expect("second update");
+        let updated = store
+            .get_agent_session("/projects/update", &stored.id)
+            .expect("get")
+            .expect("row");
+        assert_eq!(updated.status, "completed", "an unnamed field must stay");
+        assert_eq!(updated.label, "Done", "an unnamed field must stay");
+        assert_eq!(updated.external_session_id.as_deref(), Some("ext_2"));
+        assert_eq!(updated.event_scope_id, "s9");
+    }
+
+    #[test]
+    fn agent_session_update_rejects_unknown_ids() {
+        let dir = TestDir::new("agent-session-missing");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        assert!(store
+            .update_agent_session(
+                "/projects/none",
+                "fs_missing",
+                Some("idle"),
+                None,
+                None,
+                None
+            )
+            .is_err());
+        let stored = store
+            .register_agent_session(&sample_agent_session("/projects/known", "fs_known"))
+            .expect("register");
+        assert!(
+            store
+                .update_agent_session(
+                    "/projects/other",
+                    &stored.id,
+                    Some("idle"),
+                    None,
+                    None,
+                    None
+                )
+                .is_err(),
+            "a session id is only valid inside its own project"
+        );
+    }
+
+    #[test]
+    fn forget_removes_agent_sessions_for_the_project() {
+        let (_dir, store, root) = project_with_store("agent-session-forget");
+        let key = canonical_root(&root).expect("canonical root");
+        store
+            .register_agent_session(&sample_agent_session(&key, "fs_gone"))
+            .expect("register project session");
+        store
+            .register_agent_session(&sample_agent_session("/projects/elsewhere", "fs_kept"))
+            .expect("register other session");
+        assert!(store.forget(&root).expect("forget"));
+        assert!(store.list_agent_sessions(&key).expect("list").is_empty());
+        assert_eq!(
+            store
+                .list_agent_sessions("/projects/elsewhere")
+                .expect("other list")
+                .len(),
+            1,
+            "forget must not touch another project's sessions"
+        );
+    }
+
+    #[test]
+    fn schema_26_has_the_agent_sessions_table_and_indexes() {
+        let dir = TestDir::new("schema-26-sessions");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let connection = store.lock();
+        let table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_sessions'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count table");
+        assert_eq!(table, 1, "agent_sessions must exist");
+        for index in ["agent_sessions_project", "agent_sessions_owner"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .expect("count index");
+            assert_eq!(count, 1, "{index} must exist");
+        }
     }
 }

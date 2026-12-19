@@ -812,7 +812,7 @@ pub struct OpencodeTurnInput {
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
     /// Coordinator that syncs external edits into SQLite before invalidation.
-    pub rescan: Arc<RescanCoordinator>,
+    pub(crate) rescan: Arc<RescanCoordinator>,
 }
 
 /// Sanitizes one path component for a temp config directory.
@@ -1738,6 +1738,14 @@ struct TurnState {
     rescan: Option<Arc<RescanCoordinator>>,
     /// Workspace scope id for the rescan.
     project_scope_id: String,
+    /// OpenCode child session id -> fnscope child scope id.
+    child_sessions: HashMap<String, String>,
+    /// Ledger row id per child session, so cancel can mark it.
+    child_rows: HashMap<String, String>,
+    /// Message ids that belong to a child, excluded from the parent's answer.
+    child_message_ids: HashSet<String>,
+    /// Monotonic child scope suffix within this turn.
+    next_child: usize,
 }
 
 impl TurnState {
@@ -1755,6 +1763,10 @@ impl TurnState {
             usage_steps: HashMap::new(),
             rescan: None,
             project_scope_id: String::new(),
+            child_sessions: HashMap::new(),
+            child_rows: HashMap::new(),
+            child_message_ids: HashSet::new(),
+            next_child: 0,
         }
     }
 
@@ -1927,7 +1939,10 @@ impl TurnState {
         }
         let step_number = self.next_step;
         self.next_step += 1;
-        self.ordered_messages.push(message_id.to_owned());
+        // Child messages stream into their own scope; the parent answer stays theirs-free.
+        if !self.child_message_ids.contains(message_id) {
+            self.ordered_messages.push(message_id.to_owned());
+        }
         self.steps.insert(
             message_id.to_owned(),
             StepTrack {
@@ -2054,6 +2069,72 @@ impl TurnState {
         });
     }
 
+    /// Links one OpenCode child session to its own fnscope scope and tree row.
+    ///
+    /// The child keeps a separate emitter, so its thoughts and tools land in
+    /// `s<parent>.<k>` and never leak into the parent's final answer.
+    fn register_child(
+        &mut self,
+        child_id: &str,
+        call_id: &str,
+        input: &Value,
+        emitter: &mut Emitter,
+    ) {
+        if self.child_sessions.contains_key(child_id) {
+            return;
+        }
+        let Some(assistant_seq) = emitter
+            .scope_id
+            .strip_prefix('s')
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|seq| seq.parse::<i64>().ok())
+        else {
+            return;
+        };
+        self.next_child += 1;
+        let child_scope = format!("{}.{}", emitter.scope_id, self.next_child);
+        let label = input
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("Sub-agent")
+            .to_owned();
+        let _ = emitter.store.open_agent_scope(
+            &child_scope,
+            &emitter.session_id,
+            assistant_seq,
+            Some(&emitter.scope_id),
+            "build",
+            &label,
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        if let Ok(row) = emitter
+            .store
+            .register_agent_session(&fnscope_store::AgentSession {
+                id: String::new(),
+                project_scope_id: self.project_scope_id.clone(),
+                session_kind: "subagent".to_owned(),
+                parent_session_id: None,
+                parent_action_id: Some(call_id.to_owned()),
+                owner_key: Some(format!("subagent:{child_id}")),
+                engine_id: "opencode".to_owned(),
+                external_session_id: Some(child_id.to_owned()),
+                event_scope_id: child_scope.clone(),
+                label,
+                interaction_mode: "read_only".to_owned(),
+                model: None,
+                thinking: None,
+                status: "running".to_owned(),
+                created_at: now.clone(),
+                updated_at: now,
+            })
+        {
+            self.child_rows.insert(child_id.to_owned(), row.id);
+        }
+        self.child_sessions.insert(child_id.to_owned(), child_scope);
+    }
+
     fn observe_tool_part(&mut self, message_id: &str, part: &Value, emitter: &mut Emitter) {
         let tool = part
             .get("tool")
@@ -2099,6 +2180,16 @@ impl TurnState {
             }
             (propose, start, completed, failed)
         };
+        // A task tool names its child session; register it before parts stream in.
+        if tool == "task" {
+            if let Some(child_id) = state
+                .pointer("/metadata/sessionId")
+                .or_else(|| state.pointer("/metadata/session_id"))
+                .and_then(Value::as_str)
+            {
+                self.register_child(child_id, &call_id, &input, emitter);
+            }
+        }
         if propose {
             self.flush_interim_text(message_id, emitter);
             emitter.emit(AgentEvent::ActionProposed {
@@ -2255,9 +2346,23 @@ impl TurnState {
             .and_then(Value::as_str)
             .or_else(|| props.pointer("/info/sessionID").and_then(Value::as_str))
             .or_else(|| props.pointer("/part/sessionID").and_then(Value::as_str));
-        if event_session.is_some_and(|value| value != session_id) {
+        let child_scope = event_session
+            .filter(|value| *value != session_id)
+            .and_then(|value| self.child_sessions.get(value).cloned());
+        if event_session.is_some_and(|value| value != session_id) && child_scope.is_none() {
             return;
         }
+        // Child frames persist into their own scope; they never shape the parent answer.
+        let is_child = child_scope.is_some();
+        let mut child_emitter = child_scope.as_ref().map(|child| {
+            Emitter::with_tracer(
+                Arc::clone(&emitter.store),
+                emitter.session_id.clone(),
+                child.clone(),
+                emitter.tracer.clone(),
+            )
+        });
+        let target = child_emitter.as_mut().unwrap_or(emitter);
         match event_type {
             "message.updated" => {
                 let Some(info) = props.get("info") else {
@@ -2270,9 +2375,12 @@ impl TurnState {
                     return;
                 }
                 if info.get("role").and_then(Value::as_str) == Some("assistant") {
+                    if is_child {
+                        self.child_message_ids.insert(message_id.to_owned());
+                    }
                     self.assistant_messages.insert(message_id.to_owned());
                     self.observe_message_usage(message_id, info);
-                    self.ensure_step(message_id, emitter);
+                    self.ensure_step(message_id, target);
                 }
             }
             "message.part.updated" => {
@@ -2287,9 +2395,12 @@ impl TurnState {
                 {
                     return;
                 }
-                self.ensure_step(message_id, emitter);
+                if is_child {
+                    self.child_message_ids.insert(message_id.to_owned());
+                }
+                self.ensure_step(message_id, target);
                 let part = part.clone();
-                self.observe_part(message_id, &part, emitter);
+                self.observe_part(message_id, &part, target);
             }
             "message.part.delta" => {
                 let Some(message_id) = props.get("messageID").and_then(Value::as_str) else {
@@ -2300,18 +2411,24 @@ impl TurnState {
                 {
                     return;
                 }
+                if is_child {
+                    self.child_message_ids.insert(message_id.to_owned());
+                }
                 let part_id = props.get("partID").and_then(Value::as_str).unwrap_or("");
                 let field = props.get("field").and_then(Value::as_str).unwrap_or("");
                 let delta = props.get("delta").and_then(Value::as_str).unwrap_or("");
-                self.observe_delta(message_id, part_id, field, delta, emitter);
+                self.observe_delta(message_id, part_id, field, delta, target);
             }
             "todo.updated" => {
+                if is_child {
+                    return;
+                }
                 if let Some(todos) = props
                     .get("todos")
                     .and_then(Value::as_array)
                     .or_else(|| props.get("items").and_then(Value::as_array))
                 {
-                    self.observe_todos(todos, emitter);
+                    self.observe_todos(todos, target);
                 }
             }
             _ => {}
@@ -3126,6 +3243,18 @@ fn run_sidecar_turn(
                 None,
             );
             let _ = client.abort(&session_id);
+            // Cascade: a cancelled orchestrator must not leave children burning tokens.
+            for (child_id, row_id) in &state.child_rows {
+                let _ = client.abort(child_id);
+                let _ = input.store.update_agent_session(
+                    &input.project_scope_id,
+                    row_id,
+                    Some("cancelled"),
+                    None,
+                    None,
+                    None,
+                );
+            }
             if let Some(stop) = sse_stop.as_mut() {
                 stop.stop();
             }
@@ -3395,7 +3524,7 @@ fn sidecar_prompt_body(
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
         "agent": agent,
-        "system": crate::agent::guidance::native_guidance(mode),
+        "system": crate::agent::guidance::native_guidance_with(mode, true),
     });
     if let Some((provider, model)) = model {
         body["model"] = json!({ "providerID": provider, "modelID": model });
