@@ -63,3 +63,24 @@ NSIS bundle installed over the per-user desktop install and reopened. The WSL
 browser server on 4310 and the Tauri app (health port 58322) both report
 `ui_hash: 9541104d97643074`, and `bash scripts/check-surfaces.sh` prints
 `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop.
+
+## Live browser run (installed stack top)
+
+A 30,809-char goal ("Room service overhaul", 10 markdown sections) was created in the
+browser workspace on the WSL server (4310) and one read-only assistant turn asked the
+model to page through a truncated goal before summarizing it.
+
+- Archive usage for the turn (m6): 43,873 uncached input + 204,416 cached + 1,236 output +
+  8,502 reasoning = 258,027 total in 2m 22s (model `fnscope/deepseek-v4.1-flash`).
+- Hover headline: `fnscope/deepseek-v4.1-flash · 2m 22s · 43.9k in · 204k cached · 9.7k out`.
+- `goal.get` returned a 4,803-char compact observation for a 62,488-char payload (7.7%):
+  `truncated: true`, 22 outline entries, the INCOMPLETE warning and the spill paging recipe.
+  The model then read the spill file in two pages (5,465 + 5,402 chars), so it covered the
+  whole goal - the investigated failure (planning from ~12% of the document) did not recur.
+- The turn made 12 tool calls (1 `goal.get`, 11 `workspace.read_file`, 9 of them small
+  chunked re-reads of `.agents/goals/GOAL.md` - model behavior, not server) and produced
+  47,082 observation chars. Most prompt cost is still prefix re-send per step; 79% of the
+  turn's tokens were cache reads.
+- The UI's Export session control produced the JSON transcript (1,361,672 bytes), which was
+  retrieved and analyzed. Minor follow-up candidate: the outline shows each heading twice
+  because the payload contains both the goal and its revision snapshot.
