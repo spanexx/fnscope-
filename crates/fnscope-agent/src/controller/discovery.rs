@@ -1,5 +1,6 @@
 //! Progressive tool discovery and the always-available core tools.
 
+use crate::tool_names::resolve_tool_name;
 use crate::tools::{ToolRegistry, ToolSpec};
 use serde_json::{json, Value};
 
@@ -70,10 +71,21 @@ pub(super) fn discover_schemas(
     }
     names.sort();
     names.dedup();
+    // Alias resolution happens against every registered name, not just the ones
+    // already advertised, so a host spelling like `fnscope_upsertDraft` still loads.
+    let known_names: Vec<String> = registry
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
+        .collect();
     let mut found = Vec::new();
     let mut missing = Vec::new();
     for name in names {
-        let Some(spec) = registry.spec(&name) else {
+        let Some(canonical) = resolve_tool_name(&name, &known_names) else {
+            missing.push(name);
+            continue;
+        };
+        let Some(spec) = registry.spec(&canonical) else {
             missing.push(name);
             continue;
         };
@@ -87,4 +99,54 @@ pub(super) fn discover_schemas(
         }));
     }
     (found, missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry_with(names: &[&str]) -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        for name in names {
+            registry.register_spec(ToolSpec::object(name, "test tool", &[]));
+        }
+        registry
+    }
+
+    #[test]
+    fn discover_resolves_canonical_and_mcp_prefixed_names() {
+        let registry = registry_with(&["blueprint.upsertSchema", "blueprint.upsertDraft"]);
+        let mut advertised = Vec::new();
+        let (found, missing) = discover_schemas(
+            &registry,
+            &json!({
+                "tools": [
+                    "blueprint.upsertSchema",
+                    "fnscope_blueprint_upsertSchema",
+                    "fnscope_upsertDraft"
+                ]
+            }),
+            &mut advertised,
+        );
+        let names: Vec<&str> = found
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(names.contains(&"blueprint.upsertSchema"), "{names:?}");
+        assert!(names.contains(&"blueprint.upsertDraft"), "{names:?}");
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn discover_still_reports_unknown_names() {
+        let registry = registry_with(&["blueprint.upsertSchema"]);
+        let mut advertised = Vec::new();
+        let (found, missing) = discover_schemas(
+            &registry,
+            &json!({ "tools": ["no.such.tool"] }),
+            &mut advertised,
+        );
+        assert!(found.is_empty());
+        assert_eq!(missing, vec!["no.such.tool".to_owned()]);
+    }
 }

@@ -3,6 +3,30 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — token quick wins
+
+### Changed
+
+- `goal.get` keeps normal goals inline but, when the payload is oversized, returns a
+  bounded compact payload with goal metadata, a markdown outline (heading, line, char
+  offset/length), a short preview, an explicit INCOMPLETE warning and a paging recipe for
+  the spilled file instead of a silent head+tail slice; `plan.upsert` echoes only
+  `{planId, title, patchCount}`.
+- Oversized MCP observations keep a tighter spill preview (4,000 head + 1,000 tail) and
+  spill files are removed on server shutdown and project deletion, with the existing
+  24 h startup sweep for stale folders.
+- `blueprint.upsertSchema`, `upsertDraft` and `wireEdge` return compact chainable echoes
+  (`status`, assigned id, name, counts, edge identity) instead of the full saved record;
+  a schema/draft name passed where an id is expected fails with the expected `sch_...` /
+  `fn_...` format and the matching real id.
+- One shared tool-name resolver accepts canonical (`blueprint.upsertSchema`), MCP-prefixed
+  (`fnscope_blueprint_upsertSchema`) and underscore forms plus unambiguous short aliases
+  (`fnscope_upsertDraft`), used by `tools.discover` and MCP dispatch; `tools/list` still
+  advertises only canonical names.
+- The assistant reply headline splits `N in · N cached · N out` when cached reads exist
+  (output includes reasoning), staying `N in · N out` otherwise, with exact component
+  integers in the hover title.
+
 ## Unreleased — persistent read-only watchers
 
 ### Added

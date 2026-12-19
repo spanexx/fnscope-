@@ -876,6 +876,20 @@ pub fn scope_id_for_root(root: &str) -> String {
     format!("project-{hash:016x}")
 }
 
+/// Removes the spill folders of every execution scope archived for one project.
+///
+/// `scope_id` is the assistant session's scope key, which the store keeps as the
+/// canonical project root. Call this before forgetting the project, because its
+/// scope rows cascade with it; a missing folder is not an error.
+pub(crate) fn remove_project_spill(store: &Store, scope_id: &str) {
+    let Ok(scope_ids) = store.agent_scope_ids_for_root(Path::new(scope_id)) else {
+        return;
+    };
+    for execution_scope in scope_ids {
+        let _ = fnscope_agent::spill::remove_scope_dir(&execution_scope);
+    }
+}
+
 /// Builds the whole-DB workspace: every stored project becomes one scope.
 ///
 /// The desktop app calls this directly; the CLI keeps the same construction through a thin
@@ -1042,6 +1056,12 @@ impl WorkspaceServer {
             let _ = sender.send(());
         }
         let _ = self.task.await;
+        // Remove exactly the spill folders this process created; startup still
+        // sweeps folders left by earlier processes. Unit tests run many servers
+        // in one process, where draining this shared registry would delete a
+        // concurrent test's spill folder, so the drain runs only in a real server.
+        #[cfg(not(test))]
+        let _ = fnscope_agent::spill::remove_created_dirs();
         // Stop every agent engine process and remove its temp state before exiting.
         self.state.engines.shutdown_all();
         // `self` drops here; the guard removes server.json only if it still names this pid.
@@ -1302,6 +1322,45 @@ mod tests {
         assert_eq!(relative_display_root("/etc/passwd"), ".");
         assert_eq!(relative_display_root("C:\\Users\\me"), "."); // culture-allow: absolute path: test input
         assert_eq!(relative_display_root("../outside"), ".");
+    }
+
+    #[test]
+    fn project_spill_removal_deletes_archived_agent_scope_folders() {
+        let temp = TempDir::new();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).expect("project root");
+        let store = Store::open(temp.path().join("fnscope.db")).expect("store");
+        store
+            .create_project(
+                &root,
+                &fnscope_model::ProjectBlueprint {
+                    name: "demo".to_owned(),
+                    language: "Rust".to_owned(),
+                    framework: None,
+                    database: None,
+                    notes: None,
+                },
+            )
+            .expect("project");
+        let root_key = fnscope_store::canonical_root(&root).expect("canonical root");
+        let session = store
+            .get_or_create_assistant_session(&root_key)
+            .expect("assistant session");
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let execution_scope = format!("s-test-{}-{stamp}", std::process::id());
+        store
+            .open_agent_scope(&execution_scope, &session.id, 1, None, "build", "test")
+            .expect("agent scope");
+        let path = fnscope_agent::spill::write_file(&execution_scope, "call.json", "{}")
+            .expect("spill file");
+        assert!(path.is_file());
+
+        remove_project_spill(&store, &root_key);
+
+        assert!(!fnscope_agent::spill::scope_dir(&execution_scope).exists());
     }
 
     #[tokio::test]

@@ -38,6 +38,32 @@ export function formatReplyTokens(tokens: number | undefined): string {
   return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
 }
 
+/**
+ * Token headline parts. Cached reads are reported apart from fresh input so a
+ * mostly cached total does not read as billed input; output folds in reasoning.
+ */
+function tokenHeadline(usage: AssistantUsage | undefined): string[] {
+  if (!usage) return [];
+  const input = formatReplyTokens(usage.inputTokens);
+  const cached = formatReplyTokens(usage.cachedTokens);
+  const output = formatReplyTokens(usage.outputTokens + usage.reasoningTokens);
+  if (cached) {
+    const parts: string[] = [];
+    if (input) parts.push(`${input} in`);
+    parts.push(`${cached} cached`);
+    if (output) parts.push(`${output} out`);
+    return parts;
+  }
+  if (input || output) {
+    const parts: string[] = [];
+    if (input) parts.push(`${input} in`);
+    if (output) parts.push(`${output} out`);
+    return parts;
+  }
+  const total = formatReplyTokens(usage.totalTokens);
+  return total ? [`${total} tokens`] : [];
+}
+
 /** Row parts in display order, omitting anything the engine did not report. */
 export function replyMetaItems(meta: ReplyMeta): string[] {
   const items: string[] = [];
@@ -45,8 +71,7 @@ export function replyMetaItems(meta: ReplyMeta): string[] {
   if (model) items.push(model);
   const duration = formatReplyDuration(meta.durationMs);
   if (duration) items.push(duration);
-  const tokens = formatReplyTokens(meta.usage?.totalTokens);
-  if (tokens) items.push(`${tokens} tokens`);
+  items.push(...tokenHeadline(meta.usage));
   return items;
 }
 
@@ -60,9 +85,10 @@ export function replyMetaTitle(meta: ReplyMeta): string {
     const detail: string[] = [];
     const count = (value: number) => value.toLocaleString('en-US');
     if (usage.inputTokens) detail.push(`input ${count(usage.inputTokens)}`);
+    if (usage.cachedTokens) detail.push(`cached ${count(usage.cachedTokens)}`);
     if (usage.outputTokens) detail.push(`output ${count(usage.outputTokens)}`);
     if (usage.reasoningTokens) detail.push(`reasoning ${count(usage.reasoningTokens)}`);
-    if (usage.cachedTokens) detail.push(`cached ${count(usage.cachedTokens)}`);
+    if (usage.totalTokens) detail.push(`total processed ${count(usage.totalTokens)}`);
     if (detail.length) lines.push(detail.join(' \u00b7 '));
   }
   return lines.join('\n');

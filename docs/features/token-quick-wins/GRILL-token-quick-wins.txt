@@ -1,0 +1,75 @@
+GRILL — token quick wins: goal payloads, mutation echoes, tool names, token headline
+Pack: token-quick-wins
+Route: feature-pipeline (stacked on feature/watcher-orchestration)
+Date: 2026-12-19
+Status: Locked
+
+GOAL CONTRACT
+Outcome: the four investigation quick wins land without changing tool-list caching, batch
+APIs or the context envelope: a bounded goal.get with a visible outline and honest
+incompleteness warning; compact mutation echoes and actionable id-vs-name errors; one
+tool-name normalizer with safe aliases; and a UI token headline that separates uncached
+input, cached reads and output.
+Evidence: unit tests for each area, the full workspace/UI gates, before/after byte counts.
+Scope: fnscope-agent (spill/tool/discovery), fnscope-server (tools, mcp bridge, opencode
+naming), ui/src/assistant/replyMeta.ts.
+Authority: design decisions delegated; merge and stable remain human gates.
+
+[agent decision] Corrected file locations
+WHY: The investigation named crates/fnscope-server/src/agent/spill.rs and tool.rs, but
+the real modules are crates/fnscope-agent/src/spill.rs and tool.rs (the server's
+workspace.rs already imports fnscope_agent::spill). Work follows the source.
+SOURCE: glob/read of this worktree.
+
+[agent decision] goal.get builds its own bounded payload before the generic spill
+WHY: The generic spill keeps a blind head+tail slice, which let the model plan from ~12%
+of a 135k goal believing it read everything. goal.get serializes its full payload; above
+the inline budget it returns metadata (id, title, revision, fullChars, totalLines,
+truncated: true), a markdown outline (heading text, line, char offset, length), a 2,000
+char opening preview, an explicit INCOMPLETE warning and a paging recipe using
+workspace.read_file offset/limit on the spillPath. A small goal returns today's exact
+payload.
+SOURCE: m6 evidence (135,813-char goal, never read the spill).
+
+[agent decision] The generic spill preview shrinks to 4,000 head + 1,000 tail
+WHY: The preview is a signpost, not content: the full file is on disk and workspace tools
+page it. Keeping 16k of every oversized MCP result in the prompt was the largest
+recurring payload after tool schemas.
+SOURCE: investigation attribution (tool outputs 21.9% of m6).
+
+[agent decision] Spill cleanup tracks what this process created
+WHY: A process-global registry of scope directories written by spill::write_file lets
+shutdown remove exactly this server's files, while project deletion removes the scopes of
+that project and startup keeps the existing 24 h stale sweep. Deleting by age at shutdown
+would touch a second running server's files.
+SOURCE: existing cleanup_stale call in WorkspaceServer::start.
+
+[agent decision] Compact only the tool observation payloads, never the store or HTTP API
+WHY: The handlers return ToolResult data consumed by the built-in loop and the MCP bridge;
+the store records are unchanged. upsertSchema keeps status/id/name/counts, upsertDraft
+keeps status/id/name/step+edge counts, wireEdge keeps the assigned edge identity, and
+plan.upsert keeps id/title/patch count. Existing UI chips read ids only.
+SOURCE: investigation echo sizes.
+
+[agent decision] id-vs-name errors suggest the real id, never rewrite it
+WHY: Symbolic relation rewriting is explicitly out of scope. A pre-check compares the
+given target with schema ids and names; on a name match the failure says the expected
+`sch_...` format and names the matching id, so one turn fixes it.
+SOURCE: m6 retries on Property/Department relations.
+
+[agent decision] One resolver for canonical, MCP and underscore tool names
+WHY: Two failures came from naming drift (fnscope_upsertDraft hit OpenCode's invalid tool;
+tools.discover got fnscope_blueprint_upsertSchema and returned nothing). A shared
+`resolve_tool_name(raw, known)` accepts exact names, fnscope_ prefixed names, first
+underscore as the namespace separator and unambiguous suffix aliases, and rejects
+ambiguous ones. tools/list still advertises only canonical names.
+SOURCE: prompt requirement 3.
+
+[agent decision] The reply headline splits cached reads from fresh input
+WHY: 365,821 total is 78% cached re-reads; showing it as one number reads as billed input.
+The headline becomes `72.3k in · 284.7k cached · 8.8k out` when cached > 0 and stays
+`{in} in · {out} out` otherwise, with exact integers in the tooltip.
+SOURCE: investigation accounting verdict.
+
+Non-goals: no mid-turn tools/list lazy loading, no applyBatch or symbolic rewriting, no
+OpenCode invalid-tool binary change, no change to opencode.rs token accounting.

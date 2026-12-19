@@ -3031,3 +3031,85 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   auto-continue dispatch and multi-watcher veto are the next item; the read-only
   policy for that wake is plan mode plus limited access.
 
+## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
+
+Observed-payload changes only: store records and HTTP bodies are unchanged. This section
+supersedes the `upsertSchema`/`upsertDraft`/`wireEdge` payload shapes in §35.
+
+### Spill and goal payloads
+
+`fnscope_agent::spill` keeps `INLINE_OBSERVATION_CHARS = 24_000` but the generic preview
+shrinks to `HEAD_PREVIEW_CHARS = 4_000` + `TAIL_PREVIEW_CHARS = 1_000`. Metadata still
+carries `truncated`, `fullChars`, `totalLines`, `headPreview`, `tailPreview`, `hint` and
+`spillPath`; a payload under the threshold is untouched.
+
+```rust
+/// Records a scope whose spill folder this process wrote.
+pub fn record_scope(scope_id: &str);
+/// Scope ids recorded by this process, sorted.
+pub fn created_dirs() -> Vec<String>;
+/// Removes this process's spill folders; returns how many were removed.
+pub fn remove_created_dirs() -> usize;
+```
+
+`WorkspaceServer::shutdown` drains `remove_created_dirs` (outside unit tests, which run
+servers concurrently). `crates/fnscope-server/src/workspace.rs` exposes
+`pub(crate) fn remove_project_spill(store: &Store, scope_id: &str)`; the project delete
+route calls it with the canonical project root before `Store::forget`, and startup keeps
+the existing 24 h `cleanup_stale` sweep.
+
+`goal.get` builds `{goal, revisions, plans}` as before and returns it unchanged when the
+serialized payload fits the inline budget. Otherwise it writes the full pretty JSON to
+`mcp-goal.get.json` (scope component: the goal id, because `ToolCall` carries no scope)
+and returns:
+
+```json
+{ "goalId": "...", "title": "...", "revision": 3, "fullChars": 135813,
+  "totalLines": 4200, "truncated": true,
+  "outline": [{ "heading": "...", "level": 2, "line": 120, "charOffset": 5400,
+                "charLength": 2100 }],
+  "preview": "first 2000 chars",
+  "incomplete": "INCOMPLETE: showing 2000 of 135813 chars. ...",
+  "paging": "workspace.read_file { path: <spillPath>, offset: <line>, limit: 2000 } ...",
+  "spillPath": "/tmp/fnscope-spill/<goal>/mcp-goal.get.json" }
+```
+
+Outline entries come from markdown headings inside the payload (line, char offset and
+length index the real file), one entry per top-level key when there are none, capped at
+40. The paging recipe uses line offsets because `workspace.read_file` pages by line.
+`plan.upsert` echoes `{planId, title, patchCount}`.
+
+### Compact mutation echoes and id hints
+
+- `blueprint.upsertSchema` -> `{status: "created"|"updated", schemaId, name, fieldCount, relationCount}`
+- `blueprint.upsertDraft` -> `{status, fnId, name, stepCount, edgeCount}`
+- `blueprint.wireEdge` -> `{fnId, name, edgeId, targetKind, targetId, kind}` (both the
+  already-exists and the saved branches)
+
+A relation or edge target that is not an id but matches an existing schema/draft name
+fails with `` target `X` must be a schema id (sch_...). Did you mean sch_...? `` (the
+draft variant says `fn_...`). The value is never rewritten.
+
+### Tool-name resolution
+
+```rust
+/// Resolves a canonical, MCP-prefixed or underscore tool name against known names.
+pub fn resolve_tool_name(raw: &str, known: &[String]) -> Option<String>;
+```
+
+Rules in order: trim (empty -> `None`); exact match; strip `fnscope_`; exact match again;
+when no dot is present replace the first `_` with `.` and match; unique case-insensitive
+suffix match (`upsertDraft` -> `blueprint.upsertDraft`); unique whole-name case-insensitive
+match. Ambiguous or unknown input returns `None`. The resolver is used by the live
+`DiscoverHandler` for `tools.discover`, by `discover_schemas`, and by MCP dispatch in
+`mcp_bridge::call_tool` (helper `mcp::resolve_registry_tool_name`). `tools/list` advertises
+only canonical names.
+
+### Assistant token headline
+
+`ui/src/assistant/replyMeta.ts`: with `cached > 0` the row shows
+`{in} in · {cached} cached · {out} out` where `out = output + reasoning`; with
+`cached == 0` it shows `{in} in · {out} out`, and total-only usage keeps `{total} tokens`.
+The hover title keeps exact integers: input (uncached), cached, output, reasoning and total
+processed. `opencode.rs` accounting is unchanged.
+
