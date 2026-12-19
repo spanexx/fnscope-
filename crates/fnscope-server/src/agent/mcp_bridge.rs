@@ -123,16 +123,29 @@ fn observation_json(observation: &ToolObservation) -> Value {
 /// Executes one native tool call through the shared dispatcher.
 pub fn call_tool(ctx: &McpContext, name: &str, arguments: Value) -> Value {
     let registry = ctx.registry();
+    // Hosts may send `fnscope_<namespace>_<tool>` or a bare suffix; dispatch on the
+    // canonical name while keeping the caller's spelling for the call id.
+    let dispatch_name = crate::agent::mcp::resolve_registry_tool_name(&registry, name)
+        .unwrap_or_else(|| name.to_owned());
     let call = ToolCall {
         id: format!("mcp-{name}"),
-        name: name.to_owned(),
+        name: dispatch_name.clone(),
         args: arguments,
     };
     let mut gate = AllowAll;
     let mut observer = NoopObserver;
     let mut dispatcher =
         ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.tool_scope_id);
-    let observation = dispatcher.dispatch(&call);
+    let mut observation = dispatcher.dispatch(&call);
+    if dispatch_name.as_str() != name && !observation.ok {
+        // The alias resolved, so the failure is about arguments or execution:
+        // keep the caller's spelling visible so a retry can correct the right call.
+        let note = format!(" (requested as `{name}`)");
+        observation.summary.push_str(&note);
+        if let Some(error) = observation.error.as_mut() {
+            error.message.push_str(&note);
+        }
+    }
     observation_json(&observation)
 }
 
@@ -386,6 +399,36 @@ mod tests {
         )
         .expect("call response");
         assert_eq!(called["result"]["isError"], false);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tools_call_resolves_mcp_spellings_and_keeps_the_catalog() {
+        let root = temp_dir("aliases");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let ctx = McpContext {
+            scope_id: "default".to_owned(),
+            tool_scope_id: "default".to_owned(),
+            root: root.clone(),
+            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
+            store,
+            ui: Arc::new(UnavailableUiBridge),
+        };
+        let catalog = ctx.registry().specs().len();
+        // Empty arguments fail validation, which proves the alias reached the
+        // canonical spec instead of failing as an unknown tool.
+        let result = call_tool(&ctx, "fnscope_upsertDraft", json!({}));
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["tool"], "blueprint.upsertDraft");
+        let summary = result["summary"].as_str().unwrap_or("");
+        assert!(summary.contains("blueprint.upsertDraft"), "{summary}");
+        assert!(
+            summary.contains("requested as `fnscope_upsertDraft`"),
+            "{summary}"
+        );
+        assert!(!summary.contains("unknown tool"), "{summary}");
+        // Normalization never adds or drops an advertised tool.
+        assert_eq!(ctx.registry().specs().len(), catalog);
         let _ = fs::remove_dir_all(root);
     }
 

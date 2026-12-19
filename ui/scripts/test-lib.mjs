@@ -999,13 +999,31 @@ test('reply metadata hydrates and formats only what the engine reported', () => 
   );
   assert.deepEqual(replyMetaItems({}), []);
   assert.deepEqual(replyMetaItems({ durationMs: 1500 }), ['2s']);
+  assert.deepEqual(
+    replyMetaItems({
+      usage: { inputTokens: 72_292, outputTokens: 6_026, reasoningTokens: 2_799, cachedTokens: 284_704, totalTokens: 365_821 },
+    }),
+    ['72.3k in', '285k cached', '8.8k out']
+  );
+  assert.deepEqual(
+    replyMetaItems({
+      usage: { inputTokens: 1_200, outputTokens: 340, reasoningTokens: 60, cachedTokens: 0, totalTokens: 1_600 },
+    }),
+    ['1.2k in', '400 out']
+  );
+  assert.deepEqual(
+    replyMetaItems({
+      usage: { inputTokens: 469, outputTokens: 150, reasoningTokens: 496, cachedTokens: 23_808, totalTokens: 24_923 },
+    }),
+    ['469 in', '23.8k cached', '646 out']
+  );
   assert.equal(
     replyMetaTitle({
       model: 'm',
       durationMs: 1000,
       usage: { inputTokens: 1200, outputTokens: 340, reasoningTokens: 0, cachedTokens: 800, totalTokens: 1540 },
     }),
-    'm · 1s · 1.5k tokens\ninput 1,200 · output 340 · cached 800'
+    'm · 1s · 1.2k in · 800 cached · 340 out\ninput 1,200 · cached 800 · output 340 · total processed 1,540'
   );
   assert.equal(replyMetaTitle({}), '');
 });

@@ -4,8 +4,10 @@
 //! inside the user's repository. The model receives a bounded preview plus the
 //! exact path so it can page through the complete content with workspace tools.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 /// Directory created beneath the system temp directory for every spill file.
@@ -13,9 +15,51 @@ pub const SPILL_DIR_NAME: &str = "fnscope-spill";
 /// Inline character threshold above which an observation is spilled to disk.
 pub const INLINE_OBSERVATION_CHARS: usize = 24_000;
 /// Characters kept from the start of a spilled payload.
-pub const HEAD_PREVIEW_CHARS: usize = 12_000;
+pub const HEAD_PREVIEW_CHARS: usize = 4_000;
 /// Characters kept from the end of a spilled payload.
-pub const TAIL_PREVIEW_CHARS: usize = 4_000;
+pub const TAIL_PREVIEW_CHARS: usize = 1_000;
+
+/// Scope ids whose spill folders this process created via [`write_file`].
+///
+/// Shutdown drains this set so it removes exactly this server's files and never
+/// another running server's folders, which a delete-by-age sweep would touch.
+static CREATED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Recovers the registry after a panicking test or handler instead of failing forever.
+fn lock_created() -> MutexGuard<'static, BTreeSet<String>> {
+    CREATED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Records one scope whose spill folder this process created.
+pub fn record_scope(scope_id: &str) {
+    lock_created().insert(scope_id.to_owned());
+}
+
+/// Scope ids recorded so far, sorted; each names one folder under [`spill_root`].
+pub fn created_dirs() -> Vec<String> {
+    lock_created().iter().cloned().collect()
+}
+
+/// Removes every spill folder this process created and returns how many were deleted.
+///
+/// Missing folders are not counted, so a second call returns zero.
+pub fn remove_created_dirs() -> usize {
+    let scopes: Vec<String> = {
+        let mut created = lock_created();
+        std::mem::take(&mut *created).into_iter().collect()
+    };
+    let mut removed = 0usize;
+    for scope_id in scopes {
+        let directory = scope_dir(&scope_id);
+        if directory.exists() && remove_scope_dir(&scope_id).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Stale spill folders older than this are removed when the server starts.
 pub const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// Model-facing instruction embedded in every spill observation.
@@ -57,6 +101,8 @@ pub fn write_file(scope_id: &str, file_name: &str, content: &str) -> std::io::Re
     let safe_name = sanitize_component(file_name);
     let path = directory.join(safe_name);
     fs::write(&path, content)?;
+    // Only a successful write means this process owns the folder at shutdown.
+    record_scope(scope_id);
     Ok(path)
 }
 
@@ -231,5 +277,40 @@ mod tests {
         assert!(!escaped.starts_with('.'));
         assert_eq!(sanitize_component(".."), "_.");
         assert_eq!(sanitize_component("s2.1"), "s2.1");
+    }
+
+    /// Runs the registry assertions in a child test process.
+    ///
+    /// `CREATED` is process-global, so draining it beside another spill test in
+    /// the same binary could delete that test's folder mid-read. The child runs
+    /// exactly this test alone, and its registry starts empty.
+    #[test]
+    fn written_scopes_are_removed_once_by_the_created_registry() {
+        const CHILD_ENV: &str = "FNSCOPE_SPILL_REGISTRY_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let exe = std::env::current_exe().expect("current test binary");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "spill::tests::written_scopes_are_removed_once_by_the_created_registry",
+                    "--exact",
+                ])
+                .env(CHILD_ENV, "1")
+                .status()
+                .expect("child test process");
+            assert!(status.success(), "isolated registry test failed");
+            return;
+        }
+
+        let scope = unique_scope("registry");
+        let path = write_file(&scope, "call.json", "{}").expect("spill write");
+        assert!(path.is_file());
+        assert!(created_dirs().contains(&scope));
+        assert!(remove_created_dirs() >= 1);
+        assert!(!scope_dir(&scope).exists());
+        assert_eq!(
+            remove_created_dirs(),
+            0,
+            "a drained registry removes nothing"
+        );
     }
 }

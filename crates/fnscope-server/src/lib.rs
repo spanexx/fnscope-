@@ -2231,17 +2231,14 @@ async fn remove_scope(
         state.runs.cancel_root(&root_key);
         wait_for_idle(&state.runs, &root_key, DELETE_CANCEL_WAIT).await;
     }
-    let spill_scope_ids = store
-        .agent_scope_ids_for_root(Path::new(&root))
-        .unwrap_or_default();
+    // Spill folders are keyed by execution scope and those scope rows cascade
+    // with the project, so remove them before forgetting it.
+    crate::workspace::remove_project_spill(&store, &root);
     let removed = tokio::task::spawn_blocking(move || store.forget(Path::new(&root))).await;
     match removed {
         Ok(Ok(true)) => {
             state.opencode.cleanup_project(&id);
             state.engines.cleanup_project(&id);
-            for scope_id in spill_scope_ids {
-                let _ = fnscope_agent::spill::remove_scope_dir(&scope_id);
-            }
             Json(json!({ "ok": true, "removed": id })).into_response()
         }
         Ok(Ok(false)) => error_response(

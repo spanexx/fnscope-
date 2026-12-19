@@ -7,6 +7,7 @@
 
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::spill;
+use crate::tool_names::resolve_tool_name;
 use crate::tools::{validate_arguments, Tool, ToolCall, ToolResult, ToolSpec};
 use schemars::schema_for;
 use serde::Deserialize;
@@ -727,17 +728,24 @@ impl ToolHandler for DiscoverHandler {
         }
         names.sort();
         names.dedup();
+        let known: Vec<String> = self.specs.iter().map(|spec| spec.name.clone()).collect();
         let mut found = Vec::new();
         let mut missing = Vec::new();
         for name in names {
-            match self.specs.iter().find(|spec| spec.name == name) {
-                Some(spec) => found.push(json!({
-                    "name": spec.name,
-                    "description": spec.description,
-                    "parameters": spec.parameters,
-                })),
-                None => missing.push(name),
+            // Hosts spell the same tool several ways; advertise the canonical schema.
+            let canonical = resolve_tool_name(&name, &known).unwrap_or(name);
+            let Some(spec) = self.specs.iter().find(|spec| spec.name == canonical) else {
+                missing.push(canonical);
+                continue;
+            };
+            if found.iter().any(|entry: &Value| entry["name"] == spec.name) {
+                continue;
             }
+            found.push(json!({
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            }));
         }
         ToolResult::done(
             format!("loaded {} tool schema(s)", found.len()),
@@ -1077,10 +1085,23 @@ mod tests {
                 .count(),
             spill::HEAD_PREVIEW_CHARS
         );
+        assert_eq!(
+            observation.data["tailPreview"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .count(),
+            spill::TAIL_PREVIEW_CHARS
+        );
+        assert!(spill::HEAD_PREVIEW_CHARS + spill::TAIL_PREVIEW_CHARS < MAX_OBSERVATION_CHARS);
         assert!(observation.data["hint"]
             .as_str()
             .unwrap_or_default()
             .contains("workspace.read_file"));
+        assert!(observation.data["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("spillPath"));
         assert_eq!(
             observation.metadata["spillPath"]
                 .as_str()
@@ -1149,6 +1170,8 @@ mod tests {
         assert_eq!(observation.call_id, "call-2");
         assert_eq!(observation.source, ToolOrigin::Backend);
         assert_eq!(observation.data["text"], "hi");
+        assert!(observation.metadata.get("truncated").is_none());
+        assert!(observation.metadata.get("spillPath").is_none());
     }
 
     #[test]
@@ -1359,5 +1382,36 @@ mod tests {
             .events
             .iter()
             .any(|event| event == "started:todo_write"));
+    }
+
+    #[test]
+    fn discovery_resolves_tool_name_aliases_without_duplicating_schemas() {
+        let handler = DiscoverHandler::new(vec![
+            ToolSpec::object("blueprint.upsertSchema", "schema", &[]),
+            ToolSpec::object("blueprint.upsertDraft", "draft", &[]),
+        ]);
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "tools.discover".to_owned(),
+            args: json!({ "tools": [
+                "blueprint.upsertSchema",
+                "fnscope_blueprint_upsertSchema",
+                "fnscope_upsertDraft",
+                "no.such.tool"
+            ] }),
+        };
+        let result = handler.execute(&call);
+        assert!(result.ok);
+        let names: Vec<&str> = result.data["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["blueprint.upsertSchema", "blueprint.upsertDraft"]
+        );
+        assert_eq!(result.data["missing"], json!(["no.such.tool"]));
     }
 }

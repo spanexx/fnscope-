@@ -3,6 +3,7 @@
 //! The tool surface stays in `fnscope-agent`; this module only implements the
 //! transport so external servers plug in behind the same permission policy.
 
+use fnscope_agent::tool_names::resolve_tool_name;
 use fnscope_agent::{register_mcp_tools, McpClient, McpToolDescriptor, ToolRegistry};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -212,6 +213,23 @@ pub fn register_configured_mcp(registry: &mut ToolRegistry) -> usize {
     registered
 }
 
+/// Resolves one incoming MCP tool name against the registry's advertised names.
+///
+/// Hosts spell tools as `fnscope_<namespace>_<tool>` while the catalog uses
+/// `<namespace>.<tool>`; the shared resolver accepts either and rejects ambiguous
+/// aliases. The advertised list itself is never rewritten.
+pub(crate) fn resolve_registry_tool_name(
+    registry: &ToolRegistry,
+    requested: &str,
+) -> Option<String> {
+    let known: Vec<String> = registry
+        .specs()
+        .iter()
+        .map(|spec| spec.name.clone())
+        .collect();
+    resolve_tool_name(requested, &known)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +265,33 @@ rl.on('line', (line) => {
 });
 "#;
         std::fs::write(path, script).expect("server script");
+    }
+
+    #[test]
+    fn incoming_tool_names_resolve_without_changing_the_catalog() {
+        let mut registry = ToolRegistry::new();
+        registry.register_spec(fnscope_agent::ToolSpec::object(
+            "blueprint.upsertSchema",
+            "schema",
+            &[],
+        ));
+        registry.register_spec(fnscope_agent::ToolSpec::object(
+            "blueprint.upsertDraft",
+            "draft",
+            &[],
+        ));
+        let catalog = registry.specs().len();
+        assert_eq!(
+            resolve_registry_tool_name(&registry, "fnscope_upsertDraft").as_deref(),
+            Some("blueprint.upsertDraft")
+        );
+        assert_eq!(
+            resolve_registry_tool_name(&registry, "fnscope_blueprint_upsertSchema").as_deref(),
+            Some("blueprint.upsertSchema")
+        );
+        assert_eq!(resolve_registry_tool_name(&registry, "no.such.tool"), None);
+        // Normalization is a lookup only: it never adds or removes an advertised tool.
+        assert_eq!(registry.specs().len(), catalog);
     }
 
     #[test]
