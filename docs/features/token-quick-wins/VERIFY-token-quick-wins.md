@@ -53,3 +53,13 @@ registry, asserted by `mcp.rs` (spec count unchanged) and `mcp_bridge.rs`
 - UI headline: `72.3k in · 285k cached · 8.8k out` for the investigated session,
   `1.2k in · 400 out` without cache, `469 in · 23.8k cached · 646 out` with
   reasoning, `24.9k tokens` for total-only usage; tooltip keeps exact integers.
+
+## Surface delivery
+
+Desktop workflow run `50493449431` succeeded (CI run `50493408007` also succeeded).
+WSL CLI reinstalled from this tree (`~/.local/bin`; a stale duplicate at
+`~/.cargo/bin/fnscope` was removed), Windows CLI installed from `cli-windows-x64`,
+NSIS bundle installed over the per-user desktop install and reopened. The WSL
+browser server on 4310 and the Tauri app (health port 58322) both report
+`ui_hash: 9541104d97643074`, and `bash scripts/check-surfaces.sh` prints
+`SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop.
