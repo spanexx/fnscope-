@@ -96,6 +96,9 @@ pub struct AssistantRequest {
     /// Explicit context targets attached by the composer; prompt-only, never archived.
     #[serde(default)]
     pub context_refs: Vec<fnscope_model::ContextRef>,
+    /// Session this prompt targets; read-only sessions are rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
 }
 
 /// Canvas view ids accepted in a browser screen snapshot.

@@ -261,6 +261,13 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
   'assistant-composer'
 );
 const {
+  sessionBreadcrumb,
+  sessionIsReadOnly,
+  sessionKindLabel,
+  sessionSiblings,
+  sessionStatusLabel,
+} = await bundle('src/assistant/sessionViewer.ts', 'assistant-session-viewer');
+const {
   CONTEXT_REF_LIMIT,
   QUESTION_CHAR_COUNTER_THRESHOLD,
   QUESTION_CHAR_LIMIT,
@@ -5730,4 +5737,82 @@ test('change feed merges graph events with ledger rows, labels badges and rolls 
     moved: 0,
     formatted: 0,
   });
+});
+
+test('the session viewer derives breadcrumbs, siblings, read-only and labels', () => {
+  /** Minimal real-shaped session row; tests override only the fields under test. */
+  const row = (overrides) => ({
+    id: 'fs_main',
+    projectScopeId: 'project-1',
+    sessionKind: 'main',
+    parentSessionId: null,
+    parentActionId: null,
+    ownerKey: null,
+    engineId: 'opencode',
+    externalSessionId: null,
+    eventScopeId: 's4',
+    label: 'Execution Scope',
+    interactionMode: 'interactive',
+    model: null,
+    thinking: null,
+    status: 'running',
+    createdAt: '',
+    updatedAt: '',
+    ...overrides,
+  });
+  const rows = [
+    row({}),
+    row({
+      id: 'fs_child_a',
+      sessionKind: 'subagent',
+      parentSessionId: 'fs_main',
+      label: 'Scout',
+      interactionMode: 'read_only',
+      status: 'completed',
+    }),
+    row({
+      id: 'fs_child_b',
+      sessionKind: 'subagent',
+      parentSessionId: 'fs_main',
+      label: '',
+    }),
+    row({
+      id: 'fs_watch',
+      sessionKind: 'watcher',
+      parentSessionId: null,
+      ownerKey: 'watcher:w1',
+      label: 'Nightly watcher',
+    }),
+  ];
+
+  assert.equal(sessionBreadcrumb(rows, 'fs_main'), 'Orchestrator');
+  assert.equal(sessionBreadcrumb(rows, 'fs_child_a'), 'Orchestrator \u203a Sub-agent: Scout');
+  // An empty label falls back to the stable id.
+  assert.equal(sessionBreadcrumb(rows, 'fs_child_b'), 'Orchestrator \u203a Sub-agent: fs_child_b');
+  assert.equal(sessionBreadcrumb(rows, 'fs_watch'), 'Orchestrator \u203a Watcher: Nightly watcher');
+  assert.equal(sessionBreadcrumb(rows, 'missing'), 'Orchestrator');
+
+  // Same parent first; a parentless selection sees every non-main row.
+  assert.deepEqual(
+    sessionSiblings(rows, 'fs_child_a').map((entry) => entry.id),
+    ['fs_child_b']
+  );
+  assert.deepEqual(
+    sessionSiblings(rows, 'fs_watch').map((entry) => entry.id),
+    ['fs_child_a', 'fs_child_b']
+  );
+
+  assert.equal(sessionIsReadOnly(rows[1]), true);
+  assert.equal(sessionIsReadOnly(rows[0]), false);
+  assert.equal(sessionIsReadOnly(undefined), false);
+
+  assert.equal(sessionKindLabel('main'), 'Orchestrator');
+  assert.equal(sessionKindLabel('subagent'), 'Sub-agent');
+  assert.equal(sessionKindLabel('watcher'), 'Watcher');
+  assert.equal(sessionStatusLabel('running'), 'Running');
+  assert.equal(sessionStatusLabel('idle'), 'Idle');
+  assert.equal(sessionStatusLabel('completed'), 'Completed');
+  assert.equal(sessionStatusLabel('failed'), 'Failed');
+  assert.equal(sessionStatusLabel('cancelled'), 'Cancelled');
+  assert.equal(sessionStatusLabel('paused'), 'paused');
 });

@@ -536,6 +536,40 @@ export interface ScopeTraceResponse {
   entries: AgentTraceEntry[];
 }
 
+/** Who owns one row in the fnscope session tree. */
+export type AgentSessionKind = 'main' | 'subagent' | 'watcher';
+
+/** Whether a session accepts prompts, is silent, or runs supervised. */
+export type AgentSessionInteractionMode = 'interactive' | 'read_only' | 'supervised';
+
+/** One fnscope-owned session row from GET /api/scopes/{id}/sessions. */
+export interface AgentSessionView {
+  /** Stable `fs_<hex>` id. */
+  id: string;
+  projectScopeId: string;
+  sessionKind: AgentSessionKind;
+  parentSessionId: string | null;
+  parentActionId: string | null;
+  /** Watcher identity such as `watcher:<profile_id>`; null for turns and sub-agents. */
+  ownerKey: string | null;
+  engineId: string;
+  externalSessionId: string | null;
+  /** Execution Scope id whose events this session writes (`s4`, `s2.1`). */
+  eventScopeId: string;
+  label: string;
+  interactionMode: AgentSessionInteractionMode;
+  model: string | null;
+  thinking: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Body of the project session list route. */
+export interface AgentSessionListResponse {
+  sessions: AgentSessionView[];
+}
+
 /** Request body; `include` names direct neighbours whose source may join this turn. */
 export type ContextTargetKind =
   | 'project'

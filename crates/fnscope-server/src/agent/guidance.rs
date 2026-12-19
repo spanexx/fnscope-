@@ -48,11 +48,34 @@ anything left unresolved. Source code is local and may contain secrets; do not e
 unnecessarily."
 }
 
+/// Orchestrator guidance: delegate only when the engine can spawn sub-agents.
+fn orchestrator_rules(subagents: bool) -> &'static str {
+    if subagents {
+        "\n\nOrchestrator rules:\n\
+- Direct path: a tiny job (one file edit, one schema or draft tweak, a narrow question, a \
+small bug fix) is yours to do directly; do not spawn a sub-agent for it.\n\
+- Orchestrator path: for a multi-part feature or a multi-entity blueprint, decompose the \
+work into bounded, independent slices and delegate parallel or independent slices to \
+sub-agents; verify each slice's result before combining them, and stay aligned with the \
+active Goal and Plan."
+    } else {
+        "\n\nOrchestrator rules:\n\
+- This engine has no sub-agent spawning. Work sequentially, one slice at a time; never \
+mention or call a spawn tool."
+    }
+}
+
 /// Builds the complete system guidance for one turn mode (`plan` or `build`).
 pub fn native_guidance(mode: &str) -> String {
+    native_guidance_with(mode, false)
+}
+
+/// Builds guidance for one mode with the engine's sub-agent capability.
+pub fn native_guidance_with(mode: &str, subagents: bool) -> String {
     let mut out = String::from(crate::assistant::system_prompt());
     out.push_str("\n\n");
     out.push_str(runtime_rules());
+    out.push_str(orchestrator_rules(subagents));
     if mode.trim().eq_ignore_ascii_case("plan") {
         out.push_str(
             "\n\nMode: plan. Inspect, explain and plan only. Do not edit files, mutate \
@@ -88,5 +111,9 @@ mod tests {
         assert!(plan.contains("Mode: plan"));
         assert!(plan.contains("Do not edit files"));
         assert!(!plan.contains("Mode: build"));
+        // Sub-agent capabilities decide the orchestrator paragraph.
+        assert!(build.contains("no sub-agent spawning"));
+        assert!(native_guidance_with("build", true).contains("Orchestrator path"));
+        assert!(!native_guidance_with("build", true).contains("no sub-agent spawning"));
     }
 }
