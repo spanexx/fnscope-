@@ -4,7 +4,7 @@
 //! approval, inspect detachable skills and store ordered per-patch plans.
 //! It can never approve a proposal or mutate the goal directly.
 
-use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
+use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
 use fnscope_model::{PlanRecord, DEFAULT_SKILL_ID};
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -81,6 +81,174 @@ fn constraints_arg(call: &ToolCall) -> Option<Vec<String>> {
             .collect(),
         _ => Vec::new(),
     })
+}
+
+/// Characters of a spilled goal payload kept inline as the opening preview.
+const GOAL_PREVIEW_CHARS: usize = 2_000;
+/// Most outline entries returned for one spilled goal.
+const MAX_GOAL_OUTLINE: usize = 40;
+/// Longest heading text kept in one outline entry.
+const MAX_OUTLINE_HEADING_CHARS: usize = 120;
+/// Most "sections not shown" names spelled out in the warning.
+const MAX_MISSING_NAMES: usize = 10;
+
+/// One addressable section of the serialized goal payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GoalSection {
+    heading: String,
+    level: usize,
+    line: usize,
+    char_offset: usize,
+    char_length: usize,
+}
+
+impl GoalSection {
+    /// Wire shape consumed by the model when it pages the spill file.
+    fn to_json(&self) -> Value {
+        json!({
+            "heading": self.heading,
+            "level": self.level,
+            "line": self.line,
+            "charOffset": self.char_offset,
+            "charLength": self.char_length,
+        })
+    }
+}
+
+/// Keeps a heading readable without letting one line dominate the observation.
+fn truncate_chars(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        return value.to_owned();
+    }
+    let mut out: String = value.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// 1-based line containing one char offset.
+fn line_at(chars: &[char], offset: usize) -> usize {
+    1 + chars[..offset.min(chars.len())]
+        .iter()
+        .filter(|character| **character == '\n')
+        .count()
+}
+
+/// Finds `needle` in `haystack` at or after `from`.
+fn find_chars(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len())
+        .find(|start| haystack[*start..*start + needle.len()] == needle[..])
+}
+
+/// Markdown headings embedded in the serialized JSON strings.
+///
+/// The payload is JSON, so a heading in the goal intent arrives as either a
+/// literal newline (pretty printing) or the two characters `\n`; both count as
+/// a line start so offsets always index the exact spilled text.
+fn markdown_sections(text: &str) -> Vec<GoalSection> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut starts: Vec<(usize, usize, String)> = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] != '#' {
+            index += 1;
+            continue;
+        }
+        let at_line_start = index == 0
+            || chars[index - 1] == '\n'
+            || chars[index - 1] == '"'
+            || (index >= 2 && chars[index - 1] == 'n' && chars[index - 2] == '\\');
+        if !at_line_start {
+            index += 1;
+            continue;
+        }
+        let mut level = 0usize;
+        while level < 6 && index + level < chars.len() && chars[index + level] == '#' {
+            level += 1;
+        }
+        let after = index + level;
+        if level == 0 || after >= chars.len() || chars[after] != ' ' {
+            index += 1;
+            continue;
+        }
+        let text_start = after + 1;
+        let mut end = text_start;
+        while end < chars.len() {
+            match chars[end] {
+                '\n' | '"' => break,
+                '\\' if end + 1 < chars.len() && chars[end + 1] == 'n' => break,
+                '\\' if end + 1 < chars.len() => end += 2,
+                _ => end += 1,
+            }
+        }
+        let raw: String = chars[text_start..end].iter().collect();
+        let heading = serde_json::from_str::<String>(&format!("\"{raw}\"")).unwrap_or(raw);
+        starts.push((index, level, heading));
+        index = end;
+    }
+    let total = chars.len();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(position, (start, level, heading))| {
+            let end = starts.get(position + 1).map(|next| next.0).unwrap_or(total);
+            GoalSection {
+                heading: truncate_chars(heading, MAX_OUTLINE_HEADING_CHARS),
+                level: *level,
+                line: line_at(&chars, *start),
+                char_offset: *start,
+                char_length: end.saturating_sub(*start),
+            }
+        })
+        .collect()
+}
+
+/// One section per top-level payload key, used when the goal has no headings.
+fn key_sections(text: &str, payload: &Value) -> Vec<GoalSection> {
+    let chars: Vec<char> = text.chars().collect();
+    let Some(object) = payload.as_object() else {
+        return Vec::new();
+    };
+    let mut starts: Vec<(usize, String)> = Vec::new();
+    let mut cursor = 0usize;
+    for key in object.keys() {
+        let needle: Vec<char> = format!("\"{key}\":").chars().collect();
+        if let Some(found) = find_chars(&chars, &needle, cursor) {
+            starts.push((found, key.clone()));
+            cursor = found + needle.len();
+        }
+    }
+    let total = chars.len();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(position, (start, heading))| GoalSection {
+            heading: heading.clone(),
+            level: 1,
+            line: line_at(&chars, *start),
+            char_offset: *start,
+            char_length: starts
+                .get(position + 1)
+                .map(|next| next.0)
+                .unwrap_or(total)
+                .saturating_sub(*start),
+        })
+        .collect()
+}
+
+/// Outline for a spilled goal: markdown headings when present, else JSON keys.
+///
+/// Returns the capped entries and whether more sections were dropped.
+fn goal_outline(text: &str, payload: &Value) -> (Vec<GoalSection>, bool) {
+    let mut sections = markdown_sections(text);
+    if sections.is_empty() {
+        sections = key_sections(text, payload);
+    }
+    let capped = sections.len() > MAX_GOAL_OUTLINE;
+    sections.truncate(MAX_GOAL_OUTLINE);
+    (sections, capped)
 }
 
 impl Tool for GoalTool {
@@ -259,9 +427,100 @@ impl Tool for GoalTool {
                             .store
                             .plans_for_goal(root, &goal_id)
                             .unwrap_or_default();
+                        let payload =
+                            json!({ "goal": goal, "revisions": revisions, "plans": plans });
+                        let full_text = match serde_json::to_string_pretty(&payload) {
+                            Ok(text) => text,
+                            Err(_) => {
+                                return ToolResult::done(
+                                    format!("goal {} at revision {}", goal.title, goal.revision),
+                                    payload,
+                                )
+                            }
+                        };
+                        let full_chars = full_text.chars().count();
+                        if full_chars <= fnscope_agent::tool::MAX_OBSERVATION_CHARS {
+                            return ToolResult::done(
+                                format!("goal {} at revision {}", goal.title, goal.revision),
+                                payload,
+                            );
+                        }
+                        // ToolCall carries no execution scope. The goal id is a stable
+                        // folder component for this payload; the stale sweep removes it.
+                        let scope = if goal.id.trim().is_empty() {
+                            "goal"
+                        } else {
+                            goal.id.as_str()
+                        };
+                        let spill_path =
+                            match spill::write_file(scope, "mcp-goal.get.json", &full_text) {
+                                Ok(path) => path.to_string_lossy().into_owned(),
+                                // Without a readable file the generic spill still bounds it.
+                                Err(_) => {
+                                    return ToolResult::done(
+                                        format!(
+                                            "goal {} at revision {}",
+                                            goal.title, goal.revision
+                                        ),
+                                        payload,
+                                    )
+                                }
+                            };
+                        let (outline, capped) = goal_outline(&full_text, &payload);
+                        let preview = spill::head_preview(&full_text, GOAL_PREVIEW_CHARS);
+                        let shown = preview.chars().count();
+                        let not_shown: Vec<String> = outline
+                            .iter()
+                            .filter(|section| section.char_offset >= GOAL_PREVIEW_CHARS)
+                            .map(|section| section.heading.clone())
+                            .collect();
+                        let names = if not_shown.is_empty() {
+                            "none listed in the outline".to_owned()
+                        } else {
+                            let mut names: Vec<String> =
+                                not_shown.iter().take(MAX_MISSING_NAMES).cloned().collect();
+                            if not_shown.len() > MAX_MISSING_NAMES {
+                                names.push(format!(
+                                    "and {} more",
+                                    not_shown.len() - MAX_MISSING_NAMES
+                                ));
+                            }
+                            names.join(", ")
+                        };
+                        let mut incomplete = format!(
+                            "INCOMPLETE: showing {shown} of {full_chars} chars. Sections not shown: {names}. Read the remaining sections before creating plans or claiming you read the full goal."
+                        );
+                        if capped {
+                            incomplete.push_str(&format!(
+                                " Outline capped at {MAX_GOAL_OUTLINE} sections."
+                            ));
+                        }
+                        // read_file pages by line, so the recipe uses the outline's line,
+                        // while charOffset marks the exact section start in the file.
+                        let paging = format!(
+                            "workspace.read_file {{ path: {spill_path}, offset: <outline.line>, limit: 2000 }} for each outline entry (charOffset is the exact section start), or workspace.search_file for a heading."
+                        );
                         ToolResult::done(
-                            format!("goal {} at revision {}", goal.title, goal.revision),
-                            json!({ "goal": goal, "revisions": revisions, "plans": plans }),
+                            format!(
+                                "goal {} at revision {} (truncated: {shown} of {full_chars} chars)",
+                                goal.title, goal.revision
+                            ),
+                            json!({
+                                "goalId": goal.id,
+                                "title": goal.title,
+                                "revision": goal.revision,
+                                "fullChars": full_chars,
+                                "totalLines": spill::total_lines(&full_text),
+                                "truncated": true,
+                                "outline": outline
+                                    .iter()
+                                    .map(GoalSection::to_json)
+                                    .collect::<Vec<_>>(),
+                                "preview": preview,
+                                "incomplete": incomplete,
+                                "paging": paging,
+                                "spillPath": spill_path,
+                            }),
                         )
                     }
                     Ok(None) => ToolResult::failed(format!("unknown goal: {goal_id}")),
@@ -389,7 +648,7 @@ impl Tool for GoalTool {
                         let patches = saved.patches.len();
                         ToolResult::done(
                             format!("saved plan {} with {patches} patch(es)", saved.title),
-                            json!({ "planId": id, "plan": saved }),
+                            json!({ "planId": id, "title": saved.title, "patchCount": patches }),
                         )
                     }
                     Err(error) => ToolResult::failed(format!("could not save plan: {error}")),
@@ -580,7 +839,7 @@ mod tests {
     #[test]
     fn skill_and_plan_tools_work_through_the_registry_names() {
         let (root, store) = temp_project();
-        let goal = store
+        store
             .create_goal(
                 &root,
                 "Book rooms",
@@ -626,9 +885,75 @@ mod tests {
             }),
         ));
         assert!(result.ok, "{}", result.summary);
-        assert_eq!(result.data["plan"]["goalId"], goal.id);
-        assert_eq!(result.data["plan"]["skillId"], DEFAULT_SKILL_ID);
-        assert_eq!(result.data["plan"]["patches"].as_array().unwrap().len(), 2);
+        assert_eq!(result.data["title"], "Reservations");
+        assert_eq!(result.data["patchCount"], 2);
+        assert!(!result.data["planId"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty());
+        assert!(result.data.get("plan").is_none());
+    }
+
+    #[test]
+    fn small_goal_get_returns_the_unchanged_payload_without_a_spill() {
+        let (root, store) = temp_project();
+        let goal = store
+            .create_goal(&root, "Small goal", "One sentence.", Vec::new(), "test")
+            .expect("goal");
+        let tool = GoalTool::new("goal.get", &root, Arc::clone(&store));
+        let result = tool.execute(&call("goal.get", json!({ "goalId": goal.id })));
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(
+            result.summary,
+            format!("goal Small goal at revision {}", goal.revision)
+        );
+        assert_eq!(result.data["goal"]["id"], goal.id);
+        assert!(result.data["revisions"].is_array());
+        assert!(result.data["plans"].is_array());
+        assert!(result.data.get("truncated").is_none());
+        assert!(result.data.get("spillPath").is_none());
+    }
+
+    #[test]
+    fn oversized_goal_get_spills_with_an_outline_warning_and_paging_recipe() {
+        let (root, store) = temp_project();
+        let mut intent = String::from("# Background\n");
+        intent.push_str(&"detail ".repeat(4_000));
+        intent.push_str("\n## Constraints\n- keep it local\n");
+        let goal = store
+            .create_goal(
+                &root,
+                "Huge goal",
+                &intent,
+                vec!["local only".to_owned()],
+                "test",
+            )
+            .expect("goal");
+        let tool = GoalTool::new("goal.get", &root, Arc::clone(&store));
+        let result = tool.execute(&call("goal.get", json!({ "goalId": goal.id })));
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["truncated"], true);
+        assert!(
+            result.data["fullChars"].as_u64().unwrap_or(0)
+                > fnscope_agent::tool::MAX_OBSERVATION_CHARS as u64
+        );
+        let outline = result.data["outline"].as_array().expect("outline");
+        assert!(!outline.is_empty());
+        assert_eq!(outline[0]["heading"], "Background");
+        assert!(outline[0]["line"].as_u64().unwrap_or(0) >= 1);
+        assert!(outline[0]["charOffset"].as_u64().is_some());
+        let incomplete = result.data["incomplete"].as_str().unwrap_or_default();
+        assert!(incomplete.starts_with("INCOMPLETE:"), "{incomplete}");
+        let spill_path = result.data["spillPath"].as_str().expect("spill path");
+        assert!(result.data["paging"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(spill_path));
+        assert!(PathBuf::from(spill_path).is_file());
+        let spilled = std::fs::read_to_string(spill_path).expect("spill file");
+        assert!(spilled.chars().count() > fnscope_agent::tool::MAX_OBSERVATION_CHARS);
+        assert!(spilled.contains("\"intent\""));
+        let _ = fnscope_agent::spill::remove_scope_dir(&goal.id);
     }
 
     #[test]

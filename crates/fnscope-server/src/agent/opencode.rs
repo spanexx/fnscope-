@@ -1417,6 +1417,11 @@ fn tool_suffix(tool: &str) -> &str {
 }
 
 /// Maps a prefixed or MCP-underscored tool back to the canonical fnscope catalog name.
+///
+/// `tool_suffix` and this helper only see OpenCode event strings, while the shared
+/// `tool_names::resolve_tool_name` resolver needs the registry's known names, so the
+/// static namespace table stays here. Registry-backed dispatch and `tools.discover`
+/// use the resolver instead.
 fn canonical_tool_name(tool: &str) -> String {
     let rest = tool.strip_prefix("fnscope_").unwrap_or(tool);
     for (prefix, namespace) in [
