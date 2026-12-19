@@ -58,4 +58,12 @@ strip compile in the production bundle (`bash ui/build.sh`).
 
 ## Surface delivery
 
-Pending the Desktop workflow for the final stack top.
+Desktop workflow run `50423566625` on the stack top (`feature/watcher-orchestration`)
+completed `success` (all five package jobs; publish skipped). Installed from its
+artifacts: WSL CLI (`cargo install`, `/api/health` `ui_hash: 1b3d58185e06e744` on
+port 4310), Windows CLI (`scripts/install-windows-cli.sh`, stamp
+`1b3d58185e06e744`), and the Tauri NSIS bundle over the per-user install; the
+reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
+`ok: true` on loopback port 62460. `bash scripts/check-surfaces.sh` ->
+`SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources
+1b3d58185e06e744`. This delivery covers the whole stack (#63 -> #64 -> #66 -> #67).
