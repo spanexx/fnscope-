@@ -72,7 +72,7 @@ pub struct TurnInput {
     /// Stop flag shared with the registry, so a stop request ends this turn.
     pub cancel: fnscope_agent::CancelToken,
     /// Coordinator that syncs external edits into the store before sealing.
-    pub rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
+    pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
     /// Workspace scope id the rescan and change ledger belong to.
     pub project_scope_id: String,
 }

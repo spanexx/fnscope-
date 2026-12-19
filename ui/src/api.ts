@@ -2,6 +2,10 @@ import { graphSummary } from './lib/graph';
 import type {
   AgentEngineDescriptor,
   AgentEnginesResponse,
+  AgentSessionInteractionMode,
+  AgentSessionKind,
+  AgentSessionListResponse,
+  AgentSessionView,
   AgentTraceEntry,
   AiSettings,
   AssistantEngineInfo,
@@ -1035,6 +1039,14 @@ export function assistantScopeStreamUrl(scope: ScopeDescriptor): string {
   return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/assistant/stream`;
 }
 
+/** Shared envelope check for the scope and session event routes. */
+function normalizeScopeEventsResponse(raw: unknown, label: string): ScopeEventsResponse {
+  if (!isRecord(raw) || typeof raw.scopeId !== 'string' || !Array.isArray(raw.events)) {
+    throw new SyntaxError(`${label} is malformed`);
+  }
+  return raw as unknown as ScopeEventsResponse;
+}
+
 /**
  * Reads one scope's durable events. An older server has no route; the caller
  * keeps its action-chip fallback when this rejects.
@@ -1045,10 +1057,7 @@ export async function fetchScopeEvents(
   signal?: AbortSignal
 ): Promise<ScopeEventsResponse> {
   const raw = await requestJson(assistantScopeEventsUrl(scope, scopeId), { signal });
-  if (!isRecord(raw) || typeof raw.scopeId !== 'string' || !Array.isArray(raw.events)) {
-    throw new SyntaxError('scope events response is malformed');
-  }
-  return raw as unknown as ScopeEventsResponse;
+  return normalizeScopeEventsResponse(raw, 'scope events response');
 }
 
 /**
@@ -1065,6 +1074,100 @@ export async function fetchScopeTrace(
     throw new SyntaxError('scope trace response is malformed');
   }
   return raw.entries as AgentTraceEntry[];
+}
+
+/** URL of one project's fnscope-owned session tree. */
+function agentSessionsUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) {
+    throw new Error('agent sessions are unavailable in compatibility mode');
+  }
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/sessions`;
+}
+
+function normalizeAgentSessionKind(value: unknown): AgentSessionKind | null {
+  if (value === 'main') return 'main';
+  if (value === 'subagent') return 'subagent';
+  if (value === 'watcher') return 'watcher';
+  return null;
+}
+
+/** Anything unknown is treated as interactive; only an explicit flag is read-only. */
+function normalizeAgentSessionInteractionMode(
+  value: unknown
+): AgentSessionInteractionMode {
+  if (value === 'read_only') return 'read_only';
+  if (value === 'supervised') return 'supervised';
+  return 'interactive';
+}
+
+function optionalSessionString(value: unknown): string | null {
+  const text = asString(value).trim();
+  return text ? text : null;
+}
+
+/** Keeps one well-formed session row; a row without an id or kind is dropped. */
+function normalizeAgentSession(raw: unknown): AgentSessionView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const sessionKind = normalizeAgentSessionKind(raw.sessionKind);
+  if (!id || !sessionKind) return null;
+  return {
+    id,
+    projectScopeId: asString(raw.projectScopeId),
+    sessionKind,
+    parentSessionId: optionalSessionString(raw.parentSessionId),
+    parentActionId: optionalSessionString(raw.parentActionId),
+    ownerKey: optionalSessionString(raw.ownerKey),
+    engineId: asString(raw.engineId),
+    externalSessionId: optionalSessionString(raw.externalSessionId),
+    eventScopeId: asString(raw.eventScopeId),
+    label: asString(raw.label),
+    interactionMode: normalizeAgentSessionInteractionMode(raw.interactionMode),
+    model: optionalSessionString(raw.model),
+    thinking: optionalSessionString(raw.thinking),
+    status: asString(raw.status, 'idle') || 'idle',
+    createdAt: asString(raw.createdAt),
+    updatedAt: asString(raw.updatedAt),
+  };
+}
+
+/** Drops malformed rows instead of failing the list; a missing envelope reads empty. */
+function normalizeAgentSessionList(raw: unknown): AgentSessionListResponse {
+  const entries = isRecord(raw) && Array.isArray(raw.sessions) ? raw.sessions : [];
+  return {
+    sessions: entries
+      .map(normalizeAgentSession)
+      .filter((session): session is AgentSessionView => session !== null),
+  };
+}
+
+/** Lists the session tree; an older server or a bad row never hides the rest. */
+export async function fetchAgentSessions(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<AgentSessionView[]> {
+  if (scope.compatibility) return [];
+  try {
+    const raw = await requestJson(agentSessionsUrl(scope), { signal });
+    return normalizeAgentSessionList(raw).sessions;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+/** Reads one session's events through the same projection as a turn scope. */
+export async function fetchAgentSessionEvents(
+  scope: ScopeDescriptor,
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<ScopeEventsResponse> {
+  const url = `${agentSessionsUrl(scope)}/${encodeURIComponent(sessionId)}/events`;
+  return normalizeScopeEventsResponse(
+    await requestJson(url, { signal }),
+    'session events response'
+  );
 }
 
 /** Lists installed agent engines and the active operating-system selection. */

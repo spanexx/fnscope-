@@ -1,0 +1,72 @@
+GRILL — session tree, read-only sub-agent visibility and orchestrator mode
+Pack: session-tree-watchers
+Route: feature-pipeline (stacked on feature/live-sync-change-tracking)
+Date: 2026-12-19
+Status: Locked
+
+GOAL CONTRACT
+Outcome: the assistant panel has one fnscope-owned session tree (main, subagent,
+watcher), can open any sub-agent session read-only inside the same event renderer, and
+the shared native guidance tells the main assistant when to work directly and when to
+delegate.
+Evidence: store tests for the tree, server tests for listing/filtering and the 403
+guard, an OpenCode adapter test proving child parts are forwarded and cancelled, UI
+build plus a seeded viewer check, check-culture.
+Scope: fnscope-store, fnscope-server, fnscope-agent (StreamEvent actor metadata),
+fnscope-model (capabilities), ui/src/assistant and AI settings.
+Out of scope for this PR: watcher profiles, timers and multi-watcher veto (Phases 4-6)
+- they follow in the next stack item on this branch.
+Authority: design decisions delegated by the user; merge and stable remain human gates.
+
+[agent decision] A new `agent_sessions` table, not a reshape of `engine_sessions`
+WHY: engine_sessions is keyed by (engine_id, assistant_session_id) with a foreign key
+to assistant_sessions; a watcher session is keyed by owner (project scope + watcher id)
+and a sub-agent is a child of a turn, neither of which has an assistant_session_id of
+its own. Altering that table would break the existing OpenCode/engine bindings and
+their unique key. Schema 26 adds one additive table and leaves engine_sessions alone.
+SOURCE: grounding audit (engine_sessions shape, FK to assistant_sessions).
+
+[agent decision] Actor metadata is additive on the canonical StreamEvent
+WHY: The browser, export and store projections already consume StreamEvent fields by
+name; adding optional actorKind/actorId/actorLabel/parentSessionId/parentActionId with
+serde defaults keeps every existing listener working and lets the session viewer
+attribute child events without a second event type.
+SOURCE: contract §29-§30 StreamEvent shape.
+
+[agent decision] Child sessions are discovered from the task tool, not a children API
+WHY: The pinned OpenCode binary is 1.19.5 and its child-session endpoint differs
+between 1.x and v2. The `task` tool part carries state.metadata.sessionId when the
+child starts, and every child event already arrives on the same sidecar /event stream.
+The adapter registers that id, forwards matching frames tagged as subagent, and
+reconciles its messages through the same message route as the main session.
+SOURCE: grounding (opencode.rs task part parsing; DB session.parent_id).
+
+[agent decision] Read-only is enforced on the server, not only in the UI
+WHY: A sub-agent session that accepts prompts would be a second writer. AssistantRequest
+gains an optional `targetSessionId`; a subagent row returns HTTP 403 with an explicit
+message, a watcher row is only addressable by its runner, and an absent target keeps
+today's main-session behavior.
+SOURCE: prompt's non-negotiable principle 3.
+
+[agent decision] The viewer reuses the drawer's renderer and keeps the five views locked
+WHY: One render path means child events look exactly like main events, and the viewer is
+drawer state, not a new canvas. A sticky header shows the breadcrumb and sibling pills,
+and the composer is replaced by a read-only banner for subagent sessions.
+SOURCE: grounding audit (AssistantPanel event rendering; locked ViewId).
+
+[agent decision] Orchestrator guidance is shared and capability-gated
+WHY: The same instructions must reach Built-in, OpenCode and external engines, but an
+engine without sub-agent spawning must not be told to call a spawn tool it lacks.
+EngineCapabilities gains `subagents: bool` (default false; OpenCode true) and the
+shared guidance text branches on it.
+SOURCE: prompt Phase 3; guidance.rs is the shared instruction builder.
+
+[agent decision] Phases 4-6 (watchers, timers, multi-watcher veto) are a separate stack
+item
+WHY: They build on the session tree and would double this PR's review surface; the
+user's stacked-delivery rule is one reviewable item per PR. This PR delivers Phases 1-3
+and the next item on the same branch delivers 4-6.
+SOURCE: goal-stack-delivery and the prompt's phase structure.
+
+Non-goals here: no watcher timers in this PR; no OpenCode-only UI state; no changes to
+the five ViewId values; no merge or stable move.

@@ -3,6 +3,23 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — session tree, read-only sub-agent viewer and orchestrator guidance
+
+### Added
+
+- Store schema 26 `agent_sessions` (main/subagent/watcher, parent links, owner key, engine
+  and external session ids, event scope, interaction mode, model, status) with register
+  (owner upsert), list, get and update methods.
+- `GET /api/scopes/{id}/sessions` and `GET /api/scopes/{id}/sessions/{session_id}/events`;
+  `AssistantRequest.targetSessionId` is refused with HTTP 403 for read-only sub-agent and
+  supervised watcher sessions.
+- `EngineCapabilities.subagents` and capability-gated orchestrator guidance in the shared
+  native instructions (direct path for tiny jobs, delegation only when supported).
+- OpenCode child sessions are registered and forwarded into their own `s<parent>.<k>`
+  scope, excluded from the parent answer, and aborted when the parent is cancelled.
+- The assistant drawer opens any session with a sticky breadcrumb/sibling header and a
+  read-only banner instead of the composer.
+
 ## Unreleased — live sync and change tracking
 
 ### Added
