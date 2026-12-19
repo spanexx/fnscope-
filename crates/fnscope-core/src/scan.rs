@@ -155,13 +155,30 @@ fn is_pruned_dir(name: &str) -> bool {
     PRUNED_DIRS.contains(&name)
 }
 
-/// Recursively collects readable, matching files in sorted order.
-fn collect_files(
+/// Visits every included source file under `root` with the scanner's own
+/// pruning, exclude globs and symlink rules.
+///
+/// The watcher and any future live-sync poll must share this walk with the
+/// scanner; a separate walk would drift and hash `target` or follow links.
+pub fn walk_source_files(
+    root: &Path,
+    options: &ScanOptions,
+    visit: &mut dyn FnMut(&Path, &std::fs::Metadata),
+) -> Result<()> {
+    let includes = build_glob_set(&options.includes, "include")?;
+    let excludes = build_glob_set(&options.excludes, "exclude")?;
+    let mut warnings = Vec::new();
+    walk_source_dir(root, root, &includes, &excludes, visit, &mut warnings);
+    Ok(())
+}
+
+/// Shared recursive walk; `visit` receives every included regular file.
+fn walk_source_dir(
     dir: &Path,
     root: &Path,
     includes: &GlobSet,
     excludes: &GlobSet,
-    out: &mut BTreeSet<String>,
+    visit: &mut dyn FnMut(&Path, &std::fs::Metadata),
     warnings: &mut Vec<String>,
 ) {
     let entries = match std::fs::read_dir(dir) {
@@ -205,7 +222,7 @@ fn collect_files(
                     continue;
                 }
             }
-            collect_files(&path, root, includes, excludes, out, warnings);
+            walk_source_dir(&path, root, includes, excludes, visit, warnings);
         } else if metadata.is_file() {
             let Ok(stripped) = path.strip_prefix(root) else {
                 continue;
@@ -214,9 +231,32 @@ fn collect_files(
             if excludes.is_match(&relative) || !includes.is_match(&relative) {
                 continue;
             }
-            out.insert(relative);
+            visit(&path, &metadata);
         }
     }
+}
+
+/// Recursively collects readable, matching files in sorted order.
+fn collect_files(
+    dir: &Path,
+    root: &Path,
+    includes: &GlobSet,
+    excludes: &GlobSet,
+    out: &mut BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    walk_source_dir(
+        dir,
+        root,
+        includes,
+        excludes,
+        &mut |path, _| {
+            if let Ok(stripped) = path.strip_prefix(root) {
+                out.insert(stripped.to_string_lossy().replace('\\', "/"));
+            }
+        },
+        warnings,
+    );
 }
 
 /// Returns the slash-separated parent directory, or the stem for root files.
@@ -1203,6 +1243,36 @@ mod tests {
                 locked.warnings
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn walk_source_files_shares_the_scanner_rules() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fnscope-walk-{stamp}"));
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        std::fs::create_dir_all(root.join("node_modules/pkg")).expect("modules");
+        std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").expect("visible");
+        std::fs::write(root.join("src/readme.md"), "not source\n").expect("filtered");
+        std::fs::write(root.join("node_modules/pkg/index.ts"), "export {};\n").expect("hidden");
+        let options = ScanOptions {
+            target_dir: root.clone(),
+            ..ScanOptions::default()
+        };
+        let mut seen = Vec::new();
+        walk_source_files(&root, &options, &mut |path, _| {
+            seen.push(
+                path.strip_prefix(&root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        })
+        .expect("walk");
+        assert_eq!(seen, vec!["src/lib.rs".to_owned()]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,6 +1,9 @@
 import React from 'react';
 import { indexFunctions } from '../lib/graph';
 import { resolveSelection } from '../lib/selection';
+import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../lib/changeFeed';
+import type { ChangeMark } from '../lib/changeFeed';
+import { CHANGE_TONE_CLASS } from '../components/ChangeDiffPopover';
 import HeaderCard from './HeaderCard';
 import InspectSwitcher from './InspectSwitcher';
 import { InputsSection, OutputsSection, TriggeredBySection } from './Panels';
@@ -10,8 +13,13 @@ import DraftStory from './drafts/DraftStory';
 import type { TypeLinkTarget } from '../lib/typeLinks';
 import type { CanvasViewProps } from './props';
 
+/** Live change marks threaded from App; optional so Story keeps working standalone. */
+interface ChangeFeedProps {
+  changes?: Map<string, ChangeMark>;
+}
+
 /** Story canvas: function narrative, schema lifecycle, draft story, or scope overview. */
-export default function StoryView(props: CanvasViewProps) {
+export default function StoryView(props: CanvasViewProps & ChangeFeedProps) {
   const { graph, fn, onCaller, onCallee, onInvoke, run } = props;
   const resolved = resolveSelection(
     { fn, schemas: props.schemas, drafts: props.drafts },
@@ -25,6 +33,7 @@ export default function StoryView(props: CanvasViewProps) {
   }
   if (resolved.kind === 'scope') return <ScopeStory {...props} />;
   if (!fn) return null;
+  const change = props.changes?.get(fn.id);
   const index = indexFunctions(graph);
   const openType = (target: TypeLinkTarget) => {
     if (target.kind === 'schema') props.onOpenSchema(target.id);
@@ -38,9 +47,16 @@ export default function StoryView(props: CanvasViewProps) {
       </div>
       <div className="ws-story">
         <div className="ws-story-main">
+          {change ? <ChangeStrip mark={change} /> : null}
           <HeaderCard fn={fn} scope={props.scope} onInvoke={onInvoke} run={run} />
           <section className="overflow-hidden rounded-xl border border-line bg-panel">
-            <StepList fn={fn} index={index} onCallee={onCallee} run={run} />
+            <StepList
+              fn={fn}
+              index={index}
+              onCallee={onCallee}
+              run={run}
+              changedStepIds={change ? new Set(change.changedStepIds ?? []) : undefined}
+            />
           </section>
           <section className="overflow-hidden rounded-xl border border-line bg-panel">
             <OutputsSection
@@ -66,6 +82,27 @@ export default function StoryView(props: CanvasViewProps) {
           </section>
         </aside>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Compact live-sync strip above the story header. HeaderCard is shared with other
+ * views, so the change badge lives here instead of inside it.
+ */
+function ChangeStrip({ mark }: { mark: ChangeMark }) {
+  return (
+    <div
+      data-change-strip
+      data-change-kind={mark.kind}
+      className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 font-mono text-[11.5px] ${
+        CHANGE_TONE_CLASS[changeBadgeTone(mark)]
+      }`}
+    >
+      <span className="font-semibold">{changeBadgeLabel(mark)}</span>
+      <span className="uppercase tracking-[0.1em] opacity-80">{mark.kind}</span>
+      <span className="opacity-80">{changeSourceLabel(mark.source)}</span>
+      <span className="ml-auto opacity-80">r{mark.revision}</span>
     </div>
   );
 }

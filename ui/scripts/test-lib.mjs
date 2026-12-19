@@ -305,6 +305,16 @@ const {
   patchPreviewLine,
 } = await bundle('src/lib/changeBlueprints.ts', 'change-blueprints');
 const {
+  changeBadgeLabel,
+  changeBadgeTone,
+  changeMarkFromRow,
+  changeMarksFromEvent,
+  changeSourceLabel,
+  clearJustUpdated,
+  fileChangeRollup,
+  mergeChangeMarks,
+} = await bundle('src/lib/changeFeed.ts', 'change-feed');
+const {
   buildSessionExport,
   collectThinking,
   collectToolCalls,
@@ -5610,4 +5620,114 @@ test('type labels resolve to schemas or drafts through wrappers and unions', () 
     resolveTypeLink('schema_room', [{ id: 'schema_room', name: 'Other' }, { id: 'x', name: 'schema_room' }])?.id,
     'schema_room'
   );
+});
+
+test('change feed merges graph events with ledger rows, labels badges and rolls up files', () => {
+  const event = {
+    revision: 12,
+    source: 'watcher',
+    changedPaths: ['src/orders.ts', 'src/cart.ts'],
+    addedFnIds: ['fn_new'],
+    modifiedFnIds: ['fn_mod'],
+    removedFnIds: ['fn_gone'],
+    movedFnIds: ['fn_moved'],
+    formattedFnIds: ['fn_fmt'],
+  };
+  const marks = changeMarksFromEvent(event);
+  assert.equal(marks.size, 5);
+  const modified = marks.get('fn_mod');
+  assert.equal(modified.kind, 'modified');
+  assert.equal(modified.revision, 12);
+  assert.equal(modified.source, 'watcher');
+  assert.equal(modified.justUpdated, false);
+  assert.deepEqual(modified.changedStepIds, []);
+
+  const row = changeMarkFromRow({
+    id: 'chg_1',
+    eventId: 'evt_1',
+    revision: 12,
+    functionId: 'fn_mod',
+    functionName: 'applyDiscount',
+    filePath: 'src/orders.ts',
+    changeKind: 'modified',
+    addedLines: 18,
+    removedLines: 2,
+    diffText: '@@ -1 +1 @@',
+    changedStepIds: ['step_2'],
+    createdAt: '2026-12-19T10:00:00Z',
+  });
+  assert.equal(row.kind, 'modified');
+  assert.equal(row.addedLines, 18);
+  assert.deepEqual(row.changedStepIds, ['step_2']);
+
+  // A fresh event pulses; a later ledger row fills lines/diff without losing it.
+  const merged = mergeChangeMarks(marks, new Map([['fn_mod', row]]), true);
+  assert.equal(merged.get('fn_mod').justUpdated, true);
+  assert.equal(merged.get('fn_mod').addedLines, 18);
+  assert.equal(merged.get('fn_mod').source, 'watcher');
+  const refreshed = mergeChangeMarks(merged, new Map([['fn_mod', row]]), false);
+  assert.equal(refreshed.get('fn_mod').justUpdated, true);
+  assert.equal(refreshed.get('fn_mod').diffText, '@@ -1 +1 @@');
+  // Marks outside the incoming batch survive, and the pulse can be cleared.
+  assert.equal(refreshed.has('fn_new'), true);
+  assert.equal(clearJustUpdated(refreshed).get('fn_mod').justUpdated, false);
+  // An unknown ledger kind still yields a renderable mark.
+  assert.equal(
+    changeMarkFromRow({ ...row, changeKind: 'renamed' }).kind,
+    'modified'
+  );
+
+  assert.equal(changeBadgeLabel(marks.get('fn_new')), 'New');
+  assert.equal(changeBadgeLabel(merged.get('fn_mod')), 'Updated +18/-2');
+  assert.equal(changeBadgeLabel({ ...row, addedLines: 0 }), 'Updated -2');
+  assert.equal(changeBadgeLabel({ ...row, removedLines: 0 }), 'Updated +18');
+  assert.equal(changeBadgeLabel({ ...row, addedLines: 0, removedLines: 0 }), 'Updated');
+  assert.equal(changeBadgeLabel(marks.get('fn_moved')), 'Moved');
+  assert.equal(changeBadgeLabel(marks.get('fn_fmt')), 'Formatted');
+  assert.equal(changeBadgeLabel(marks.get('fn_gone')), 'Removed');
+
+  assert.equal(changeBadgeTone(marks.get('fn_new')), 'ok');
+  assert.equal(changeBadgeTone(marks.get('fn_mod')), 'accent');
+  assert.equal(changeBadgeTone(marks.get('fn_moved')), 'accent');
+  assert.equal(changeBadgeTone(marks.get('fn_fmt')), 'neutral');
+  assert.equal(changeBadgeTone(marks.get('fn_gone')), 'neutral');
+
+  assert.equal(changeSourceLabel('watcher'), 'File watcher');
+  assert.equal(changeSourceLabel('agent'), 'Agent');
+  assert.equal(changeSourceLabel('tool'), 'Tool');
+  assert.equal(changeSourceLabel('shell'), 'Shell');
+  assert.equal(changeSourceLabel('manual'), 'Manual');
+  assert.equal(changeSourceLabel('custom'), 'custom');
+
+  const rollup = fileChangeRollup(
+    merged,
+    new Map([
+      ['fn_new', 'src/orders.ts'],
+      ['fn_mod', 'src/orders.ts'],
+      ['fn_fmt', 'src/cart.ts'],
+      ['fn_moved', 'src/cart.ts'],
+    ])
+  );
+  assert.deepEqual(rollup.get('src/orders.ts'), {
+    added: 1,
+    modified: 1,
+    removed: 0,
+    moved: 0,
+    formatted: 0,
+  });
+  assert.deepEqual(rollup.get('src/cart.ts'), {
+    added: 0,
+    modified: 0,
+    removed: 0,
+    moved: 1,
+    formatted: 1,
+  });
+  // A removed function is no longer in the graph, so its file is unknown.
+  assert.deepEqual(rollup.get('unknown'), {
+    added: 0,
+    modified: 0,
+    removed: 1,
+    moved: 0,
+    formatted: 0,
+  });
 });

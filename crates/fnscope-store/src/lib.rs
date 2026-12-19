@@ -29,7 +29,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 24;
+pub const STORE_SCHEMA_VERSION: i64 = 25;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -51,10 +51,113 @@ pub struct ProjectSummary {
     pub function_count: usize,
     /// Number of distinct source files.
     pub file_count: usize,
-    /// Monotonic revision, bumped on every upsert.
+    /// Monotonic revision, bumped only when the graph changed.
     pub revision: i64,
     /// Last write instant for this row.
     pub updated_at: String,
+}
+
+/// One rescan that changed at least one function, the head of the change ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphChangeEvent {
+    /// Stable `gce_<hex>` identity.
+    pub id: String,
+    /// Owning project row, rendered as text for the API.
+    pub project_id: String,
+    /// Project revision this event belongs to.
+    pub revision: i64,
+    /// Trigger that produced the rescan, e.g. `manual` or `watcher`.
+    pub source: String,
+    /// JSON array of distinct changed file paths.
+    pub changed_paths_json: String,
+    /// Number of `added` rows in this event.
+    pub added_count: i64,
+    /// Number of `modified` rows in this event.
+    pub modified_count: i64,
+    /// Number of `removed` rows in this event.
+    pub removed_count: i64,
+    /// Number of `moved` rows in this event.
+    pub moved_count: i64,
+    /// Number of `formatted` rows in this event.
+    pub formatted_count: i64,
+    /// Creation instant.
+    pub created_at: String,
+}
+
+/// One classified function inside a [`GraphChangeEvent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphFunctionChange {
+    /// Stable `gfc_<hex>` identity.
+    pub id: String,
+    /// Owning event.
+    pub event_id: String,
+    /// Owning project row, rendered as text for the API.
+    pub project_id: String,
+    /// Project revision this row belongs to.
+    pub revision: i64,
+    /// Stable function id: the new id, or the old id for a removal.
+    pub function_id: String,
+    /// Function name at the time of the change.
+    pub function_name: String,
+    /// File path at the time of the change.
+    pub file_path: String,
+    /// `added`, `modified`, `removed`, `moved` or `formatted`.
+    pub change_kind: String,
+    /// Source lines inserted by this change.
+    pub added_lines: i64,
+    /// Source lines deleted by this change.
+    pub removed_lines: i64,
+    /// Bounded unified diff, or `None` when the source text did not change.
+    pub diff_text: Option<String>,
+    /// AST hash stored before the change, when the function already existed.
+    pub prev_ast_hash: Option<String>,
+    /// AST hash stored after the change, when the function still exists.
+    pub next_ast_hash: Option<String>,
+    /// JSON `{"added":[…],"removed":[…]}` of step ids, when steps changed.
+    pub changed_step_ids_json: Option<String>,
+    /// Review instant; `None` until a user marks the row reviewed.
+    pub reviewed_at: Option<String>,
+    /// Creation instant.
+    pub created_at: String,
+}
+
+/// Outcome of one graph upsert, including the per-kind change counts the UI needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphChangeSummary {
+    /// Project row id, rendered as text for the API.
+    pub project_id: String,
+    /// Revision after the upsert; unchanged on a no-op rescan.
+    pub revision: i64,
+    /// Number of functions in the new graph.
+    pub function_count: usize,
+    /// Number of distinct source files in the new graph.
+    pub file_count: usize,
+    /// Functions that appeared.
+    pub added: usize,
+    /// Functions whose AST hash changed.
+    pub modified: usize,
+    /// Functions that disappeared.
+    pub removed: usize,
+    /// Functions that kept their name and AST hash but changed file.
+    pub moved: usize,
+    /// Functions whose source text changed while the AST hash stayed equal.
+    pub formatted: usize,
+    /// True when the rescan matched the stored graph and wrote nothing.
+    pub unchanged: bool,
+    /// Ledger event created for this upsert, absent on a no-op or an empty graph.
+    pub event_id: Option<String>,
+    /// Ids of the added rows.
+    pub added_ids: Vec<String>,
+    /// Ids of the modified rows.
+    pub modified_ids: Vec<String>,
+    /// Ids of the removed rows.
+    pub removed_ids: Vec<String>,
+    /// Ids of the moved rows.
+    pub moved_ids: Vec<String>,
+    /// Ids of the formatted rows.
+    pub formatted_ids: Vec<String>,
+    /// Distinct changed file paths, sorted.
+    pub changed_paths: Vec<String>,
 }
 
 /// One continuous assistant conversation per canonical project root.
@@ -235,6 +338,19 @@ fn new_assistant_id(prefix: &str) -> String {
         .unwrap_or_default()
         .as_nanos();
     let counter = ASSISTANT_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos:032x}{counter:04x}")
+}
+
+/// Monotonic suffix so change-ledger ids stay unique within one transaction.
+static GRAPH_CHANGE_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Builds a locally unique `gce_<hex>` / `gfc_<hex>` id.
+fn new_graph_change_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let counter = GRAPH_CHANGE_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{nanos:032x}{counter:04x}")
 }
 
@@ -800,6 +916,43 @@ impl Store {
                 applied_at TEXT,
                 PRIMARY KEY (project_id, blueprint_id, position)
             );
+            CREATE TABLE IF NOT EXISTS graph_change_events (
+                id TEXT PRIMARY KEY,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                changed_paths_json TEXT NOT NULL DEFAULT '[]',
+                added_count INTEGER NOT NULL DEFAULT 0,
+                modified_count INTEGER NOT NULL DEFAULT 0,
+                removed_count INTEGER NOT NULL DEFAULT 0,
+                moved_count INTEGER NOT NULL DEFAULT 0,
+                formatted_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS graph_change_events_project_revision
+                ON graph_change_events(project_id, revision);
+            CREATE TABLE IF NOT EXISTS graph_function_changes (
+                id TEXT PRIMARY KEY,
+                event_id TEXT NOT NULL REFERENCES graph_change_events(id) ON DELETE CASCADE,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,
+                function_id TEXT NOT NULL,
+                function_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                change_kind TEXT NOT NULL,
+                added_lines INTEGER NOT NULL DEFAULT 0,
+                removed_lines INTEGER NOT NULL DEFAULT 0,
+                diff_text TEXT,
+                prev_ast_hash TEXT,
+                next_ast_hash TEXT,
+                changed_step_ids_json TEXT,
+                reviewed_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS graph_function_changes_project_revision
+                ON graph_function_changes(project_id, revision);
+            CREATE INDEX IF NOT EXISTS graph_function_changes_event
+                ON graph_function_changes(event_id);
             "#,
         )?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
@@ -1048,7 +1201,7 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces one project graph atomically and bumps its revision.
+    /// Replaces one project graph atomically and returns the stored project summary.
     pub fn upsert_graph(
         &self,
         root: &Path,
@@ -1057,14 +1210,55 @@ impl Store {
         note: &str,
         graph: &FnGraph,
     ) -> Result<ProjectSummary> {
+        let summary = self.upsert_graph_from(root, display_root, label, note, graph, "manual")?;
+        let key = canonical_root(root)?;
+        let connection = self.lock();
+        let (display_root, generated_at, updated_at) = connection.query_row(
+            "SELECT display_root, generated_at, updated_at FROM projects WHERE root = ?1",
+            [&key],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        Ok(ProjectSummary {
+            root: key,
+            display_root,
+            label: label.to_owned(),
+            note: note.to_owned(),
+            generated_at,
+            function_count: summary.function_count,
+            file_count: summary.file_count,
+            revision: summary.revision,
+            updated_at,
+        })
+    }
+
+    /// Replaces one project graph and records the function-level change ledger.
+    ///
+    /// `source` names the trigger (`manual`, `watcher`, `agent`, …) so the UI can
+    /// explain why a revision appeared.
+    pub fn upsert_graph_from(
+        &self,
+        root: &Path,
+        display_root: &str,
+        label: &str,
+        note: &str,
+        graph: &FnGraph,
+        source: &str,
+    ) -> Result<GraphChangeSummary> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
-        let summary = self.upsert_graph_in(&transaction, root, display_root, label, note, graph)?;
+        let summary =
+            self.upsert_graph_in(&transaction, root, display_root, label, note, graph, source)?;
         transaction.commit()?;
         Ok(summary)
     }
 
-    /// Writes one graph inside a caller-owned transaction so a create can add its blueprint atomically.
+    /// Writes one graph inside a caller-owned transaction and records its change ledger.
     fn upsert_graph_in(
         &self,
         transaction: &rusqlite::Transaction<'_>,
@@ -1073,7 +1267,8 @@ impl Store {
         label: &str,
         note: &str,
         graph: &FnGraph,
-    ) -> Result<ProjectSummary> {
+        source: &str,
+    ) -> Result<GraphChangeSummary> {
         graph.validate().map_err(anyhow::Error::msg)?;
         let root = canonical_root(root)?;
         let display_root = if display_root.trim().is_empty() {
@@ -1088,6 +1283,56 @@ impl Store {
             .collect::<BTreeSet<_>>()
             .len();
         let now = Utc::now().to_rfc3339();
+
+        // Read the previous rows before they are replaced so the ledger can explain the delta.
+        let existing: Option<(i64, i64, i64)> = transaction
+            .query_row(
+                "SELECT id, revision, file_count FROM projects WHERE root = ?1",
+                [&root],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let old_functions = match existing {
+            Some((project_id, _, _)) => load_stored_functions(transaction, project_id)?,
+            None => Vec::new(),
+        };
+        let (changes, shifted) = classify_graph_changes(
+            transaction,
+            existing.map(|row| row.0),
+            &old_functions,
+            &graph.functions,
+        )?;
+        let stored_file_count = existing.map(|row| row.2.max(0) as usize).unwrap_or(0);
+        // A rescan that finds the same functions, files, sources and lines must not
+        // rewrite the graph or bump the revision, or every watcher tick would
+        // invalidate UI caches.
+        if changes.is_empty()
+            && !shifted
+            && existing.is_some()
+            && old_functions.len() == graph.functions.len()
+            && stored_file_count == file_count
+        {
+            let (project_id, revision, _) = existing.expect("checked above");
+            return Ok(GraphChangeSummary {
+                project_id: project_id.to_string(),
+                revision,
+                function_count: graph.functions.len(),
+                file_count,
+                added: 0,
+                modified: 0,
+                removed: 0,
+                moved: 0,
+                formatted: 0,
+                unchanged: true,
+                event_id: None,
+                added_ids: Vec::new(),
+                modified_ids: Vec::new(),
+                removed_ids: Vec::new(),
+                moved_ids: Vec::new(),
+                formatted_ids: Vec::new(),
+                changed_paths: Vec::new(),
+            });
+        }
 
         transaction.execute(
             "INSERT INTO projects
@@ -1123,6 +1368,92 @@ impl Store {
             [&root],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+
+        let mut added_ids = Vec::new();
+        let mut modified_ids = Vec::new();
+        let mut removed_ids = Vec::new();
+        let mut moved_ids = Vec::new();
+        let mut formatted_ids = Vec::new();
+        for change in &changes {
+            match change.change_kind.as_str() {
+                "added" => added_ids.push(change.function_id.clone()),
+                "modified" => modified_ids.push(change.function_id.clone()),
+                "removed" => removed_ids.push(change.function_id.clone()),
+                "moved" => moved_ids.push(change.function_id.clone()),
+                "formatted" => formatted_ids.push(change.function_id.clone()),
+                _ => {}
+            }
+        }
+        let changed_paths: Vec<String> = changes
+            .iter()
+            .map(|change| change.file_path.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let event_id = if changes.is_empty() {
+            None
+        } else {
+            let event_id = new_graph_change_id("gce");
+            transaction.execute(
+                "INSERT INTO graph_change_events
+                 (id, project_id, revision, source, changed_paths_json, added_count,
+                  modified_count, removed_count, moved_count, formatted_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    event_id,
+                    project_id,
+                    revision,
+                    source,
+                    serde_json::to_string(&changed_paths)?,
+                    added_ids.len() as i64,
+                    modified_ids.len() as i64,
+                    removed_ids.len() as i64,
+                    moved_ids.len() as i64,
+                    formatted_ids.len() as i64,
+                    now,
+                ],
+            )?;
+            for change in &changes {
+                transaction.execute(
+                    "INSERT INTO graph_function_changes
+                     (id, event_id, project_id, revision, function_id, function_name, file_path,
+                      change_kind, added_lines, removed_lines, diff_text, prev_ast_hash,
+                      next_ast_hash, changed_step_ids_json, reviewed_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                             NULL, ?15)",
+                    params![
+                        new_graph_change_id("gfc"),
+                        event_id,
+                        project_id,
+                        revision,
+                        change.function_id,
+                        change.function_name,
+                        change.file_path,
+                        change.change_kind,
+                        change.added_lines,
+                        change.removed_lines,
+                        change.diff_text,
+                        change.prev_ast_hash,
+                        change.next_ast_hash,
+                        change.changed_step_ids_json,
+                        now,
+                    ],
+                )?;
+            }
+            // Keep the ledger small: the UI only hydrates recent unreviewed changes.
+            transaction.execute(
+                "DELETE FROM graph_change_events
+                 WHERE project_id = ?1
+                   AND id NOT IN (
+                       SELECT id FROM graph_change_events
+                       WHERE project_id = ?1
+                       ORDER BY revision DESC, created_at DESC, id DESC
+                       LIMIT 100
+                   )",
+                [project_id],
+            )?;
+            Some(event_id)
+        };
 
         for table in [
             "parameters",
@@ -1265,17 +1596,151 @@ impl Store {
             }
         }
 
-        Ok(ProjectSummary {
-            root,
-            display_root,
-            label: label.to_owned(),
-            note: note.to_owned(),
-            generated_at: graph.generated_at.clone(),
+        Ok(GraphChangeSummary {
+            project_id: project_id.to_string(),
+            revision,
             function_count: graph.functions.len(),
             file_count,
-            revision,
-            updated_at: now,
+            added: added_ids.len(),
+            modified: modified_ids.len(),
+            removed: removed_ids.len(),
+            moved: moved_ids.len(),
+            formatted: formatted_ids.len(),
+            unchanged: false,
+            event_id,
+            added_ids,
+            modified_ids,
+            removed_ids,
+            moved_ids,
+            formatted_ids,
+            changed_paths,
         })
+    }
+
+    /// Lists the newest change events for a project and their function rows.
+    ///
+    /// Events are newest first; changes inside each event are oldest first so a UI
+    /// can replay them in the order they happened. `unreviewed_only` filters the
+    /// function rows by `reviewed_at IS NULL`; `limit` is clamped to 1..=200.
+    pub fn list_project_changes(
+        &self,
+        root: &Path,
+        unreviewed_only: bool,
+        limit: usize,
+    ) -> Result<(Vec<GraphChangeEvent>, Vec<GraphFunctionChange>)> {
+        let key = canonical_root(root)?;
+        let limit = limit.clamp(1, 200) as i64;
+        let connection = self.lock();
+        let Some(project_id) = project_id_for(&connection, &key)? else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let mut statement = connection.prepare(
+            "SELECT id, project_id, revision, source, changed_paths_json, added_count,
+                    modified_count, removed_count, moved_count, formatted_count, created_at
+             FROM graph_change_events
+             WHERE project_id = ?1
+             ORDER BY revision DESC, created_at DESC, id DESC
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![project_id, limit], |row| {
+            Ok(GraphChangeEvent {
+                id: row.get(0)?,
+                project_id: row.get::<_, i64>(1)?.to_string(),
+                revision: row.get(2)?,
+                source: row.get(3)?,
+                changed_paths_json: row.get(4)?,
+                added_count: row.get(5)?,
+                modified_count: row.get(6)?,
+                removed_count: row.get(7)?,
+                moved_count: row.get(8)?,
+                formatted_count: row.get(9)?,
+                created_at: row.get(10)?,
+            })
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        drop(statement);
+
+        let mut changes = Vec::new();
+        for event in &events {
+            let mut statement = connection.prepare(
+                "SELECT id, event_id, project_id, revision, function_id, function_name,
+                        file_path, change_kind, added_lines, removed_lines, diff_text,
+                        prev_ast_hash, next_ast_hash, changed_step_ids_json, reviewed_at,
+                        created_at
+                 FROM graph_function_changes
+                 WHERE event_id = ?1 AND (?2 = 0 OR reviewed_at IS NULL)
+                 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = statement.query_map(params![event.id, unreviewed_only as i64], |row| {
+                Ok(GraphFunctionChange {
+                    id: row.get(0)?,
+                    event_id: row.get(1)?,
+                    project_id: row.get::<_, i64>(2)?.to_string(),
+                    revision: row.get(3)?,
+                    function_id: row.get(4)?,
+                    function_name: row.get(5)?,
+                    file_path: row.get(6)?,
+                    change_kind: row.get(7)?,
+                    added_lines: row.get(8)?,
+                    removed_lines: row.get(9)?,
+                    diff_text: row.get(10)?,
+                    prev_ast_hash: row.get(11)?,
+                    next_ast_hash: row.get(12)?,
+                    changed_step_ids_json: row.get(13)?,
+                    reviewed_at: row.get(14)?,
+                    created_at: row.get(15)?,
+                })
+            })?;
+            for row in rows {
+                changes.push(row?);
+            }
+        }
+        Ok((events, changes))
+    }
+
+    /// Stamps `reviewed_at` on pending changes and returns how many rows it touched.
+    ///
+    /// `None` reviews every unreviewed change in the project; `Some(ids)` only the
+    /// rows whose function id is listed, so a UI can dismiss one badge at a time.
+    pub fn mark_project_changes_reviewed(
+        &self,
+        root: &Path,
+        function_ids: Option<&[String]>,
+    ) -> Result<usize> {
+        let key = canonical_root(root)?;
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let Some(project_id) = project_id_for(&transaction, &key)? else {
+            return Ok(0);
+        };
+        let now = Utc::now().to_rfc3339();
+        let reviewed = match function_ids {
+            Some(ids) => {
+                let mut reviewed = 0;
+                {
+                    let mut statement = transaction.prepare(
+                        "UPDATE graph_function_changes
+                         SET reviewed_at = ?1
+                         WHERE project_id = ?2 AND function_id = ?3 AND reviewed_at IS NULL",
+                    )?;
+                    for id in ids {
+                        reviewed += statement.execute(params![now, project_id, id])?;
+                    }
+                }
+                reviewed
+            }
+            None => transaction.execute(
+                "UPDATE graph_function_changes
+                 SET reviewed_at = ?1
+                 WHERE project_id = ?2 AND reviewed_at IS NULL",
+                params![now, project_id],
+            )?,
+        };
+        transaction.commit()?;
+        Ok(reviewed)
     }
 
     /// Creates the folder when missing and stores a blueprint without replacing a scanned graph.
@@ -1359,14 +1824,26 @@ impl Store {
                     root_dir: root.clone(),
                     functions: Vec::new(),
                 };
-                self.upsert_graph_in(
+                let summary = self.upsert_graph_in(
                     &transaction,
                     Path::new(&root),
                     &display_root,
                     &blueprint.name,
                     blueprint.notes.as_deref().unwrap_or(""),
                     &graph,
-                )?
+                    "manual",
+                )?;
+                ProjectSummary {
+                    root: root.clone(),
+                    display_root: display_root.clone(),
+                    label: blueprint.name.clone(),
+                    note: blueprint.notes.clone().unwrap_or_default(),
+                    generated_at: now.clone(),
+                    function_count: summary.function_count,
+                    file_count: summary.file_count,
+                    revision: summary.revision,
+                    updated_at: now.clone(),
+                }
             }
         };
 
@@ -3461,6 +3938,8 @@ impl Store {
             return Ok(false);
         };
         for table in [
+            "graph_function_changes",
+            "graph_change_events",
             "change_blueprint_patches",
             "change_blueprints",
             "annotation_replies",
@@ -6255,6 +6734,395 @@ fn project_id_for(connection: &Connection, key: &str) -> Result<Option<i64>> {
         .optional()?)
 }
 
+/// One function row read before a rescan replaces the graph.
+struct StoredFunction {
+    id: String,
+    name: String,
+    file_path: String,
+    line: i64,
+    ast_hash: String,
+    source_code: String,
+    description: String,
+}
+
+/// One step row read before a rescan replaces the graph.
+struct StoredStep {
+    id: String,
+    code_hash: Option<String>,
+    code: String,
+}
+
+/// One classified row waiting to be written to the change ledger.
+struct PendingGraphChange {
+    function_id: String,
+    function_name: String,
+    file_path: String,
+    change_kind: String,
+    added_lines: i64,
+    removed_lines: i64,
+    diff_text: Option<String>,
+    prev_ast_hash: Option<String>,
+    next_ast_hash: Option<String>,
+    changed_step_ids_json: Option<String>,
+}
+
+/// Reads the stored function rows in graph order, before they are deleted.
+fn load_stored_functions(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: i64,
+) -> Result<Vec<StoredFunction>> {
+    let mut statement = transaction.prepare(
+        "SELECT id, name, file_path, line, ast_hash, source_code, description
+         FROM functions WHERE project_id = ?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map([project_id], |row| {
+        Ok(StoredFunction {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            file_path: row.get(2)?,
+            line: row.get(3)?,
+            ast_hash: row.get(4)?,
+            source_code: row.get(5)?,
+            description: row.get(6)?,
+        })
+    })?;
+    let mut functions = Vec::new();
+    for row in rows {
+        functions.push(row?);
+    }
+    Ok(functions)
+}
+
+/// Reads one function's stored steps for the changed-step LCS.
+fn load_stored_steps(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: i64,
+    function_id: &str,
+) -> Result<Vec<StoredStep>> {
+    let mut statement = transaction.prepare(
+        "SELECT id, code_hash, code FROM steps
+         WHERE project_id = ?1 AND function_id = ?2 ORDER BY position",
+    )?;
+    let rows = statement.query_map(params![project_id, function_id], |row| {
+        Ok(StoredStep {
+            id: row.get(0)?,
+            code_hash: row.get(1)?,
+            code: row.get(2)?,
+        })
+    })?;
+    let mut steps = Vec::new();
+    for row in rows {
+        steps.push(row?);
+    }
+    Ok(steps)
+}
+
+/// Classifies old versus new functions by stable id, then pairs leftover rows.
+///
+/// Id join wins: an equal id with a new AST hash is `modified`, an equal hash with
+/// new source text is `formatted` and an equal hash/source with a new file is
+/// `moved`. A line-only shift is deliberately not a ledger row, but it still
+/// returns `dirty = true` so the caller rewrites the rows instead of keeping
+/// stale line numbers. Leftover pairs with equal name and AST hash are the same
+/// function under a new id, so they become `moved` instead of one removal plus
+/// one addition. The returned flag means "the stored rows differ even though the
+/// ledger is empty".
+fn classify_graph_changes(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: Option<i64>,
+    old_functions: &[StoredFunction],
+    new_functions: &[FnRecord],
+) -> Result<(Vec<PendingGraphChange>, bool)> {
+    let mut old_by_id: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, function) in old_functions.iter().enumerate() {
+        old_by_id.insert(function.id.as_str(), index);
+    }
+    let mut consumed = vec![false; old_functions.len()];
+    let mut changes = Vec::new();
+    let mut new_only = Vec::new();
+    let mut dirty = old_functions
+        .iter()
+        .map(|function| function.id.as_str())
+        .ne(new_functions.iter().map(|function| function.id.as_str()));
+
+    for function in new_functions {
+        match old_by_id.get(function.id.as_str()) {
+            Some(&index) => {
+                consumed[index] = true;
+                let old = &old_functions[index];
+                // Line-only shifts are metadata, not a change worth a badge, but
+                // they must still be written back or the stored line goes stale.
+                if old.line != function.line as i64 {
+                    dirty = true;
+                }
+                // A description edit does not touch source or ast hash; it still
+                // has to invalidate the served graph.
+                if old.description != function.description {
+                    dirty = true;
+                }
+                let kind = if old.ast_hash != function.ast_hash {
+                    Some("modified")
+                } else if old.source_code != function.source_code {
+                    Some("formatted")
+                } else if old.file_path != function.file_path {
+                    Some("moved")
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    changes.push(build_graph_change(
+                        transaction,
+                        project_id,
+                        Some(old),
+                        Some(function),
+                        kind,
+                    )?);
+                }
+            }
+            None => new_only.push(function),
+        }
+    }
+
+    let mut old_only: Vec<usize> = (0..old_functions.len())
+        .filter(|index| !consumed[*index])
+        .collect();
+    for function in new_only {
+        let paired = old_only.iter().position(|index| {
+            let old = &old_functions[*index];
+            old.name == function.name && old.ast_hash == function.ast_hash
+        });
+        match paired {
+            Some(position) => {
+                let old_index = old_only.remove(position);
+                changes.push(build_graph_change(
+                    transaction,
+                    project_id,
+                    Some(&old_functions[old_index]),
+                    Some(function),
+                    "moved",
+                )?);
+            }
+            None => changes.push(build_graph_change(
+                transaction,
+                project_id,
+                None,
+                Some(function),
+                "added",
+            )?),
+        }
+    }
+    for index in old_only {
+        changes.push(build_graph_change(
+            transaction,
+            project_id,
+            Some(&old_functions[index]),
+            None,
+            "removed",
+        )?);
+    }
+    Ok((changes, dirty))
+}
+
+/// Builds one ledger row, including its bounded diff and changed step ids.
+fn build_graph_change(
+    transaction: &rusqlite::Transaction<'_>,
+    project_id: Option<i64>,
+    old: Option<&StoredFunction>,
+    new: Option<&FnRecord>,
+    change_kind: &str,
+) -> Result<PendingGraphChange> {
+    let old_source = old
+        .map(|function| function.source_code.as_str())
+        .unwrap_or("");
+    let new_source = new
+        .map(|function| function.source_code.as_str())
+        .unwrap_or("");
+    let (added_lines, removed_lines, diff_text) = line_diff(old_source, new_source);
+    let changed_step_ids_json = match (change_kind, old, new, project_id) {
+        ("modified" | "moved" | "formatted", Some(old), Some(new), Some(project_id)) => {
+            let old_steps = load_stored_steps(transaction, project_id, &old.id)?;
+            changed_step_ids_json(&old_steps, &new.steps)
+        }
+        _ => None,
+    };
+    Ok(PendingGraphChange {
+        function_id: new
+            .map(|function| function.id.clone())
+            .or_else(|| old.map(|function| function.id.clone()))
+            .unwrap_or_default(),
+        function_name: new
+            .map(|function| function.name.clone())
+            .or_else(|| old.map(|function| function.name.clone()))
+            .unwrap_or_default(),
+        file_path: new
+            .map(|function| function.file_path.clone())
+            .or_else(|| old.map(|function| function.file_path.clone()))
+            .unwrap_or_default(),
+        change_kind: change_kind.to_owned(),
+        added_lines,
+        removed_lines,
+        diff_text,
+        prev_ast_hash: old.map(|function| function.ast_hash.clone()),
+        next_ast_hash: new.map(|function| function.ast_hash.clone()),
+        changed_step_ids_json,
+    })
+}
+
+/// Step cap for the changed-step LCS.
+///
+/// The table is O(old × new); past 400 steps a rescan would spend more memory and
+/// time than the UI hint is worth, so the ledger stores no step ids instead.
+const MAX_STEP_LCS: usize = 400;
+
+/// Step identity for the change LCS: the code hash when present, else normalized code.
+fn step_lcs_key(code_hash: Option<&str>, code: &str) -> String {
+    match code_hash {
+        Some(hash) => format!("hash:{hash}"),
+        None => format!(
+            "code:{}",
+            code.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
+    }
+}
+
+/// JSON `{"added":[…],"removed":[…]}` for a changed function, or `None`.
+fn changed_step_ids_json(old: &[StoredStep], new: &[Step]) -> Option<String> {
+    if old.len() > MAX_STEP_LCS || new.len() > MAX_STEP_LCS {
+        return None;
+    }
+    let old_keys: Vec<String> = old
+        .iter()
+        .map(|step| step_lcs_key(step.code_hash.as_deref(), &step.code))
+        .collect();
+    let new_keys: Vec<String> = new
+        .iter()
+        .map(|step| step_lcs_key(step.code_hash.as_deref(), &step.code))
+        .collect();
+    let matches = lcs_pairs(&old_keys, &new_keys);
+    let matched_old: BTreeSet<usize> = matches.iter().map(|(old, _)| *old).collect();
+    let matched_new: BTreeSet<usize> = matches.iter().map(|(_, new)| *new).collect();
+    let removed: Vec<&str> = old
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !matched_old.contains(index))
+        .map(|(_, step)| step.id.as_str())
+        .collect();
+    let added: Vec<&str> = new
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !matched_new.contains(index))
+        .map(|(_, step)| step.id.as_str())
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&serde_json::json!({ "added": added, "removed": removed })).ok()
+}
+
+/// Index pairs of one longest common subsequence, shared by steps and source lines.
+fn lcs_pairs<T: Eq>(old: &[T], new: &[T]) -> Vec<(usize, usize)> {
+    let rows = old.len();
+    let cols = new.len();
+    if rows == 0 || cols == 0 {
+        return Vec::new();
+    }
+    let width = cols + 1;
+    let mut table = vec![0u32; (rows + 1) * width];
+    for row in (0..rows).rev() {
+        for col in (0..cols).rev() {
+            table[row * width + col] = if old[row] == new[col] {
+                table[(row + 1) * width + col + 1] + 1
+            } else {
+                table[(row + 1) * width + col].max(table[row * width + col + 1])
+            };
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut row, mut col) = (0, 0);
+    while row < rows && col < cols {
+        if old[row] == new[col] {
+            pairs.push((row, col));
+            row += 1;
+            col += 1;
+        } else if table[(row + 1) * width + col] >= table[row * width + col + 1] {
+            row += 1;
+        } else {
+            col += 1;
+        }
+    }
+    pairs
+}
+
+/// Line cap for the source diff; the LCS table is quadratic, so larger functions
+/// still get line counts but no stored diff text.
+const MAX_DIFF_LINES: usize = 1200;
+/// Hard cap on one stored diff, keeping ledger rows small.
+const MAX_DIFF_CHARS: usize = 4000;
+/// Marker appended when a diff does not fit the cap.
+const DIFF_TRUNCATED: &str = "[... diff truncated ...]\n";
+
+/// LCS line diff returning added/removed counts and a bounded unified diff.
+fn line_diff(old: &str, new: &str) -> (i64, i64, Option<String>) {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    if old_lines.len() > MAX_DIFF_LINES || new_lines.len() > MAX_DIFF_LINES {
+        if old == new {
+            return (0, 0, None);
+        }
+        return (
+            new_lines.len() as i64,
+            old_lines.len() as i64,
+            Some(format!("--- previous\n+++ current\n{DIFF_TRUNCATED}")),
+        );
+    }
+    let matches = lcs_pairs(&old_lines, &new_lines);
+    let mut operations: Vec<(char, &str)> = Vec::new();
+    let (mut old_index, mut new_index) = (0, 0);
+    let mut sentinel = matches;
+    sentinel.push((old_lines.len(), new_lines.len()));
+    for (match_old, match_new) in sentinel {
+        while old_index < match_old {
+            operations.push(('-', old_lines[old_index]));
+            old_index += 1;
+        }
+        while new_index < match_new {
+            operations.push(('+', new_lines[new_index]));
+            new_index += 1;
+        }
+        if match_old < old_lines.len() {
+            operations.push((' ', old_lines[match_old]));
+            old_index = match_old + 1;
+            new_index = match_new + 1;
+        }
+    }
+    let added = operations
+        .iter()
+        .filter(|(prefix, _)| *prefix == '+')
+        .count() as i64;
+    let removed = operations
+        .iter()
+        .filter(|(prefix, _)| *prefix == '-')
+        .count() as i64;
+    if added == 0 && removed == 0 {
+        return (0, 0, None);
+    }
+    let mut text = String::from("--- previous\n+++ current\n");
+    let budget = MAX_DIFF_CHARS.saturating_sub(DIFF_TRUNCATED.len());
+    let mut truncated = false;
+    for (prefix, line) in &operations {
+        let entry = format!("{prefix}{line}\n");
+        if text.len() + entry.len() > budget {
+            truncated = true;
+            break;
+        }
+        text.push_str(&entry);
+    }
+    if truncated {
+        text.push_str(DIFF_TRUNCATED);
+    }
+    (added, removed, Some(text))
+}
+
 /// Collects every schema id already stored for a project.
 fn known_schema_ids(connection: &Connection, project_id: i64) -> Result<BTreeSet<String>> {
     let mut statement = connection.prepare("SELECT id FROM schemas WHERE project_id = ?1")?;
@@ -7044,8 +7912,15 @@ mod tests {
         let second = store
             .upsert_graph(&target, "demo", "Demo", "A demo project", &graph)
             .expect("second upsert");
-        assert_eq!(second.revision, 2);
+        assert_eq!(second.revision, 1, "an identical rescan must not bump");
         assert_eq!(store.list_projects().expect("list").len(), 1);
+
+        let mut changed = graph.clone();
+        changed.functions[0].source_code.push_str(" // edited");
+        let third = store
+            .upsert_graph(&target, "demo", "Demo", "A demo project", &changed)
+            .expect("third upsert");
+        assert_eq!(third.revision, 2, "a real change must bump");
     }
 
     #[test]
@@ -11132,5 +12007,344 @@ mod tests {
             })
             .expect("count patches");
         assert_eq!((blueprints, patches), (0, 0));
+    }
+
+    fn change_graph(functions: Vec<FnRecord>) -> FnGraph {
+        FnGraph {
+            tool: "fnscope".to_owned(),
+            schema_version: "1.0.0".to_owned(),
+            generated_at: "2026-12-19T00:00:00Z".to_owned(),
+            root_dir: "demo".to_owned(),
+            functions,
+        }
+    }
+
+    fn change_fn(id: &str, name: &str, file: &str, hash: char, source: &str) -> FnRecord {
+        FnRecord {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            module: "src".to_owned(),
+            file_path: file.to_owned(),
+            ast_hash: format!("sha256:{}", hash.to_string().repeat(64)),
+            source_code: source.to_owned(),
+            ..FnRecord::default()
+        }
+    }
+
+    fn change_step(id: &str, code: &str, code_hash: Option<&str>) -> Step {
+        Step {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            code: code.to_owned(),
+            code_hash: code_hash.map(str::to_owned),
+            ..Step::default()
+        }
+    }
+
+    #[test]
+    fn schema_25_has_the_change_ledger_tables_and_indexes() {
+        let dir = TestDir::new("schema-25");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        assert_eq!(STORE_SCHEMA_VERSION, 25);
+        let connection = store.lock();
+        for table in ["graph_change_events", "graph_function_changes"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count table");
+            assert_eq!(count, 1, "{table} must exist");
+        }
+        for index in [
+            "graph_change_events_project_revision",
+            "graph_function_changes_project_revision",
+            "graph_function_changes_event",
+        ] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .expect("count index");
+            assert_eq!(count, 1, "{index} must exist");
+        }
+    }
+
+    #[test]
+    fn graph_change_ledger_classifies_every_kind() {
+        let dir = TestDir::new("change-kinds");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let before = change_graph(vec![
+            change_fn("keep", "keep", "src/keep.rs", 'a', "fn keep() {}"),
+            change_fn("mod", "mod", "src/mod.rs", 'b', "fn mod_fn() {\n one();\n}"),
+            change_fn("gone", "gone", "src/gone.rs", 'c', "fn gone() {}"),
+            change_fn("fmt", "fmt", "src/fmt.rs", 'd', "let x = 1;"),
+            change_fn("move-old", "shared", "src/old.rs", 'e', "fn shared() {}"),
+        ]);
+        let first = store
+            .upsert_graph_from(&target, "project", "Project", "", &before, "manual")
+            .expect("first upsert");
+        assert_eq!(first.added, 5);
+
+        let mut keep = change_fn("keep", "keep", "src/keep.rs", 'a', "fn keep() {}");
+        keep.line = 40;
+        let after = change_graph(vec![
+            keep,
+            change_fn("mod", "mod", "src/mod.rs", 'f', "fn mod_fn() {\n two();\n}"),
+            change_fn("fmt", "fmt", "src/fmt.rs", 'd', "let  x  =  1;"),
+            change_fn("move-new", "shared", "src/new.rs", 'e', "fn shared() {}"),
+            change_fn("add", "add", "src/add.rs", '7', "fn add() {}"),
+        ]);
+        let second = store
+            .upsert_graph_from(&target, "project", "Project", "", &after, "watcher")
+            .expect("second upsert");
+        assert_eq!(
+            (
+                second.added,
+                second.modified,
+                second.removed,
+                second.moved,
+                second.formatted
+            ),
+            (1, 1, 1, 1, 1),
+            "a line-only shift must not add a row"
+        );
+        assert!(!second.unchanged);
+        assert_eq!(second.added_ids, vec!["add".to_owned()]);
+        assert_eq!(second.modified_ids, vec!["mod".to_owned()]);
+        assert_eq!(second.removed_ids, vec!["gone".to_owned()]);
+        assert_eq!(second.moved_ids, vec!["move-new".to_owned()]);
+        assert_eq!(second.formatted_ids, vec!["fmt".to_owned()]);
+        assert_eq!(
+            second.changed_paths,
+            vec![
+                "src/add.rs".to_owned(),
+                "src/fmt.rs".to_owned(),
+                "src/gone.rs".to_owned(),
+                "src/mod.rs".to_owned(),
+                "src/new.rs".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn noop_rescan_keeps_revision_and_reports_unchanged() {
+        let dir = TestDir::new("change-noop");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let graph = change_graph(vec![change_fn(
+            "one",
+            "one",
+            "src/one.rs",
+            'a',
+            "fn one() {}",
+        )]);
+        let first = store
+            .upsert_graph_from(&target, "project", "Project", "", &graph, "manual")
+            .expect("first upsert");
+        assert!(!first.unchanged);
+        assert_eq!(first.revision, 1);
+        assert!(first.event_id.is_some());
+
+        let second = store
+            .upsert_graph_from(&target, "project", "Project", "", &graph, "watcher")
+            .expect("second upsert");
+        assert!(second.unchanged);
+        assert_eq!(second.revision, 1);
+        assert!(second.event_id.is_none());
+        let key = canonical_root(&target).expect("canonical root");
+        assert_eq!(store.revision(&key).expect("revision"), Some(1));
+        let (events, _) = store
+            .list_project_changes(&target, false, 50)
+            .expect("changes");
+        assert_eq!(events.len(), 1, "the no-op must not record an event");
+    }
+
+    #[test]
+    fn change_ledger_keeps_the_newest_hundred_events() {
+        let dir = TestDir::new("change-retention");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        for index in 0..105 {
+            let functions: Vec<FnRecord> = (0..=index)
+                .map(|n| {
+                    change_fn(
+                        &format!("fn-{n}"),
+                        &format!("fn_{n}"),
+                        &format!("src/fn_{n}.rs"),
+                        'a',
+                        "fn body() {}",
+                    )
+                })
+                .collect();
+            store
+                .upsert_graph_from(
+                    &target,
+                    "project",
+                    "Project",
+                    "",
+                    &change_graph(functions),
+                    "watcher",
+                )
+                .expect("upsert");
+        }
+        let (events, _) = store
+            .list_project_changes(&target, false, 200)
+            .expect("list");
+        assert_eq!(events.len(), 100);
+        assert_eq!(events.first().expect("newest").revision, 105);
+        assert_eq!(events.last().expect("oldest kept").revision, 6);
+        let connection = store.lock();
+        let rows: i64 = connection
+            .query_row("SELECT COUNT(*) FROM graph_function_changes", [], |row| {
+                row.get(0)
+            })
+            .expect("count rows");
+        assert_eq!(rows, 100, "function rows must cascade with their events");
+    }
+
+    #[test]
+    fn changes_list_unreviewed_and_mark_reviewed() {
+        let dir = TestDir::new("change-review");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = change_graph(vec![
+            change_fn("one", "one", "src/one.rs", 'a', "fn one() {}"),
+            change_fn("two", "two", "src/two.rs", 'b', "fn two() {}"),
+        ]);
+        store
+            .upsert_graph_from(&target, "project", "Project", "", &first, "manual")
+            .expect("first upsert");
+
+        let (events, changes) = store
+            .list_project_changes(&target, true, 50)
+            .expect("unreviewed");
+        assert_eq!(events.len(), 1);
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().all(|change| change.reviewed_at.is_none()));
+
+        assert_eq!(
+            store
+                .mark_project_changes_reviewed(&target, None)
+                .expect("review all"),
+            2
+        );
+        let (_, unreviewed) = store
+            .list_project_changes(&target, true, 50)
+            .expect("after all");
+        assert!(unreviewed.is_empty());
+        let (_, reviewed) = store.list_project_changes(&target, false, 50).expect("all");
+        assert_eq!(reviewed.len(), 2);
+        assert!(reviewed.iter().all(|change| change.reviewed_at.is_some()));
+
+        let second = change_graph(vec![
+            change_fn("one", "one", "src/one.rs", 'a', "fn one() {}"),
+            change_fn("two", "two", "src/two.rs", 'b', "fn two() { changed(); }"),
+        ]);
+        store
+            .upsert_graph_from(&target, "project", "Project", "", &second, "manual")
+            .expect("second upsert");
+        let (_, pending) = store
+            .list_project_changes(&target, true, 50)
+            .expect("pending");
+        assert_eq!(pending.len(), 1);
+        let id = pending[0].function_id.clone();
+        assert_eq!(
+            store
+                .mark_project_changes_reviewed(&target, Some(&[id]))
+                .expect("review one"),
+            1
+        );
+        let (_, left) = store.list_project_changes(&target, true, 50).expect("left");
+        assert!(left.is_empty());
+
+        assert!(store.forget(&target).expect("forget"));
+        let connection = store.lock();
+        for table in ["graph_change_events", "graph_function_changes"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count ledger rows");
+            assert_eq!(count, 0, "{table} must be empty after forget");
+        }
+    }
+
+    #[test]
+    fn changed_step_ids_use_code_hash_and_new_ids() {
+        let dir = TestDir::new("change-steps");
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut before = change_fn(
+            "steps",
+            "steps",
+            "src/steps.rs",
+            'a',
+            "fn steps() { let a = 1; let b = 2; }",
+        );
+        before.steps = vec![
+            change_step("step-1", "let a = 1;", Some("hash-a")),
+            change_step("step-2", "let b = 2;", Some("hash-b")),
+        ];
+        store
+            .upsert_graph_from(
+                &target,
+                "project",
+                "Project",
+                "",
+                &change_graph(vec![before]),
+                "manual",
+            )
+            .expect("first upsert");
+
+        let mut after = change_fn(
+            "steps",
+            "steps",
+            "src/steps.rs",
+            'b',
+            "fn steps() { let a = 1; let c = 3; let b = 2; }",
+        );
+        after.steps = vec![
+            change_step("step-1", "let a = 1;", Some("hash-a")),
+            change_step("step-3", "let c = 3;", Some("hash-c")),
+            change_step("step-2", "let b = 2;", Some("hash-b")),
+        ];
+        store
+            .upsert_graph_from(
+                &target,
+                "project",
+                "Project",
+                "",
+                &change_graph(vec![after]),
+                "manual",
+            )
+            .expect("second upsert");
+
+        let (_, changes) = store
+            .list_project_changes(&target, false, 50)
+            .expect("changes");
+        let change = changes
+            .iter()
+            .find(|change| change.function_id == "steps")
+            .expect("steps row");
+        assert_eq!(change.change_kind, "modified");
+        let step_ids: serde_json::Value = serde_json::from_str(
+            change
+                .changed_step_ids_json
+                .as_deref()
+                .expect("step ids json"),
+        )
+        .expect("parse step ids");
+        assert_eq!(step_ids["added"], serde_json::json!(["step-3"]));
+        assert_eq!(step_ids["removed"], serde_json::json!([]));
     }
 }

@@ -26,10 +26,12 @@ interface StepListProps {
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
   run?: InvocationVisual | null;
+  /** Step ids the last rescan inserted; the change ledger owns this set. */
+  changedStepIds?: Set<string>;
 }
 
 /** Full execution story: six real steps first, expand on demand, real step ids. */
-export function StepList({ fn, index, onCallee, run }: StepListProps) {
+export function StepList({ fn, index, onCallee, run, changedStepIds }: StepListProps) {
   const [limit, setLimit] = useState(INITIAL_STEPS);
   const steps = fn.steps || [];
   const shown = steps.slice(0, limit);
@@ -67,6 +69,7 @@ export function StepList({ fn, index, onCallee, run }: StepListProps) {
                 index={index}
                 onCallee={onCallee}
                 runState={runStepState(run, fn.id, i, step.id)}
+                changed={Boolean(changedStepIds?.has(step.id))}
               />
             ))}
           </ol>
@@ -103,12 +106,15 @@ function StepRow({
   index,
   onCallee,
   runState,
+  changed,
 }: {
   step: Step;
   position: number;
   index: Map<string, FnRecord>;
   onCallee: (fnId: string) => void;
   runState: RunStepState;
+  /** True when the change ledger lists this step id as newly inserted. */
+  changed: boolean;
 }) {
   const meta = kindMeta(step.kind);
   const callee = stepCallee(step, index);
@@ -126,9 +132,12 @@ function StepRow({
   return (
     <li
       ref={rowRef}
-      className="step-spine relative pb-3 pl-8 last:pb-0"
+      className={`step-spine relative pb-3 pl-8 last:pb-0 ${
+        changed ? 'border-l-2 border-accent bg-accent/5' : ''
+      }`}
       data-step-id={step.id}
       data-run-state={runState === 'idle' ? undefined : runState}
+      data-changed-step={changed ? 'true' : undefined}
       aria-current={runState === 'active' ? 'step' : undefined}
     >
       <span

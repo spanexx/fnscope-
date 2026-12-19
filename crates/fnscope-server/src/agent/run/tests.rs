@@ -121,6 +121,8 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         question: "Read src/greet.ts".to_owned(),
         image: None,
         cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
     })
     .expect("turn");
 
@@ -218,6 +220,8 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         question: "Read missing".to_owned(),
         image: None,
         cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
     })
     .expect("turn");
     let events = store
@@ -382,6 +386,8 @@ fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() 
         question: "Create a User schema and greet function".to_owned(),
         image: None,
         cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
     })
     .expect("turn");
     assert_eq!(result.status, "complete");
@@ -477,6 +483,8 @@ fn plan_mode_denies_a_server_mutation() {
         question: "Delete the schema".to_owned(),
         image: None,
         cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
     })
     .expect("turn");
     assert_eq!(result.answer, "I did not delete it in plan mode.");
@@ -761,6 +769,8 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
         question: "Find the entry point".to_owned(),
         image: None,
         cancel: fnscope_agent::CancelToken::new(),
+        rescan: None,
+        project_scope_id: String::new(),
     })
     .expect("turn");
     assert_eq!(result.status, "complete");

@@ -17,7 +17,7 @@ pub use breadcrumbs::link_breadcrumbs;
 pub use codegen::{apply_generation, plan_generation, safe_join, GenerateInput};
 pub use manifest::{read_manifest, write_manifest};
 pub use normalize::{ast_hash, make_id, normalize_source};
-pub use scan::{scan, ScanOptions, ScanReport};
+pub use scan::{scan, walk_source_files, ScanOptions, ScanReport};
 pub use scope_boundary::{
     boundary_prompt, resolve_boundary, BoundaryEdge, BoundaryGroup, ScopeBoundary, ScopeLevel,
 };

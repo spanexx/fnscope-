@@ -2852,3 +2852,77 @@ pub fn set_assistant_message_meta(
   on hover or focus of the reply, with the input/output/reasoning/cached breakdown in
   the native title. User turns render no metadata; missing values render nothing.
 
+## 51. Live sync, change ledger and visual change effects (2026-12-19, additive)
+
+Store schema 25 adds the observed post-edit ledger:
+
+```rust
+pub struct GraphChangeEvent { id, project_id, revision, source,
+    changed_paths_json, added_count, modified_count, removed_count,
+    moved_count, formatted_count, created_at }
+pub struct GraphFunctionChange { id, event_id, project_id, revision,
+    function_id, function_name, file_path, change_kind, added_lines,
+    removed_lines, diff_text, prev_ast_hash, next_ast_hash,
+    changed_step_ids_json, reviewed_at, created_at }
+pub struct GraphChangeSummary { project_id, revision, function_count,
+    file_count, added, modified, removed, moved, formatted, unchanged,
+    event_id, added_ids, modified_ids, removed_ids, moved_ids,
+    formatted_ids, changed_paths }
+```
+
+- Tables `graph_change_events` and `graph_function_changes` (project/event FKs with
+  cascade), indexes on `(project_id, revision)` and `(event_id)`, deleted with the
+  project, newest 100 events retained per project.
+- `upsert_graph_from(root, display_root, label, note, graph, source)` replaces a graph
+  and records the ledger; `upsert_graph` keeps its `ProjectSummary` return with source
+  `manual`. Classification by stable function id: `modified` when the ast hash
+  changed, `formatted` when only source text changed, `moved` when the file path
+  changed; leftover removed/added pairs with equal name and ast hash pair as `moved`;
+  otherwise `added`/`removed`. A line-only shift is not a ledger row but still
+  rewrites the rows. An identical rescan rewrites nothing, keeps the revision and
+  reports `unchanged: true`.
+- `changed_step_ids_json` is the LCS over old/new step code hashes (normalized code
+  fallback) recording inserted new step ids; `diff_text` is a bounded (4,000 chars)
+  unified diff with a truncation marker.
+- `list_project_changes(root, unreviewed_only, limit)` and
+  `mark_project_changes_reviewed(root, Option<&[function_id]>)`.
+- `GET /api/scopes/{id}/changes?unreviewed=&limit=` returns
+  `{ events: GraphChangeEventView[], changes: GraphFunctionChangeView[] }`;
+  `POST /api/scopes/{id}/changes/review` takes `{ functionIds?: string[], all?: bool }`
+  and returns `{ reviewed }`.
+
+Server rescan coordination:
+
+- `fnscope_core::walk_source_files(root, &ScanOptions, visit)` is the public filtered
+  walk shared by the scanner and watcher (pruned dirs, include/exclude globs, symlinks
+  skipped).
+- `RescanCoordinator` in `crates/fnscope-server/src/rescan.rs` owns one lock per
+  canonical scope id: single-flight, one coalesced trailing scan (a repeated trigger
+  with the same filtered fingerprint is a no-op), the full pipeline
+  (`upsert_graph_from` + `upsert_scanned_schemas` + breadcrumb relink + registry
+  refresh), timing logs and the `GraphChanged` broadcast.
+- `WorkspaceConfig.watch` starts the server-owned watcher
+  (`crates/fnscope-server/src/watcher.rs` - 750 ms filtered metadata poll, 300 ms
+  settle, first poll is baseline, stop flag joined on shutdown). `--no-watch` sets it
+  false; the CLI watcher module is removed.
+- `GET /api/scopes/{id}/events` streams `event: graph` frames of
+  `GraphChanged { revision, source, changedPaths, addedFnIds, modifiedFnIds,
+  removedFnIds, movedFnIds, formattedFnIds }` (camelCase) from the scope's broadcast
+  channel, with the axum SSE keep-alive. `WorkspaceInvalidated` on the assistant
+  stream is unchanged.
+- Every rescan trigger goes through the coordinator: workspace refresh/open, scope
+  generate, `workspace.write_file`/`patch_file`/`scanProject`/`generateCode`,
+  Change Blueprint apply, OpenCode native mutating tools (before
+  `WorkspaceInvalidated`; source `shell` for bash, `tool` otherwise),
+  `file.edited`/`file.watcher.updated`, and the end of every Built-in, OpenCode and
+  external turn (source `agent`). External NDJSON adapters may omit the coordinator in
+  tests.
+- UI: `GET /changes` hydrates unreviewed marks on scope load; the `/events`
+  subscription merges `GraphChanged` ids into a per-function map keyed by revision,
+  pulses changed nodes for 3 s, refreshes the manifest and the ledger rows, and shows
+  a jump toast for off-screen changes. Node cards carry a badge (`New`,
+  `Updated +18/-2`, `Moved`, `Formatted`, `Removed`) with a source tag and open the
+  stored diff with Mark reviewed / Clear all. Step rows listed in `changedStepIds`
+  get a left accent bar and wash. `ToastProvider.push` accepts an optional
+  `{ label, onClick }` action.
+

@@ -99,6 +99,9 @@ pub struct WorkspaceConfig {
     pub bind: SocketAddr,
     /// Invocation strategy used when a scope does not override it.
     pub invoke_mode: InvokeMode,
+    /// Whether the server polls the filesystem for external edits.
+    #[serde(default)]
+    pub watch: bool,
     /// SQLite store read by scopes that set `project_root`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_path: Option<PathBuf>,
@@ -122,6 +125,7 @@ impl WorkspaceConfig {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind,
             invoke_mode,
+            watch: false,
             db_path: None,
         }
     }
@@ -182,6 +186,7 @@ impl WorkspaceConfig {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind,
             invoke_mode,
+            watch: true,
             db_path: Some(db_path),
         }
     }
@@ -891,6 +896,7 @@ pub fn stored_workspace_config(
         default_scope,
         bind,
         invoke_mode,
+        watch: true,
         db_path: Some(store.path().to_path_buf()),
     })
 }
@@ -910,6 +916,8 @@ pub struct WorkspaceServer {
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
     /// Removes `server.json` on Drop only while it still names this process.
     active_server: Option<ActiveServerGuard>,
+    /// Server-owned polling watcher, present when the workspace asked for it.
+    watcher: Option<crate::watcher::WatcherHandle>,
 }
 
 /// Removes the active `server.json` on Drop, but only while it still names this process.
@@ -949,6 +957,7 @@ impl WorkspaceServer {
         let addr = listener.local_addr()?;
         let mut config = config;
         config.bind = addr;
+        let watch = config.watch;
 
         // Publish the active server for CLI/MCP discovery; only a DB path names a data dir.
         let active_server = match config.db_path.as_deref() {
@@ -971,6 +980,14 @@ impl WorkspaceServer {
         };
 
         let state = Arc::new(crate::AppState::new(config));
+        let watcher = if watch {
+            Some(crate::watcher::spawn(
+                Arc::clone(&state.rescan),
+                Arc::clone(&state.registry),
+            ))
+        } else {
+            None
+        };
         let router = crate::build_router(Arc::clone(&state));
         let (shutdown, receiver) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -987,6 +1004,7 @@ impl WorkspaceServer {
             shutdown: Some(shutdown),
             task,
             active_server,
+            watcher,
         })
     }
 
@@ -1017,6 +1035,9 @@ impl WorkspaceServer {
 
     /// Requests graceful shutdown and waits for the axum task to finish.
     pub async fn shutdown(mut self) {
+        if let Some(watcher) = self.watcher.as_mut() {
+            watcher.stop();
+        }
         if let Some(sender) = self.shutdown.take() {
             let _ = sender.send(());
         }
@@ -1180,6 +1201,7 @@ mod tests {
             default_scope: default_scope.to_owned(),
             bind: "127.0.0.1:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: None,
         }
     }
@@ -1876,6 +1898,7 @@ mod tests {
             default_scope: "demo".to_owned(),
             bind: "127.0.0.1:0".parse().expect("bind"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(db.clone()),
         };
         let app = workspace_router(config);
@@ -1924,6 +1947,7 @@ mod tests {
             default_scope: "demo".to_owned(),
             bind: "127.0.0.1:0".parse().expect("bind"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(db),
         };
         let app = workspace_router(config);
