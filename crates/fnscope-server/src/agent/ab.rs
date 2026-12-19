@@ -202,6 +202,7 @@ fn run_arm(
         cancel: fnscope_agent::CancelToken::new(),
         tool_transport: Some(transport.to_owned()),
         engine,
+        rescan: None,
     };
     let scope_id = format!("s{}", placeholder.seq);
     let outcome = run_external_turn(registry, input);

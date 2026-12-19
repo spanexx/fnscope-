@@ -54,6 +54,7 @@ import {
   deleteSchema as deleteSchemaRequest,
   fetchBlueprintCheck,
   fetchDrafts,
+  fetchProjectChanges,
   fetchScopeGraph,
   fetchScopeList,
   fetchSchemaLinks,
@@ -64,6 +65,8 @@ import {
   openWorkspace,
   refreshWorkspace,
   removeScope as removeScopeRequest,
+  reviewProjectChanges,
+  scopeEventsUrl,
   updateDraft,
   updateSchema,
   writeTerminalInput,
@@ -83,6 +86,14 @@ import {
 } from './lib/blueprintCheck';
 import { desktopInvoke, createPanelWindow, isDesktopShell } from './lib/desktop';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
+import {
+  changeMarkFromRow,
+  changeMarksFromEvent,
+  changeSourceLabel,
+  clearJustUpdated,
+  mergeChangeMarks,
+  type ChangeMark,
+} from './lib/changeFeed';
 import type { NodeDirection } from './lib/nodeView';
 import { buildSchemaPayload, normalizeSchemaRecord, schemaListsEqual } from './lib/schema';
 import type { FunctionSchemaLink } from './lib/schemaLinks';
@@ -94,7 +105,10 @@ import type {
   ContextRef,
   DraftFnRecord,
   FnGraph,
+  FnRecord,
   FnSchemaEdge,
+  GraphChanged,
+  GraphChangesResponse,
   SchemaRecord,
   SchemaRelation,
   ScopeDescriptor,
@@ -190,6 +204,56 @@ function scopeIdKey(scopes: { id: string }[]): string {
     .join(',');
 }
 
+/** How long a changed node keeps its pulse before settling into a calm badge. */
+const CHANGE_PULSE_MS = 3000;
+
+/**
+ * Parse one SSE `graph` frame. The event is advisory: a malformed payload is
+ * dropped, never thrown inside an EventSource listener.
+ */
+function parseGraphChanged(data: string): GraphChanged | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+  return {
+    revision:
+      typeof record.revision === 'number' && Number.isFinite(record.revision) ? record.revision : 0,
+    source: typeof record.source === 'string' && record.source ? record.source : 'watcher',
+    changedPaths: list(record.changedPaths ?? record.changed_paths),
+    addedFnIds: list(record.addedFnIds ?? record.added_fn_ids),
+    modifiedFnIds: list(record.modifiedFnIds ?? record.modified_fn_ids),
+    removedFnIds: list(record.removedFnIds ?? record.removed_fn_ids),
+    movedFnIds: list(record.movedFnIds ?? record.moved_fn_ids),
+    formattedFnIds: list(record.formattedFnIds ?? record.formatted_fn_ids),
+  };
+}
+
+/**
+ * Ledger rows keyed by function id. A row has no source of its own, so the
+ * owning event's source is attached when the response still carries it.
+ */
+function marksFromChanges(response: GraphChangesResponse): Map<string, ChangeMark> {
+  const sourceByEvent = new Map<string, string>();
+  for (const event of response.events) sourceByEvent.set(event.id, event.source);
+  const marks = new Map<string, ChangeMark>();
+  for (const row of response.changes) {
+    const mark = changeMarkFromRow(row);
+    const source = sourceByEvent.get(row.eventId);
+    const next = source ? { ...mark, source } : mark;
+    // The route may return newest-first; an older row must never win the badge.
+    const previous = marks.get(row.functionId);
+    if (!previous || next.revision >= previous.revision) marks.set(row.functionId, next);
+  }
+  return marks;
+}
+
 /** Binds the agent verb helpers to the same HTTP API the terminal panel uses. */
 const terminalAgentApi: TerminalAgentApi = {
   createSession: ({ owner, command }) => createTerminalSession({ owner, command }),
@@ -211,6 +275,8 @@ function WorkspaceApp() {
   );
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Unreviewed live change marks by function id; the ledger seeds, SSE merges. */
+  const [recentChanges, setRecentChanges] = useState<Map<string, ChangeMark>>(() => new Map());
   const [trail, setTrail] = useState<Crumb[]>([]);
   /** Explicit five-level boundary chosen by a click, zoom control or agent. */
   const [scopeLevel, setScopeLevel] = useState<ScopeLevel>('project');
@@ -303,6 +369,13 @@ function WorkspaceApp() {
   const graphRequest = useRef(0);
   const scopeIdRef = useRef<string | null>(null);
   scopeIdRef.current = scopeId;
+  // The event subscription is long-lived; it reads the latest selection and
+  // index through refs instead of reconnecting on every graph render.
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
+  const graphIndexRef = useRef<Map<string, FnRecord> | null>(null);
+  const selectFunctionRef = useRef<(id: string) => void>(() => {});
+  const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const panels = ui.panels;
   const canPopOut = isDesktopShell();
@@ -938,6 +1011,113 @@ function WorkspaceApp() {
     return () => window.removeEventListener('fnscope:workspace-changed', handler);
   }, [scope, refreshGraph]);
 
+  /** Hydrate the unreviewed change badges from the durable ledger on scope load. */
+  useEffect(() => {
+    setRecentChanges(new Map());
+    if (!scope || scope.compatibility) return;
+    const controller = new AbortController();
+    fetchProjectChanges(scope, true, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        const marks = marksFromChanges(response);
+        // Merge, don't replace: an SSE mark that arrived mid-fetch keeps its pulse.
+        setRecentChanges((current) => mergeChangeMarks(current, marks, false));
+      })
+      .catch(() => {
+        // An older server without the changes route leaves the map empty.
+      });
+    return () => controller.abort();
+  }, [scope]);
+
+  /**
+   * Live sync: every `GraphChanged` frame merges its ids into the change map,
+   * reloads the manifest, refills line counts from the ledger and fades the
+   * pulse after 3 s. The existing workspace-changed flow stays untouched.
+   */
+  useEffect(() => {
+    if (!scope || scope.compatibility || typeof EventSource === 'undefined') return;
+    const source = new EventSource(scopeEventsUrl(scope));
+    let disposed = false;
+
+    /** Rows carry the lines, diff and changed step ids the event lacks. */
+    const refillFromLedger = () => {
+      fetchProjectChanges(scope, true)
+        .then((response) => {
+          if (disposed) return;
+          const rows = marksFromChanges(response);
+          if (rows.size) setRecentChanges((current) => mergeChangeMarks(current, rows, false));
+        })
+        .catch(() => {
+          // The event marks already render; a missing ledger keeps them.
+        });
+    };
+
+    const onGraph = (data: string) => {
+      const changed = parseGraphChanged(data);
+      if (!changed) return;
+      const marks = changeMarksFromEvent(changed);
+      setRecentChanges((current) => mergeChangeMarks(current, marks, true));
+      void refreshGraph(scope);
+      refillFromLedger();
+      if (pulseTimer.current) clearTimeout(pulseTimer.current);
+      pulseTimer.current = setTimeout(() => {
+        pulseTimer.current = null;
+        setRecentChanges(clearJustUpdated);
+      }, CHANGE_PULSE_MS);
+
+      // One jump toast per event, only for a live function that is not selected.
+      const selected = selectedIdRef.current;
+      const index = graphIndexRef.current;
+      for (const [id, mark] of marks) {
+        if (id === selected || mark.kind === 'removed' || !index?.has(id)) continue;
+        const name = index.get(id)?.name ?? id;
+        push(`${name} updated · ${changeSourceLabel(mark.source)}`, 'info', {
+          label: 'Jump',
+          onClick: () => selectFunctionRef.current(id),
+        });
+        break;
+      }
+    };
+
+    source.addEventListener('graph', (event) => {
+      onGraph((event as MessageEvent<string>).data);
+    });
+    return () => {
+      disposed = true;
+      source.close();
+      if (pulseTimer.current) {
+        clearTimeout(pulseTimer.current);
+        pulseTimer.current = null;
+      }
+    };
+  }, [scope, refreshGraph, push]);
+
+  /** Drop one reviewed badge locally once the server marked its rows. */
+  const reviewChange = useCallback(
+    (functionId: string) => {
+      if (!scope) return;
+      void reviewProjectChanges(scope, { functionIds: [functionId] })
+        .then(() => {
+          setRecentChanges((current) => {
+            if (!current.has(functionId)) return current;
+            const next = new Map(current);
+            next.delete(functionId);
+            return next;
+          });
+        })
+        .catch((error: unknown) => push(errorMessage(error), 'error'));
+    },
+    [scope, push]
+  );
+
+  /** Clear every badge after marking the whole ledger reviewed. */
+  const clearChanges = useCallback(() => {
+    if (!scope) return;
+    void reviewProjectChanges(scope, { all: true })
+      .then(() => setRecentChanges(new Map()))
+      .catch((error: unknown) => push(errorMessage(error), 'error'));
+  }, [scope, push]);
+
   /** A shell block asks the terminal dock to focus its session id. */
   useEffect(() => {
     const handler = (event: Event) => {
@@ -1162,7 +1342,14 @@ function WorkspaceApp() {
   }, [selectedId, hydrated, graph]);
 
   const graphIndex = useMemo(() => (graph ? indexFunctions(graph) : null), [graph]);
+  graphIndexRef.current = graphIndex;
   const selectedFn = selectedId && graphIndex ? (graphIndex.get(selectedId) ?? null) : null;
+  const selectedChange = selectedFn ? recentChanges.get(selectedFn.id) : undefined;
+  /** Steps the ledger says were inserted, so the story view can accent them. */
+  const changedStepIds = useMemo(
+    () => new Set(selectedChange?.changedStepIds ?? []),
+    [selectedChange]
+  );
   /** The active boundary is explicit; a stale target falls back to project. */
   const scopeBoundary = useMemo<ScopeBoundaryView | null>(() => {
     if (!graph) return null;
@@ -1346,6 +1533,7 @@ function WorkspaceApp() {
     },
     [graphIndex, clearBlockSelection]
   );
+  selectFunctionRef.current = selectFunction;
 
   /**
    * Move to an explicit five-level boundary. The resolver canonicalizes names,
@@ -2792,6 +2980,10 @@ function WorkspaceApp() {
             onBoundaryFocus={(level, id) => applyScopeFocus(level, id)}
             fn={selectedFn}
             selection={selection}
+            changes={recentChanges}
+            changedStepIds={changedStepIds}
+            onReviewChange={reviewChange}
+            onClearChanges={clearChanges}
             blueprint={scope?.blueprint}
             view={view}
             onCaller={followCaller}

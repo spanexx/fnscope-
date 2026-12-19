@@ -52,6 +52,12 @@ export interface Step {
   inputIds?: string[];
   output: string;
   detail: string;
+  /** Source line of the step, when the scanner recorded one. */
+  line?: number;
+  /** Last source line of a multi-line step. */
+  endLine?: number;
+  /** Stable hash of the step code; change tracking matches steps by it, not by id. */
+  codeHash?: string;
 }
 
 export interface ReturnField {
@@ -304,6 +310,58 @@ export interface GraphSummary {
   functionCount: number;
   fileCount: number;
   languages: ScopeLanguage[];
+}
+
+/** One rescan broadcast on the scope event stream; ids are grouped by change kind. */
+export interface GraphChanged {
+  revision: number;
+  source: string;
+  changedPaths: string[];
+  addedFnIds: string[];
+  modifiedFnIds: string[];
+  removedFnIds: string[];
+  movedFnIds: string[];
+  formattedFnIds: string[];
+}
+
+/** One durable ledger event from GET /api/scopes/{id}/changes. */
+export interface GraphChangeEventView {
+  id: string;
+  projectId: string;
+  revision: number;
+  source: string;
+  changedPaths: string[];
+  addedCount: number;
+  modifiedCount: number;
+  removedCount: number;
+  movedCount: number;
+  formattedCount: number;
+  createdAt: string;
+}
+
+/** One per-function ledger row with its bounded diff and changed step ids. */
+export interface GraphFunctionChangeView {
+  id: string;
+  eventId: string;
+  revision: number;
+  functionId: string;
+  functionName: string;
+  filePath: string;
+  changeKind: string;
+  addedLines: number;
+  removedLines: number;
+  diffText?: string;
+  prevAstHash?: string;
+  nextAstHash?: string;
+  changedStepIds: string[];
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+/** Body of the changes route: events for the timeline, rows for the badges. */
+export interface GraphChangesResponse {
+  events: GraphChangeEventView[];
+  changes: GraphFunctionChangeView[];
 }
 
 /** One chat turn sent back to the bounded assistant. */

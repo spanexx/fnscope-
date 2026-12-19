@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { BookOpen, FileCode2, LayoutGrid, Maximize2, Minus, Plus } from 'lucide-react';
 import Badge from '../components/Badge';
 import Button from '../components/Button';
+import ChangeDiffPopover, { CHANGE_TONE_CLASS } from '../components/ChangeDiffPopover';
 import { AnnotateTargetButton } from '../annotations/AnnotationsContext';
 import {
   buildBoundaryView,
@@ -35,6 +36,8 @@ import {
   summarizeKinds,
 } from '../lib/schemaLinks';
 import type { FnRecord, SchemaRecord, SchemaRelation } from '../lib/types';
+import { changeBadgeLabel, changeBadgeTone, changeSourceLabel } from '../lib/changeFeed';
+import type { ChangeMark } from '../lib/changeFeed';
 import RunStatus from './RunStatus';
 import BoundaryPins from './BoundaryPins';
 import SchemaLayer from './schema/SchemaLayer';
@@ -71,6 +74,10 @@ interface NodeCardProps {
   touched: Array<{ schemaId: string; name: string; kind: string }>;
   /** True when `app.highlight` named this node. */
   highlighted?: boolean;
+  /** Live change mark for this function; absent when nothing changed. */
+  change?: ChangeMark;
+  onReviewChange?: (fnId: string) => void;
+  onClearChanges?: () => void;
   onSelect: (fnId: string) => void;
   onStory: (fnId: string) => void;
   onHover: (fn: FnRecord) => void;
@@ -86,11 +93,15 @@ function NodeCard({
   leaf,
   touched,
   highlighted,
+  change,
+  onReviewChange,
+  onClearChanges,
   onSelect,
   onStory,
   onHover,
   onLeave,
 }: NodeCardProps) {
+  const [changeOpen, setChangeOpen] = useState(false);
   const activeStep = activeStepId
     ? (fn.steps || []).find((step) => step.id === activeStepId) ?? null
     : null;
@@ -104,7 +115,9 @@ function NodeCard({
       data-highlighted={highlighted ? 'true' : undefined}
       className={`absolute border-2 bg-surface transition-colors ${
         selected ? 'border-accent' : 'border-line-strong hover:border-muted'
-      } ${active ? 'ring-2 ring-accent/30' : ''} ${highlighted ? 'ring-2 ring-warn' : ''}`}
+      } ${active ? 'ring-2 ring-accent/30' : ''} ${highlighted ? 'ring-2 ring-warn' : ''} ${
+        change?.justUpdated ? 'change-pulse' : ''
+      }`}
       style={{ width: CARD_W, height: CARD_H }}
       onMouseEnter={() => onHover(fn)}
       onMouseLeave={onLeave}
@@ -127,6 +140,28 @@ function NodeCard({
           <span className="shrink-0 border border-line px-1 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.1em] text-faint">
             {nodeKindLabel(fn)}
           </span>
+          {change ? (
+            <span
+              data-change-kind={change.kind}
+              role="button"
+              tabIndex={-1}
+              title={`${changeBadgeLabel(change)} · ${changeSourceLabel(change.source)}`}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                // The hover preview would sit on top of the diff panel.
+                onLeave();
+                setChangeOpen((value) => !value);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              className={`ml-auto inline-flex shrink-0 items-center gap-1 border px-1 py-0.5 font-mono text-[8px] uppercase tracking-[0.08em] ${
+                CHANGE_TONE_CLASS[changeBadgeTone(change)]
+              }`}
+            >
+              {changeBadgeLabel(change)}
+              <span className="opacity-70">{changeSourceLabel(change.source)}</span>
+            </span>
+          ) : null}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 font-mono text-[9.5px] text-faint">
           <span>{inputCount} in</span>
@@ -179,8 +214,28 @@ function NodeCard({
       >
         <BookOpen className="h-3 w-3" aria-hidden="true" />
       </button>
+      {change && changeOpen ? (
+        <div
+          className="absolute right-0 top-full z-30 mt-1"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <ChangeDiffPopover
+            mark={change}
+            onReview={() => onReviewChange?.(fn.id)}
+            onClearAll={() => onClearChanges?.()}
+            onClose={() => setChangeOpen(false)}
+          />
+        </div>
+      ) : null}
     </div>
   );
+}
+
+/** Live-sync change feed threaded from App; optional so the canvas stays standalone. */
+interface ChangeFeedProps {
+  changes?: Map<string, ChangeMark>;
+  onReviewChange?: (functionId: string) => void;
+  onClearChanges?: () => void;
 }
 
 /** Node canvas: schema blocks plus anchored reachability as compact blocks and edges. */
@@ -232,7 +287,10 @@ export default function NodeView({
   onRemoveDraftEdge,
   onMarqueeSelect,
   onClearSelection,
-}: CanvasViewProps) {
+  changes,
+  onReviewChange,
+  onClearChanges,
+}: CanvasViewProps & ChangeFeedProps) {
   const direction = nodeDirection;
   const [transform, setTransform] = useState<CanvasTransform>({ zoom: 1, x: 0, y: 0 });
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
@@ -1139,6 +1197,9 @@ export default function NodeView({
                   leaf={isLeafFunction(node)}
                   touched={touchedFor(node.id)}
                   highlighted={highlightedNodes.has(node.id)}
+                  change={changes?.get(node.id)}
+                  onReviewChange={onReviewChange}
+                  onClearChanges={onClearChanges}
                   onSelect={onSelect}
                   onStory={onOpenStory}
                   onHover={handleHover}

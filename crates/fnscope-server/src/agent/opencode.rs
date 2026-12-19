@@ -11,6 +11,7 @@ use crate::agent::run::AgentTurnResult;
 use crate::agent::stream;
 use crate::agent::trace::Tracer;
 use crate::assistant::{AssistantUsage, TurnUsage};
+use crate::rescan::RescanCoordinator;
 use fnscope_agent::events::args_preview;
 use fnscope_agent::{
     AgentEvent, CancelToken, Effect, PermissionGate, PermissionReply, TaskItem, ToolCall,
@@ -810,6 +811,8 @@ pub struct OpencodeTurnInput {
     pub thinking: Option<String>,
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
+    /// Coordinator that syncs external edits into SQLite before invalidation.
+    pub rescan: Arc<RescanCoordinator>,
 }
 
 /// Sanitizes one path component for a temp config directory.
@@ -1731,6 +1734,10 @@ struct TurnState {
     usage_messages: HashMap<String, AssistantUsage>,
     /// Per-step-finish token totals, the fallback when message info has none.
     usage_steps: HashMap<String, AssistantUsage>,
+    /// Coordinator that syncs external edits before the UI reloads.
+    rescan: Option<Arc<RescanCoordinator>>,
+    /// Workspace scope id for the rescan.
+    project_scope_id: String,
 }
 
 impl TurnState {
@@ -1746,6 +1753,25 @@ impl TurnState {
             model: None,
             usage_messages: HashMap::new(),
             usage_steps: HashMap::new(),
+            rescan: None,
+            project_scope_id: String::new(),
+        }
+    }
+
+    /// Attaches the live-sync coordinator; tests keep the plain constructor.
+    fn with_rescan(mut self, rescan: Arc<RescanCoordinator>, project_scope_id: String) -> Self {
+        self.rescan = Some(rescan);
+        self.project_scope_id = project_scope_id;
+        self
+    }
+
+    /// Syncs external edits before an invalidation so the UI never reloads stale.
+    fn sync_workspace(&self, source: &str) -> fnscope_store::GraphChangeSummary {
+        match self.rescan.as_ref() {
+            Some(rescan) => rescan
+                .rescan(&self.project_scope_id, source)
+                .unwrap_or_default(),
+            None => fnscope_store::GraphChangeSummary::default(),
         }
     }
 
@@ -2123,7 +2149,13 @@ impl TurnState {
                     .as_ref()
                     .and_then(|value| value.get("data"))
                     .unwrap_or(&Value::Null);
-                let paths = invalidated_paths(&input, data);
+                // Sync SQLite first: the UI reloads the graph on invalidation.
+                let source = if tool == "bash" { "shell" } else { "tool" };
+                let summary = self.sync_workspace(source);
+                let mut paths = invalidated_paths(&input, data);
+                if paths.is_empty() {
+                    paths = summary.changed_paths;
+                }
                 emitter.emit(AgentEvent::WorkspaceInvalidated { paths });
             }
         }
@@ -2413,6 +2445,10 @@ pub fn run_turn(
     } else {
         "interrupted"
     };
+    // A last check before sealing catches shell edits that emitted no tool path.
+    if emitter.wrote {
+        let _ = input.rescan.rescan(&input.project_scope_id, "agent");
+    }
     input.store.update_assistant_message(
         &input.session_id,
         input.assistant_seq,
@@ -2908,6 +2944,22 @@ fn handle_sse_event(
             *idle_seen = true;
             trace_record(tracer, "sse.idle", "session.idle", None);
         }
+        // OpenCode's own edit signals arrive as file events; run them through the
+        // coordinator so native edits sync even without a tool part.
+        "file.edited" | "file.watcher.updated" => {
+            let _ = input.rescan.rescan(&input.project_scope_id, "agent");
+            let path = event
+                .pointer("/properties/file")
+                .or_else(|| event.pointer("/properties/path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            trace_record(
+                tracer,
+                "sse.file_changed",
+                format!("{event_type} {path}"),
+                None,
+            );
+        }
         "session.error" => {
             trace_record(
                 tracer,
@@ -3054,7 +3106,8 @@ fn run_sidecar_turn(
         Some(json!({ "status": status })),
     );
 
-    let mut state = TurnState::new(baseline);
+    let mut state = TurnState::new(baseline)
+        .with_rescan(Arc::clone(&input.rescan), input.project_scope_id.clone());
     let deadline = Instant::now() + TURN_TIMEOUT;
     let mut saw_busy = false;
     let mut idle_seen = false;

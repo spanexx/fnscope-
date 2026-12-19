@@ -1,0 +1,152 @@
+GRILL — live sync, fnscope-owned change tracking and visual change effects
+Pack: live-sync-change-tracking
+Route: feature-pipeline (stacked on feature/assistant-reply-meta)
+Date: 2026-12-19
+Status: Locked
+
+GOAL CONTRACT
+Outcome: an external edit (shell, editor, agent native tool) reaches SQLite and the UI
+without a manual rescan; every rescan records what changed per function; the five canvas
+views show the change.
+Evidence: Rust tests for the diff/coordinator/watcher/ignore helper, a live shell-edit
+run through a server-owned watcher or agent hook, GraphChanged in the browser, UI build
+plus hover/badge checks, check-culture.
+Scope: crates/fnscope-store, fnscope-core, fnscope-server, fnscope-cli (watcher
+retirement), ui/src (change state and visuals), docs/contract, docs/features.
+Out of scope: Git HEAD lens (Phase 4), LLM goal watchers, changing the five ViewId values.
+Authority: design decisions delegated by the user; merge and stable remain human gates.
+
+[agent decision] This feature is store schema 25, not 24
+WHY: The base branch (PR #63) already uses schema 24 for assistant reply metadata;
+numbering this ledger 24 would collide and make the version constant meaningless.
+The session-tree/watcher feature that follows is 26.
+SOURCE: grounding audit of the stacked branch (`STORE_SCHEMA_VERSION = 24`).
+
+[agent decision] The diff runs inside the existing upsert transaction
+WHY: `upsert_graph_in` holds the store mutex for its transaction, so reading the old
+graph through any `&self` helper would deadlock. The old rows are read with the same
+`&Transaction` before the delete, classified in memory, and the ledger rows are inserted
+before the new graph rows.
+SOURCE: grounding audit (deadlock trap, `upsert_graph_in` holds the Mutex).
+
+[agent decision] Classification rules
+WHY: Matching by stable id is primary, but `make_id` ignores the file path and assigns
+collision suffixes in sorted file order, so a file/order change can swap ids. After the
+id join, leftover removed/added pairs with the same qualified name and same ast hash are
+reclassified as moved instead of a remove+add storm. `modified` = same id, ast hash
+changed; `formatted` = same id, same ast hash, source text changed; `moved` = same id,
+same ast hash and source, file path changed. Pure line shifts are NOT ledger rows: every
+function below an edit would otherwise be marked moved and drown the real change.
+SOURCE: grounding audit (`make_id` path-blindness, suffix order, line shifts).
+
+[agent decision] A no-op rescan keeps the revision
+WHY: The current upsert bumps `projects.revision` unconditionally, so a watcher poll
+that finds no real change would invalidate the graph cache and pulse the UI forever.
+When the diff finds no added/modified/removed/formatted rows and no file-path move, and
+the function/file counts match, the upsert returns the existing summary without deleting
+or reinserting rows or bumping the revision.
+SOURCE: grounding audit (unconditional revision bump, cache invalidation).
+
+[agent decision] Ledger schema and retention
+WHY: Two tables keep the turn-level story separate from the per-function rows:
+`graph_change_events(id, project_id, revision, source, changed_paths_json,
+added_count, modified_count, removed_count, moved_count, formatted_count, created_at)`
+and `graph_function_changes(id, event_id FK cascade, project_id, revision, function_id,
+function_name, file_path, change_kind, added_lines, removed_lines, diff_text,
+prev_ast_hash, next_ast_hash, reviewed_at, created_at)`. `diff_text` is a bounded
+unified diff (4,000 chars) built from the stored prior source and the incoming source,
+so the UI needs no old graph. Retention keeps the newest 100 events per project and
+deletes older events with their function rows.
+SOURCE: the feature prompt plus the existing store conventions (cascade cleanup).
+
+[agent decision] One RescanCoordinator per WorkspaceServer, one lock per scope
+WHY: Every trigger must share single-flight and coalescing. The coordinator owns
+`Arc<Mutex<ScanState>>` per canonical scope root; a trigger blocks on the mutex (so
+callers that must not race the DB, like OpenCode, can await the result), and after
+acquiring compares the shared filtered fingerprint with the last completed scan's:
+unchanged means no trailing scan, changed means exactly one. It runs the full pipeline
+(scan, upsert_graph with ledger, upsert_scanned_schemas, breadcrumb relink, registry
+refresh, GraphChanged broadcast) and logs scope/source/counts/timings.
+SOURCE: prompt requirement; grounding audit (no single entry point).
+
+[agent decision] The watcher moves from the CLI into WorkspaceServer
+WHY: Desktop starts the server in-process with no CLI, so a CLI-only watcher never
+runs there. `WorkspaceConfig` gains `watch: bool` (CLI sets it from `--no-watch`,
+desktop and workspace open default true, tests false) and the server spawns one
+detached polling thread over the stored scopes. It reuses the scanner's ignore rules
+through a new public core walker, polls metadata every 750 ms with a 300 ms settle
+window, skips the first baseline, and asks the coordinator with source `watcher`.
+The CLI watcher is retired so two watchers cannot double-scan.
+SOURCE: grounding audit (desktop has no watcher, CLI watcher unfiltered).
+
+[agent decision] Scope event stream is a simple GraphChanged payload, not StreamEvent
+WHY: `StreamEvent` is the assistant/Execution Scope envelope and the session-tree
+feature that follows is slated to extend it. Adding live-sync fields now would
+pre-empt that contract. `GET /api/scopes/{id}/events` therefore streams
+`event: graph` frames of `GraphChanged { revision, source, changedPaths, addedFnIds,
+modifiedFnIds, removedFnIds, movedFnIds, formattedFnIds }` from a per-scope tokio
+broadcast channel; `WorkspaceInvalidated` on the assistant stream is unchanged.
+SOURCE: grounding audit (SSE shape conflict, no existing events route).
+
+[agent decision] Agent hooks rescan before invalidation
+WHY: The UI reloads the graph when it sees WorkspaceInvalidated, so emitting it before
+SQLite is updated is exactly the stale-graph bug. OpenCode's completed mutating tool now
+runs the coordinator first (source `tool`, or `shell` for bash) and then emits the event;
+`file.edited`/`file.watcher.updated` are also handled as coordinator triggers. Built-in
+and external turns run one coordinator check before sealing to catch edits that emitted
+no path. The coordinator is passed through TurnInput, OpencodeTurnInput and
+ExternalTurnInput from AppState.
+SOURCE: grounding audit (observe_tool_part emits before rescan, bash paths empty).
+
+[agent decision] UI keeps a change map, not graph history
+WHY: The UI replaces `graphLoad` in place, so the previous graph is gone by design.
+The change ledger is the durable before/after record: App hydrates unreviewed changes on
+scope load, merges GraphChanged ids into a `recentChanges` map keyed by function id (plus
+a file rollup), pulses affected nodes for ~3 s, and keeps a calm badge until reviewed.
+Review clears the badge through the review route. The diff popover reads the stored
+`diffText`, and the step highlight matches old vs new steps by LCS over `codeHash`
+(falling back to normalized `code`), never positional ids. The LCS runs in the store
+at diff time because that is the only place both graphs exist; the UI consumes the
+recorded new step ids.
+SOURCE: grounding audit (in-place graph replacement, UI Step lacks codeHash).
+
+[agent decision] Toast action is additive
+WHY: The off-screen "Jump" toast needs an action button and `ToastProvider.push` only
+takes (message, tone). `push` gains an optional third `action` argument; existing calls
+are unchanged.
+SOURCE: grounding audit (Toast has no action).
+
+[agent decision] DraftStory and call-edge highlights are intentionally not added
+WHY: Draft steps carry only id/title/detail - no code hash and no graph step id - so a
+draft highlight could only match by position, which this pack forbids. The ledger is
+function-level, so it cannot say which call edge was added or removed; guessing would
+paint false edges. Story and StepList cover the function views, and a draft that
+matches a changed function id still gets its badge through the shared change map.
+SOURCE: grounding audit (DraftFnStep has no codeHash; ledger stores function ids only).
+
+Non-goals: no git2/gix/notify dependency; no Git HEAD lens (Phase 4 stays optional);
+no changes to the five ViewId values; no LLM goal watcher; no merge or stable move.
+
+## Grounding summary (pre-implementation audit, 2026-12-19)
+
+- Base branch: `feature/assistant-reply-meta`, HEAD `7f6fa4c` -> store schema 24
+  (reply metadata). This pack is schema 25.
+- `migrate()` is not version-gated: CREATE/ALTER blocks run on every open and the
+  version is stamped last.
+- `upsert_graph_in` holds the store mutex and returns `ProjectSummary`; the revision
+  bump was unconditional; old rows are read with the same transaction (deadlock trap).
+- `make_id` ignores the path and suffixes collisions in sorted file order; `ast_hash`
+  is comment/whitespace-normalized; step ids are positional `step-N`.
+- No `GET /api/scopes/{id}/events`; the only SSE feeds are the assistant stream and
+  the scope-events route; `StreamEvent` is the assistant envelope.
+- `WorkspaceConfig` had no watch flag; the desktop server never spawned the CLI
+  watcher; `--no-watch` was CLI-only.
+- OpenCode handles message/part/todo events and permissions; `file.edited` and
+  `file.watcher.updated` were unhandled; native `bash/edit/write/patch` are observed
+  and permission-constrained.
+- No `git2`/`gix`/`notify`; the scanner and watcher shared no ignore rules.
+- UI replaces `graphLoad` in place; no graph history exists in the browser; Badge,
+  Toast (no action), CodeBlock, run-state animations and Node highlight states exist;
+  `ViewId` is the five locked values.
+- `investment-controller.ts` appears nowhere in the repo; the desktop app starts the
+  server in-process with no CLI flags.

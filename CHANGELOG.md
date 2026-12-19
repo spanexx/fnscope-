@@ -3,6 +3,30 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — live sync and change tracking
+
+### Added
+
+- Server-owned filesystem watcher for desktop, browser and CLI workspace mode: a filtered
+  750 ms metadata poll that feeds a single-flight rescan coordinator, so shell/editor edits
+  reach SQLite and the UI without a manual refresh (`--no-watch` disables it).
+- Store schema 25 change ledger: `graph_change_events` and `graph_function_changes` record
+  each rescan's added/modified/removed/moved/formatted functions with line counts, a bounded
+  unified diff, ast hashes and inserted step ids; identical rescans keep their revision, and
+  the newest 100 events per project are retained.
+- `GET /api/scopes/{id}/events` streams `GraphChanged` frames; `GET .../changes` and
+  `POST .../changes/review` expose and acknowledge the ledger.
+- Canvas change feedback: transient node pulse, persistent badge with source tag, a stored
+  diff popover with Mark reviewed / Clear all, changed-step highlighting and a jump toast.
+
+### Changed
+
+- `fnscope_core::walk_source_files` is the one filtered walk shared by the scanner and watcher.
+
+### Removed
+
+- The CLI's detached polling watcher (`crates/fnscope-cli/src/watch.rs`); the server owns watching.
+
 ## Unreleased — assistant reply metadata
 
 ### Added
