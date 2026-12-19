@@ -49,6 +49,15 @@ import type {
   TerminalSessionView,
   TerminalStatus,
   ToolManifestEntry,
+  WatcherFinding,
+  WatcherMode,
+  WatcherProfileListResponse,
+  WatcherProfileUpdate,
+  WatcherProfileView,
+  WatcherRunResponse,
+  WatcherScopeListResponse,
+  WatcherScopeView,
+  WatcherVerdict,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
@@ -1168,6 +1177,253 @@ export async function fetchAgentSessionEvents(
     await requestJson(url, { signal }),
     'session events response'
   );
+}
+
+const WATCHERS_URL = '/api/watchers';
+
+/** Watcher routes are project state; the compatibility lane has none. */
+function scopeWatchersUrl(scope: ScopeDescriptor): string {
+  if (scope.compatibility) throw new Error('watchers are unavailable in compatibility mode');
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/watchers`;
+}
+
+function normalizeWatcherMode(value: unknown): WatcherMode {
+  return value === 'auto_continue' || value === 'audit_only' ? value : 'nudge';
+}
+
+/** A malformed verdict must never read as continue; halt wakes the human. */
+function normalizeWatcherVerdict(value: unknown): WatcherVerdict {
+  if (value === 'continue' || value === 'nudge' || value === 'halt' || value === 'complete') {
+    return value;
+  }
+  return 'halt';
+}
+
+/** Optional server strings arrive as null or blank; both mean absent. */
+function optionalWatcherString(value: unknown): string | undefined {
+  const text = asString(value).trim();
+  return text ? text : undefined;
+}
+
+/** Trims, drops junk and dedupes a tool allowlist without losing its order. */
+function watcherToolList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const tools: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue;
+    const name = entry.trim();
+    if (name && !tools.includes(name)) tools.push(name);
+  }
+  return tools;
+}
+
+/** Keeps one well-formed profile; a row without an id or name is dropped. */
+function normalizeWatcherProfile(raw: unknown): WatcherProfileView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const name = asString(raw.name).trim();
+  if (!id || !name) return null;
+  const model = optionalWatcherString(raw.model);
+  const thinking = optionalWatcherString(raw.thinking);
+  return {
+    id,
+    name,
+    enabled: raw.enabled === true,
+    engineId: asString(raw.engineId),
+    ...(model ? { model } : {}),
+    ...(thinking ? { thinking } : {}),
+    instructions: asString(raw.instructions),
+    allowedTools: watcherToolList(raw.allowedTools),
+    mode: normalizeWatcherMode(raw.mode),
+    countdownSeconds: asNumber(raw.countdownSeconds, 0),
+    presenceAware: raw.presenceAware === true,
+    maxConsecutiveTurns: asNumber(raw.maxConsecutiveTurns, 0),
+    sessionPolicy: asString(raw.sessionPolicy, 'persistent') || 'persistent',
+    createdAt: asString(raw.createdAt),
+    updatedAt: asString(raw.updatedAt),
+  };
+}
+
+/** Joins one profile with this project's state; a bad profile drops the row. */
+function normalizeWatcherScopeView(raw: unknown): WatcherScopeView | null {
+  if (!isRecord(raw)) return null;
+  const profile = normalizeWatcherProfile(raw.profile);
+  if (!profile) return null;
+  const lastSessionId = optionalWatcherString(raw.lastSessionId);
+  const lastFinding = optionalWatcherString(raw.lastFinding);
+  return {
+    profile,
+    enabled: raw.enabled === true,
+    ...(lastSessionId ? { lastSessionId } : {}),
+    consecutiveTurns: asNumber(raw.consecutiveTurns, 0),
+    ...(lastFinding ? { lastFinding } : {}),
+  };
+}
+
+function normalizeWatcherProfileList(raw: unknown): WatcherProfileListResponse {
+  const entries = isRecord(raw) && Array.isArray(raw.watchers) ? raw.watchers : [];
+  return {
+    watchers: entries
+      .map(normalizeWatcherProfile)
+      .filter((profile): profile is WatcherProfileView => profile !== null),
+  };
+}
+
+function normalizeWatcherScopeList(raw: unknown): WatcherScopeListResponse {
+  const entries = isRecord(raw) && Array.isArray(raw.watchers) ? raw.watchers : [];
+  return {
+    watchers: entries
+      .map(normalizeWatcherScopeView)
+      .filter((entry): entry is WatcherScopeView => entry !== null),
+  };
+}
+
+/** One finding survives only with a key and a title; bad severities read info. */
+function normalizeWatcherFinding(raw: unknown): WatcherFinding | null {
+  if (!isRecord(raw)) return null;
+  const key = asString(raw.key).trim();
+  const title = asString(raw.title).trim();
+  if (!key || !title) return null;
+  const severity: WatcherFinding['severity'] =
+    raw.severity === 'error' ? 'error' : raw.severity === 'warn' ? 'warn' : 'info';
+  return { key, severity, title, detail: asString(raw.detail) };
+}
+
+/** Validates the run envelope so a malformed answer never stages as success. */
+function normalizeWatcherRun(raw: unknown, url: string): WatcherRunResponse {
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError(`${url} did not return a watcher run`);
+  }
+  const nextPrompt = optionalWatcherString(raw.nextPrompt);
+  const sessionId = optionalWatcherString(raw.sessionId);
+  return {
+    ok: raw.ok,
+    verdict: normalizeWatcherVerdict(raw.verdict),
+    rationale: asString(raw.rationale),
+    ...(nextPrompt ? { nextPrompt } : {}),
+    findings: Array.isArray(raw.findings)
+      ? raw.findings
+          .map(normalizeWatcherFinding)
+          .filter((finding): finding is WatcherFinding => finding !== null)
+      : [],
+    ...(sessionId ? { sessionId } : {}),
+  };
+}
+
+/** Lists every watcher profile; malformed rows are dropped, not fatal. */
+export async function fetchWatcherProfiles(
+  signal?: AbortSignal
+): Promise<WatcherProfileView[]> {
+  try {
+    const raw = await requestJson(WATCHERS_URL, { signal });
+    return normalizeWatcherProfileList(raw).watchers;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+/** One profile from a create/update reply; direct and `{watcher}` envelopes both read. */
+function watcherProfileFrom(raw: unknown, url: string): WatcherProfileView {
+  const profile = normalizeWatcherProfile(isRecord(raw) && 'watcher' in raw ? raw.watcher : raw);
+  if (!profile) throw new SyntaxError(`${url} did not return a watcher profile`);
+  return profile;
+}
+
+/** Creates one watcher profile; the server fills defaults for omitted fields. */
+export async function createWatcherProfile(
+  body: WatcherProfileUpdate & { name: string },
+  signal?: AbortSignal
+): Promise<WatcherProfileView> {
+  const raw = await requestJsonDetailed(WATCHERS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return watcherProfileFrom(raw, WATCHERS_URL);
+}
+
+/** Updates one profile; omitted fields keep their stored value. */
+export async function updateWatcherProfile(
+  id: string,
+  body: WatcherProfileUpdate,
+  signal?: AbortSignal
+): Promise<WatcherProfileView> {
+  const url = `${WATCHERS_URL}/${encodeURIComponent(id)}`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return watcherProfileFrom(raw, url);
+}
+
+/** Deletes one profile; its per-project state goes with it. */
+export async function deleteWatcherProfile(
+  id: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(`${WATCHERS_URL}/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+/** Lists watchers joined with this project's enablement and last run. */
+export async function fetchScopeWatchers(
+  scope: ScopeDescriptor,
+  signal?: AbortSignal
+): Promise<WatcherScopeView[]> {
+  if (scope.compatibility) return [];
+  try {
+    const raw = await requestJson(scopeWatchersUrl(scope), { signal });
+    return normalizeWatcherScopeList(raw).watchers;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
+}
+
+/** Enables or disables one watcher for this project only. */
+export async function setScopeWatcherEnabled(
+  scope: ScopeDescriptor,
+  id: string,
+  enabled: boolean,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(`${scopeWatchersUrl(scope)}/${encodeURIComponent(id)}/enable`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+    signal,
+  });
+}
+
+/** Runs the manual check; it stages a prompt and never sends a turn. */
+export async function runScopeWatcher(
+  scope: ScopeDescriptor,
+  id: string,
+  signal?: AbortSignal
+): Promise<WatcherRunResponse> {
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(id)}/run`;
+  const raw = await requestJsonDetailed(url, { method: 'POST', signal });
+  return normalizeWatcherRun(raw, url);
+}
+
+/** Clears the watcher's mapped session for this project. */
+export async function resetScopeWatcher(
+  scope: ScopeDescriptor,
+  id: string,
+  signal?: AbortSignal
+): Promise<void> {
+  await requestNoContent(`${scopeWatchersUrl(scope)}/${encodeURIComponent(id)}/reset`, {
+    method: 'POST',
+    signal,
+  });
 }
 
 /** Lists installed agent engines and the active operating-system selection. */

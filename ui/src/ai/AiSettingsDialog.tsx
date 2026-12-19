@@ -48,6 +48,7 @@ import type {
 } from '../lib/types';
 import { useFocusTrap } from '../state/useFocusTrap';
 import ModelBrowser from './ModelBrowser';
+import WatcherSettings from './WatcherSettings';
 import { modelOptionLabel, variantLabel } from './models';
 import { aiStatusPill, maskedKeyPlaceholder } from './status';
 
@@ -60,12 +61,13 @@ interface AiSettingsDialogProps {
   scope?: ScopeDescriptor | null;
 }
 
-type SettingsTab = 'model' | 'provider' | 'memory';
+type SettingsTab = 'model' | 'provider' | 'memory' | 'watchers';
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'model', label: 'Model' },
   { id: 'provider', label: 'Provider' },
   { id: 'memory', label: 'Memory' },
+  { id: 'watchers', label: 'Watchers' },
 ];
 
 /** Token budgets are rendered in the server's exact values. */
@@ -318,7 +320,8 @@ export default function AiSettingsDialog({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    // The Watchers tab owns its own save; Enter there must not save AI settings.
+    if (tab === 'watchers' || busy) return;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -819,47 +822,50 @@ export default function AiSettingsDialog({
               {tab === 'model' ? renderModelTab() : null}
               {tab === 'provider' ? renderProviderTab() : null}
               {tab === 'memory' ? renderMemoryTab() : null}
+              {tab === 'watchers' ? <WatcherSettings scope={scope} /> : null}
             </div>
 
-            <footer className="shrink-0 space-y-2 border-t border-line/70 px-4 py-3">
-              {error ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-2.5 py-2 text-[12px] leading-5 text-ink"
-                >
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
-                  <span className="whitespace-pre-wrap">{error}</span>
-                </div>
-              ) : null}
+            {tab === 'watchers' ? null : (
+              <footer className="shrink-0 space-y-2 border-t border-line/70 px-4 py-3">
+                {error ? (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-2.5 py-2 text-[12px] leading-5 text-ink"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
+                    <span className="whitespace-pre-wrap">{error}</span>
+                  </div>
+                ) : null}
 
-              {notice ? (
-                <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-2.5 py-2 text-[12px] leading-5 text-ink">
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-                  <span>{notice}</span>
-                </div>
-              ) : null}
+                {notice ? (
+                  <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-2.5 py-2 text-[12px] leading-5 text-ink">
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+                    <span>{notice}</span>
+                  </div>
+                ) : null}
 
-              <div className="flex items-center justify-between gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void handleReset()}
-                  disabled={busy}
-                  title="Remove the saved browser settings"
-                >
-                  Reset
-                </Button>
-                <Button type="submit" variant="primary" size="sm" disabled={busy}>
-                  {saving || testing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {saving ? 'Saving…' : testing ? 'Testing…' : 'Save & Test'}
-                </Button>
-              </div>
-            </footer>
+                <div className="flex items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleReset()}
+                    disabled={busy}
+                    title="Remove the saved browser settings"
+                  >
+                    Reset
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                    {saving || testing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {saving ? 'Saving…' : testing ? 'Testing…' : 'Save & Test'}
+                  </Button>
+                </div>
+              </footer>
+            )}
           </form>
         )}
       </section>

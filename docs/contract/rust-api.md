@@ -2988,3 +2988,46 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
   so the following watcher work can extend it deliberately); Step ids are positional
   `step-N` (1-based) in this tree.
 
+## 53. Persistent read-only watchers (Phase 4) (2026-12-19, additive)
+
+Store schema 27 adds three tables; profiles are global, state and findings are per project:
+
+```rust
+pub struct WatcherProfile { id, name, enabled, engine_id, model, thinking,
+    instructions, allowed_tools_json, mode, countdown_seconds, presence_aware,
+    max_consecutive_turns, session_policy, created_at, updated_at }
+pub struct WatcherScopeState { project_scope_id, watcher_id, enabled,
+    last_session_id, consecutive_turns, last_finding, updated_at }
+pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
+    title, detail, created_at, resolved_at }
+```
+
+- `watcher_profiles(id PK)`, `watcher_scope_state(project_scope_id, watcher_id PK)`,
+  `open_findings(project_scope_id, watcher_id, finding_key PK)`. Scope state and
+  findings are deleted with the project; profiles stay.
+- Methods: `create_watcher_profile` (empty id -> `wat_<hex>`), `list_watcher_profiles`,
+  `get_watcher_profile`, `update_watcher_profile` (COALESCE fields),
+  `delete_watcher_profile`, `set_watcher_scope_enabled`,
+  `reset_watcher_scope_state`, `list_watcher_scope_states`, `get_watcher_scope_state`,
+  `upsert_open_findings` (by key, reopens), `list_open_findings` (open only, optional
+  watcher filter), `resolve_open_finding`.
+- HTTP: `GET|POST /api/watchers`, `PUT|DELETE /api/watchers/{id}`,
+  `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
+  consecutiveTurns, lastFinding? }] }`),
+  `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
+  `POST .../run`, `POST .../reset`.
+- The run is deterministic and spends no model call: it checks empty schemas,
+  dangling schema relations, draft edges to unknown targets, unreviewed graph changes
+  and active annotations, stores findings in `open_findings`, enables the watcher for
+  the project and returns
+  `{ ok, verdict, rationale, nextPrompt?, findings: [{key,severity,title,detail}],
+  sessionId? }`. Verdict is `halt` with any error finding, `nudge` with any other
+  finding, else `complete`; `nextPrompt` is staged for the composer and is suppressed
+  for `audit_only` mode. Nothing is ever sent automatically.
+- UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
+  locked, reset session) and a supervisor strip with Run check now, verdict/findings
+  and Stage prompt.
+- The LLM watcher wake in an isolated persistent session, presence-aware countdown,
+  auto-continue dispatch and multi-watcher veto are the next item; the read-only
+  policy for that wake is plan mode plus limited access.
+

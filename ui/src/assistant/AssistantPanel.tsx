@@ -20,6 +20,7 @@ import {
   Mic,
   MicOff,
   PictureInPicture2,
+  Play,
   Reply,
   Settings2,
   ShieldAlert,
@@ -31,6 +32,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import IconButton from '../components/IconButton';
+import Badge from '../components/Badge';
 import { useToast } from '../components/Toast';
 import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
@@ -41,6 +43,8 @@ import {
   fetchAssistantEngine,
   fetchScopeEvents,
   fetchScopeTrace,
+  fetchScopeWatchers,
+  runScopeWatcher,
 } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import {
@@ -65,6 +69,7 @@ import {
   sessionStatusLabel,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
+import { stagedWatcherPrompt, watcherVerdictLabel, watcherVerdictTone } from './watcher';
 import ModelBrowser from '../ai/ModelBrowser';
 import {
   activeVariantLabel,
@@ -81,6 +86,8 @@ import type {
   AgentSessionView,
   AgentTraceEntry,
   AssistantEngineInfo,
+  WatcherRunResponse,
+  WatcherScopeView,
 } from '../lib/types';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
@@ -228,6 +235,12 @@ export default function AssistantPanel({
   const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
   const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
   const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
+  /** Watcher profiles joined with this project's state for the supervisor strip. */
+  const [watcherRows, setWatcherRows] = useState<WatcherScopeView[]>([]);
+  /** Last manual check per watcher id; Stage reads the matching verdict. */
+  const [watcherRuns, setWatcherRuns] = useState<Record<string, WatcherRunResponse>>({});
+  const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
+  const [watcherError, setWatcherError] = useState<string | null>(null);
 
   const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
   const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
@@ -341,6 +354,28 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId, viewingSessionId]);
 
+  // Watchers are project state: reload on open and project switch, and drop
+  // stale runs so a Stage button never stages another project's verdict.
+  useEffect(() => {
+    setWatcherRuns({});
+    setWatcherError(null);
+    if (!open || !scope || scope.compatibility) {
+      setWatcherRows([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    fetchScopeWatchers(scope, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setWatcherRows(rows);
+      })
+      .catch(() => {
+        // An older server has no watcher route; the strip simply lists none.
+        if (!controller.signal.aborted) setWatcherRows([]);
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId]);
+
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
   const engineName =
     engineInfo?.engine?.name ??
@@ -377,6 +412,32 @@ export default function AssistantPanel({
     } finally {
       setTraceLoading(false);
     }
+  };
+
+  /** Runs the read-only manual check; it stages a prompt and never sends a turn. */
+  const runWatcherCheck = async (watcher: WatcherScopeView) => {
+    if (!scope || scope.compatibility || watcherBusy) return;
+    const id = watcher.profile.id;
+    setWatcherBusy(id);
+    setWatcherError(null);
+    try {
+      const run = await runScopeWatcher(scope, id);
+      setWatcherRuns((previous) => ({ ...previous, [id]: run }));
+      // Refresh the row so the last finding and session state stay current.
+      fetchScopeWatchers(scope)
+        .then((rows) => setWatcherRows(rows))
+        .catch(() => undefined);
+    } catch (caught) {
+      setWatcherError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setWatcherBusy(null);
+    }
+  };
+
+  /** Stage fills the composer for review; it must never call ask(). */
+  const stageWatcherRun = (run: WatcherRunResponse) => {
+    setQuestion(stagedWatcherPrompt(run));
+    window.requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   useEffect(() => {
@@ -1310,6 +1371,126 @@ export default function AssistantPanel({
 
   if (!open || !scope) return null;
 
+  /** Compact supervisor strip: one row per watcher, run and stage actions. */
+  const renderWatcherStrip = () => {
+    if (!scope || watcherRows.length === 0) return null;
+    const enabledCount = watcherRows.filter((row) => row.enabled).length;
+    return (
+      <section
+        data-watcher-strip
+        aria-label="Watchers"
+        className="shrink-0 border-t border-line/70 bg-panel/40 px-3 py-2"
+      >
+        <div className="mb-1 flex items-center gap-1.5">
+          <span className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-faint">
+            Watchers
+          </span>
+          <span className="font-mono text-[9px] text-faint">
+            {enabledCount}/{watcherRows.length} on
+          </span>
+        </div>
+        <ul className="space-y-1">
+          {watcherRows.map((row) => {
+            const run = watcherRuns[row.profile.id];
+            return (
+              <li key={row.profile.id} data-watcher-row={row.profile.id} className="min-w-0">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.enabled ? 'bg-ok' : 'bg-faint'}`}
+                    title={row.enabled ? 'Enabled for this project' : 'Disabled for this project'}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 shrink truncate text-[11px] font-medium text-ink">
+                    {row.profile.name}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-[9.5px] text-faint"
+                    title={row.lastFinding || row.profile.instructions}
+                  >
+                    {row.lastFinding || (row.enabled ? 'Idle' : 'Off')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void runWatcherCheck(row)}
+                    disabled={watcherBusy !== null}
+                    title="Run the read-only check now; it never sends a turn"
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {watcherBusy === row.profile.id ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                    )}
+                    Run check
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (run) stageWatcherRun(run);
+                    }}
+                    disabled={!run}
+                    title="Fill the composer with the staged prompt; nothing is sent"
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Stage
+                  </button>
+                </div>
+                {run ? (
+                  <div
+                    data-watcher-verdict
+                    className="mt-1 rounded border border-line bg-surface/70 px-2 py-1.5"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <Badge tone={watcherVerdictTone(run.verdict)}>
+                        {watcherVerdictLabel(run.verdict)}
+                      </Badge>
+                      <span className="min-w-0 text-[10.5px] leading-4 text-muted">
+                        {run.rationale}
+                      </span>
+                    </div>
+                    {run.findings.length ? (
+                      <ul className="mt-1 space-y-0.5">
+                        {run.findings.slice(0, 4).map((finding) => (
+                          <li key={finding.key} className="flex min-w-0 items-start gap-1">
+                            <Badge
+                              tone={
+                                finding.severity === 'error'
+                                  ? 'err'
+                                  : finding.severity === 'warn'
+                                    ? 'warn'
+                                    : 'accent'
+                              }
+                            >
+                              {finding.severity}
+                            </Badge>
+                            <span className="min-w-0 break-words text-[10.5px] leading-4 text-muted">
+                              <span className="text-ink">{finding.title}</span>
+                              {finding.detail ? ` \u00b7 ${finding.detail}` : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {run.findings.length > 4 ? (
+                      <p className="mt-0.5 font-mono text-[9.5px] text-faint">
+                        +{run.findings.length - 4} more findings
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+        {watcherError ? (
+          <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
+            {watcherError}
+          </p>
+        ) : null}
+      </section>
+    );
+  };
+
   return (
     <section
       id="fnscope-assistant-panel"
@@ -1931,6 +2112,8 @@ export default function AssistantPanel({
             ))}
           </div>
         ) : null}
+
+        {renderWatcherStrip()}
 
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
           {sessionIsReadOnly(viewingSession) ? (
