@@ -591,6 +591,8 @@ pub struct ExternalTurnInput<'a> {
     pub tool_transport: Option<String>,
     /// Registered adapter.
     pub engine: &'a ExternalEngine,
+    /// Coordinator that syncs external edits before sealing; tests may omit it.
+    pub rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
 
 /// Last-resort trace log path for an external adapter turn.
@@ -747,6 +749,12 @@ pub fn run_external_turn(
     } else {
         "interrupted"
     };
+    // Adapters may have mutated files through native tools; sync before sealing.
+    if wrote {
+        if let Some(rescan) = input.rescan.as_ref() {
+            let _ = rescan.rescan(&input.project_scope_id, "agent");
+        }
+    }
     input.store.update_assistant_message(
         &input.session_id,
         input.assistant_seq,
@@ -1339,6 +1347,7 @@ printf '%s\n' '{"type":"final","content":"external done"}'
                 cancel: fnscope_agent::CancelToken::new(),
                 tool_transport: None,
                 engine: &engine,
+                rescan: None,
             },
         )
         .expect("external turn");

@@ -23,6 +23,9 @@ import type {
   FnGraph,
   FnRecord,
   FilePeekView,
+  GraphChangeEventView,
+  GraphChangesResponse,
+  GraphFunctionChangeView,
   HealthStatus,
   InvokeMode,
   InvokeReceiver,
@@ -2107,4 +2110,137 @@ export async function updateGoalState(
     signal,
   });
   return normalizeGoalState(raw);
+}
+
+function changesUrl(scope: ScopeDescriptor): string | null {
+  if (scope.compatibility) return null;
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/changes`;
+}
+
+/** Same-origin SSE URL for one scope's live graph-change stream. */
+export function scopeEventsUrl(scope: ScopeDescriptor): string {
+  return `${SCOPES_URL}/${encodeURIComponent(scope.id)}/events`;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    : [];
+}
+
+/** Step ids arrive as an array on new servers and as stored JSON on older rows. */
+function normalizeChangedStepIds(value: unknown): string[] {
+  if (Array.isArray(value)) return stringList(value);
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return stringList(parsed);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeGraphChangeEvent(raw: unknown): GraphChangeEventView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  if (!id) return null;
+  return {
+    id,
+    projectId: asString(firstDefined(raw.projectId, raw.project_id)),
+    revision: asNumber(raw.revision, 0),
+    source: asString(raw.source, 'manual') || 'manual',
+    changedPaths: stringList(firstDefined(raw.changedPaths, raw.changed_paths)),
+    addedCount: asNumber(firstDefined(raw.addedCount, raw.added_count), 0),
+    modifiedCount: asNumber(firstDefined(raw.modifiedCount, raw.modified_count), 0),
+    removedCount: asNumber(firstDefined(raw.removedCount, raw.removed_count), 0),
+    movedCount: asNumber(firstDefined(raw.movedCount, raw.moved_count), 0),
+    formattedCount: asNumber(firstDefined(raw.formattedCount, raw.formatted_count), 0),
+    createdAt: asString(firstDefined(raw.createdAt, raw.created_at)),
+  };
+}
+
+function normalizeGraphFunctionChange(raw: unknown): GraphFunctionChangeView | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id).trim();
+  const functionId = asString(firstDefined(raw.functionId, raw.function_id)).trim();
+  if (!id || !functionId) return null;
+  const diffText = asString(firstDefined(raw.diffText, raw.diff_text));
+  const prevAstHash = asString(firstDefined(raw.prevAstHash, raw.prev_ast_hash));
+  const nextAstHash = asString(firstDefined(raw.nextAstHash, raw.next_ast_hash));
+  const reviewedAt = asString(firstDefined(raw.reviewedAt, raw.reviewed_at));
+  return {
+    id,
+    eventId: asString(firstDefined(raw.eventId, raw.event_id)),
+    revision: asNumber(raw.revision, 0),
+    functionId,
+    functionName: asString(firstDefined(raw.functionName, raw.function_name), functionId),
+    filePath: asString(firstDefined(raw.filePath, raw.file_path)),
+    changeKind: asString(firstDefined(raw.changeKind, raw.change_kind), 'modified'),
+    addedLines: asNumber(firstDefined(raw.addedLines, raw.added_lines), 0),
+    removedLines: asNumber(firstDefined(raw.removedLines, raw.removed_lines), 0),
+    ...(diffText ? { diffText } : {}),
+    ...(prevAstHash ? { prevAstHash } : {}),
+    ...(nextAstHash ? { nextAstHash } : {}),
+    changedStepIds: normalizeChangedStepIds(
+      firstDefined(raw.changedStepIds, raw.changedStepIdsJson, raw.changed_step_ids_json)
+    ),
+    ...(reviewedAt ? { reviewedAt } : {}),
+    createdAt: asString(firstDefined(raw.createdAt, raw.created_at)),
+  };
+}
+
+/**
+ * Read the change ledger for one scope. Rows are normalized one by one so one
+ * malformed row never hides the rest; an older server without the route reads
+ * as no changes, like the other additive blueprint routes.
+ */
+export async function fetchProjectChanges(
+  scope: ScopeDescriptor,
+  unreviewedOnly = true,
+  signal?: AbortSignal
+): Promise<GraphChangesResponse> {
+  const url = changesUrl(scope);
+  if (!url) return { events: [], changes: [] };
+  const params = new URLSearchParams();
+  if (unreviewedOnly) params.set('unreviewed', 'true');
+  params.set('limit', '50');
+  try {
+    const raw = await requestJson(`${url}?${params.toString()}`, { signal });
+    if (!isRecord(raw)) throw new SyntaxError(`${url} did not return a change list`);
+    return {
+      events: Array.isArray(raw.events)
+        ? raw.events
+            .map(normalizeGraphChangeEvent)
+            .filter((event): event is GraphChangeEventView => event !== null)
+        : [],
+      changes: Array.isArray(raw.changes)
+        ? raw.changes
+            .map(normalizeGraphFunctionChange)
+            .filter((change): change is GraphFunctionChangeView => change !== null)
+        : [],
+    };
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return { events: [], changes: [] };
+    }
+    throw error;
+  }
+}
+
+/** Mark ledger rows reviewed (named ids, or every row); returns the server count. */
+export async function reviewProjectChanges(
+  scope: ScopeDescriptor,
+  body: { functionIds?: string[]; all?: boolean },
+  signal?: AbortSignal
+): Promise<{ reviewed: number }> {
+  const url = changesUrl(scope);
+  if (!url) return { reviewed: 0 };
+  const raw = await requestJsonDetailed(`${url}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return { reviewed: isRecord(raw) ? asNumber(raw.reviewed, 0) : 0 };
 }

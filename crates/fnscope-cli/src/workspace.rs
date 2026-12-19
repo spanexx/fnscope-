@@ -188,6 +188,7 @@ impl WorkspacePlan {
             default_scope: self.default_scope.clone(),
             bind: self.bind,
             invoke_mode: self.invoke_mode,
+            watch: true,
             db_path: self.db_path.clone(),
         }
     }

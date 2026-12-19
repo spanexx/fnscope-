@@ -71,6 +71,10 @@ pub struct TurnInput {
     pub image: Option<String>,
     /// Stop flag shared with the registry, so a stop request ends this turn.
     pub cancel: fnscope_agent::CancelToken,
+    /// Coordinator that syncs external edits into the store before sealing.
+    pub rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
+    /// Workspace scope id the rescan and change ledger belong to.
+    pub project_scope_id: String,
 }
 
 /// Result handed back to the assistant response/archive.
@@ -151,6 +155,8 @@ pub fn run_turn_with_ui(
         next_child: AtomicUsize::new(0),
         cancel: input.cancel.clone(),
         ui: Arc::clone(&ui),
+        rescan: input.rescan.clone(),
+        project_scope_id: input.project_scope_id.clone(),
     });
     let (outcome, wrote, turn_usage) = execute_scope_with_ui(
         &scope_id,
@@ -180,6 +186,14 @@ pub fn run_turn_with_ui(
         _ => "interrupted",
     };
     let duration_ms = started.elapsed().as_millis() as i64;
+    // After a mutation, sync any file a tool changed without an invalidating path.
+    if wrote {
+        if let Some(rescan) = input.rescan.as_ref() {
+            if !input.project_scope_id.is_empty() {
+                let _ = rescan.rescan(&input.project_scope_id, "agent");
+            }
+        }
+    }
     input.store.update_assistant_message(
         &input.session_id,
         input.assistant_seq,

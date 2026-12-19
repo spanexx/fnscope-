@@ -3,14 +3,21 @@ import { CircleAlert, Info, X } from 'lucide-react';
 
 export type ToastTone = 'info' | 'success' | 'error';
 
+/** Optional inline action, e.g. Jump to an off-screen change. */
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  push: (message: string, tone?: ToastTone) => void;
+  push: (message: string, tone?: ToastTone, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -38,9 +45,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const push = useCallback(
-    (message: string, tone: ToastTone = 'info') => {
+    (message: string, tone: ToastTone = 'info', action?: ToastAction) => {
       const id = ++sequence.current;
-      setToasts((current) => [...current.slice(-3), { id, message, tone }]);
+      setToasts((current) => [...current.slice(-3), { id, message, tone, action }]);
       const timer = setTimeout(() => dismiss(id), TOAST_TIMEOUT_MS);
       timers.current.set(id, timer);
     },
@@ -75,6 +82,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             <p className="min-w-0 flex-1 break-words text-[13.5px] leading-5 [overflow-wrap:anywhere]">
               {toast.message}
             </p>
+            {toast.action ? (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onClick();
+                  dismiss(toast.id);
+                }}
+                className="shrink-0 self-center text-[12.5px] font-medium text-accent transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                {toast.action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => dismiss(toast.id)}

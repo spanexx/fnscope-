@@ -48,11 +48,13 @@ mod changes;
 mod context_refs;
 pub mod env_probe;
 mod goals;
+mod rescan;
 mod runner;
 mod symbols;
 mod terminal;
 mod types;
 mod voice;
+mod watcher;
 mod workspace;
 
 pub use workspace::{
@@ -106,7 +108,7 @@ pub struct ServerConfig {
 /// Handler state shared by all routes; cheaply cloned behind an `Arc`.
 pub(crate) struct AppState {
     /// Scope registry plus its validated-manifest cache.
-    registry: workspace::ScopeRegistry,
+    registry: Arc<workspace::ScopeRegistry>,
     /// Address the listener was configured with, used by the Host/Origin guard.
     bind: SocketAddr,
     /// Caps how many live language processes one server may run concurrently.
@@ -125,6 +127,8 @@ pub(crate) struct AppState {
     opencode: Arc<agent::opencode::OpencodeManager>,
     /// Agent engine kernel: built-in, OpenCode and external adapters.
     engines: Arc<agent::engine::EngineRegistry>,
+    /// Single-flight rescan coordinator shared by every graph-changing trigger.
+    rescan: Arc<rescan::RescanCoordinator>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -155,8 +159,10 @@ impl AppState {
         ));
         opencode.set_engine_dir(&engines_dir);
         engines.apply_preference(&ai.settings.agent_runtime);
+        let registry = Arc::new(workspace::ScopeRegistry::new(config));
+        let rescan = rescan::RescanCoordinator::new(registry.store(), Arc::clone(&registry));
         Self {
-            registry: workspace::ScopeRegistry::new(config),
+            registry,
             bind,
             runner_slots: Arc::new(tokio::sync::Semaphore::new(workspace::MAX_RUNNER_RUNS)),
             ai: RwLock::new(ai),
@@ -166,6 +172,7 @@ impl AppState {
             ui_bridge: RwLock::new(None),
             opencode,
             engines,
+            rescan,
         }
     }
 
@@ -400,6 +407,12 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/assistant/stream",
             get(scoped_agent_stream),
+        )
+        .route("/api/scopes/{id}/events", get(scoped_graph_events))
+        .route("/api/scopes/{id}/changes", get(scoped_project_changes))
+        .route(
+            "/api/scopes/{id}/changes/review",
+            post(scoped_review_changes),
         )
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
         .route(
@@ -987,29 +1000,8 @@ async fn scopes(State(state): State<Arc<AppState>>) -> Json<workspace::ScopeList
 async fn refresh_workspace(State(state): State<Arc<AppState>>) -> Response {
     // P4: refresh is a real rescan. Manifest-only boot reloads use the registry
     // directly; the HTTP route must pick up edits made on disk.
-    let refresh = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let store = state
-            .registry
-            .store()
-            .ok_or_else(|| "the system store is unavailable".to_owned())?;
-        for scope in state.registry.scopes() {
-            crate::agent::tools::filesystem::rescan(&scope.scan_root, &store)?;
-        }
-        let count = state.registry.refresh_from_store()?;
-        let roots: Vec<symbols::RootScope> = state
-            .registry
-            .scopes()
-            .into_iter()
-            .filter_map(|scope| {
-                scope
-                    .project_root
-                    .map(|root| (scope.id, PathBuf::from(root)))
-            })
-            .collect();
-        symbols::relink_roots(&roots, &store).map_err(|error| error.to_string())?;
-        Ok(count)
-    })
-    .await;
+    let coordinator = Arc::clone(&state.rescan);
+    let refresh = tokio::task::spawn_blocking(move || coordinator.rescan_all("manual")).await;
     match refresh {
         Ok(Ok(count)) => {
             Json(json!({ "ok": true, "scopes": count, "rescanned": true })).into_response()
@@ -1084,7 +1076,7 @@ async fn open_workspace(
             .filter(|name| !name.is_empty())
             .unwrap_or(".")
             .to_owned();
-        store.upsert_graph(&scan_target, &display_root, "", "", &graph)?;
+        store.upsert_graph_from(&scan_target, &display_root, "", "", &graph, "manual")?;
         store.upsert_scanned_schemas(&scan_target, &report.schemas, &report.schema_links)?;
         Ok(())
     })
@@ -1142,6 +1134,10 @@ async fn open_workspace(
                 .find(|scope| scope.project_root.as_deref() == Some(root.as_str()))
                 .map(|scope| scope.id)
         });
+    // The scan above was out-of-band, so seed the coordinator's baseline.
+    if let Some(scope_id) = scope_id.as_deref() {
+        let _ = state.rescan.note_scan(scope_id);
+    }
     Json(json!({ "ok": true, "scopeId": scope_id })).into_response()
 }
 
@@ -3253,6 +3249,7 @@ async fn answer_in_scope(
                     }),
                     thinking: (!thinking.trim().is_empty()).then_some(thinking.clone()),
                     cancel: cancel.clone(),
+                    rescan: Arc::clone(&state.rescan),
                 };
                 let manager = Arc::clone(&state.opencode);
                 let ran = tokio::task::spawn_blocking(move || {
@@ -3335,6 +3332,7 @@ async fn answer_in_scope(
                 let mode_for_engine = mode.to_owned();
                 let access_for_engine = access.to_owned();
                 let cancel_for_engine = cancel.clone();
+                let rescan_for_engine = Arc::clone(&state.rescan);
                 let ran = tokio::task::spawn_blocking(move || {
                     let input = agent::engine::ExternalTurnInput {
                         store: store_for_engine,
@@ -3350,6 +3348,7 @@ async fn answer_in_scope(
                         cancel: cancel_for_engine,
                         tool_transport: None,
                         engine: &engine,
+                        rescan: Some(rescan_for_engine),
                     };
                     agent::engine::run_external_turn(&registry, input)
                 })
@@ -3409,6 +3408,8 @@ async fn answer_in_scope(
                 mode: mode.to_owned(),
                 access: access.to_owned(),
                 cancel: cancel.clone(),
+                rescan: Some(Arc::clone(&state.rescan)),
+                project_scope_id: scope.id.clone(),
             };
             let ui_bridge = state.ui_bridge();
             let ran =
@@ -3970,6 +3971,232 @@ async fn scoped_agent_stream(
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+/// GET /api/scopes/{id}/events - live graph revision events for one scope.
+async fn scoped_graph_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let receiver = state.rescan.subscribe(&scope.id);
+    let stream = BroadcastStream::new(receiver).filter_map(|item| match item {
+        Ok(event) => {
+            let data = serde_json::to_string(&event).ok()?;
+            Some(Ok::<Event, Infallible>(
+                Event::default().event("graph").data(data),
+            ))
+        }
+        // The change list is re-hydrated by the client, so a lagged frame is safe to drop.
+        Err(BroadcastStreamRecvError::Lagged(_)) => None,
+    });
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Query for the change ledger feed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectChangesQuery {
+    /// Only rows not yet marked reviewed.
+    #[serde(default)]
+    unreviewed: bool,
+    /// Newest events to return; clamped by the store.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// One change event as the browser consumes it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeEventView {
+    id: String,
+    project_id: String,
+    revision: i64,
+    source: String,
+    changed_paths: Vec<String>,
+    added_count: i64,
+    modified_count: i64,
+    removed_count: i64,
+    moved_count: i64,
+    formatted_count: i64,
+    created_at: String,
+}
+
+/// One changed function as the browser consumes it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FunctionChangeView {
+    id: String,
+    event_id: String,
+    revision: i64,
+    function_id: String,
+    function_name: String,
+    file_path: String,
+    change_kind: String,
+    added_lines: i64,
+    removed_lines: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev_ast_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_ast_hash: Option<String>,
+    changed_step_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed_at: Option<String>,
+    created_at: String,
+}
+
+/// Parses a stored JSON string array, treating malformed data as empty.
+fn stored_string_list(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+/// The inserted step ids stored by the store's step LCS.
+fn stored_added_steps(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|json| serde_json::from_str::<Value>(json).ok())
+        .and_then(|value| value.get("added").cloned())
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+/// GET /api/scopes/{id}/changes - recent or unreviewed ledger rows.
+async fn scoped_project_changes(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ProjectChangesQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let Some(root) = scope.project_root.clone() else {
+        return Json(json!({ "events": [], "changes": [] })).into_response();
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let loaded = tokio::task::spawn_blocking(move || {
+        store.list_project_changes(Path::new(&root), query.unreviewed, limit)
+    })
+    .await;
+    match loaded {
+        Ok(Ok((events, changes))) => {
+            let events: Vec<ChangeEventView> = events
+                .into_iter()
+                .map(|event| ChangeEventView {
+                    id: event.id,
+                    project_id: event.project_id,
+                    revision: event.revision,
+                    source: event.source,
+                    changed_paths: stored_string_list(&event.changed_paths_json),
+                    added_count: event.added_count,
+                    modified_count: event.modified_count,
+                    removed_count: event.removed_count,
+                    moved_count: event.moved_count,
+                    formatted_count: event.formatted_count,
+                    created_at: event.created_at,
+                })
+                .collect();
+            let changes: Vec<FunctionChangeView> = changes
+                .into_iter()
+                .map(|change| FunctionChangeView {
+                    id: change.id,
+                    event_id: change.event_id,
+                    revision: change.revision,
+                    function_id: change.function_id,
+                    function_name: change.function_name,
+                    file_path: change.file_path,
+                    change_kind: change.change_kind,
+                    added_lines: change.added_lines,
+                    removed_lines: change.removed_lines,
+                    diff_text: change.diff_text,
+                    prev_ast_hash: change.prev_ast_hash,
+                    next_ast_hash: change.next_ast_hash,
+                    changed_step_ids: stored_added_steps(change.changed_step_ids_json.as_deref()),
+                    reviewed_at: change.reviewed_at,
+                    created_at: change.created_at,
+                })
+                .collect();
+            Json(json!({ "events": events, "changes": changes })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read the change ledger: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("change ledger task failed: {error}"),
+        ),
+    }
+}
+
+/// Body of the review route.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewChangesRequest {
+    /// Specific function ids to mark reviewed.
+    #[serde(default)]
+    function_ids: Vec<String>,
+    /// Marks every unreviewed change of the project.
+    #[serde(default)]
+    all: bool,
+}
+
+/// POST /api/scopes/{id}/changes/review - acknowledge ledger rows.
+async fn scoped_review_changes(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<ReviewChangesRequest>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    if !body.all && body.function_ids.is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "functionIds or all is required".to_owned(),
+        );
+    }
+    let Some(root) = scope.project_root.clone() else {
+        return Json(json!({ "reviewed": 0 })).into_response();
+    };
+    let targets = if body.all {
+        None
+    } else {
+        Some(body.function_ids)
+    };
+    let reviewed = tokio::task::spawn_blocking(move || {
+        store.mark_project_changes_reviewed(Path::new(&root), targets.as_deref())
+    })
+    .await;
+    match reviewed {
+        Ok(Ok(count)) => Json(json!({ "reviewed": count })).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not review the changes: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("review task failed: {error}"),
+        ),
+    }
 }
 
 /// Body of a permission decision.
@@ -6319,6 +6546,7 @@ mod tests {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind: "127.0.0.1:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(dir.join("fnscope.db")),
         };
         let app = workspace::workspace_router(config);
@@ -6388,6 +6616,7 @@ mod tests {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind: "127.0.0.1:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(dir.join("fnscope.db")),
         }
     }
@@ -7569,6 +7798,7 @@ mod tests {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind: "127.0.0.1:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(std::env::temp_dir().join(format!(
                 "fnscope-terminal-routes-{}-{}",
                 std::process::id(),
@@ -7916,6 +8146,7 @@ mod tests {
             default_scope: DEFAULT_SCOPE.to_owned(),
             bind: "0.0.0.0:0".parse().expect("valid socket address"),
             invoke_mode: InvokeMode::Simulate,
+            watch: false,
             db_path: Some(std::env::temp_dir().join(format!(
                 "fnscope-terminal-loopback-{}-{}",
                 std::process::id(),

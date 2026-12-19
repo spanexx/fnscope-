@@ -1,5 +1,6 @@
 import type { Crumb } from '../components/BreadcrumbBar';
 import type { BlueprintFinding, BlueprintSeverity } from '../lib/blueprintCheck';
+import type { ChangeMark } from '../lib/changeFeed';
 import type { InvocationVisual } from '../lib/invocation';
 import type { NodeDirection } from '../lib/nodeView';
 import type { ScopeBoundaryView, ScopeLevel } from '../lib/scopeBoundary';
@@ -61,6 +62,14 @@ export interface CanvasViewProps {
   trail?: Crumb[];
   /** Visual state of the current live run; null when no run is being shown. */
   run?: InvocationVisual | null;
+  /** Unreviewed function changes keyed by function id; drives canvas badges. */
+  changes?: Map<string, ChangeMark>;
+  /** Newly inserted step ids of the selected function. */
+  changedStepIds?: Set<string>;
+  /** Mark one function's change reviewed. */
+  onReviewChange?: (functionId: string) => void;
+  /** Mark every project change reviewed. */
+  onClearChanges?: () => void;
   /** Persisted Node canvas direction. */
   nodeDirection: NodeDirection;
   /** Change the persisted Node canvas direction. */

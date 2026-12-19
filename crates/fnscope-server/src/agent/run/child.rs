@@ -31,6 +31,10 @@ pub(super) struct ChildHarness {
     pub(super) cancel: fnscope_agent::CancelToken,
     /// Same UI transport as the parent, so child frontend tools use the same runtime.
     pub(super) ui: Arc<dyn UiBridgeTransport>,
+    /// Coordinator so child mutations sync the graph too.
+    pub(super) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
+    /// Workspace scope id shared with the parent turn.
+    pub(super) project_scope_id: String,
 }
 
 impl ExternalHarness for ChildHarness {
@@ -53,7 +57,7 @@ impl ExternalHarness for ChildHarness {
                 &request.description,
             )
             .map_err(|error| error.to_string())?;
-        let (outcome, _, _) = execute_scope_with_ui(
+        let (outcome, wrote, _) = execute_scope_with_ui(
             &scope_id,
             self.parent_seq,
             mode,
@@ -74,6 +78,11 @@ impl ExternalHarness for ChildHarness {
             Arc::clone(&self.ui),
         )
         .map_err(|error| error.to_string())?;
+        if wrote {
+            if let Some(rescan) = self.rescan.as_ref() {
+                let _ = rescan.rescan(&self.project_scope_id, "agent");
+            }
+        }
         self.store
             .seal_agent_scope(
                 &self.session_id,

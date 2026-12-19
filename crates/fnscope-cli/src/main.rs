@@ -5,7 +5,6 @@ mod cli;
 mod launch;
 mod mcp;
 mod source;
-mod watch;
 mod workspace;
 
 use std::{
@@ -95,28 +94,16 @@ pub async fn run_open(
         scan_plan_into_store(&plan, &store, enrich, model.as_deref(), &ai)?;
         plan.db_path = Some(store.path().to_path_buf());
 
-        if !no_watch {
-            let scopes = plan
-                .scopes
-                .iter()
-                .map(|scope| watch::StoreWatchScope {
-                    id: scope.id.clone(),
-                    options: scope.scan_options.clone(),
-                    display_root: scope.display_root.clone(),
-                    label: scope.label.clone(),
-                    note: scope.note.clone(),
-                    store: Arc::clone(&store),
-                })
-                .collect();
-            watch::spawn_store_watcher(scopes)?;
-        }
-
-        return launch::serve_with_browser(plan.server_config()).await;
+        let mut config = plan.server_config();
+        // The server owns watching now; the flag only disables it.
+        config.watch = !no_watch;
+        return launch::serve_with_browser(config).await;
     }
 
     // No target means "browse what is already stored", not "scan the cwd".
     let Some(target_dir) = target_dir else {
-        let config = launch::stored_workspace_config(&store, bind, invoke_mode)?;
+        let mut config = launch::stored_workspace_config(&store, bind, invoke_mode)?;
+        config.watch = !no_watch;
         return launch::serve_with_browser(config).await;
     };
 
@@ -138,22 +125,8 @@ pub async fn run_open(
     if source.remote && !no_watch {
         println!("GitHub source is a snapshot; rerun to refresh it");
     }
-    if !no_watch && !source.remote {
-        watch::spawn_store_watcher(vec![watch::StoreWatchScope {
-            id: "default".to_owned(),
-            options: options.clone(),
-            display_root: source.display_root.clone(),
-            label: if source.label.is_empty() {
-                "Default".to_owned()
-            } else {
-                source.label.clone()
-            },
-            note: source.note.clone(),
-            store: Arc::clone(&store),
-        }])?;
-    }
 
-    let config = fnscope_server::WorkspaceConfig::single_store_labeled(
+    let mut config = fnscope_server::WorkspaceConfig::single_store_labeled(
         store.path().to_path_buf(),
         project_root,
         source.scan_dir,
@@ -163,6 +136,8 @@ pub async fn run_open(
         source.display_root,
         source.note,
     );
+    // Remote snapshots are never watched; local targets honor --no-watch.
+    config.watch = !no_watch && !source.remote;
     launch::serve_with_browser(config).await
 }
 

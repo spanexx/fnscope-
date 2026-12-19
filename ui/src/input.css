@@ -920,6 +920,34 @@ mark {
   }
 }
 
+/*
+ * Live-sync change pulse: a just-rescanned node gets a short outline pulse.
+ * It animates outline-color only, so it never fights the run ring (box-shadow)
+ * or the app highlight ring on the same card.
+ */
+.change-pulse {
+  outline: 2px solid rgb(var(--accent) / 0.55);
+  outline-offset: 3px;
+  animation: change-pulse 1.1s ease-in-out 3;
+}
+
+@keyframes change-pulse {
+  0%,
+  100% {
+    outline-color: rgb(var(--accent) / 0.15);
+  }
+  50% {
+    outline-color: rgb(var(--ok) / 0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .change-pulse {
+    animation: none;
+    outline-color: rgb(var(--accent) / 0.55);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
