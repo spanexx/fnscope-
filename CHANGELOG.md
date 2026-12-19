@@ -3,6 +3,19 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — persistent read-only watchers
+
+### Added
+
+- Store schema 27: global `watcher_profiles`, per-project `watcher_scope_state` and
+  compaction-safe `open_findings`, with profile CRUD, enablement, reset and finding
+  upsert/resolve.
+- Watcher routes (`/api/watchers`, scoped list/enable/run/reset) and a zero-token manual
+  check over empty schemas, dangling relations/edges, unreviewed graph changes and active
+  annotations that stages its next prompt for review instead of sending it.
+- Watcher settings UI (profiles, allowed tools with mutating tools locked, reset session)
+  and an assistant supervisor strip with Run check now, verdict/findings and Stage prompt.
+
 ## Unreleased — session tree, read-only sub-agent viewer and orchestrator guidance
 
 ### Added

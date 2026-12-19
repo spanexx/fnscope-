@@ -268,6 +268,15 @@ const {
   sessionStatusLabel,
 } = await bundle('src/assistant/sessionViewer.ts', 'assistant-session-viewer');
 const {
+  MUTATING_WATCHER_TOOLS,
+  READ_ONLY_WATCHER_TOOLS,
+  findingSummary,
+  stagedWatcherPrompt,
+  watcherModeLabel,
+  watcherVerdictLabel,
+  watcherVerdictTone,
+} = await bundle('src/assistant/watcher.ts', 'assistant-watcher');
+const {
   CONTEXT_REF_LIMIT,
   QUESTION_CHAR_COUNTER_THRESHOLD,
   QUESTION_CHAR_LIMIT,
@@ -412,7 +421,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchToolManifest, normalizeScopeList } = await bundle(
+const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -5815,4 +5824,164 @@ test('the session viewer derives breadcrumbs, siblings, read-only and labels', (
   assert.equal(sessionStatusLabel('failed'), 'Failed');
   assert.equal(sessionStatusLabel('cancelled'), 'Cancelled');
   assert.equal(sessionStatusLabel('paused'), 'paused');
+});
+
+test('watcher helpers label verdicts, summarize findings and stage prompts', () => {
+  assert.equal(watcherVerdictLabel('continue'), 'Continue');
+  assert.equal(watcherVerdictLabel('nudge'), 'Nudge');
+  assert.equal(watcherVerdictLabel('halt'), 'Halt');
+  assert.equal(watcherVerdictLabel('complete'), 'Complete');
+
+  assert.equal(watcherVerdictTone('continue'), 'neutral');
+  assert.equal(watcherVerdictTone('nudge'), 'accent');
+  assert.equal(watcherVerdictTone('halt'), 'err');
+  assert.equal(watcherVerdictTone('complete'), 'ok');
+
+  assert.equal(watcherModeLabel('nudge'), 'Nudge');
+  assert.equal(watcherModeLabel('auto_continue'), 'Auto-continue');
+  assert.equal(watcherModeLabel('audit_only'), 'Audit only');
+
+  const findings = [
+    { key: 'a', severity: 'info', title: 'Notice', detail: 'note' },
+    { key: 'b', severity: 'error', title: 'Dangling relation', detail: 'Order -> Missing' },
+    { key: 'c', severity: 'warn', title: 'Empty schema', detail: 'Wallet has no fields' },
+    { key: 'd', severity: 'error', title: 'Unknown target', detail: 'draft edge' },
+  ];
+  assert.deepEqual(findingSummary(findings), { errors: 2, warnings: 1, infos: 1 });
+  assert.deepEqual(findingSummary([]), { errors: 0, warnings: 0, infos: 0 });
+
+  const digest = stagedWatcherPrompt({
+    ok: true,
+    verdict: 'halt',
+    rationale: 'Two blocking issues',
+    findings,
+  });
+  const lines = digest.split('\n');
+  assert.equal(lines[0], 'Watcher check \u00b7 Halt: Two blocking issues');
+  assert.equal(lines[1], 'Findings \u00b7 2 errors, 1 warning, 1 info');
+  // Errors rank first and the digest caps at three finding lines.
+  assert.equal(lines.length, 5);
+  assert.equal(lines[2], '- [error] Dangling relation: Order -> Missing');
+  assert.equal(lines[3], '- [error] Unknown target: draft edge');
+  assert.equal(lines[4], '- [warn] Empty schema: Wallet has no fields');
+
+  assert.equal(
+    stagedWatcherPrompt({
+      ok: true,
+      verdict: 'nudge',
+      rationale: 'Tighten the relation',
+      nextPrompt: '  Fix the dangling relation first  ',
+      findings: [],
+    }),
+    'Fix the dangling relation first'
+  );
+  assert.equal(
+    stagedWatcherPrompt({
+      ok: true,
+      verdict: 'complete',
+      rationale: '',
+      nextPrompt: '   ',
+      findings: [],
+    }),
+    'Watcher check \u00b7 Complete'
+  );
+
+  // The default allowlist is read-only; a mutating tool can never be granted.
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.read_file'));
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('blueprint.checkBlueprint'));
+  assert.equal(new Set(READ_ONLY_WATCHER_TOOLS).size, READ_ONLY_WATCHER_TOOLS.length);
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('workspace.write_file'));
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.run'));
+  for (const tool of MUTATING_WATCHER_TOOLS) {
+    assert.equal(
+      READ_ONLY_WATCHER_TOOLS.includes(tool),
+      false,
+      `${tool} must not be in the read-only default`
+    );
+  }
+});
+
+test('watcher API drops malformed rows and keeps scope routes', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  const payloads = [
+    {
+      watchers: [
+        {
+          id: 'w1',
+          name: 'Auditor',
+          enabled: true,
+          engineId: 'builtin',
+          mode: 'audit_only',
+          allowedTools: [' goal.list ', 'goal.list', 3],
+          countdownSeconds: 20,
+          presenceAware: true,
+          maxConsecutiveTurns: 2,
+          instructions: 'audit',
+          sessionPolicy: 'persistent',
+          createdAt: '',
+          updatedAt: '',
+        },
+        { id: '', name: 'broken' },
+        'junk',
+      ],
+    },
+    {
+      watchers: [
+        {
+          profile: { id: 'w1', name: 'Auditor' },
+          enabled: true,
+          consecutiveTurns: 2,
+          lastFinding: ' Empty schema ',
+        },
+        { profile: null, enabled: true },
+      ],
+    },
+    {
+      ok: true,
+      verdict: 'weird',
+      rationale: 'raw text',
+      findings: [
+        { key: 'k1', severity: 'fatal', title: 'T', detail: 'd' },
+        { key: '', title: 'drop' },
+      ],
+    },
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), init?.method ?? 'GET']);
+    const next = payloads.shift();
+    return new Response(JSON.stringify(next), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const profiles = await fetchWatcherProfiles();
+    assert.equal(profiles.length, 1);
+    assert.equal(profiles[0].name, 'Auditor');
+    assert.deepEqual(profiles[0].allowedTools, ['goal.list']);
+    assert.equal(profiles[0].mode, 'audit_only');
+
+    const rows = await fetchScopeWatchers({ id: 'project-1', compatibility: false });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].profile.id, 'w1');
+    assert.equal(rows[0].lastFinding, 'Empty schema');
+    assert.equal(rows[0].consecutiveTurns, 2);
+
+    const run = await runScopeWatcher({ id: 'project-1', compatibility: false }, 'w1');
+    assert.equal(run.verdict, 'halt', 'a malformed verdict falls back to halt');
+    assert.equal(run.rationale, 'raw text');
+    assert.deepEqual(
+      run.findings.map((finding) => [finding.key, finding.severity]),
+      [['k1', 'info']]
+    );
+
+    assert.deepEqual(calls, [
+      ['/api/watchers', 'GET'],
+      ['/api/scopes/project-1/watchers', 'GET'],
+      ['/api/scopes/project-1/watchers/w1/run', 'POST'],
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

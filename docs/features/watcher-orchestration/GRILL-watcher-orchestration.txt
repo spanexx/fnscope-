@@ -1,0 +1,60 @@
+GRILL — persistent read-only watchers (Phase 4)
+Pack: watcher-orchestration
+Route: feature-pipeline (stacked on feature/session-tree-watchers)
+Date: 2026-12-19
+Status: Locked
+
+GOAL CONTRACT
+Outcome: a user can create watcher profiles (engine/model/instructions/allowed tools/mode),
+enable one per project, run a manual check that wakes it in its own persistent session, and
+get a structured verdict whose next prompt is staged in the composer for review.
+Evidence: store tests for profiles/state/findings, server tests for the manual run verdict
+and staging, UI tests/build for the settings and supervisor strip, check-culture.
+Scope: fnscope-store (schema 27), fnscope-server, ui/src/ai and ui/src/assistant.
+Out of scope this item: automatic countdown and multi-watcher veto (Phases 5-6), planned in
+WATCHERS-PLAN.md.
+Authority: design decisions delegated; merge and stable are human gates.
+
+[agent decision] Watcher sessions reuse `agent_sessions` with owner `watcher:<id>`
+WHY: The session-tree item already models watcher rows (supervised interaction) with a
+persistent session per owner key. No second session mechanism is needed; the watcher's
+engine session binding stays in engine_sessions.
+SOURCE: session-tree pack contract §52.
+
+[agent decision] Manual run stages, never sends
+WHY: Phase 4 is explicitly review-first: "Run check now" must NOT auto-send a turn. The
+route returns the parsed verdict and the UI puts `nextPrompt` in the composer; only a
+human sends it.
+SOURCE: watcher prompt Phase 4.
+
+[agent decision] The manual check is deterministic in this item
+WHY: A real watcher wake needs an isolated persistent engine session, but
+`assistant_sessions.scope_id` is UNIQUE per project and `engine_sessions` is keyed by
+(engine, assistant session), so a watcher cannot yet own a second engine session without
+the session-tree binding rework. To avoid a half-wired turn, Run check now executes the
+zero-token deterministic pre-checks, stores findings and stages a digest prompt; the LLM
+wake and countdown follow once the binding exists.
+SOURCE: store schema (assistant_sessions UNIQUE scope_id, engine_sessions PK) and the
+watcher prompt's Phase 4 intent.
+
+[agent decision] Read-only is plan mode plus limited access, not a new sandbox
+WHY: When the LLM wake lands, a watcher turn will run with `mode = plan` and
+`access = limited`; plan mode denies file writes and blueprint mutations, and limited
+access routes any remaining mutation to a permission prompt no watcher can approve.
+SOURCE: existing mode/access policy in the agent controller.
+
+[agent decision] The verdict is one JSON shape parsed leniently
+WHY: Engines differ in structured-output support; one object with
+`verdict: continue|nudge|halt|complete`, optional `nextPrompt`, `rationale` and `findings`
+is engine-agnostic. A malformed answer becomes `halt` with the raw text as the rationale
+instead of pretending to continue.
+SOURCE: cross-engine parity requirement.
+
+[agent decision] Schema 27 holds profiles, per-scope state and open findings
+WHY: Profiles are global (a watcher can serve many projects), enablement is per project,
+and findings must survive context compaction. Three small tables keep those lifetimes
+separate.
+SOURCE: watcher prompt Phase 4 data model.
+
+Non-goals here: no countdown timer, no auto-continue dispatch, no multi-watcher veto, no
+watcher engine different from the active engine in this item.

@@ -29,7 +29,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 26;
+pub const STORE_SCHEMA_VERSION: i64 = 27;
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -327,6 +327,81 @@ pub struct AgentTrace {
     pub data_json: Option<String>,
     /// Creation instant.
     pub created_at: String,
+}
+
+/// One saved watcher configuration, shared by every project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatcherProfile {
+    /// Stable `wat_<hex>` identity; generated when the caller leaves it empty.
+    pub id: String,
+    /// Human-readable profile name.
+    pub name: String,
+    /// Whether the profile may be enabled.
+    pub enabled: bool,
+    /// Engine that runs the watcher session.
+    pub engine_id: String,
+    /// Model id, when the engine needs one.
+    pub model: Option<String>,
+    /// Thinking level, when the engine supports it.
+    pub thinking: Option<String>,
+    /// Standing instructions prepended to every watcher turn.
+    pub instructions: String,
+    /// JSON array of tool names the watcher may use.
+    pub allowed_tools_json: String,
+    /// `nudge`, `auto_continue` or `audit_only`.
+    pub mode: String,
+    /// Seconds between automatic checks; stored now, used by the countdown item.
+    pub countdown_seconds: i64,
+    /// Whether checks pause while the user is active.
+    pub presence_aware: bool,
+    /// Cap on consecutive watcher turns before it yields.
+    pub max_consecutive_turns: i64,
+    /// `persistent` keeps one session until the UI resets it.
+    pub session_policy: String,
+    /// Creation instant.
+    pub created_at: String,
+    /// Last write instant.
+    pub updated_at: String,
+}
+
+/// One watcher's state inside a project scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatcherScopeState {
+    /// Canonical project root that owns this state.
+    pub project_scope_id: String,
+    /// Watcher profile this state belongs to.
+    pub watcher_id: String,
+    /// Whether the watcher is enabled for this project.
+    pub enabled: bool,
+    /// Mapped persistent `agent_sessions` row, when one exists.
+    pub last_session_id: Option<String>,
+    /// Consecutive watcher turns since the last user turn.
+    pub consecutive_turns: i64,
+    /// Last finding key the watcher reported, for the supervisor strip.
+    pub last_finding: Option<String>,
+    /// Last write instant.
+    pub updated_at: String,
+}
+
+/// One watcher finding for a project scope, open until resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenFinding {
+    /// Canonical project root that owns this finding.
+    pub project_scope_id: String,
+    /// Watcher profile that produced it.
+    pub watcher_id: String,
+    /// Stable key used to upsert the same finding across runs.
+    pub finding_key: String,
+    /// `info`, `warning` or `error`.
+    pub severity: String,
+    /// One-line title.
+    pub title: String,
+    /// Longer explanation.
+    pub detail: String,
+    /// Creation instant, kept across upserts.
+    pub created_at: String,
+    /// Resolution instant; `None` while the finding is open.
+    pub resolved_at: Option<String>,
 }
 
 /// Renders a message seq as the archived `m<N>` reference.
@@ -1012,6 +1087,48 @@ impl Store {
                 ON graph_function_changes(project_id, revision);
             CREATE INDEX IF NOT EXISTS graph_function_changes_event
                 ON graph_function_changes(event_id);
+            CREATE TABLE IF NOT EXISTS watcher_profiles (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                engine_id TEXT NOT NULL DEFAULT '',
+                model TEXT,
+                thinking TEXT,
+                instructions TEXT NOT NULL DEFAULT '',
+                allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+                mode TEXT NOT NULL DEFAULT 'nudge',
+                countdown_seconds INTEGER NOT NULL DEFAULT 20,
+                presence_aware INTEGER NOT NULL DEFAULT 1,
+                max_consecutive_turns INTEGER NOT NULL DEFAULT 5,
+                session_policy TEXT NOT NULL DEFAULT 'persistent',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS watcher_scope_state (
+                project_scope_id TEXT NOT NULL,
+                watcher_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                last_session_id TEXT,
+                consecutive_turns INTEGER NOT NULL DEFAULT 0,
+                last_finding TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(project_scope_id, watcher_id)
+            );
+            CREATE INDEX IF NOT EXISTS watcher_scope_state_project
+                ON watcher_scope_state(project_scope_id);
+            CREATE TABLE IF NOT EXISTS open_findings (
+                project_scope_id TEXT NOT NULL,
+                watcher_id TEXT NOT NULL,
+                finding_key TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT,
+                PRIMARY KEY(project_scope_id, watcher_id, finding_key)
+            );
+            CREATE INDEX IF NOT EXISTS open_findings_project_watcher
+                ON open_findings(project_scope_id, watcher_id, resolved_at);
             "#,
         )?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
@@ -3827,6 +3944,319 @@ impl Store {
         Ok(())
     }
 
+    /// Inserts one watcher profile, filling an empty id and empty timestamps.
+    pub fn create_watcher_profile(&self, profile: &WatcherProfile) -> Result<WatcherProfile> {
+        let mut profile = profile.clone();
+        if profile.id.trim().is_empty() {
+            profile.id = new_assistant_id("wat");
+        }
+        let now = Utc::now().to_rfc3339();
+        if profile.created_at.trim().is_empty() {
+            profile.created_at = now.clone();
+        }
+        if profile.updated_at.trim().is_empty() {
+            profile.updated_at = now;
+        }
+        let connection = self.lock();
+        connection.execute(
+            "INSERT INTO watcher_profiles
+                 (id, name, enabled, engine_id, model, thinking, instructions,
+                  allowed_tools_json, mode, countdown_seconds, presence_aware,
+                  max_consecutive_turns, session_policy, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                &profile.id,
+                &profile.name,
+                profile.enabled as i64,
+                &profile.engine_id,
+                &profile.model,
+                &profile.thinking,
+                &profile.instructions,
+                &profile.allowed_tools_json,
+                &profile.mode,
+                profile.countdown_seconds,
+                profile.presence_aware as i64,
+                profile.max_consecutive_turns,
+                &profile.session_policy,
+                &profile.created_at,
+                &profile.updated_at,
+            ],
+        )?;
+        Ok(profile)
+    }
+
+    /// Lists every watcher profile, oldest first.
+    pub fn list_watcher_profiles(&self) -> Result<Vec<WatcherProfile>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, name, enabled, engine_id, model, thinking, instructions,
+                    allowed_tools_json, mode, countdown_seconds, presence_aware,
+                    max_consecutive_turns, session_policy, created_at, updated_at
+             FROM watcher_profiles
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([], map_watcher_profile)?;
+        let mut profiles = Vec::new();
+        for row in rows {
+            profiles.push(row?);
+        }
+        Ok(profiles)
+    }
+
+    /// Reads one watcher profile, or `None` when the id is unknown.
+    pub fn get_watcher_profile(&self, id: &str) -> Result<Option<WatcherProfile>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT id, name, enabled, engine_id, model, thinking, instructions,
+                        allowed_tools_json, mode, countdown_seconds, presence_aware,
+                        max_consecutive_turns, session_policy, created_at, updated_at
+                 FROM watcher_profiles WHERE id = ?1",
+                [id],
+                map_watcher_profile,
+            )
+            .optional()?)
+    }
+
+    /// Updates only the named mutable fields of one profile and stamps `updated_at`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_watcher_profile(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        enabled: Option<bool>,
+        engine_id: Option<&str>,
+        model: Option<&str>,
+        thinking: Option<&str>,
+        instructions: Option<&str>,
+        allowed_tools_json: Option<&str>,
+        mode: Option<&str>,
+        countdown_seconds: Option<i64>,
+        presence_aware: Option<bool>,
+        max_consecutive_turns: Option<i64>,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE watcher_profiles
+             SET name = COALESCE(?2, name),
+                 enabled = COALESCE(?3, enabled),
+                 engine_id = COALESCE(?4, engine_id),
+                 model = COALESCE(?5, model),
+                 thinking = COALESCE(?6, thinking),
+                 instructions = COALESCE(?7, instructions),
+                 allowed_tools_json = COALESCE(?8, allowed_tools_json),
+                 mode = COALESCE(?9, mode),
+                 countdown_seconds = COALESCE(?10, countdown_seconds),
+                 presence_aware = COALESCE(?11, presence_aware),
+                 max_consecutive_turns = COALESCE(?12, max_consecutive_turns),
+                 updated_at = ?13
+             WHERE id = ?1",
+            params![
+                id,
+                name,
+                enabled.map(|value| value as i64),
+                engine_id,
+                model,
+                thinking,
+                instructions,
+                allowed_tools_json,
+                mode,
+                countdown_seconds,
+                presence_aware.map(|value| value as i64),
+                max_consecutive_turns,
+                now,
+            ],
+        )?;
+        if changed == 0 {
+            bail!("unknown watcher profile: {id}");
+        }
+        Ok(())
+    }
+
+    /// Deletes one watcher profile; an unknown id is a no-op.
+    pub fn delete_watcher_profile(&self, id: &str) -> Result<()> {
+        let connection = self.lock();
+        connection.execute("DELETE FROM watcher_profiles WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Enables or disables one watcher for a project, keeping its other state.
+    pub fn set_watcher_scope_enabled(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "INSERT INTO watcher_scope_state
+                 (project_scope_id, watcher_id, enabled, last_session_id,
+                  consecutive_turns, last_finding, updated_at)
+             VALUES (?1, ?2, ?3, NULL, 0, NULL, ?4)
+             ON CONFLICT(project_scope_id, watcher_id) DO UPDATE SET
+                 enabled = excluded.enabled,
+                 updated_at = excluded.updated_at",
+            params![project_scope_id, watcher_id, enabled as i64, now],
+        )?;
+        Ok(())
+    }
+
+    /// Clears a watcher's mapped session and turn counter for one project.
+    pub fn reset_watcher_scope_state(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "INSERT INTO watcher_scope_state
+                 (project_scope_id, watcher_id, enabled, last_session_id,
+                  consecutive_turns, last_finding, updated_at)
+             VALUES (?1, ?2, 0, NULL, 0, NULL, ?3)
+             ON CONFLICT(project_scope_id, watcher_id) DO UPDATE SET
+                 last_session_id = NULL,
+                 consecutive_turns = 0,
+                 last_finding = NULL,
+                 updated_at = excluded.updated_at",
+            params![project_scope_id, watcher_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Lists one project's watcher states, ordered by watcher id.
+    pub fn list_watcher_scope_states(
+        &self,
+        project_scope_id: &str,
+    ) -> Result<Vec<WatcherScopeState>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT project_scope_id, watcher_id, enabled, last_session_id,
+                    consecutive_turns, last_finding, updated_at
+             FROM watcher_scope_state
+             WHERE project_scope_id = ?1
+             ORDER BY watcher_id ASC",
+        )?;
+        let rows = statement.query_map([project_scope_id], map_watcher_scope_state)?;
+        let mut states = Vec::new();
+        for row in rows {
+            states.push(row?);
+        }
+        Ok(states)
+    }
+
+    /// Reads one watcher's state inside a project, or `None` when absent.
+    pub fn get_watcher_scope_state(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+    ) -> Result<Option<WatcherScopeState>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT project_scope_id, watcher_id, enabled, last_session_id,
+                        consecutive_turns, last_finding, updated_at
+                 FROM watcher_scope_state
+                 WHERE project_scope_id = ?1 AND watcher_id = ?2",
+                params![project_scope_id, watcher_id],
+                map_watcher_scope_state,
+            )
+            .optional()?)
+    }
+
+    /// Inserts findings or refreshes them by key, reopening any resolved row.
+    ///
+    /// Returns the number of findings written. An existing row keeps its
+    /// `created_at`; only severity, title and detail are replaced.
+    pub fn upsert_open_findings(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        findings: &[OpenFinding],
+    ) -> Result<usize> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let mut written = 0;
+        for finding in findings {
+            let created_at = if finding.created_at.trim().is_empty() {
+                now.clone()
+            } else {
+                finding.created_at.clone()
+            };
+            transaction.execute(
+                "INSERT INTO open_findings
+                     (project_scope_id, watcher_id, finding_key, severity, title, detail,
+                      created_at, resolved_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+                 ON CONFLICT(project_scope_id, watcher_id, finding_key) DO UPDATE SET
+                     severity = excluded.severity,
+                     title = excluded.title,
+                     detail = excluded.detail,
+                     resolved_at = NULL",
+                params![
+                    project_scope_id,
+                    watcher_id,
+                    &finding.finding_key,
+                    &finding.severity,
+                    &finding.title,
+                    &finding.detail,
+                    created_at,
+                ],
+            )?;
+            written += 1;
+        }
+        transaction.commit()?;
+        Ok(written)
+    }
+
+    /// Lists unresolved findings for a project, newest first.
+    ///
+    /// `watcher_id` narrows the list to one watcher; `None` spans all watchers.
+    pub fn list_open_findings(
+        &self,
+        project_scope_id: &str,
+        watcher_id: Option<&str>,
+    ) -> Result<Vec<OpenFinding>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT project_scope_id, watcher_id, finding_key, severity, title, detail,
+                    created_at, resolved_at
+             FROM open_findings
+             WHERE project_scope_id = ?1
+               AND resolved_at IS NULL
+               AND (?2 IS NULL OR watcher_id = ?2)
+             ORDER BY created_at DESC, finding_key ASC",
+        )?;
+        let rows = statement.query_map(params![project_scope_id, watcher_id], map_open_finding)?;
+        let mut findings = Vec::new();
+        for row in rows {
+            findings.push(row?);
+        }
+        Ok(findings)
+    }
+
+    /// Marks one finding resolved; returns false when it was missing or already resolved.
+    pub fn resolve_open_finding(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE open_findings
+             SET resolved_at = ?4
+             WHERE project_scope_id = ?1 AND watcher_id = ?2 AND finding_key = ?3
+               AND resolved_at IS NULL",
+            params![project_scope_id, watcher_id, key, now],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Replaces the workspace-wide breadcrumb index after one linking pass.
     pub fn replace_symbol_breadcrumbs(&self, rows: &[SymbolBreadcrumb]) -> Result<()> {
         let mut connection = self.lock();
@@ -4220,6 +4650,14 @@ impl Store {
         )?;
         transaction.execute(
             "DELETE FROM agent_sessions WHERE project_scope_id = ?1",
+            [&key],
+        )?;
+        transaction.execute(
+            "DELETE FROM watcher_scope_state WHERE project_scope_id = ?1",
+            [&key],
+        )?;
+        transaction.execute(
+            "DELETE FROM open_findings WHERE project_scope_id = ?1",
             [&key],
         )?;
         transaction.execute(
@@ -7931,6 +8369,54 @@ fn map_agent_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentSession> 
         status: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+    })
+}
+
+/// Maps one `watcher_profiles` row in the shared column order.
+fn map_watcher_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatcherProfile> {
+    Ok(WatcherProfile {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        enabled: row.get::<_, i64>(2)? != 0,
+        engine_id: row.get(3)?,
+        model: row.get(4)?,
+        thinking: row.get(5)?,
+        instructions: row.get(6)?,
+        allowed_tools_json: row.get(7)?,
+        mode: row.get(8)?,
+        countdown_seconds: row.get(9)?,
+        presence_aware: row.get::<_, i64>(10)? != 0,
+        max_consecutive_turns: row.get(11)?,
+        session_policy: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+    })
+}
+
+/// Maps one `watcher_scope_state` row in the shared column order.
+fn map_watcher_scope_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatcherScopeState> {
+    Ok(WatcherScopeState {
+        project_scope_id: row.get(0)?,
+        watcher_id: row.get(1)?,
+        enabled: row.get::<_, i64>(2)? != 0,
+        last_session_id: row.get(3)?,
+        consecutive_turns: row.get(4)?,
+        last_finding: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
+/// Maps one `open_findings` row in the shared column order.
+fn map_open_finding(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpenFinding> {
+    Ok(OpenFinding {
+        project_scope_id: row.get(0)?,
+        watcher_id: row.get(1)?,
+        finding_key: row.get(2)?,
+        severity: row.get(3)?,
+        title: row.get(4)?,
+        detail: row.get(5)?,
+        created_at: row.get(6)?,
+        resolved_at: row.get(7)?,
     })
 }
 
@@ -12302,7 +12788,7 @@ mod tests {
     fn schema_26_has_the_change_ledger_tables_and_indexes() {
         let dir = TestDir::new("schema-26");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
-        assert_eq!(STORE_SCHEMA_VERSION, 26);
+        assert!(STORE_SCHEMA_VERSION >= 26);
         let connection = store.lock();
         for table in ["graph_change_events", "graph_function_changes"] {
             let count: i64 = connection
@@ -12912,5 +13398,416 @@ mod tests {
                 .expect("count index");
             assert_eq!(count, 1, "{index} must exist");
         }
+    }
+
+    /// Builds a complete watcher profile; tests override one field at a time.
+    fn sample_watcher_profile(name: &str) -> WatcherProfile {
+        WatcherProfile {
+            id: String::new(),
+            name: name.to_owned(),
+            enabled: true,
+            engine_id: "opencode".to_owned(),
+            model: Some("openai/gpt-5".to_owned()),
+            thinking: Some("high".to_owned()),
+            instructions: "Watch the graph.".to_owned(),
+            allowed_tools_json: "[\"read\"]".to_owned(),
+            mode: "nudge".to_owned(),
+            countdown_seconds: 20,
+            presence_aware: true,
+            max_consecutive_turns: 5,
+            session_policy: "persistent".to_owned(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    /// Builds one open finding; tests override one field at a time.
+    fn sample_open_finding(project_scope_id: &str, watcher_id: &str, key: &str) -> OpenFinding {
+        OpenFinding {
+            project_scope_id: project_scope_id.to_owned(),
+            watcher_id: watcher_id.to_owned(),
+            finding_key: key.to_owned(),
+            severity: "warning".to_owned(),
+            title: format!("Finding {key}"),
+            detail: "detail".to_owned(),
+            created_at: "2026-12-19T08:00:00Z".to_owned(),
+            resolved_at: None,
+        }
+    }
+
+    #[test]
+    fn schema_27_has_the_watcher_tables_and_indexes() {
+        let dir = TestDir::new("schema-27-watchers");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let connection = store.lock();
+        assert_eq!(STORE_SCHEMA_VERSION, 27);
+        for table in ["watcher_profiles", "watcher_scope_state", "open_findings"] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("count table");
+            assert_eq!(count, 1, "{table} must exist");
+        }
+        for index in [
+            "watcher_scope_state_project",
+            "open_findings_project_watcher",
+        ] {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .expect("count index");
+            assert_eq!(count, 1, "{index} must exist");
+        }
+    }
+
+    #[test]
+    fn watcher_profile_round_trips_and_updates_partially() {
+        let dir = TestDir::new("watcher-profile");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut profile = sample_watcher_profile("Watcher");
+        profile.updated_at = "2020-01-01T00:00:00Z".to_owned();
+        let created = store.create_watcher_profile(&profile).expect("create");
+        assert!(created.id.starts_with("wat_"), "got {:?}", created.id);
+        assert!(!created.created_at.is_empty(), "created_at must be filled");
+        assert_eq!(created.updated_at, profile.updated_at);
+        assert_eq!(
+            store.get_watcher_profile(&created.id).expect("get"),
+            Some(created.clone())
+        );
+        assert_eq!(
+            store.list_watcher_profiles().expect("list"),
+            vec![created.clone()]
+        );
+        assert!(store
+            .get_watcher_profile("wat_missing")
+            .expect("missing")
+            .is_none());
+
+        store
+            .update_watcher_profile(
+                &created.id,
+                Some("Renamed"),
+                Some(false),
+                None,
+                Some("gpt-5"),
+                None,
+                Some("New instructions"),
+                None,
+                Some("audit_only"),
+                Some(45),
+                Some(false),
+                None,
+            )
+            .expect("update");
+        let updated = store
+            .get_watcher_profile(&created.id)
+            .expect("get updated")
+            .expect("row");
+        assert_eq!(updated.name, "Renamed");
+        assert!(!updated.enabled);
+        assert_eq!(updated.engine_id, created.engine_id);
+        assert_eq!(updated.model.as_deref(), Some("gpt-5"));
+        assert_eq!(updated.thinking, created.thinking);
+        assert_eq!(updated.instructions, "New instructions");
+        assert_eq!(updated.allowed_tools_json, created.allowed_tools_json);
+        assert_eq!(updated.mode, "audit_only");
+        assert_eq!(updated.countdown_seconds, 45);
+        assert!(!updated.presence_aware);
+        assert_eq!(updated.max_consecutive_turns, created.max_consecutive_turns);
+        assert_eq!(updated.session_policy, created.session_policy);
+        assert_eq!(updated.created_at, created.created_at);
+        assert_ne!(updated.updated_at, created.updated_at);
+
+        assert!(store
+            .update_watcher_profile(
+                "wat_missing",
+                Some("Ghost"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err());
+
+        store.delete_watcher_profile(&created.id).expect("delete");
+        assert!(store
+            .get_watcher_profile(&created.id)
+            .expect("after delete")
+            .is_none());
+        assert!(store
+            .list_watcher_profiles()
+            .expect("empty list")
+            .is_empty());
+    }
+
+    #[test]
+    fn watcher_scope_enable_is_idempotent_and_keeps_fields() {
+        let dir = TestDir::new("watcher-scope");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        {
+            let connection = store.lock();
+            connection
+                .execute(
+                    "INSERT INTO watcher_scope_state
+                         (project_scope_id, watcher_id, enabled, last_session_id,
+                          consecutive_turns, last_finding, updated_at)
+                     VALUES (?1, ?2, 0, ?3, 3, ?4, ?5)",
+                    rusqlite::params![
+                        "/projects/one",
+                        "wat_a",
+                        "fs_session",
+                        "finding:1",
+                        "2026-12-19T08:00:00Z"
+                    ],
+                )
+                .expect("seed scope state");
+        }
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_a", true)
+            .expect("enable");
+        let enabled = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get")
+            .expect("row");
+        assert!(enabled.enabled);
+        assert_eq!(enabled.last_session_id.as_deref(), Some("fs_session"));
+        assert_eq!(enabled.consecutive_turns, 3);
+        assert_eq!(enabled.last_finding.as_deref(), Some("finding:1"));
+        assert_ne!(enabled.updated_at, "2026-12-19T08:00:00Z");
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_a", true)
+            .expect("enable again");
+        assert_eq!(
+            store
+                .list_watcher_scope_states("/projects/one")
+                .expect("list")
+                .len(),
+            1,
+            "enabling twice must not duplicate the row"
+        );
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_a", false)
+            .expect("disable");
+        let disabled = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get")
+            .expect("row");
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.last_session_id, enabled.last_session_id);
+        assert_eq!(disabled.consecutive_turns, enabled.consecutive_turns);
+        assert_eq!(disabled.last_finding, enabled.last_finding);
+        assert!(store
+            .get_watcher_scope_state("/projects/other", "wat_a")
+            .expect("other")
+            .is_none());
+    }
+
+    #[test]
+    fn reset_watcher_scope_state_clears_row_and_creates_missing() {
+        let dir = TestDir::new("watcher-scope-reset");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        {
+            let connection = store.lock();
+            connection
+                .execute(
+                    "INSERT INTO watcher_scope_state
+                         (project_scope_id, watcher_id, enabled, last_session_id,
+                          consecutive_turns, last_finding, updated_at)
+                     VALUES (?1, ?2, 1, ?3, 4, ?4, ?5)",
+                    rusqlite::params![
+                        "/projects/one",
+                        "wat_a",
+                        "fs_session",
+                        "finding:1",
+                        "2026-12-19T08:00:00Z"
+                    ],
+                )
+                .expect("seed scope state");
+        }
+
+        store
+            .reset_watcher_scope_state("/projects/one", "wat_a")
+            .expect("reset");
+        let reset = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get")
+            .expect("row");
+        assert!(reset.enabled, "a reset must keep the enabled flag");
+        assert_eq!(reset.last_session_id, None);
+        assert_eq!(reset.consecutive_turns, 0);
+        assert_eq!(reset.last_finding, None);
+        assert_ne!(reset.updated_at, "2026-12-19T08:00:00Z");
+
+        store
+            .reset_watcher_scope_state("/projects/one", "wat_missing")
+            .expect("reset missing");
+        let created = store
+            .get_watcher_scope_state("/projects/one", "wat_missing")
+            .expect("get missing")
+            .expect("row");
+        assert!(!created.enabled, "a created reset row starts disabled");
+        assert_eq!(created.last_session_id, None);
+        assert_eq!(created.consecutive_turns, 0);
+        assert_eq!(created.last_finding, None);
+        assert!(!created.updated_at.is_empty());
+    }
+
+    #[test]
+    fn open_findings_upsert_by_key_and_resolve() {
+        let dir = TestDir::new("open-findings");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let first = sample_open_finding("/projects/one", "wat_a", "cycle");
+        let second = sample_open_finding("/projects/one", "wat_a", "orphan");
+        assert_eq!(
+            store
+                .upsert_open_findings("/projects/one", "wat_a", &[first.clone(), second])
+                .expect("upsert"),
+            2
+        );
+
+        let mut updated = first.clone();
+        updated.severity = "error".to_owned();
+        updated.title = "Changed title".to_owned();
+        updated.detail = "Changed detail".to_owned();
+        updated.created_at = "2030-01-01T00:00:00Z".to_owned();
+        store
+            .upsert_open_findings("/projects/one", "wat_a", &[updated])
+            .expect("upsert again");
+        let findings = store
+            .list_open_findings("/projects/one", Some("wat_a"))
+            .expect("list");
+        assert_eq!(findings.len(), 2, "the same key must update, not duplicate");
+        let cycle = findings
+            .iter()
+            .find(|finding| finding.finding_key == "cycle")
+            .expect("cycle");
+        assert_eq!(cycle.severity, "error");
+        assert_eq!(cycle.title, "Changed title");
+        assert_eq!(cycle.detail, "Changed detail");
+        assert_eq!(
+            cycle.created_at, first.created_at,
+            "an upsert must keep the original creation instant"
+        );
+        assert!(cycle.resolved_at.is_none());
+
+        assert!(store
+            .resolve_open_finding("/projects/one", "wat_a", "cycle")
+            .expect("resolve"));
+        assert!(
+            !store
+                .resolve_open_finding("/projects/one", "wat_a", "cycle")
+                .expect("resolve again"),
+            "an already resolved finding reports no change"
+        );
+        assert!(
+            !store
+                .resolve_open_finding("/projects/one", "wat_a", "missing")
+                .expect("resolve missing"),
+            "an unknown finding reports no change"
+        );
+        let open = store
+            .list_open_findings("/projects/one", None)
+            .expect("open list");
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].finding_key, "orphan");
+    }
+
+    #[test]
+    fn open_findings_list_is_open_only_and_newest_first() {
+        let dir = TestDir::new("open-findings-order");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let mut older = sample_open_finding("/projects/one", "wat_a", "older");
+        older.created_at = "2026-12-19T08:00:00Z".to_owned();
+        let mut newer = sample_open_finding("/projects/one", "wat_a", "newer");
+        newer.created_at = "2026-12-19T09:00:00Z".to_owned();
+        let mut other = sample_open_finding("/projects/one", "wat_b", "other");
+        other.created_at = "2026-12-19T10:00:00Z".to_owned();
+        store
+            .upsert_open_findings("/projects/one", "wat_a", &[older, newer])
+            .expect("upsert a");
+        store
+            .upsert_open_findings("/projects/one", "wat_b", &[other])
+            .expect("upsert b");
+        store
+            .resolve_open_finding("/projects/one", "wat_b", "other")
+            .expect("resolve");
+        let keys: Vec<String> = store
+            .list_open_findings("/projects/one", None)
+            .expect("list")
+            .into_iter()
+            .map(|finding| finding.finding_key)
+            .collect();
+        assert_eq!(keys, vec!["newer", "older"]);
+        assert!(store
+            .list_open_findings("/projects/one", Some("wat_b"))
+            .expect("resolved watcher")
+            .is_empty());
+    }
+
+    #[test]
+    fn forget_removes_watcher_scope_state_and_findings_but_keeps_profiles() {
+        let (_dir, store, root) = project_with_store("watcher-forget");
+        let key = canonical_root(&root).expect("canonical root");
+        let profile = store
+            .create_watcher_profile(&sample_watcher_profile("Keep me"))
+            .expect("create profile");
+        store
+            .set_watcher_scope_enabled(&key, &profile.id, true)
+            .expect("enable project");
+        store
+            .set_watcher_scope_enabled("/projects/elsewhere", &profile.id, true)
+            .expect("enable elsewhere");
+        let finding = sample_open_finding(&key, &profile.id, "cycle");
+        store
+            .upsert_open_findings(&key, &profile.id, &[finding.clone()])
+            .expect("upsert project");
+        store
+            .upsert_open_findings("/projects/elsewhere", &profile.id, &[finding])
+            .expect("upsert elsewhere");
+
+        assert!(store.forget(&root).expect("forget"));
+        assert!(store
+            .list_watcher_scope_states(&key)
+            .expect("project states")
+            .is_empty());
+        assert!(store
+            .list_open_findings(&key, None)
+            .expect("project findings")
+            .is_empty());
+        assert_eq!(
+            store
+                .list_watcher_scope_states("/projects/elsewhere")
+                .expect("other states")
+                .len(),
+            1,
+            "forget must not touch another project"
+        );
+        assert_eq!(
+            store
+                .list_open_findings("/projects/elsewhere", None)
+                .expect("other findings")
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.get_watcher_profile(&profile.id).expect("profile"),
+            Some(profile),
+            "watcher profiles are global and survive forget"
+        );
     }
 }
