@@ -369,8 +369,8 @@ pub enum GoalCommands {
     /// Show one goal with revisions and plans (default: the active goal).
     ///
     /// The goal intent is paged by characters: at most `--limit` (default
-    /// 12000) chars from `--offset` (default 0), with an outline and a paging
-    /// recipe when the goal does not fit.
+    /// 12000) chars from the 1-based `--offset` (default 1, `0` is treated as
+    /// 1), with an outline and a paging recipe when the goal does not fit.
     Show {
         /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
         #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
@@ -378,8 +378,8 @@ pub enum GoalCommands {
         /// Goal id; defaults to the active goal.
         #[arg(long, value_name = "ID")]
         goal_id: Option<String>,
-        /// Character offset into the goal intent text.
-        #[arg(long, value_name = "N", default_value_t = 0)]
+        /// 1-based character offset into the goal intent text (0 is treated as 1).
+        #[arg(long, value_name = "N", default_value_t = 1)]
         offset: usize,
         /// Maximum characters of the goal intent to print.
         #[arg(long, value_name = "N", default_value_t = GOAL_PAGE_CHARS)]
@@ -1786,7 +1786,7 @@ mod tests {
             Commands::Goal {
                 command: GoalCommands::Show { offset, limit, .. },
             } => {
-                assert_eq!(offset, 0);
+                assert_eq!(offset, 1);
                 assert_eq!(limit, GOAL_PAGE_CHARS);
             }
             other => panic!("expected goal show, got {other:?}"),

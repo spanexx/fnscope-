@@ -980,7 +980,7 @@ pub fn run_goal(command: GoalCommands) -> Result<()> {
             } else {
                 page_goal_text(&full_text, offset, limit)
             };
-            if page.offset == 0 && !page.truncated {
+            if page.offset == 1 && !page.truncated {
                 println!("{full_text}");
                 return Ok(());
             }
@@ -1098,11 +1098,15 @@ fn page_goal_text(text: &str, offset: usize, limit: usize) -> GoalPage {
 }
 
 /// Cuts one character window and keeps the pre-computed outline of the whole text.
+///
+/// Offsets are 1-based: `--offset 1` is the first character. `0` is clamped to `1`
+/// so callers that count already-shown characters still start at the beginning.
 fn page_text(text: &str, offset: usize, limit: usize, outline: Vec<OutlineEntry>) -> GoalPage {
     let limit = limit.max(1);
     let chars: Vec<char> = text.chars().collect();
     let total = chars.len();
-    let start = offset.min(total);
+    let offset = offset.max(1);
+    let start = offset.saturating_sub(1).min(total);
     let end = start.saturating_add(limit).min(total);
     let content: String = chars[start..end].iter().collect();
     let mut outline = outline;
@@ -1176,7 +1180,8 @@ fn render_goal_text(body: &serde_json::Value) -> String {
 /// Finds markdown headings at the start of a line with their character offsets.
 fn markdown_outline(text: &str) -> Vec<OutlineEntry> {
     let mut entries = Vec::new();
-    let mut offset = 0usize;
+    // 1-based like `--offset`, so an outline offset can be passed straight back.
+    let mut offset = 1usize;
     for (index, raw) in text.split('\n').enumerate() {
         let line = raw.trim_end();
         let level = line.chars().take_while(|ch| *ch == '#').count();
@@ -1204,7 +1209,7 @@ fn json_outline(text: &str, keys: &[&str]) -> Vec<OutlineEntry> {
             Some(OutlineEntry {
                 heading: (*key).to_owned(),
                 line: text[..byte].matches('\n').count() + 1,
-                offset: text[..byte].chars().count(),
+                offset: text[..byte].chars().count() + 1,
             })
         })
         .collect()
@@ -3895,10 +3900,11 @@ mod tests {
         );
         let page = page_goal_text(&text, 0, 50);
         assert_eq!(page.total, text.chars().count());
+        assert_eq!(page.offset, 1, "offset 0 is treated as the first page");
         assert_eq!(page.shown, 50);
         assert_eq!(page.content.chars().count(), 50);
         assert!(page.truncated);
-        assert_eq!(page.next_offset(), 50);
+        assert_eq!(page.next_offset(), 51);
         let headings: Vec<&str> = page
             .outline
             .iter()
@@ -3906,7 +3912,7 @@ mod tests {
             .collect();
         assert_eq!(headings, vec!["# Big goal", "## Section A", "## Section B"]);
         for entry in &page.outline {
-            let at: String = text.chars().skip(entry.offset).collect();
+            let at: String = text.chars().skip(entry.offset - 1).collect();
             assert!(
                 at.starts_with(&entry.heading),
                 "outline offset {} must point at {}",
@@ -3916,10 +3922,15 @@ mod tests {
         }
 
         let second = page_goal_text(&text, page.next_offset(), 50);
-        assert_eq!(second.offset, 50);
+        assert_eq!(second.offset, 51);
         assert_eq!(second.shown, 50);
+        assert_eq!(
+            second.content.chars().next(),
+            text.chars().nth(50),
+            "the second page starts exactly after the first"
+        );
 
-        let whole = page_goal_text(&text, 0, text.chars().count());
+        let whole = page_goal_text(&text, 1, text.chars().count());
         assert!(!whole.truncated);
         assert_eq!(whole.content, text);
 
@@ -3930,17 +3941,69 @@ mod tests {
 
         let wire = goal_page_json(&page, "goal-123");
         assert_eq!(wire["goalId"], "goal-123");
-        assert_eq!(wire["offset"], 0);
+        assert_eq!(wire["offset"], 1);
         assert_eq!(wire["limit"], 50);
         assert_eq!(wire["shown"], 50);
         assert_eq!(wire["fullChars"], page.total);
         assert_eq!(wire["truncated"], true);
-        assert_eq!(wire["nextOffset"], 50);
+        assert_eq!(wire["nextOffset"], 51);
         assert_eq!(wire["outline"][0]["heading"], "# Big goal");
+        assert_eq!(wire["outline"][0]["offset"], 1);
         assert_eq!(wire["outlineCapped"], false);
         let tail = goal_page_json(&whole, "goal-123");
         assert!(tail["nextOffset"].is_null());
         assert_eq!(tail["truncated"], false);
+    }
+
+    #[test]
+    fn goal_show_first_page_keeps_the_full_id_and_header() {
+        let text = format!(
+            "goal_000000000000000018f2e6a3df700dac0000  revision 1  Wallet support groundwork\n  intent: {}",
+            "x".repeat(500)
+        );
+        let page = page_goal_text(&text, 1, 100);
+        assert!(
+            page.content
+                .starts_with("goal_000000000000000018f2e6a3df700dac0000"),
+            "{}",
+            page.content
+        );
+        assert!(page
+            .content
+            .contains("  revision 1  Wallet support groundwork"));
+        // The default and an explicit 0 both mean the first character.
+        assert_eq!(page_goal_text(&text, 0, 100).content, page.content);
+        assert_eq!(page_goal_text(&text, 1, 100).content, page.content);
+    }
+
+    #[test]
+    fn goal_pages_continue_without_gaps_or_repeats() {
+        let text: String = (0..200)
+            .map(|index| char::from(b'a' + (index % 26) as u8))
+            .collect();
+        let first = page_goal_text(&text, 1, 40);
+        let second = page_goal_text(&text, first.next_offset(), 40);
+        let third = page_goal_text(&text, second.next_offset(), 40);
+        assert_eq!(second.offset, 41);
+        assert_eq!(third.offset, 81);
+        let joined = format!("{}{}{}", first.content, second.content, third.content);
+        assert_eq!(joined, text.chars().take(120).collect::<String>());
+        assert_eq!(second.content.chars().next(), text.chars().nth(40));
+    }
+
+    #[test]
+    fn goal_paging_is_char_safe_for_multibyte_text() {
+        let text = "héllo→世界🎯".repeat(20);
+        let first = page_goal_text(&text, 1, 7);
+        let second = page_goal_text(&text, first.next_offset(), 7);
+        assert_eq!(first.content.chars().count(), 7);
+        assert_eq!(second.content.chars().count(), 7);
+        assert_eq!(
+            format!("{}{}", first.content, second.content),
+            text.chars().take(14).collect::<String>()
+        );
+        // Slicing by chars never panics or splits a multibyte sequence.
+        assert!(text.is_char_boundary(text.len()));
     }
 
     #[test]
