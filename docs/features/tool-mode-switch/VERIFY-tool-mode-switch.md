@@ -137,6 +137,7 @@ Prompt-only (locked in the GRILL):
   failed with `unknown scope: default`. The A/B was rerun in stored-workspace mode, where the
   scope id is the root hash from the start. This interaction is pre-existing and not caused by
   the tool-mode feature.
-- Evidence lives outside the repo under `/tmp/toolmode-ab/arm-{mcp,cli}/evidence/`
+- Evidence lives outside the repo in the Downloads folder under
+  `toolmode-ab-evidence/arm-{mcp,cli}/` plus `toolmode-ab-evidence/browser/`
   (`capture.json`, `sizes.json`, `opencode-db.json`, `fnscope-db.json`, trace logs, configs,
-  system prompts, CLI bridge output).
+  system prompts, CLI bridge output and the settings screenshot).
