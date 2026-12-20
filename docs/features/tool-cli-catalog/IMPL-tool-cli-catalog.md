@@ -39,6 +39,6 @@ Contract: no HTTP change
 - [x] `cargo test --workspace`.
 - [x] `npm --prefix ui test`, `npm --prefix ui run check`, `bash ui/build.sh`.
 - [x] `bash scripts/check-culture.sh`.
-- [ ] Surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh`.
-- [ ] Browser A/B re-run for MCP and CLI with the new guidance.
-- [ ] VERIFY, ledger, PR update.
+- [x] Surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh`.
+- [x] Browser A/B re-run for MCP and CLI with the new guidance.
+- [x] VERIFY, ledger, PR update.
