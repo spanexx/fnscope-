@@ -45,6 +45,15 @@ fn default_agent_runtime() -> String {
     DEFAULT_AGENT_RUNTIME.to_owned()
 }
 
+/// Tool interface presented to the assistant: MCP bridge, fnscope CLI, or both.
+pub const TOOL_MODES: [&str; 3] = ["mcp", "cli", "both"];
+/// MCP stays the default so existing workflows are unchanged until switched.
+pub const DEFAULT_TOOL_MODE: &str = "mcp";
+
+fn default_tool_mode() -> String {
+    DEFAULT_TOOL_MODE.to_owned()
+}
+
 /// File name beside the SQLite database.
 const CONFIG_FILE: &str = "ai.json";
 /// Optional override for tests and unusual installs.
@@ -101,6 +110,9 @@ pub struct SavedAiSettings {
     /// Assistant runtime preference: `auto`, `opencode` or `builtin`.
     #[serde(default = "default_agent_runtime")]
     pub agent_runtime: String,
+    /// Tool interface: `mcp` (default), `cli` or `both`.
+    #[serde(default = "default_tool_mode")]
+    pub tool_mode: String,
 }
 
 impl Default for SavedAiSettings {
@@ -115,6 +127,7 @@ impl Default for SavedAiSettings {
             token_ceiling: DEFAULT_TOKEN_CEILING,
             compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
             agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
+            tool_mode: DEFAULT_TOOL_MODE.to_owned(),
         }
     }
 }
@@ -140,6 +153,8 @@ pub struct AiSettings {
     pub compaction_mode: String,
     /// Saved runtime preference: `auto`, `opencode` or `builtin`.
     pub agent_runtime: String,
+    /// Effective tool interface: `mcp`, `cli` or `both`.
+    pub tool_mode: String,
     /// Which layer supplied the values.
     pub source: AiSource,
 }
@@ -180,6 +195,11 @@ impl AiSettings {
             compaction_mode: self.compaction_mode.clone(),
             agent_runtime: self.agent_runtime.clone(),
             agent_runtime_preference: self.agent_runtime.clone(),
+            tool_mode: self.tool_mode.clone(),
+            tool_mode_env_override: false,
+            cli_available: false,
+            cli_binary: String::new(),
+            cli_reason: None,
             opencode_available: false,
             opencode_binary: String::new(),
             opencode_reason: None,
@@ -219,6 +239,17 @@ pub struct AiSettingsView {
     pub agent_runtime: String,
     /// Saved preference: `auto`, `opencode` or `builtin`.
     pub agent_runtime_preference: String,
+    /// Effective tool interface: `mcp`, `cli` or `both`.
+    pub tool_mode: String,
+    /// True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved mode.
+    pub tool_mode_env_override: bool,
+    /// True when the fnscope CLI used by CLI mode was resolved.
+    pub cli_available: bool,
+    /// Display path of the resolved fnscope CLI.
+    pub cli_binary: String,
+    /// Why the fnscope CLI is unavailable, when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_reason: Option<String>,
     /// True when an OpenCode binary was discovered.
     pub opencode_available: bool,
     /// Display path of the discovered OpenCode binary.
@@ -265,6 +296,9 @@ pub struct AiSettingsUpdate {
     /// New assistant runtime preference; omitted preserves the saved value.
     #[serde(default)]
     pub agent_runtime: Option<String>,
+    /// New tool interface (`mcp`, `cli` or `both`); omitted preserves the saved value.
+    #[serde(default)]
+    pub tool_mode: Option<String>,
 }
 
 /// Path of the local AI config; sits beside the selected SQLite database.
@@ -301,7 +335,18 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
     settings.compaction_mode = normalize_compaction_mode(&settings.compaction_mode);
     settings.token_ceiling = normalize_token_ceiling(settings.token_ceiling);
     settings.agent_runtime = normalize_agent_runtime(&settings.agent_runtime);
+    settings.tool_mode = normalize_tool_mode(&settings.tool_mode);
     Ok(Some(settings))
+}
+
+/// Treats an unknown tool mode as MCP so old or hand-edited files load unchanged.
+pub fn normalize_tool_mode(value: &str) -> String {
+    let mode = value.trim().to_ascii_lowercase();
+    if TOOL_MODES.contains(&mode.as_str()) {
+        mode
+    } else {
+        DEFAULT_TOOL_MODE.to_owned()
+    }
 }
 
 /// Normalizes a runtime preference; safe external engine ids pass through.
@@ -358,6 +403,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
             token_ceiling: saved.token_ceiling,
             compaction_mode: saved.compaction_mode,
             agent_runtime: saved.agent_runtime,
+            tool_mode: saved.tool_mode,
             source: AiSource::Saved,
         });
     }
@@ -389,6 +435,7 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
         token_ceiling: DEFAULT_TOKEN_CEILING,
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
+        tool_mode: DEFAULT_TOOL_MODE.to_owned(),
         source,
     })
 }
@@ -405,6 +452,7 @@ pub fn defaults() -> AiSettings {
         token_ceiling: DEFAULT_TOKEN_CEILING,
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
+        tool_mode: DEFAULT_TOOL_MODE.to_owned(),
         source: AiSource::Defaults,
     }
 }
@@ -440,6 +488,11 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
     if let Some(model_source) = update.model_source.as_deref() {
         if !MODEL_SOURCES.contains(&model_source.trim().to_ascii_lowercase().as_str()) {
             return Err("model source must be provider or opencode".to_owned());
+        }
+    }
+    if let Some(tool_mode) = update.tool_mode.as_deref() {
+        if !TOOL_MODES.contains(&tool_mode.trim().to_ascii_lowercase().as_str()) {
+            return Err("tool mode must be mcp, cli or both".to_owned());
         }
     }
     if let Some(token_ceiling) = update.token_ceiling {
@@ -483,6 +536,10 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
         .as_ref()
         .map(|settings| settings.agent_runtime.clone())
         .unwrap_or_else(|| DEFAULT_AGENT_RUNTIME.to_owned());
+    let saved_tool_mode = existing
+        .as_ref()
+        .map(|settings| settings.tool_mode.clone())
+        .unwrap_or_else(|| DEFAULT_TOOL_MODE.to_owned());
     let saved_thinking = existing
         .as_ref()
         .map(|settings| settings.thinking.clone())
@@ -533,6 +590,11 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
             .as_deref()
             .map(normalize_agent_runtime)
             .unwrap_or(saved_agent_runtime),
+        tool_mode: update
+            .tool_mode
+            .as_deref()
+            .map(normalize_tool_mode)
+            .unwrap_or(saved_tool_mode),
     };
     let bytes = serde_json::to_vec_pretty(&saved)
         .map_err(|error| format!("could not encode AI settings: {error}"))?;
@@ -695,6 +757,7 @@ mod tests {
             token_ceiling: Some(DEFAULT_TOKEN_CEILING),
             compaction_mode: Some(DEFAULT_COMPACTION_MODE.to_owned()),
             agent_runtime: None,
+            tool_mode: None,
         }
     }
 
@@ -830,6 +893,42 @@ mod tests {
         cleared.clear_api_key = true;
         let cleared = save(&path, cleared).expect("save");
         assert!(cleared.api_key.is_none());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tool_mode_defaults_to_mcp_and_round_trips() {
+        let path = temp_path();
+        let saved = save(&path, update("https://example.test/v1", "m", None)).expect("save");
+        assert_eq!(saved.tool_mode, "mcp");
+        let mut cli = update("https://example.test/v1", "m", None);
+        cli.tool_mode = Some("cli".to_owned());
+        assert_eq!(save(&path, cli).expect("save").tool_mode, "cli");
+        let mut both = update("https://example.test/v1", "m", None);
+        both.tool_mode = Some("both".to_owned());
+        assert_eq!(save(&path, both).expect("save").tool_mode, "both");
+        // An omitted field preserves the saved mode instead of resetting it.
+        assert_eq!(
+            save(&path, update("https://example.test/v1", "m", None))
+                .expect("save")
+                .tool_mode,
+            "both"
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_file_without_tool_mode_loads_as_mcp_and_invalid_is_rejected() {
+        let path = temp_path();
+        fs::write(
+            &path,
+            r#"{"baseUrl":"https://example.test/v1","model":"m"}"#,
+        )
+        .expect("write");
+        assert_eq!(effective(&path).expect("load").tool_mode, "mcp");
+        let mut bad = update("https://example.test/v1", "m", None);
+        bad.tool_mode = Some("shell".to_owned());
+        assert!(save(&path, bad).expect_err("reject").contains("tool mode"));
         let _ = fs::remove_file(&path);
     }
 

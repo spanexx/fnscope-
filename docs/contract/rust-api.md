@@ -3113,3 +3113,57 @@ only canonical names.
 The hover title keeps exact integers: input (uncached), cached, output, reasoning and total
 processed. `opencode.rs` accounting is unchanged.
 
+## 55. Tool mode switch: MCP, CLI or Both (2026-12-19, additive)
+
+`ai.json` gains `toolMode` (`mcp` default, `cli` or `both`); a missing field loads as
+`mcp`. `AiSettingsView` adds `toolMode`, `toolModeEnvOverride`, `cliAvailable`,
+`cliBinary` and optional `cliReason`; `AiSettingsUpdate` accepts an optional `toolMode`
+(omitted preserves the saved value) and rejects anything else with 400. The
+`FNSCOPE_OPENCODE_TOOL_MODE` environment variable overrides the saved value for the
+process (startup-only, like `FNSCOPE_OPENCODE_MODEL`) and the view flags the override.
+
+- Generated OpenCode config: `cli` omits the whole `mcp` key (no `fnscope_*` schemas, no
+  MCP server startup); `mcp` and `both` keep `mcp.fnscope` enabled. A config change
+  respawns the sidecar on the next turn. In `cli`/`both` a change of turn mode, access
+  level or store path also respawns it, so the shell never reads a stale policy; `mcp`
+  keeps its sidecar across plan/build toggles.
+- Sidecar env for `cli`/`both`: the resolved fnscope binary directory prepended to
+  `PATH`, plus `FNSCOPE_DB` (the active store path), `FNSCOPE_SCOPE` (the bare scope id;
+  the CLI resolves it to the project root through the store), `FNSCOPE_SERVER_URL`,
+  `FNSCOPE_TOOL_MODE`, `FNSCOPE_TURN_MODE` and `FNSCOPE_ACCESS`. `mcp` mode keeps the
+  previous env exactly.
+- Session isolation: OpenCode bindings are keyed by engine id `opencode` (`mcp`),
+  `opencode-cli` (`cli`) and `opencode-both` (`both`) in `engine_sessions`; switching
+  back to MCP reuses the untouched MCP session.
+- `fnscope_server::agent::opencode::resolve_fnscope_binary()` finds `fnscope.exe` /
+  `fnscope` beside the running executable first, then PATH;
+  `fnscope_cli_status() -> (bool, String, Option<String>)` feeds the view.
+- Guidance:
+  ```rust
+  pub enum ToolMode { Mcp, Cli, Both }
+  pub fn native_guidance_for(mode: &str, subagents: bool, tool_mode: ToolMode) -> String;
+  ```
+  `native_guidance_with` remains the MCP wrapper; shared semantic rules are identical
+  across modes and only the tool-interface section changes: MCP keeps the existing
+  names, CLI teaches the `fnscope` CLI (`--help` discovery, scoping env, JSON via
+  file/stdin, bounded output, goal proposal-only, completeness paging, UI tools
+  unavailable, error recovery, milestone cadence) without any MCP tool name, Both adds
+  a short combined section. The per-turn prompt blurb follows the same mode.
+- REST dispatcher `POST /api/scopes/{id}/agent/tools/call` accepts optional `mode` and
+  `access` (an unknown access level is 400). `mode: "plan"` rejects a mutating call with
+  403; `opencode::tool_is_mutating` accepts both canonical dotted names
+  (`workspace.write_file`) and OpenCode/MCP underscore names. A successful mutating call
+  triggers a workspace rescan before returning so the UI reflects the change. `limited`
+  remains prompt plus OpenCode's `bash: ask` permission.
+- CLI: `FNSCOPE_DB` and `FNSCOPE_SCOPE` supply defaults for `--db` and the scope/path
+  (a bare id selects the default scope; `ID=PATH` stays an override).
+  `fnscope tool list` (grouped names, or raw JSON with `--json`) and
+  `fnscope tool call <name> [--json JSON | --json - | --file FILE]` wrap the dispatcher
+  routes and print the observation summary/data; `goal show` is bounded with
+  `--offset`/`--limit` and an outline/incomplete footer (JSON pages carry `goalId`);
+  `plan get|upsert|delete`, `skill get`, `goal propose`, `draft edge`, `annotation reply`
+  and `annotation progress` are native verbs.
+- UI: AI Settings Tool mode selector (MCP default/CLI/Both) with helper copy, a
+  fresh-engine-session warning on change, the CLI binary status, the env-override note,
+  a mode badge in the assistant session metadata and `runtime.toolMode` in the export.
+

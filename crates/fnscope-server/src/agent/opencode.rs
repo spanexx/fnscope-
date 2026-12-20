@@ -38,6 +38,8 @@ pub const OPENCODE_BIN_ENV: &str = "FNSCOPE_OPENCODE_BIN";
 pub const OPENCODE_MODEL_ENV: &str = "FNSCOPE_OPENCODE_MODEL";
 /// Optional agent name (`build`, `plan`, ...) passed to OpenCode prompts.
 pub const OPENCODE_AGENT_ENV: &str = "FNSCOPE_OPENCODE_AGENT";
+/// Optional override for the tool interface (`mcp`, `cli` or `both`).
+pub const OPENCODE_TOOL_MODE_ENV: &str = "FNSCOPE_OPENCODE_TOOL_MODE";
 /// Pinned OpenCode release provisioned by one-click install and bundled discovery.
 pub const OPENCODE_PINNED_VERSION: &str = "1.19.5";
 /// Temp root holding per-scope OpenCode sidecar configs, logs and traces.
@@ -71,6 +73,8 @@ pub struct OpencodeSettings {
     pub model: Option<(String, String)>,
     /// OpenCode agent name.
     pub agent: String,
+    /// Optional `FNSCOPE_OPENCODE_TOOL_MODE` override (`mcp`, `cli` or `both`).
+    pub tool_mode: Option<String>,
 }
 
 impl OpencodeSettings {
@@ -111,12 +115,17 @@ impl OpencodeSettings {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "build".to_owned());
+        let tool_mode = env::var(OPENCODE_TOOL_MODE_ENV)
+            .ok()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| matches!(value.as_str(), "mcp" | "cli" | "both"));
         Self {
             env_override,
             opencode_bin,
             available,
             model,
             agent,
+            tool_mode,
         }
     }
 }
@@ -164,6 +173,36 @@ fn resolve_opencode_binary() -> Option<PathBuf> {
     None
 }
 
+/// Resolves the fnscope executable CLI mode runs: a sibling of this executable
+/// first (the desktop app and the CLI share one install), then PATH.
+pub fn resolve_fnscope_binary() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "fnscope.exe"
+    } else {
+        "fnscope"
+    };
+    if let Ok(exe) = env::current_exe() {
+        if let Some(sibling) = exe.parent().map(|dir| dir.join(name)) {
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    find_in_path(name)
+}
+
+/// AI-settings status for CLI mode: availability, display path and failure reason.
+pub fn fnscope_cli_status() -> (bool, String, Option<String>) {
+    match resolve_fnscope_binary() {
+        Some(path) => (true, path.to_string_lossy().into_owned(), None),
+        None => (
+            false,
+            String::new(),
+            Some("the fnscope CLI was not found next to this executable or on PATH".to_owned()),
+        ),
+    }
+}
+
 /// Executable name for an OpenCode binary on this platform.
 fn opencode_exe_name() -> &'static str {
     if cfg!(windows) {
@@ -171,6 +210,17 @@ fn opencode_exe_name() -> &'static str {
     } else {
         "opencode"
     }
+}
+
+/// Joins one directory ahead of an existing PATH-style value.
+fn prepend_path(existing: Option<&std::ffi::OsStr>, dir: &Path) -> Option<std::ffi::OsString> {
+    let existing = existing.unwrap_or_default();
+    env::join_paths(std::iter::once(dir.to_path_buf()).chain(env::split_paths(existing))).ok()
+}
+
+/// Prepends one directory to PATH so shell tool calls find the same fnscope binary.
+fn prepend_to_path(dir: &Path) -> Option<std::ffi::OsString> {
+    prepend_path(env::var_os("PATH").as_deref(), dir)
 }
 
 /// Finds an OpenCode binary shipped next to the running fnscope executable.
@@ -255,6 +305,9 @@ struct Sidecar {
     directory: PathBuf,
     /// Generated config snapshot; a settings change respawns the sidecar.
     config_json: String,
+    /// Tool/agent environment snapshot; a plan or access change respawns so the
+    /// CLI shell never reads a stale turn policy.
+    turn_env: String,
 }
 
 impl Sidecar {
@@ -430,6 +483,8 @@ pub struct OpencodeStatus {
 pub struct OpencodeManager {
     settings: OpencodeSettings,
     preference: Mutex<String>,
+    /// Saved tool mode; the env override in `settings` wins when present.
+    tool_mode: Mutex<String>,
     sidecars: Mutex<HashMap<String, Arc<Sidecar>>>,
     active_traces: Mutex<HashMap<String, Arc<Tracer>>>,
     /// Binary installed by the one-click installer or loaded from the engines dir.
@@ -448,6 +503,7 @@ impl OpencodeManager {
         Self {
             settings: OpencodeSettings::from_env(),
             preference: Mutex::new("auto".to_owned()),
+            tool_mode: Mutex::new(crate::ai_settings::DEFAULT_TOOL_MODE.to_owned()),
             sidecars: Mutex::new(HashMap::new()),
             active_traces: Mutex::new(HashMap::new()),
             installed_binary: Mutex::new(None),
@@ -553,6 +609,30 @@ impl OpencodeManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = normalize_preference(preference);
     }
 
+    /// Applies the saved tool mode (`mcp`, `cli` or `both`) for the next turn.
+    pub fn apply_tool_mode(&self, tool_mode: &str) {
+        *self
+            .tool_mode
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            crate::ai_settings::normalize_tool_mode(tool_mode);
+    }
+
+    /// Effective tool mode: the `FNSCOPE_OPENCODE_TOOL_MODE` override wins over the saved value.
+    pub fn tool_mode(&self) -> String {
+        self.settings.tool_mode.clone().unwrap_or_else(|| {
+            self.tool_mode
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
+    }
+
+    /// The valid environment override, when one is set.
+    pub fn tool_mode_env_override(&self) -> Option<String> {
+        self.settings.tool_mode.clone()
+    }
+
     /// Current saved preference.
     fn preference_value(&self) -> String {
         self.preference
@@ -652,22 +732,31 @@ impl OpencodeManager {
     }
 
     /// Returns the live sidecar for a project scope, spawning it on first use.
+    #[allow(clippy::too_many_arguments)]
     fn ensure_sidecar(
         &self,
         project_scope_id: &str,
         root: &Path,
         mcp_base_url: &str,
         provider: Option<&OpencodeProvider>,
+        tool_mode: &str,
+        turn_mode: &str,
+        access: &str,
+        store_path: Option<&Path>,
     ) -> anyhow::Result<Arc<Sidecar>> {
         let binary = self.binary_path()?;
-        let config_json = opencode_config_json(project_scope_id, mcp_base_url, provider);
+        let config_json = opencode_config_json(project_scope_id, mcp_base_url, provider, tool_mode);
         let mut sidecars = self
             .sidecars
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tracer = self.active_tracer(project_scope_id);
+        let env_key = turn_env(tool_mode, turn_mode, access, store_path);
         if let Some(sidecar) = sidecars.get(project_scope_id) {
-            if sidecar.is_alive() && sidecar.config_json == config_json {
+            if sidecar.is_alive()
+                && sidecar.config_json == config_json
+                && sidecar.turn_env == env_key
+            {
                 if let Some(tracer) = tracer.as_deref() {
                     tracer.record(
                         "sidecar.reuse",
@@ -701,6 +790,10 @@ impl OpencodeManager {
             mcp_base_url,
             provider,
             &config_json,
+            tool_mode,
+            turn_mode,
+            access,
+            store_path,
             tracer.as_deref(),
         )?;
         let sidecar = Arc::new(spawned);
@@ -890,10 +983,14 @@ fn opencode_permission_config() -> Value {
 }
 
 /// Builds the generated per-scope OpenCode config JSON.
+///
+/// CLI mode omits `mcp.fnscope` entirely so no fnscope tool schema is advertised
+/// and no MCP server starts; MCP and Both keep the bridge enabled.
 fn opencode_config_value(
     project_scope_id: &str,
     mcp_base_url: &str,
     provider: Option<&OpencodeProvider>,
+    tool_mode: &str,
 ) -> Value {
     let mcp_url = format!(
         "{}/api/scopes/{}/agent/mcp",
@@ -903,14 +1000,16 @@ fn opencode_config_value(
     let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
         "permission": opencode_permission_config(),
-        "mcp": {
+    });
+    if tool_mode != "cli" {
+        config["mcp"] = json!({
             "fnscope": {
                 "type": "remote",
                 "url": mcp_url,
                 "enabled": true
             }
-        }
-    });
+        });
+    }
     if let Some(provider) = provider.filter(|provider| {
         provider.native_model().is_none()
             && !provider.base_url.trim().is_empty()
@@ -944,11 +1043,13 @@ fn opencode_config_json(
     project_scope_id: &str,
     mcp_base_url: &str,
     provider: Option<&OpencodeProvider>,
+    tool_mode: &str,
 ) -> String {
     serde_json::to_string_pretty(&opencode_config_value(
         project_scope_id,
         mcp_base_url,
         provider,
+        tool_mode,
     ))
     .unwrap_or_else(|_| "{}".to_owned())
 }
@@ -987,6 +1088,10 @@ fn spawn_sidecar(
     mcp_base_url: &str,
     provider: Option<&OpencodeProvider>,
     config_json: &str,
+    tool_mode: &str,
+    turn_mode: &str,
+    access: &str,
+    store_path: Option<&Path>,
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<Sidecar> {
     let port = free_port()?;
@@ -1006,6 +1111,26 @@ fn spawn_sidecar(
         .env("OPENCODE_CONFIG", &config_path)
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env_remove("OPENCODE_CONFIG_CONTENT");
+    if tool_mode != "mcp" {
+        // The CLI shell needs the same binary, database, project and turn policy as the UI.
+        for (key, value) in sidecar_cli_env(
+            tool_mode,
+            turn_mode,
+            access,
+            project_scope_id,
+            mcp_base_url,
+            store_path,
+        ) {
+            command.env(key, value);
+        }
+        if let Some(dir) =
+            resolve_fnscope_binary().and_then(|binary| binary.parent().map(Path::to_path_buf))
+        {
+            if let Some(path) = prepend_to_path(&dir) {
+                command.env("PATH", path);
+            }
+        }
+    }
     if let Some(key) = provider
         .and_then(|provider| provider.api_key.as_deref())
         .map(str::trim)
@@ -1131,7 +1256,51 @@ fn spawn_sidecar(
         log_path,
         directory,
         config_json: config_json.to_owned(),
+        turn_env: turn_env(tool_mode, turn_mode, access, store_path),
     })
+}
+
+/// Scoping variables handed to a CLI-capable sidecar; empty for MCP-only turns.
+fn sidecar_cli_env(
+    tool_mode: &str,
+    turn_mode: &str,
+    access: &str,
+    project_scope_id: &str,
+    mcp_base_url: &str,
+    store_path: Option<&Path>,
+) -> Vec<(&'static str, String)> {
+    if tool_mode == "mcp" {
+        return Vec::new();
+    }
+    let mut vars = vec![
+        ("FNSCOPE_TOOL_MODE", tool_mode.to_owned()),
+        ("FNSCOPE_TURN_MODE", turn_mode.to_owned()),
+        ("FNSCOPE_ACCESS", access.to_owned()),
+        // Bare scope id: the CLI resolves it to the project root through the
+        // store (FNSCOPE_DB), and tool commands use it as the scope directly.
+        ("FNSCOPE_SCOPE", project_scope_id.to_owned()),
+        ("FNSCOPE_SERVER_URL", mcp_base_url.to_owned()),
+    ];
+    if let Some(path) = store_path {
+        vars.push(("FNSCOPE_DB", path.display().to_string()));
+    }
+    vars
+}
+
+/// Snapshot of the CLI-facing env so a turn-policy change respawns the sidecar.
+///
+/// MCP-only turns do not set these variables, so their snapshot is empty and
+/// plan/build toggles never restart the MCP sidecar.
+fn turn_env(tool_mode: &str, turn_mode: &str, access: &str, store_path: Option<&Path>) -> String {
+    if tool_mode == "mcp" {
+        return String::new();
+    }
+    format!(
+        "{tool_mode}|{turn_mode}|{access}|{}",
+        store_path
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    )
 }
 
 /// Small blocking HTTP client for one OpenCode sidecar.
@@ -1249,6 +1418,19 @@ impl OpenCodeClient {
     }
 }
 
+/// Engine key that isolates OpenCode sessions per tool interface.
+///
+/// MCP keeps the historical `opencode` key so existing sessions are reused
+/// unchanged; CLI and Both get their own key so they never inherit MCP tool
+/// history (and switching back restores the MCP session).
+fn opencode_engine_id(tool_mode: &str) -> &'static str {
+    match tool_mode {
+        "cli" => "opencode-cli",
+        "both" => "opencode-both",
+        _ => "opencode",
+    }
+}
+
 /// Loads the durable OpenCode session for this conversation or creates one.
 fn ensure_session(
     client: &OpenCodeClient,
@@ -1256,9 +1438,10 @@ fn ensure_session(
     assistant_session_id: &str,
     title: &str,
     directory: &Path,
+    engine_id: &str,
     tracer: Option<&Tracer>,
 ) -> anyhow::Result<String> {
-    if let Some(existing) = store.opencode_session_id(assistant_session_id)? {
+    if let Some(existing) = store.engine_session_id(engine_id, assistant_session_id)? {
         let (status, _) = client.get_json(&format!("/session/{existing}"))?;
         if status == 200 {
             if let Some(tracer) = tracer {
@@ -1295,7 +1478,12 @@ fn ensure_session(
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("OpenCode session response had no id: {body}"))?
         .to_owned();
-    store.set_opencode_session(assistant_session_id, &id, &directory.to_string_lossy())?;
+    store.set_engine_session(
+        engine_id,
+        assistant_session_id,
+        &id,
+        &directory.to_string_lossy(),
+    )?;
     if let Some(tracer) = tracer {
         tracer.record(
             "session.create",
@@ -1303,6 +1491,7 @@ fn ensure_session(
             Some(json!({
                 "opencodeSessionId": id,
                 "assistantSessionId": assistant_session_id,
+                "engineId": engine_id,
                 "directory": directory.to_string_lossy(),
                 "title": title,
             })),
@@ -1442,9 +1631,13 @@ fn canonical_tool_name(tool: &str) -> String {
     rest.to_owned()
 }
 
-/// True when a tool mutates workspace files or blueprint state.
-fn tool_is_mutating(tool: &str, input: &Value) -> bool {
-    match tool_suffix(tool) {
+/// True when the tool changes project state (or runs a command) under this input.
+///
+/// Accepts both canonical `namespace.tool` names and OpenCode/MCP underscore
+/// names (`fnscope_workspace_write_file`).
+pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
+    let suffix = tool_suffix(tool).replace('.', "_");
+    match suffix.as_str() {
         "workspace_write_file"
         | "workspace_patch_file"
         | "workspace_scanProject"
@@ -2509,6 +2702,9 @@ pub fn run_turn(
             "available": manager.binary_available(),
             "model": manager.settings.model,
             "agent": manager.settings.agent,
+            "toolMode": manager.tool_mode(),
+            "toolModeEnvOverride": manager.tool_mode_env_override(),
+            "cliBinary": resolve_fnscope_binary().map(|path| path.to_string_lossy().into_owned()),
             "assistantSessionId": input.session_id,
             "projectScopeId": input.project_scope_id,
             "assistantSeq": input.assistant_seq,
@@ -3120,11 +3316,21 @@ fn run_sidecar_turn(
     };
     let started = Instant::now();
     let execution_scope = emitter.scope_id.clone();
+    let tool_mode = manager.tool_mode();
+    if tool_mode != "mcp" && resolve_fnscope_binary().is_none() {
+        anyhow::bail!(
+            "CLI tool mode needs the fnscope CLI, but no fnscope binary was found next to this executable or on PATH"
+        );
+    }
     let sidecar = manager.ensure_sidecar(
         &input.project_scope_id,
         &input.root,
         &input.mcp_base_url,
         input.provider.as_ref(),
+        &tool_mode,
+        &input.mode,
+        &input.access,
+        Some(input.store.path()),
     )?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
     if let Ok((status, catalog)) = client.get_json("/provider") {
@@ -3138,6 +3344,7 @@ fn run_sidecar_turn(
         &input.session_id,
         &format!("fnscope {}", input.project_scope_id),
         &input.root,
+        opencode_engine_id(&tool_mode),
         tracer.as_deref(),
     )?;
     let baseline = client.message_ids(&session_id)?;
@@ -3146,7 +3353,7 @@ fn run_sidecar_turn(
         format!("session={session_id} existingMessages={}", baseline.len()),
         Some(json!({ "opencodeSessionId": session_id, "existingMessages": baseline.len() })),
     );
-    let prompt = compose_prompt(&input.context, &input.question, &input.mode);
+    let prompt = compose_prompt(&input.context, &input.question, &input.mode, &tool_mode);
     let prompt_model = manager.settings.model.clone().or_else(|| {
         let provider = input.provider.as_ref()?;
         if let Some((provider_id, model_id)) = provider.native_model() {
@@ -3163,6 +3370,7 @@ fn run_sidecar_turn(
             .as_ref()
             .map(|(provider, model)| (provider.as_str(), model.as_str())),
         input.thinking.as_deref(),
+        &tool_mode,
     );
     trace(
         "prompt.send",
@@ -3525,11 +3733,16 @@ fn sidecar_prompt_body(
     agent: &str,
     model: Option<(&str, &str)>,
     thinking: Option<&str>,
+    tool_mode: &str,
 ) -> Value {
     let mut body = json!({
         "parts": [{ "type": "text", "text": prompt }],
         "agent": agent,
-        "system": crate::agent::guidance::native_guidance_with(mode, true),
+        "system": crate::agent::guidance::native_guidance_for(
+            mode,
+            true,
+            crate::agent::guidance::ToolMode::from_setting(tool_mode),
+        ),
     });
     if let Some((provider, model)) = model {
         body["model"] = json!({ "providerID": provider, "modelID": model });
@@ -3544,18 +3757,32 @@ fn sidecar_prompt_body(
 }
 
 /// Builds the prompt sent to OpenCode with project context and fnscope guidance.
-fn compose_prompt(context: &str, question: &str, mode: &str) -> String {
+fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) -> String {
     let mut prompt = String::new();
     if !context.trim().is_empty() {
         prompt.push_str(context.trim());
         prompt.push_str("\n\n---\n");
     }
-    prompt.push_str(
-        "You are running inside fnscope through the `fnscope` MCP server. \
-         Use the `fnscope_*` MCP tools for project state: workspace files, blueprint \
-         schemas and drafts, graph search, function invocation and code generation. \
-         Prefer them over duplicating state.\n",
-    );
+    match tool_mode {
+        "cli" => prompt.push_str(
+            "You are running inside fnscope with CLI tool mode active. MCP tooling is \
+             intentionally disabled in this session: use the `fnscope` CLI through your \
+             shell for project state - workspace files, blueprint schemas and drafts, graph \
+             search, function invocation, goals and code generation.\n",
+        ),
+        "both" => prompt.push_str(
+            "You are running inside fnscope with both the `fnscope_*` MCP tools and the \
+             `fnscope` CLI available. Use one transport consistently per task: project \
+             state covers workspace files, blueprint schemas and drafts, graph search, \
+             function invocation and code generation.\n",
+        ),
+        _ => prompt.push_str(
+            "You are running inside fnscope through the `fnscope` MCP server. \
+             Use the `fnscope_*` MCP tools for project state: workspace files, blueprint \
+             schemas and drafts, graph search, function invocation and code generation. \
+             Prefer them over duplicating state.\n",
+        ),
+    }
     if mode == "plan" {
         prompt.push_str("Mode: plan. Inspect and explain; do not mutate the project.\n");
     } else {
@@ -3606,6 +3833,20 @@ mod tests {
         let empty = json!({});
         assert!(tool_is_mutating("fnscope_workspace_write_file", &empty));
         assert!(tool_is_mutating("fnscope_blueprint_upsertSchema", &empty));
+        // Canonical dotted names from the REST dispatcher classify the same way.
+        assert!(tool_is_mutating("workspace.write_file", &empty));
+        assert!(tool_is_mutating("blueprint.upsertSchema", &empty));
+        assert!(tool_is_mutating("terminal.run", &empty));
+        assert!(tool_is_mutating(
+            "workspace.generateCode",
+            &json!({ "dryRun": false })
+        ));
+        assert!(!tool_is_mutating(
+            "workspace.generateCode",
+            &json!({ "dryRun": true })
+        ));
+        assert!(!tool_is_mutating("workspace.read_file", &empty));
+        assert!(!tool_is_mutating("goal.get", &empty));
         assert!(tool_is_mutating(
             "fnscope_workspace_generateCode",
             &json!({ "dryRun": false })
@@ -3732,6 +3973,7 @@ mod tests {
             "build",
             Some(("fnscope", "model-x")),
             Some("high"),
+            "mcp",
         );
         let system = body["system"].as_str().expect("system guidance");
         assert!(system.contains("fnscope runtime rules"));
@@ -3742,7 +3984,7 @@ mod tests {
         assert_eq!(body["model"]["modelID"], "model-x");
         assert_eq!(body["variant"], "high");
         assert_eq!(body["parts"][0]["text"], "User request");
-        let default = sidecar_prompt_body("x", "build", "build", None, Some("default"));
+        let default = sidecar_prompt_body("x", "build", "build", None, Some("default"), "mcp");
         assert!(default.get("variant").is_none());
     }
 
@@ -4060,6 +4302,159 @@ mod tests {
     }
 
     #[test]
+    fn session_bindings_are_isolated_per_tool_mode_and_mcp_is_restored() {
+        let (root, store) = temp_store("mode-sessions");
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        let mcp = opencode_engine_id("mcp");
+        let cli = opencode_engine_id("cli");
+        assert_ne!(mcp, cli);
+        store
+            .set_engine_session(mcp, &session.id, "ses_mcp", "/tmp/project")
+            .expect("mcp binding");
+        store
+            .set_engine_session(cli, &session.id, "ses_cli", "/tmp/project")
+            .expect("cli binding");
+        // Switching back to MCP finds its untouched binding, never the CLI one.
+        assert_eq!(
+            store.engine_session_id(mcp, &session.id).expect("read mcp"),
+            Some("ses_mcp".to_owned())
+        );
+        assert_eq!(
+            store.engine_session_id(cli, &session.id).expect("read cli"),
+            Some("ses_cli".to_owned())
+        );
+        // The `both` engine has its own empty slot; no mode shares another's binding.
+        assert_eq!(
+            store
+                .engine_session_id(opencode_engine_id("both"), &session.id)
+                .expect("read both"),
+            None
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sidecar_cli_env_sets_scoping_vars_only_for_non_mcp_modes() {
+        let store = Path::new("/tmp/fnscope.sqlite");
+        let mcp = sidecar_cli_env(
+            "mcp",
+            "build",
+            "full",
+            "project-1",
+            "http://127.0.0.1:1234",
+            Some(store),
+        );
+        assert!(mcp.is_empty());
+
+        for mode in ["cli", "both"] {
+            let vars = sidecar_cli_env(
+                mode,
+                "plan",
+                "limited",
+                "project-1",
+                "http://127.0.0.1:1234",
+                Some(store),
+            );
+            let map: HashMap<&str, &str> = vars
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            assert_eq!(map.get("FNSCOPE_TOOL_MODE").copied(), Some(mode));
+            assert_eq!(map.get("FNSCOPE_TURN_MODE").copied(), Some("plan"));
+            assert_eq!(map.get("FNSCOPE_ACCESS").copied(), Some("limited"));
+            assert_eq!(map.get("FNSCOPE_SCOPE").copied(), Some("project-1"));
+            assert_eq!(
+                map.get("FNSCOPE_SERVER_URL").copied(),
+                Some("http://127.0.0.1:1234")
+            );
+            assert_eq!(map.get("FNSCOPE_DB").copied(), Some("/tmp/fnscope.sqlite"));
+        }
+        let without_store = sidecar_cli_env(
+            "cli",
+            "build",
+            "full",
+            "project-1",
+            "http://127.0.0.1:1234",
+            None,
+        );
+        assert!(!without_store.iter().any(|(key, _)| *key == "FNSCOPE_DB"));
+
+        let existing = env::join_paths([Path::new("/usr/bin"), Path::new("/bin")])
+            .expect("joined existing PATH");
+        let joined = prepend_path(Some(existing.as_os_str()), Path::new("/opt/fnscope/bin"))
+            .expect("joined PATH");
+        let dirs: Vec<PathBuf> = env::split_paths(&joined).collect();
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/opt/fnscope/bin")));
+        assert!(dirs.iter().any(|dir| dir == Path::new("/usr/bin")));
+    }
+
+    #[test]
+    fn tool_mode_env_override_wins_over_saved_setting() {
+        let manager = OpencodeManager {
+            settings: OpencodeSettings {
+                env_override: None,
+                opencode_bin: PathBuf::from("opencode"),
+                available: false,
+                model: None,
+                agent: "build".to_owned(),
+                tool_mode: Some("cli".to_owned()),
+            },
+            preference: Mutex::new("auto".to_owned()),
+            tool_mode: Mutex::new("mcp".to_owned()),
+            sidecars: Mutex::new(HashMap::new()),
+            active_traces: Mutex::new(HashMap::new()),
+            installed_binary: Mutex::new(None),
+            engine_dir: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
+            cli_catalog: Mutex::new(None),
+        };
+        manager.apply_tool_mode("mcp");
+        assert_eq!(manager.tool_mode(), "cli");
+        assert_eq!(manager.tool_mode_env_override().as_deref(), Some("cli"));
+
+        let saved = OpencodeManager {
+            settings: OpencodeSettings {
+                env_override: None,
+                opencode_bin: PathBuf::from("opencode"),
+                available: false,
+                model: None,
+                agent: "build".to_owned(),
+                tool_mode: None,
+            },
+            preference: Mutex::new("auto".to_owned()),
+            tool_mode: Mutex::new("mcp".to_owned()),
+            sidecars: Mutex::new(HashMap::new()),
+            active_traces: Mutex::new(HashMap::new()),
+            installed_binary: Mutex::new(None),
+            engine_dir: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
+            cli_catalog: Mutex::new(None),
+        };
+        assert_eq!(saved.tool_mode(), "mcp");
+        assert_eq!(saved.tool_mode_env_override(), None);
+        saved.apply_tool_mode("both");
+        assert_eq!(saved.tool_mode(), "both");
+        saved.apply_tool_mode("not-a-mode");
+        assert_eq!(saved.tool_mode(), "mcp");
+    }
+
+    #[test]
+    fn turn_env_snapshot_ignores_mcp_and_tracks_cli_policy() {
+        let store = Path::new("/tmp/fnscope.sqlite");
+        assert_eq!(turn_env("mcp", "plan", "limited", Some(store)), "");
+        assert_eq!(turn_env("mcp", "build", "full", None), "");
+        let cli_build = turn_env("cli", "build", "full", Some(store));
+        let cli_plan = turn_env("cli", "plan", "full", Some(store));
+        let cli_limited = turn_env("cli", "build", "limited", Some(store));
+        assert_ne!(cli_build, cli_plan);
+        assert_ne!(cli_build, cli_limited);
+        assert_ne!(cli_build, turn_env("both", "build", "full", Some(store)));
+        assert_eq!(cli_build, turn_env("cli", "build", "full", Some(store)));
+    }
+
+    #[test]
     fn provider_config_uses_fnscope_settings_and_env_key() {
         let provider = OpencodeProvider {
             base_url: "https://api.example/v1".to_owned(),
@@ -4067,7 +4462,8 @@ mod tests {
             model_source: String::new(),
             api_key: Some("sk-secret".to_owned()),
         };
-        let config = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&provider));
+        let config =
+            opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&provider), "mcp");
         assert_eq!(
             config["provider"]["fnscope"]["options"]["baseURL"],
             "https://api.example/v1"
@@ -4089,7 +4485,7 @@ mod tests {
             "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
         );
         let serialized =
-            opencode_config_json("project-1", "http://127.0.0.1:1234", Some(&provider));
+            opencode_config_json("project-1", "http://127.0.0.1:1234", Some(&provider), "mcp");
         assert!(!serialized.contains("sk-secret"));
         assert!(serialized.contains("{env:FNSCOPE_OPENCODE_API_KEY}"));
 
@@ -4099,11 +4495,12 @@ mod tests {
             model_source: String::new(),
             api_key: None,
         };
-        let plain = opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&keyless));
+        let plain =
+            opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&keyless), "mcp");
         assert!(plain["provider"]["fnscope"]["options"]
             .get("apiKey")
             .is_none());
-        let none = opencode_config_value("project-1", "http://127.0.0.1:1234", None);
+        let none = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
         assert!(none.get("provider").is_none());
 
         let native = OpencodeProvider {
@@ -4117,7 +4514,7 @@ mod tests {
             Some(("opencode", "deepseek-v4.1-flash-free"))
         );
         let native_config =
-            opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&native));
+            opencode_config_value("project-1", "http://127.0.0.1:1234", Some(&native), "mcp");
         assert!(native_config.get("provider").is_none());
         assert!(native_config.get("model").is_none());
         let body = sidecar_prompt_body(
@@ -4126,10 +4523,29 @@ mod tests {
             "build",
             Some(("opencode", "deepseek-v4.1-flash-free")),
             Some("high"),
+            "mcp",
         );
         assert_eq!(body["model"]["providerID"], "opencode");
         assert_eq!(body["model"]["modelID"], "deepseek-v4.1-flash-free");
         assert_eq!(body["variant"], "high");
+    }
+
+    #[test]
+    fn cli_tool_mode_omits_the_mcp_server_and_isolates_sessions() {
+        let mcp = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
+        assert_eq!(
+            mcp["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
+        );
+        assert_eq!(mcp["mcp"]["fnscope"]["enabled"], true);
+        let both = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "both");
+        assert_eq!(both["mcp"]["fnscope"]["enabled"], true);
+        let cli = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "cli");
+        assert!(cli.get("mcp").is_none());
+        assert_eq!(cli["permission"]["bash"], "ask");
+        assert_eq!(opencode_engine_id("mcp"), "opencode");
+        assert_eq!(opencode_engine_id("cli"), "opencode-cli");
+        assert_eq!(opencode_engine_id("both"), "opencode-both");
     }
 
     #[test]

@@ -1,0 +1,129 @@
+GRILL - tool mode switch: MCP | CLI | Both
+Pack: tool-mode-switch
+Route: feature-pipeline (new feature pack on main)
+Date: 2026-12-19
+Status: Locked
+
+GOAL CONTRACT
+Outcome: a user-facing Tool mode switch in AI Settings (MCP default, CLI, Both) that
+changes only the tool interface OpenCode sees: MCP keeps today's behavior, CLI removes
+the fnscope MCP server from the sidecar config and teaches the fnscope CLI instead, and
+Both keeps MCP plus the CLI. Mode switches isolate OpenCode sessions, are traceable,
+and the CLI path is scoped to the same database and project as the UI.
+Evidence: unit tests per layer, the full workspace/UI gates, and one real A/B run with
+the same fixture, prompt, model and thinking level.
+Scope: ai_settings, guidance, opencode sidecar wiring, CLI, AI Settings UI.
+Authority: design decisions delegated; merge and stable remain human gates.
+
+GROUNDING (audit of this worktree)
+- Settings: ai_settings.rs owns ai.json (SavedAiSettings -> AiSettings -> View/Update,
+  save merges Option fields). /api/ai/settings GET/PUT/DELETE -> reload_ai
+  (lib.rs:2714-2740, 2800-2809). FNSCOPE_OPENCODE_MODEL is read at startup in
+  OpencodeSettings::from_env (opencode.rs:100-108), not by ai_settings::effective.
+- Sidecar: opencode_config_value always emits mcp.fnscope enabled
+  (opencode.rs:893-940). ensure_sidecar compares the generated config JSON and
+  respawns lazily on any change (opencode.rs:655-709). The system prompt is the
+  per-message `system` field (sidecar_prompt_body, opencode.rs:3522-3544); there is no
+  `instructions` key or file. compose_prompt hardcodes the MCP blurb
+  (opencode.rs:3547-3567). The sidecar inherits the parent env; only
+  OPENCODE_CONFIG, OPENCODE_DISABLE_AUTOUPDATE and FNSCOPE_OPENCODE_API_KEY are set
+  explicitly (opencode.rs:1004-1017). Windows wraps an `opencode.cmd` in cmd /C and
+  hides the console (opencode.rs:957-979).
+- Sessions: engine_sessions PK is (engine_id, assistant_session_id) plus
+  external_session_id and directory (store lib.rs:830-839); OpenCode wrappers use the
+  engine id "opencode" (store lib.rs:3621-3639, opencode.rs:1253-1312).
+- Guidance: guidance.rs::native_guidance_with(mode, subagents) is the one builder
+  (guidance.rs:74-93); runtime_rules hardcodes MCP tool names (guidance.rs:9-49).
+- CLI parity: 34 leaf commands (cli.rs). Missing for the assistant workflow:
+  plan.upsert/get/delete, goal.proposeEdit, skill.get, annotation.reply/markInProgress,
+  wireEdge, invokeFn, graph search/get/trace, file read/write/patch, terminal, focus
+  and ui/app tools. Existing generic dispatcher route:
+  GET /api/scopes/{id}/agent/tools and POST /api/scopes/{id}/agent/tools/call
+  (lib.rs:444-448, 2318-2376) call the same mcp_bridge list_tools/call_tool used by MCP.
+  The CLI reads FNSCOPE_WORKSPACE and FNSCOPE_SCOPE (main.rs:2204-2205) but not
+  FNSCOPE_DB; only draft/schema create/update accept JSON via inline/@file/stdin.
+  CLI mutations never publish graph events; the server watcher only sees source files,
+  and /api/workspace/refresh only rescans source trees (rescan.rs:149-153).
+
+DECISIONS
+[agent decision] Persist toolMode in ai.json as `toolMode` ("mcp" | "cli" | "both"), default
+"mcp" when absent.
+WHY: ai.json is the one browser-owned settings file and serde defaults keep old files
+valid; MCP must stay the default so nothing changes until switched.
+SOURCE: ai_settings.rs SavedAiSettings/save; user requirement.
+
+[agent decision] Read FNSCOPE_OPENCODE_TOOL_MODE in OpencodeSettings::from_env exactly like
+FNSCOPE_OPENCODE_MODEL (startup-only), and expose the effective value plus whether the
+env override is active in AiSettingsView.
+WHY: mirrors the established override pattern; the UI must warn instead of showing a
+saved value that is silently overridden.
+SOURCE: opencode.rs:100-113; user requirement.
+
+[agent decision] Mode-dependent generated OpenCode config: cli omits `mcp.fnscope` entirely
+(not just a permission deny), mcp and both keep it enabled.
+WHY: the goal is zero fnscope_* schemas in the outgoing tool list; omission removes
+both the tool definitions and any MCP server startup, and the existing config-diff
+respawn handles the transition with no new invalidation path. An absent `mcp` key is
+valid OpenCode config; the A/B run verifies 0 fnscope tools with the installed binary.
+SOURCE: opencode.rs:893-940, 655-709; user requirement.
+
+[agent decision] Session isolation by engine id, not schema: "opencode" stays the MCP key,
+CLI uses "opencode-cli" and Both uses "opencode-both".
+WHY: engine_sessions is keyed by (engine_id, assistant_session_id), so a mode-suffixed
+engine id isolates sessions with zero migration; MCP keeps its existing session and
+switching back restores it unchanged, while fnscope's conversation archive is untouched.
+SOURCE: store lib.rs:830-839, opencode.rs:1253-1312; user requirement.
+
+[agent decision] One guidance builder parameterized by tool mode: shared semantic rules stay
+identical, only the tool-interface section changes; native_guidance_with(mode,
+subagents) stays as the MCP-compatible wrapper.
+WHY: a second disconnected prompt would drift; the shared block keeps goal ownership,
+draft semantics, dry-run authority and completeness rules in one place.
+SOURCE: guidance.rs:74-93; user requirement.
+
+[agent decision] compose_prompt's MCP blurb becomes mode-aware (MCP, CLI, Both), and the CLI
+section points at the real CLI groups plus `fnscope tool call` for dispatcher parity.
+WHY: the envelope is part of the prompt and must never name MCP tools in CLI mode.
+SOURCE: opencode.rs:3547-3567.
+
+[agent decision] Full CLI parity through `fnscope tool list` and `fnscope tool call <name>`
+backed by the existing REST dispatcher routes, keeping direct subcommands for offline
+use.
+WHY: the route already executes the same registry with the same validation and compact
+observations, so one wrapper covers plan.upsert, wireEdge, invokeFn, focus, annotations
+and future tools without duplicating logic; native subcommands would drift.
+SOURCE: lib.rs:444-448, 2318-2376; cli.rs audit.
+
+[agent decision] CLI scoping: honor FNSCOPE_DB and FNSCOPE_SCOPE as defaults for --db and
+--path/--scope across commands, set them (plus FNSCOPE_SERVER_URL and the turn
+mode/access) in the sidecar env for CLI/Both, and prepend the resolved fnscope binary
+directory to PATH.
+WHY: every shell call must target the same database and project as the running UI; a
+WSL-vs-Windows path mix would silently split state.
+SOURCE: main.rs:2204-2205, workspace.rs:466; user requirement.
+
+[agent decision] `goal show` gets a bounded default payload with --offset/--limit paging and
+an outline/incomplete warning when it truncates, matching goal.get.
+WHY: dumping a 135k goal inline is the exact failure the token investigation found.
+SOURCE: goal.rs goal.get; user requirement 3.3.
+
+[agent decision] Mode and access are forwarded to the REST dispatcher (`mode`, `access`
+fields) and mutating calls are rejected server-side in plan mode; limited stays
+prompt plus OpenCode's ask permission. The tool-mode is recorded in the turn.start
+trace and in the session export/runtime metadata.
+WHY: plan must be hard-enforced where a route exists; limited approvals already live
+in OpenCode's permission layer for bash. Documenting the split prevents false claims.
+SOURCE: user requirement; lib.rs dispatcher route.
+
+[agent decision] UI: a Tool mode segmented control (MCP default, CLI, Both) in the Model tab
+next to runtime/model, helper copy per option, a fresh-session warning when changing
+away from the active mode, and a resolved/missing fnscope binary status line for
+CLI/Both.
+WHY: the switch is user-facing and a missing binary must fail visibly before a turn.
+SOURCE: ui/src/ai/AiSettingsDialog.tsx audit.
+
+NON-GOALS
+- No new tool semantics or permission model; no changes to the built-in loop.
+- No CLI re-implementation of UI-only tools (ui.*, app.*, terminal send/read, focus,
+  task, todo_write, flow.run); CLI mode states they are unavailable.
+- No second prompt source; no MCP schema duplication in the CLI prompt.

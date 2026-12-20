@@ -61,6 +61,7 @@ import {
   type ScopeEventStep,
 } from './agentEvents';
 import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import { toolModeBadge } from '../lib/toolMode';
 import {
   sessionBreadcrumb,
   sessionIsReadOnly,
@@ -248,6 +249,7 @@ export default function AssistantPanel({
   const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
   const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
   const currentVariantOptions = thinkingOptions(selectedModelOption?.thinking);
+  const modeBadge = toolModeBadge(aiSettings?.toolMode);
   const showModelControls =
     Boolean(aiSettings) &&
     !isExternalEngine(effectiveModelEngine) &&
@@ -687,6 +689,7 @@ export default function AssistantPanel({
         agent: agentRuntime,
         engineName,
         engineSessionId: externalSessionId,
+        ...(aiSettings?.toolMode ? { toolMode: aiSettings.toolMode } : {}),
       },
     });
     const text =
@@ -1523,6 +1526,14 @@ export default function AssistantPanel({
               className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted"
             >
               {engineName}
+            </span>
+          ) : null}
+          {modeBadge ? (
+            <span
+              title={`Tool mode: ${modeBadge}`}
+              className="shrink-0 rounded-full border border-line bg-bg px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted"
+            >
+              {modeBadge}
             </span>
           ) : null}
           {externalSessionId ? (

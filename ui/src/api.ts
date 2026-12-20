@@ -60,6 +60,7 @@ import type {
   WatcherVerdict,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
+import { normalizeToolMode } from './lib/toolMode';
 import { normalizeGeneratePlan, type GeneratePlan } from './lib/codegen';
 import { normalizeSchemaLinks, type FunctionSchemaLink } from './lib/schemaLinks';
 import { normalizeSchemaRecord } from './lib/schema';
@@ -900,13 +901,31 @@ export async function probeEnvironment(signal?: AbortSignal): Promise<EnvRuntime
   }));
 }
 
+/**
+ * Tool-mode fields are additive: an older server omits them and means MCP.
+ * Keeping one normalizer here means every read (get/save/reset) agrees.
+ */
+export function normalizeAiSettings(raw: unknown): AiSettings {
+  const value = raw as AiSettings;
+  const cliBinary = asString(value.cliBinary).trim();
+  const cliReason = asString(value.cliReason).trim();
+  return {
+    ...value,
+    toolMode: normalizeToolMode(value.toolMode),
+    toolModeEnvOverride: value.toolModeEnvOverride === true,
+    cliAvailable: value.cliAvailable === true,
+    cliBinary,
+    ...(cliReason ? { cliReason } : {}),
+  };
+}
+
 /** Read the effective AI setup; the key is always masked. */
 export async function fetchAiSettings(signal?: AbortSignal): Promise<AiSettings> {
   const raw = await requestJson('/api/ai/settings', { signal });
   if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
     throw new SyntaxError('/api/ai/settings did not return AI settings');
   }
-  return raw as unknown as AiSettings;
+  return normalizeAiSettings(raw);
 }
 
 /** Save browser-entered provider settings and apply them immediately. */
@@ -914,6 +933,7 @@ export async function saveAiSettings(
   update: AiSettingsUpdate,
   signal?: AbortSignal
 ): Promise<AiSettings> {
+  // toolMode is optional: the server keeps the saved mode when it is omitted.
   const raw = await requestJsonDetailed('/api/ai/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -923,7 +943,7 @@ export async function saveAiSettings(
   if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
     throw new SyntaxError('/api/ai/settings did not return AI settings');
   }
-  return raw as unknown as AiSettings;
+  return normalizeAiSettings(raw);
 }
 
 /** Remove the saved file and fall back to environment variables or defaults. */
@@ -932,7 +952,7 @@ export async function resetAiSettings(signal?: AbortSignal): Promise<AiSettings>
   if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
     throw new SyntaxError('/api/ai/settings did not return AI settings');
   }
-  return raw as unknown as AiSettings;
+  return normalizeAiSettings(raw);
 }
 
 /** Make one tiny model request to prove the endpoint, model and key work. */
