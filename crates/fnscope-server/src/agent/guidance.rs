@@ -95,21 +95,18 @@ lookups or Q&A."
 /// CLI tool interface: how to drive fnscope through the shell, without schemas.
 fn cli_interface() -> &'static str {
     "CLI tool interface:\n\
-- CLI mode is active and MCP tooling is intentionally disabled in this session; do not call or \
-search for MCP tools. UI tools (`ui.*`, `app.*`) are unavailable in CLI mode.\n\
-- The project is pre-bound through `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`; \
-never hunt for other stores or projects.\n\
-- Canonical loop for structured reads and mutations:\n\
+- CLI mode is active and MCP tooling is disabled. UI tools (`ui.*`, `app.*`) are unavailable.\n\
+- The project is pre-bound through `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`.\n\
+- Canonical loop:\n\
   1. `fnscope tool list` only when tool names are unknown.\n\
-  2. `fnscope tool describe <name1> <name2> ...` - batch every needed tool in one call.\n\
+  2. `fnscope tool describe <name...>` - batch all needed tools in one call.\n\
   3. `fnscope tool call <name> --json '<json>'` (or `@file`, `--file <path>`, `--json -`).\n\
-- Read/paging shortcuts: `fnscope goal show --offset <n> --limit <n>` and `fnscope skill get <slug>`.\n\
-- Do not probe `--help` on schema/draft/plan subcommands to learn mutation payloads, and do not \
-send empty `{}` payloads to probe schemas.\n\
+- Shortcuts: `fnscope goal show --offset <n> --limit <n>`, `fnscope skill get <slug>`.\n\
+- Do not probe `--help` on schema/draft/plan subcommands for payloads, and do not send empty \
+`{}` payloads to probe schemas.\n\
 - For multi-step blueprint, goal, or annotation/change-blueprint workflows, run `fnscope skill \
 get fnscope-cli` once before mutating. Skip it for simple single-call lookups or Q&A.\n\
-- Read the exit code and stderr: plan mode returns 403 for mutations, and INCOMPLETE output must \
-be paged before planning."
+- Read the exit code and stderr; plan mode returns 403, and INCOMPLETE output must be paged."
 }
 
 /// Both interfaces at once: one transport per task, with the CLI safety rules kept.
@@ -229,7 +226,7 @@ mod tests {
         let cli = native_guidance_for("build", false, ToolMode::Cli);
         assert!(cli.contains("CLI mode is active"));
         assert!(cli.contains("`fnscope tool list`"));
-        assert!(cli.contains("`fnscope tool describe <name1> <name2> ...`"));
+        assert!(cli.contains("`fnscope tool describe <name...>`"));
         assert!(cli.contains("`fnscope tool call <name> --json '<json>'`"));
         assert!(cli.contains("`FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`"));
         assert!(cli.contains("`fnscope goal show --offset <n> --limit <n>`"));
@@ -266,7 +263,8 @@ mod tests {
 
     #[test]
     fn cli_guidance_fits_the_two_tier_budget_without_copying_the_cookbook() {
-        let cli = native_guidance_for("build", false, ToolMode::Cli);
+        // The sidecar renders guidance with sub-agent support enabled.
+        let cli = native_guidance_for("build", true, ToolMode::Cli);
         assert!(
             cli.chars().count() <= 6_800,
             "CLI guidance is {} chars",
