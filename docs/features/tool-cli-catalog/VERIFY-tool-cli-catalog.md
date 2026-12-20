@@ -81,5 +81,6 @@ No reasoning spike over 1,000 tokens in either new arm.
   archived evidence was rebuilt from the persistent OpenCode session DB and fnscope
   `assistant_messages.usage_json`, which agree exactly. The full single-file analysis is
   `ANALYSIS-tool-cli-catalog.md` in the Downloads archive.
-- Pre-existing paging artifact observed: one `goal show` page lost the first character of the
-  goal id (`oal_...`), costing one recovery step. Not fixed here.
+- Paging artifact observed: one `goal show` page lost the first character of the goal id
+  (`oal_...`), costing one recovery step. Fixed in `56d96da`: `--offset` is 1-based (`0` is
+  clamped to 1) and outline offsets follow it, so `--offset 1` keeps the full `goal_...` header.
