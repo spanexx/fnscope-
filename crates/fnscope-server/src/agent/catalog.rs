@@ -46,6 +46,40 @@ pub fn tools() -> Vec<ToolSpec> {
     all_tools()
 }
 
+/// Static mutating marker for catalog listings.
+///
+/// Argument-dependent tools are judged conservatively: without a `dryRun: true`
+/// argument `workspace.generateCode` counts as mutating.
+pub fn is_mutating(name: &str) -> bool {
+    crate::agent::opencode::tool_is_mutating(name, &Value::Null)
+}
+
+/// Copy-paste example payloads for the core blueprint/plan chain.
+///
+/// `fnscope tool describe` prints these verbatim. Placeholder ids
+/// (`sch_...`, `dfn_...`) are replaced by real ones in the handler tests, so
+/// the shapes cannot silently rot.
+pub fn example_for(name: &str) -> Option<&'static str> {
+    match name {
+        "blueprint.upsertSchema" => Some(
+            r#"{"schema":{"name":"User","fields":[{"name":"id","fieldType":"string","required":true}]}}"#,
+        ),
+        "blueprint.upsertDraft" => Some(
+            r#"{"draft":{"name":"loadWallet","kind":"function","module":"wallet","inputs":[{"name":"walletId","fieldType":"string","required":true}],"steps":[{"title":"Look up wallet","code":"return db.wallet.findUnique({ where: { id: walletId } });"}]}}"#,
+        ),
+        "blueprint.wireEdge" => {
+            Some(r#"{"fnId":"dfn_...","kind":"reads","targetSchemaId":"sch_..."}"#)
+        }
+        "plan.upsert" => Some(
+            r#"{"title":"Wallet groundwork","patches":[{"title":"Schemas and draft","schemaIds":["sch_..."],"draftIds":["dfn_..."]}]}"#,
+        ),
+        "goal.proposeEdit" => Some(
+            r#"{"title":"Wallet support","intent":"Ship the wallet data model","note":"keeps the goal current"}"#,
+        ),
+        _ => None,
+    }
+}
+
 /// Catalog filtered for the current mode. `plan` advertises only read/inspect actions.
 pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
     if mode != "plan" {
@@ -822,4 +856,156 @@ fn all_tools() -> Vec<ToolSpec> {
         }
     }
     catalog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::tools::blueprint::{test_store, EdgeTool, UpsertDraftTool, UpsertSchemaTool};
+    use crate::agent::tools::goal::GoalTool;
+    use fnscope_agent::{Tool, ToolCall};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root() -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fnscope-catalog-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("temp root");
+        dir
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: format!("call-{name}"),
+            name: name.to_owned(),
+            args,
+        }
+    }
+
+    fn raw_example(name: &str) -> &'static str {
+        example_for(name).unwrap_or_else(|| panic!("missing example for {name}"))
+    }
+
+    fn example(name: &str) -> Value {
+        serde_json::from_str(raw_example(name)).expect("example JSON")
+    }
+
+    #[test]
+    fn curated_examples_are_json_objects_for_real_catalog_tools() {
+        let catalog = all_tools();
+        let mut curated = 0;
+        for spec in &catalog {
+            if let Some(raw) = example_for(&spec.name) {
+                curated += 1;
+                let value: Value = serde_json::from_str(raw).expect("example JSON");
+                assert!(value.is_object(), "{} must be a JSON object", spec.name);
+            }
+        }
+        assert!(curated >= 5, "expected the core chain curated");
+        for name in [
+            "blueprint.upsertSchema",
+            "blueprint.upsertDraft",
+            "blueprint.wireEdge",
+            "plan.upsert",
+            "goal.proposeEdit",
+        ] {
+            assert!(example_for(name).is_some(), "{name}");
+            assert!(
+                catalog.iter().any(|spec| spec.name == name),
+                "{name} is not a tool"
+            );
+        }
+    }
+
+    #[test]
+    fn mutating_marker_is_argument_aware_and_conservative() {
+        assert!(is_mutating("blueprint.upsertSchema"));
+        assert!(is_mutating("blueprint.wireEdge"));
+        assert!(is_mutating("plan.upsert"));
+        assert!(is_mutating("workspace.generateCode"));
+        assert!(is_mutating("terminal.run"));
+        assert!(!is_mutating("goal.list"));
+        assert!(!is_mutating("skill.get"));
+        assert!(!is_mutating("ui.switchView"));
+    }
+
+    #[test]
+    fn wallet_chain_examples_execute_against_the_real_handlers() {
+        let root = temp_root();
+        let store = test_store(&root);
+
+        let created = UpsertSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertSchema",
+            example("blueprint.upsertSchema"),
+        ));
+        assert!(created.ok, "{}", created.summary);
+        let schema_id = created.data["schemaId"]
+            .as_str()
+            .expect("schema id")
+            .to_owned();
+
+        let draft = UpsertDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertDraft",
+            example("blueprint.upsertDraft"),
+        ));
+        assert!(draft.ok, "{}", draft.summary);
+        let fn_id = draft.data["fnId"].as_str().expect("fn id").to_owned();
+
+        let raw = raw_example("blueprint.wireEdge")
+            .replace("sch_...", &schema_id)
+            .replace("dfn_...", &fn_id);
+        let args: Value = serde_json::from_str(&raw).expect("edge JSON");
+        let edge = EdgeTool::new(root.clone(), Arc::clone(&store))
+            .execute(&call("blueprint.wireEdge", args));
+        assert!(edge.ok, "{}", edge.summary);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn plan_and_goal_examples_execute_against_the_real_handlers() {
+        let root = temp_root();
+        let store = test_store(&root);
+        store
+            .create_goal(
+                &root,
+                "Wallet groundwork",
+                "Design the wallet model",
+                Vec::new(),
+                "test",
+            )
+            .expect("goal");
+
+        let created = UpsertSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertSchema",
+            example("blueprint.upsertSchema"),
+        ));
+        assert!(created.ok, "{}", created.summary);
+        let schema_id = created.data["schemaId"]
+            .as_str()
+            .expect("schema id")
+            .to_owned();
+        let draft = UpsertDraftTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertDraft",
+            example("blueprint.upsertDraft"),
+        ));
+        assert!(draft.ok, "{}", draft.summary);
+        let fn_id = draft.data["fnId"].as_str().expect("fn id").to_owned();
+
+        let raw = raw_example("plan.upsert")
+            .replace("sch_...", &schema_id)
+            .replace("dfn_...", &fn_id);
+        let args: Value = serde_json::from_str(&raw).expect("plan JSON");
+        let plan = GoalTool::new("plan.upsert", &root, Arc::clone(&store))
+            .execute(&call("plan.upsert", args));
+        assert!(plan.ok, "{}", plan.summary);
+
+        let proposed = GoalTool::new("goal.proposeEdit", &root, Arc::clone(&store))
+            .execute(&call("goal.proposeEdit", example("goal.proposeEdit")));
+        assert!(proposed.ok, "{}", proposed.summary);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

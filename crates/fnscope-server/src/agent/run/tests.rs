@@ -853,7 +853,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let ui = Arc::new(UiBridge::new(Arc::clone(&store), "as_test", "s1"));
     let cancel = fnscope_agent::CancelToken::new();
     let registry = build_registry(
-        "s2", &root, &terminal, &store, "build", false, None, ui, &cancel,
+        "s2", &root, &terminal, &store, "build", "mcp", false, None, ui, &cancel,
     );
 
     let expected = [
@@ -983,6 +983,7 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         &terminal,
         &store,
         "build",
+        "mcp",
         true,
         None,
         ui_guard,

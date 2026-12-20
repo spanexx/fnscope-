@@ -2318,6 +2318,7 @@ fn mcp_context(
         terminal: Arc::clone(&state.terminal),
         store,
         ui,
+        tool_mode: state.opencode.tool_mode(),
     })
 }
 

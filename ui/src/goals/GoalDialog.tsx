@@ -770,7 +770,10 @@ export default function GoalDialog({
                           {skill.description.trim() || 'No description yet.'}
                         </span>
                       </span>
-                      {isActive ? <Badge tone="ok">active</Badge> : null}
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {skill.builtin ? <Badge tone="neutral">built-in</Badge> : null}
+                        {isActive ? <Badge tone="ok">active</Badge> : null}
+                      </span>
                     </button>
                   );
                 })}

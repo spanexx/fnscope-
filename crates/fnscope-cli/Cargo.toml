@@ -10,6 +10,7 @@ name = "fnscope"
 path = "src/main.rs"
 
 [dependencies]
+fnscope-agent.workspace = true
 fnscope-core.workspace = true
 fnscope-enrich.workspace = true
 fnscope-server.workspace = true

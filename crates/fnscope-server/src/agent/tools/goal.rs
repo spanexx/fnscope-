@@ -16,21 +16,39 @@ pub struct GoalTool {
     name: &'static str,
     root: PathBuf,
     store: Arc<Store>,
+    /// Effective tool interface (`mcp`, `cli` or `both`), used to surface the
+    /// matching built-in cookbook in `skill.list`.
+    tool_mode: String,
 }
 
 impl GoalTool {
-    /// Builds one tool bound to a project root and store.
+    /// Builds one tool bound to a project root and store (MCP surface).
     pub fn new(name: &'static str, root: impl Into<PathBuf>, store: Arc<Store>) -> Self {
         Self {
             name,
             root: root.into(),
             store,
+            tool_mode: "mcp".to_owned(),
         }
+    }
+
+    /// Selects the tool interface whose built-in cookbook should be listed.
+    pub fn with_tool_mode(mut self, tool_mode: &str) -> Self {
+        self.tool_mode = match tool_mode.trim().to_ascii_lowercase().as_str() {
+            "cli" => "cli".to_owned(),
+            "both" => "both".to_owned(),
+            _ => "mcp".to_owned(),
+        };
+        self
     }
 }
 
 /// Every goal, skill and plan tool to register for one turn.
-pub fn goal_tools(root: impl Into<PathBuf>, store: Arc<Store>) -> Vec<Box<dyn Tool>> {
+pub fn goal_tools(
+    root: impl Into<PathBuf>,
+    store: Arc<Store>,
+    tool_mode: &str,
+) -> Vec<Box<dyn Tool>> {
     let root = root.into();
     [
         "goal.list",
@@ -48,7 +66,10 @@ pub fn goal_tools(root: impl Into<PathBuf>, store: Arc<Store>) -> Vec<Box<dyn To
         "annotation.markInProgress",
     ]
     .into_iter()
-    .map(|name| Box::new(GoalTool::new(name, root.clone(), Arc::clone(&store))) as Box<dyn Tool>)
+    .map(|name| {
+        Box::new(GoalTool::new(name, root.clone(), Arc::clone(&store)).with_tool_mode(tool_mode))
+            as Box<dyn Tool>
+    })
     .collect()
 }
 
@@ -574,10 +595,20 @@ impl Tool for GoalTool {
                 }
             }
             "skill.list" => match (self.store.list_skills(root), self.store.goal_state(root)) {
-                (Ok(skills), Ok(state)) => ToolResult::done(
-                    format!("{} skill(s)", skills.len()),
-                    json!({ "skills": skills, "activeSkillId": state.active_skill_id }),
-                ),
+                (Ok(skills), Ok(state)) => {
+                    // Only the cookbook for this interface is surfaced; custom and
+                    // default skills always stay visible.
+                    let skills: Vec<_> = skills
+                        .into_iter()
+                        .filter(|skill| {
+                            fnscope_model::builtin_skill_in_mode(&skill.id, &self.tool_mode)
+                        })
+                        .collect();
+                    ToolResult::done(
+                        format!("{} skill(s)", skills.len()),
+                        json!({ "skills": skills, "activeSkillId": state.active_skill_id }),
+                    )
+                }
                 (Err(error), _) | (_, Err(error)) => {
                     ToolResult::failed(format!("could not read skills: {error}"))
                 }
@@ -895,6 +926,46 @@ mod tests {
     }
 
     #[test]
+    fn skill_list_surfaces_only_the_cookbook_for_the_tool_mode() {
+        let (root, store) = temp_project();
+        let ids = |mode: &str| {
+            let listed = GoalTool::new("skill.list", &root, Arc::clone(&store))
+                .with_tool_mode(mode)
+                .execute(&call("skill.list", json!({})));
+            assert!(listed.ok, "{}", listed.summary);
+            listed.data["skills"]
+                .as_array()
+                .expect("skills")
+                .iter()
+                .filter_map(|skill| skill["id"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let mcp = ids("mcp");
+        assert!(mcp.contains(&DEFAULT_SKILL_ID.to_owned()));
+        assert!(mcp.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
+        assert!(!mcp.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
+        let cli = ids("cli");
+        assert!(cli.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
+        assert!(!cli.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
+        let both = ids("both");
+        assert!(both.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
+        assert!(both.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
+
+        // skill.get serves the cookbook in every mode.
+        for mode in ["mcp", "cli", "both"] {
+            let read = GoalTool::new("skill.get", &root, Arc::clone(&store))
+                .with_tool_mode(mode)
+                .execute(&call(
+                    "skill.get",
+                    json!({ "skillId": fnscope_model::CLI_SKILL_ID }),
+                ));
+            assert!(read.ok, "{}", read.summary);
+            assert_eq!(read.data["skill"]["id"], fnscope_model::CLI_SKILL_ID);
+            assert_eq!(read.data["skill"]["builtin"], true);
+        }
+    }
+
+    #[test]
     fn small_goal_get_returns_the_unchanged_payload_without_a_spill() {
         let (root, store) = temp_project();
         let goal = store
@@ -1030,7 +1101,7 @@ mod tests {
         assert_eq!(detail.replies.len(), 1);
         assert_eq!(detail.replies[0].status, "planned");
         // There is no resolve tool in the goal/annotation tool set.
-        let tools = goal_tools(&root, Arc::clone(&store));
+        let tools = goal_tools(&root, Arc::clone(&store), "mcp");
         let names: Vec<String> = tools.iter().map(|tool| tool.spec().name).collect();
         assert!(names.iter().any(|name| name == "annotation.reply"));
         assert!(!names.iter().any(|name| name.contains("resolve")));

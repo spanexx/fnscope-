@@ -48,6 +48,8 @@ pub struct McpContext {
     pub store: Arc<Store>,
     /// Live UI transport (Tauri IPC or SSE) used by screen/UI tools.
     pub ui: Arc<dyn UiBridgeTransport>,
+    /// Effective tool interface (`mcp`, `cli` or `both`) of this server.
+    pub tool_mode: String,
 }
 
 impl McpContext {
@@ -60,6 +62,7 @@ impl McpContext {
             &self.terminal,
             &self.store,
             "build",
+            &self.tool_mode,
             false,
             None,
             Arc::clone(&self.ui),
@@ -341,6 +344,7 @@ mod tests {
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store,
             ui: Arc::new(UnavailableUiBridge),
+            tool_mode: "mcp".to_owned(),
         };
         let listed = list_tools(&ctx);
         let names: Vec<&str> = listed["tools"]
@@ -413,6 +417,7 @@ mod tests {
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store,
             ui: Arc::new(UnavailableUiBridge),
+            tool_mode: "mcp".to_owned(),
         };
         let catalog = ctx.registry().specs().len();
         // Empty arguments fail validation, which proves the alias reached the
@@ -452,6 +457,7 @@ mod tests {
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store: Arc::clone(&store),
             ui: Arc::new(UnavailableUiBridge),
+            tool_mode: "mcp".to_owned(),
         };
         let init = handle_traced_json_rpc(
             &ctx,
@@ -554,6 +560,7 @@ mod tests {
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
             store,
             ui: Arc::clone(&bridge) as Arc<dyn UiBridgeTransport>,
+            tool_mode: "mcp".to_owned(),
         };
         let result = call_tool(&ctx, "ui.switchView", json!({ "view": "map" }));
         assert_eq!(result["ok"], true);

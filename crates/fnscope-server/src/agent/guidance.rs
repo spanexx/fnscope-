@@ -86,52 +86,42 @@ proposed revision for the user's approval.\n\
 - Plan tools: save ordered per-patch plans with `plan.upsert`, and inspect them with \
 `plan.list`/`plan.get`.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
-viewport; read the returned snapshot before describing what is visible."
+viewport; read the returned snapshot before describing what is visible.\n\
+- Selective cookbook: for multi-step blueprint, goal, or annotation/change-blueprint workflows, \
+call `skill.get` with slug `fnscope-mcp` once before mutating. Skip it for simple single-call \
+lookups or Q&A."
 }
 
 /// CLI tool interface: how to drive fnscope through the shell, without schemas.
 fn cli_interface() -> &'static str {
     "CLI tool interface:\n\
-- You are running inside fnscope with CLI tool mode active. MCP tooling is intentionally \
-disabled in this session - do not call or search for MCP tools. Use your shell tool to run the \
-`fnscope` CLI for all fnscope workspace operations (goals, skills, plans, blueprints, schemas, \
-drafts, edges, graph inspection and rescans). The active turn mode and access level are \
-enforced by the CLI and server (`FNSCOPE_TURN_MODE`, `FNSCOPE_ACCESS`): plan mode rejects \
-mutations, and limited access still asks before risky calls.\n\
-- Scoping: `fnscope` is already on PATH and pre-bound to this project and database through \
-`FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`. Never hunt for SQLite files or other \
-projects; `fnscope --help` confirms orientation.\n\
-- Discover before calling: never guess subcommands, flags or JSON fields. Run `fnscope --help` \
-or `fnscope <group> --help` first and reuse what you learned. Group index: goal, skill, plan, \
-schema, draft, type, annotation, change, scan, check, generate, tool, open, projects, create, \
-env.\n\
-- Structured input and shell safety: prefer `--json` output when parsing. Pass multi-line or \
-nested JSON by file or stdin (`@FILE` / `-`, `fnscope tool call <name> --file <path>` or \
-`--json -`) instead of nested quotes on Windows (cmd/PowerShell) or POSIX. Clean up temp \
-payload files, keep output bounded (filter/page, redirect large JSON), and always read the \
-exit code and stderr before proceeding.\n\
-- Core playbook: check the active goal before planning. If a goal or document response is \
-truncated or shows an outline/incomplete warning, read every remaining page (via the printed \
-paging command or spill file) before planning or claiming you read it. Load relevant skills \
-before specialized work. Use real ids from output and fix hinted ids directly. Draft language \
-is authoritative for codegen and a dry-run stays authoritative unless the blueprint changed; \
-keep change-blueprint previews separate from the main blueprint. Batch independent reads, and \
-after editing source files rescan so the graph and UI stay in sync.\n\
-- Live screen/UI navigation tools are unavailable in CLI-only mode. Do not invent UI tool \
-calls; tell the user directly if a view switch would help.\n\
-- Error recovery: read the error plus `fnscope <subcommand> --help` once and fix the call. \
-Never retry an identical failing command or guess MCP names.\n\
-- Milestones: a one or two sentence update after a coherent milestone, not after every shell \
-command; be transparent about failures and partial reads."
+- CLI mode is active and MCP tooling is intentionally disabled in this session; do not call or \
+search for MCP tools. UI tools (`ui.*`, `app.*`) are unavailable in CLI mode.\n\
+- The project is pre-bound through `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`; \
+never hunt for other stores or projects.\n\
+- Canonical loop for structured reads and mutations:\n\
+  1. `fnscope tool list` only when tool names are unknown.\n\
+  2. `fnscope tool describe <name1> <name2> ...` - batch every needed tool in one call.\n\
+  3. `fnscope tool call <name> --json '<json>'` (or `@file`, `--file <path>`, `--json -`).\n\
+- Read/paging shortcuts: `fnscope goal show --offset <n> --limit <n>` and `fnscope skill get <slug>`.\n\
+- Do not probe `--help` on schema/draft/plan subcommands to learn mutation payloads, and do not \
+send empty `{}` payloads to probe schemas.\n\
+- For multi-step blueprint, goal, or annotation/change-blueprint workflows, run `fnscope skill \
+get fnscope-cli` once before mutating. Skip it for simple single-call lookups or Q&A.\n\
+- Read the exit code and stderr: plan mode returns 403 for mutations, and INCOMPLETE output must \
+be paged before planning."
 }
 
 /// Both interfaces at once: one transport per task, with the CLI safety rules kept.
 fn both_interface() -> &'static str {
-    "Tool interface: both the `fnscope_*` MCP tools and the `fnscope` CLI are available. Pick \
-one transport per task and never duplicate the same operation across them. The CLI discovery \
-and safety rules still apply: run `fnscope --help` before guessing a subcommand, pass \
-structured JSON by file or stdin (`@FILE` / `-`), keep output bounded, and read the exit code \
-and stderr before proceeding. Live screen/UI tools remain available through MCP."
+    "Tool interface: both the `fnscope_*` MCP tools and the `fnscope` CLI are available. Prefer \
+MCP for typed calls and UI actions, and pick one transport per task; never duplicate the same \
+operation across them. For multi-step blueprint, goal, or annotation/change-blueprint workflows, \
+load the matching cookbook once before mutating (`skill.get fnscope-mcp` or `fnscope skill get \
+fnscope-cli`); skip it for simple lookups or Q&A. The CLI discovery and safety rules still \
+apply: run `fnscope --help` before guessing a subcommand, pass structured JSON by file or stdin \
+(`@FILE` / `-`), keep output bounded, and read the exit code and stderr before proceeding. Live \
+screen/UI tools remain available through MCP."
 }
 
 /// Selects the transport section for one tool interface.
@@ -237,26 +227,26 @@ mod tests {
     #[test]
     fn cli_guidance_teaches_the_cli_and_names_no_mcp_tools() {
         let cli = native_guidance_for("build", false, ToolMode::Cli);
-        assert!(cli.contains("CLI tool mode active"));
-        assert!(cli.contains("fnscope --help"));
-        let index = "goal, skill, plan, schema, draft, type, annotation, change, scan, check, \
-                    generate, tool, open, projects, create, env";
-        for group in index.split(", ") {
-            assert!(cli.contains(group), "missing CLI group {group}");
-        }
-        assert!(cli.contains("truncated"));
-        assert!(cli.contains("incomplete"));
-        assert!(cli.contains("never edit"));
-        assert!(cli.contains("stdin"));
-        assert!(cli.contains("nested quotes"));
-        assert!(cli.contains("Live screen/UI navigation tools are unavailable in CLI-only mode"));
+        assert!(cli.contains("CLI mode is active"));
+        assert!(cli.contains("`fnscope tool list`"));
+        assert!(cli.contains("`fnscope tool describe <name1> <name2> ...`"));
+        assert!(cli.contains("`fnscope tool call <name> --json '<json>'`"));
+        assert!(cli.contains("`FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`"));
+        assert!(cli.contains("`fnscope goal show --offset <n> --limit <n>`"));
+        assert!(cli.contains("`fnscope skill get <slug>`"));
+        assert!(cli.contains("fnscope skill get fnscope-cli"));
+        assert!(cli.contains("Do not probe `--help`"));
+        assert!(cli.contains("empty `{}` payloads"));
+        assert!(cli.contains("plan mode returns 403"));
+        assert!(cli.contains("INCOMPLETE"));
 
         // Hard rule on the whole prompt string: no MCP tool names, no MCP server.
         assert!(!cli.contains("tools.discover"));
         assert!(!cli.contains("fnscope_"));
         assert!(!cli.contains("fnscope MCP server"));
 
-        // The CLI transport section itself leaks no MCP tool names.
+        // The CLI transport section itself leaks no MCP tool names; ui.*/app.*
+        // appear only as the explicit "unavailable" note the contract requires.
         let section = runtime_rules(ToolMode::Cli);
         for forbidden in [
             "tools.discover",
@@ -265,13 +255,47 @@ mod tests {
             "goal.get",
             "skill.get",
             "plan.upsert",
-            "ui.",
         ] {
             assert!(
                 !section.contains(forbidden),
                 "CLI section leaked {forbidden}"
             );
         }
+        assert!(section.contains("`ui.*`, `app.*`) are unavailable"));
+    }
+
+    #[test]
+    fn cli_guidance_fits_the_two_tier_budget_without_copying_the_cookbook() {
+        let cli = native_guidance_for("build", false, ToolMode::Cli);
+        assert!(
+            cli.chars().count() <= 6_800,
+            "CLI guidance is {} chars",
+            cli.chars().count()
+        );
+        // The cookbook lives in the built-in skill, not inline in the prompt.
+        let cli_skill =
+            fnscope_model::builtin_skill(fnscope_model::CLI_SKILL_ID).expect("cli skill");
+        let mcp_skill =
+            fnscope_model::builtin_skill(fnscope_model::MCP_SKILL_ID).expect("mcp skill");
+        for line in ["## Safe JSON input", "## Core payloads"] {
+            assert!(cli_skill.instructions.contains(line), "{line}");
+            assert!(!cli.contains(line), "guidance duplicated {line}");
+        }
+        for line in ["## Multi-step sequencing", "## UI etiquette"] {
+            assert!(mcp_skill.instructions.contains(line), "{line}");
+            assert!(!cli.contains(line), "guidance duplicated {line}");
+        }
+    }
+
+    #[test]
+    fn mcp_guidance_points_at_the_mcp_cookbook_selectively() {
+        let mcp = native_guidance_for("build", false, ToolMode::Mcp);
+        assert!(mcp.contains("`skill.get` with slug `fnscope-mcp`"));
+        assert!(mcp.contains("Skip it for simple single-call lookups or Q&A"));
+        assert!(!mcp.contains("fnscope-skill-marker"));
+        let both = native_guidance_for("build", false, ToolMode::Both);
+        assert!(both.contains("skill.get fnscope-mcp"));
+        assert!(both.contains("fnscope skill get fnscope-cli"));
     }
 
     #[test]

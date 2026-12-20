@@ -928,7 +928,7 @@ pub enum DraftCommands {
 /// Dispatcher commands for CLI tool mode; backed by the running workspace server.
 #[derive(Debug, Subcommand)]
 pub enum ToolCommands {
-    /// List the native tool names for one scope, grouped by namespace.
+    /// List the native tool names for one scope, compact by default.
     List {
         /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
         #[arg(long, value_name = "ID")]
@@ -939,7 +939,35 @@ pub enum ToolCommands {
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
-        /// Print the raw JSON catalog instead of grouped names.
+        /// Print the raw JSON catalog instead of the compact grouped list.
+        #[arg(long)]
+        json: bool,
+        /// Only list one namespace group, e.g. `blueprint`.
+        #[arg(long, value_name = "NAMESPACE")]
+        group: Option<String>,
+        /// Case-insensitive substring filter over tool names and descriptions.
+        #[arg(long, value_name = "TERM")]
+        search: Option<String>,
+    },
+    /// Print compact specs (fields and examples) for one or more tools.
+    ///
+    /// Names accept `blueprint.upsertSchema`, `blueprint_upsertSchema`,
+    /// `fnscope_blueprint_upsertSchema` and unambiguous suffixes like
+    /// `upsertSchema`. Exits non-zero only when no requested name resolves.
+    Describe {
+        /// One or more tool names; all are fetched in one call.
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print structured JSON (with the full input schema) instead of text.
         #[arg(long)]
         json: bool,
     },
@@ -1985,6 +2013,50 @@ mod tests {
             ])
             .is_err(),
             "--json and --file must conflict"
+        );
+
+        let filtered = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "list",
+            "--group",
+            "blueprint",
+            "--search",
+            "upsert",
+        ])
+        .expect("filtered list parses");
+        match filtered.command.expect("tool subcommand") {
+            Commands::Tool {
+                command: ToolCommands::List { group, search, .. },
+            } => {
+                assert_eq!(group.as_deref(), Some("blueprint"));
+                assert_eq!(search.as_deref(), Some("upsert"));
+            }
+            other => panic!("expected filtered list, got {other:?}"),
+        }
+
+        let describe = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "describe",
+            "blueprint.upsertSchema",
+            "upsertDraft",
+            "--json",
+        ])
+        .expect("tool describe parses");
+        match describe.command.expect("tool subcommand") {
+            Commands::Tool {
+                command: ToolCommands::Describe { names, json, .. },
+            } => {
+                assert_eq!(names, vec!["blueprint.upsertSchema", "upsertDraft"]);
+                assert!(json);
+            }
+            other => panic!("expected tool describe, got {other:?}"),
+        }
+
+        assert!(
+            Cli::try_parse_from(["fnscope", "tool", "describe"]).is_err(),
+            "describe needs at least one name"
         );
     }
 }

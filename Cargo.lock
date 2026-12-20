@@ -480,6 +480,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "fnscope-agent",
  "fnscope-core",
  "fnscope-enrich",
  "fnscope-model",

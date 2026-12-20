@@ -18,13 +18,14 @@ use std::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use fnscope_model::{
-    default_skill, skill_folder_slug, skill_slug, Annotation, AnnotationCounts, AnnotationDetail,
-    AnnotationReply, BlueprintSnapshot, CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch,
-    DraftFnInput, DraftFnRecord, DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph,
-    FnRecord, FnSchemaEdge, FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState,
-    Parameter, PlanPatch, PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape,
-    ScannedMerge, SchemaField, SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind,
-    SymbolBreadcrumb, TypeDefinition, DEFAULT_SKILL_ID, GOAL_FILE_PATH,
+    builtin_skill, builtin_skills, default_skill, is_builtin_skill_id, skill_folder_slug,
+    skill_slug, Annotation, AnnotationCounts, AnnotationDetail, AnnotationReply, BlueprintSnapshot,
+    CallerRef, ChangeBlueprint, ChangeCounts, ChangePatch, DraftFnInput, DraftFnRecord,
+    DraftFnStep, EnrichCache, EnrichEntry, ErrorSpec, FnGraph, FnRecord, FnSchemaEdge,
+    FunctionSchemaLink, GoalContext, GoalRecord, GoalRevision, GoalState, Parameter, PlanPatch,
+    PlanRecord, ProjectBlueprint, Purity, ReturnField, ReturnShape, ScannedMerge, SchemaField,
+    SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, TypeDefinition,
+    DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -5374,11 +5375,11 @@ impl Store {
         Ok(true)
     }
 
-    /// Lists the builtin skill followed by project custom skills.
+    /// Lists the builtin skills followed by project custom skills.
     pub fn list_skills(&self, root: &Path) -> Result<Vec<SkillRecord>> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
-        let mut skills = vec![default_skill()];
+        let mut skills = builtin_skills();
         let mut statement = connection.prepare(
             "SELECT id, name, description, instructions, created_at, updated_at
              FROM skills WHERE project_id = ?1 ORDER BY created_at ASC, id ASC",
@@ -5409,11 +5410,10 @@ impl Store {
         Ok(skills)
     }
 
-    /// Reads one skill by id, including the builtin default.
+    /// Reads one skill by id, including every code-owned builtin.
     pub fn get_skill(&self, root: &Path, skill_id: &str) -> Result<Option<SkillRecord>> {
         let project_root = PathBuf::from(canonical_root(root)?);
-        if skill_id == DEFAULT_SKILL_ID || skill_id.trim().is_empty() {
-            let skill = default_skill();
+        if let Some(skill) = builtin_skill(skill_id) {
             write_skill_file(&project_root, &skill)?;
             return Ok(Some(skill));
         }
@@ -5477,8 +5477,8 @@ impl Store {
             ..SkillRecord::default()
         };
         let slug = skill_folder_slug(&candidate);
-        if slug == DEFAULT_SKILL_ID {
-            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        if slug == DEFAULT_SKILL_ID || slug.starts_with("fnscope-") {
+            bail!("skill name conflicts with a built-in skill folder `{slug}`");
         }
         let existing = {
             let mut statement =
@@ -5533,6 +5533,9 @@ impl Store {
         if skill_id == DEFAULT_SKILL_ID {
             bail!("the builtin skill cannot be edited");
         }
+        if is_builtin_skill_id(skill_id) {
+            bail!("skill `{skill_id}` is built-in and read-only; it cannot be edited");
+        }
         let name = name.trim();
         let instructions = instructions.trim();
         if name.is_empty() || instructions.is_empty() {
@@ -5548,8 +5551,8 @@ impl Store {
             ..SkillRecord::default()
         };
         let slug = skill_folder_slug(&candidate);
-        if slug == DEFAULT_SKILL_ID {
-            bail!("skill name conflicts with the builtin skill folder `{DEFAULT_SKILL_ID}`");
+        if slug == DEFAULT_SKILL_ID || slug.starts_with("fnscope-") {
+            bail!("skill name conflicts with a built-in skill folder `{slug}`");
         }
         let existing = {
             let mut statement = connection
@@ -5635,6 +5638,9 @@ impl Store {
     pub fn delete_skill(&self, root: &Path, skill_id: &str) -> Result<bool> {
         if skill_id == DEFAULT_SKILL_ID {
             bail!("the builtin skill cannot be deleted");
+        }
+        if is_builtin_skill_id(skill_id) {
+            bail!("skill `{skill_id}` is built-in and read-only; it cannot be deleted");
         }
         let mut connection = self.lock();
         let tx = connection.transaction()?;
@@ -12133,7 +12139,20 @@ mod tests {
         assert!(store.delete_skill(&root, &custom.id).expect("delete"));
         let state = store.goal_state(&root).expect("state");
         assert_eq!(state.active_skill_id, DEFAULT_SKILL_ID);
-        assert_eq!(store.list_skills(&root).expect("list").len(), 1);
+        assert_eq!(
+            store.list_skills(&root).expect("list").len(),
+            fnscope_model::builtin_skills().len()
+        );
+
+        // The mode cookbooks are read-only like the default planner.
+        for id in [fnscope_model::CLI_SKILL_ID, fnscope_model::MCP_SKILL_ID] {
+            assert!(store.update_skill(&root, id, "x", "", "y").is_err(), "{id}");
+            assert!(store.delete_skill(&root, id).is_err(), "{id}");
+            assert!(store.get_skill(&root, id).expect("get").is_some(), "{id}");
+        }
+        assert!(store
+            .create_skill(&root, "fnscope-evil", "", "instructions")
+            .is_err());
     }
 
     #[test]

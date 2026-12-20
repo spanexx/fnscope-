@@ -52,6 +52,8 @@ struct EnvDefaults {
     turn_mode: String,
     /// `FNSCOPE_ACCESS`: full or limited, forwarded with dispatcher calls.
     access: String,
+    /// `FNSCOPE_TOOL_MODE`: active tool interface (`mcp`, `cli` or `both`).
+    tool_mode: String,
 }
 
 impl EnvDefaults {
@@ -73,6 +75,7 @@ impl EnvDefaults {
             server_url: text("FNSCOPE_SERVER_URL"),
             turn_mode: text("FNSCOPE_TURN_MODE").unwrap_or_else(|| "build".to_owned()),
             access: text("FNSCOPE_ACCESS").unwrap_or_else(|| "full".to_owned()),
+            tool_mode: text("FNSCOPE_TOOL_MODE").unwrap_or_else(|| "mcp".to_owned()),
         }
     }
 }
@@ -1341,11 +1344,19 @@ pub fn run_skill(command: SkillCommands) -> Result<()> {
         SkillCommands::List { path, db, json } => {
             let (_, root) = schema_target(&path)?;
             let store = open_store(db)?;
-            let skills = store.list_skills(Path::new(&root))?;
+            let tool_mode = defaults().tool_mode.clone();
+            // The mode-specific cookbook is surfaced only for the active interface;
+            // custom skills and the default planner always stay.
+            let skills: Vec<_> = store
+                .list_skills(Path::new(&root))?
+                .into_iter()
+                .filter(|skill| fnscope_model::builtin_skill_in_mode(&skill.id, &tool_mode))
+                .collect();
             let state = store.goal_state(Path::new(&root))?;
             let body = serde_json::json!({
                 "skills": skills,
                 "activeSkillId": state.active_skill_id,
+                "toolMode": tool_mode,
             });
             if json {
                 println!("{}", serde_json::to_string(&body)?);
@@ -1357,7 +1368,11 @@ pub fn run_skill(command: SkillCommands) -> Result<()> {
                         ""
                     };
                     let kind = if skill.builtin { "builtin" } else { "custom" };
-                    println!("{}  {}  {}{}", skill.id, kind, skill.name, active);
+                    let read_only = if skill.builtin { "  [read-only]" } else { "" };
+                    println!(
+                        "{}  {}  {}{}{}",
+                        skill.id, kind, skill.name, read_only, active
+                    );
                 }
             }
             Ok(())
@@ -1404,7 +1419,8 @@ pub fn run_skill(command: SkillCommands) -> Result<()> {
                 println!("{}", serde_json::to_string(&found)?);
             } else {
                 let kind = if found.builtin { "builtin" } else { "custom" };
-                println!("{}  {}  {}", found.id, kind, found.name);
+                let read_only = if found.builtin { "  [read-only]" } else { "" };
+                println!("{}  {}  {}{}", found.id, kind, found.name, read_only);
                 if !found.description.is_empty() {
                     println!("  description: {}", found.description);
                 }
@@ -3810,6 +3826,7 @@ mod tests {
                 server_url: None,
                 turn_mode: "build".to_owned(),
                 access: "full".to_owned(),
+                tool_mode: "mcp".to_owned(),
             }
         );
 
@@ -3819,6 +3836,7 @@ mod tests {
             "FNSCOPE_SERVER_URL" => Some("http://127.0.0.1:4311".to_owned()),
             "FNSCOPE_TURN_MODE" => Some("plan".to_owned()),
             "FNSCOPE_ACCESS" => Some("limited".to_owned()),
+            "FNSCOPE_TOOL_MODE" => Some("cli".to_owned()),
             _ => None,
         });
         assert_eq!(filled.db, Some(PathBuf::from("team.db")));
@@ -3826,6 +3844,7 @@ mod tests {
         assert_eq!(filled.server_url.as_deref(), Some("http://127.0.0.1:4311"));
         assert_eq!(filled.turn_mode, "plan");
         assert_eq!(filled.access, "limited");
+        assert_eq!(filled.tool_mode, "cli");
 
         // An explicit --db always outranks FNSCOPE_DB.
         assert_eq!(
@@ -4214,17 +4233,39 @@ mod tests {
             server: Some(base.clone()),
             db: Some(db.clone()),
             json: true,
+            group: None,
+            search: None,
         })
         .expect("tool list");
+        tool::run(ToolCommands::List {
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+            json: false,
+            group: Some("goal".to_owned()),
+            search: None,
+        })
+        .expect("tool list --group");
         tool::run(ToolCommands::Call {
             name: "goal.list".to_owned(),
             json: None,
             file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .expect("tool call");
+        tool::run(ToolCommands::Describe {
+            names: vec![
+                "goal.list".to_owned(),
+                "fnscope_blueprint_listSchemas".to_owned(),
+            ],
             scope: Some(scope),
             server: Some(base),
             db: Some(db),
+            json: true,
         })
-        .expect("tool call");
+        .expect("tool describe");
 
         server.shutdown().await;
     }
