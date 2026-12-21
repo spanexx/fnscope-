@@ -173,6 +173,19 @@ pub enum Commands {
         db: Option<PathBuf>,
     },
 
+    /// One compact read of the active goal, skills, schemas, drafts and plans.
+    Snapshot {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Create a project and record its intended stack before any code exists.
     Create {
         /// Directory to create (an existing directory or a missing leaf).
@@ -979,6 +992,28 @@ pub enum ToolCommands {
         #[arg(long, value_name = "JSON|@FILE|-", conflicts_with = "file")]
         json: Option<String>,
         /// Arguments JSON file, or `-` for stdin.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+    },
+    /// Run a JSON array of tool calls in order, binding ids from earlier results.
+    ///
+    /// Each step is `{"as": "user", "tool": "blueprint.upsertSchema", "args": {...}}`;
+    /// `as` is optional, and later steps interpolate earlier results with
+    /// `"$user.schemaId"` inside any string. Stops at the first failed call.
+    Batch {
+        /// Calls JSON array, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-", conflicts_with = "file")]
+        json: Option<String>,
+        /// Calls JSON file, or `-` for stdin.
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
         /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.

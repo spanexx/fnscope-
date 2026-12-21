@@ -95,18 +95,22 @@ lookups or Q&A."
 /// CLI tool interface: how to drive fnscope through the shell, without schemas.
 fn cli_interface() -> &'static str {
     "CLI tool interface:\n\
-- CLI mode is active and MCP tooling is disabled. UI tools (`ui.*`, `app.*`) are unavailable.\n\
-- The project is pre-bound through `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`.\n\
-- Canonical loop:\n\
-  1. `fnscope tool list` only when tool names are unknown.\n\
-  2. `fnscope tool describe <name...>` - batch all needed tools in one call.\n\
-  3. `fnscope tool call <name> --json '<json>'` (or `@file`, `--file <path>`, `--json -`).\n\
+- CLI mode is active; MCP tooling is disabled. UI tools (`ui.*`, `app.*`) are unavailable.\n\
+- Pre-bound: `FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`.\n\
+- Fast path:\n\
+  1. `fnscope snapshot`; `fnscope tool describe <name...>`; `fnscope tool list` only for \
+unknown names.\n\
+  2. `fnscope tool batch --json -` for ordered calls; bind with `\"as\"` and use \
+`\"$user.schemaId\"` later.\n\
+  3. `fnscope tool call <name> --json '<json>'` for one-offs (`@file`, `--file`, `--json -`).\n\
+- Chain independent reads with `&&`.\n\
 - Shortcuts: `fnscope goal show --offset <n> --limit <n>`, `fnscope skill get <slug>`.\n\
-- Do not probe `--help` on schema/draft/plan subcommands for payloads, and do not send empty \
-`{}` payloads to probe schemas.\n\
-- For multi-step blueprint, goal, or annotation/change-blueprint workflows, run `fnscope skill \
-get fnscope-cli` once before mutating. Skip it for simple single-call lookups or Q&A.\n\
-- Read the exit code and stderr; plan mode returns 403, and INCOMPLETE output must be paged."
+- Do not probe `--help` for payloads or send empty `{}` payloads to probe schemas.\n\
+- Mutations confirm persisted ids and counts; do not call get* to re-verify unless recovering \
+from an error.\n\
+- Advanced only (Windows quoting, annotations/change-blueprints, recovery): \
+`fnscope skill get fnscope-cli` once; standard blueprint work does not need it.\n\
+- Read stderr and the exit code; plan mode 403; page INCOMPLETE."
 }
 
 /// Both interfaces at once: one transport per task, with the CLI safety rules kept.
@@ -226,15 +230,20 @@ mod tests {
         let cli = native_guidance_for("build", false, ToolMode::Cli);
         assert!(cli.contains("CLI mode is active"));
         assert!(cli.contains("`fnscope tool list`"));
+        assert!(cli.contains("`fnscope snapshot`"));
+        assert!(cli.contains("`fnscope tool batch --json -`"));
         assert!(cli.contains("`fnscope tool describe <name...>`"));
         assert!(cli.contains("`fnscope tool call <name> --json '<json>'`"));
+        assert!(cli.contains("Chain independent reads"));
+        assert!(cli.contains("do not call get* to re-verify"));
+        assert!(cli.contains("standard blueprint work does not need it"));
         assert!(cli.contains("`FNSCOPE_DB`, `FNSCOPE_SCOPE` and `FNSCOPE_SERVER_URL`"));
         assert!(cli.contains("`fnscope goal show --offset <n> --limit <n>`"));
         assert!(cli.contains("`fnscope skill get <slug>`"));
         assert!(cli.contains("fnscope skill get fnscope-cli"));
         assert!(cli.contains("Do not probe `--help`"));
         assert!(cli.contains("empty `{}` payloads"));
-        assert!(cli.contains("plan mode returns 403"));
+        assert!(cli.contains("plan mode 403"));
         assert!(cli.contains("INCOMPLETE"));
 
         // Hard rule on the whole prompt string: no MCP tool names, no MCP server.

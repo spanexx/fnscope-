@@ -400,6 +400,205 @@ fn run_forget(target_dir: PathBuf, db: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Longest intent preview printed by `snapshot`.
+const SNAPSHOT_INTENT_CHARS: usize = 400;
+
+/// One compact read of the active goal, skills, schemas, drafts and plans.
+fn run_snapshot(path: PathBuf, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (_, root) = schema_target(&path)?;
+    let store = open_store(db)?;
+    let body = snapshot_body(&store, Path::new(&root))?;
+    if json {
+        println!("{}", serde_json::to_string(&body)?);
+    } else {
+        print!("{}", render_snapshot(&body));
+    }
+    Ok(())
+}
+
+/// Collects the starting state once so text and `--json` cannot drift.
+fn snapshot_body(store: &Store, root: &Path) -> Result<serde_json::Value> {
+    let state = store.goal_state(root)?;
+    let goal = match state.active_goal_id.as_deref() {
+        Some(id) => store.get_goal(root, id)?,
+        None => None,
+    };
+    let skills = store.list_skills(root)?;
+    let active_skill = skills
+        .iter()
+        .find(|skill| skill.id == state.active_skill_id);
+    let schemas = store.list_schemas(root)?;
+    let drafts = store.list_drafts(root)?;
+    let plans = store.list_plans(root)?;
+    let intent = goal
+        .as_ref()
+        .map(|goal| goal.intent.clone())
+        .unwrap_or_default();
+    let intent_chars = intent.chars().count();
+    Ok(serde_json::json!({
+        "goal": goal.as_ref().map(|goal| serde_json::json!({
+            "id": goal.id,
+            "title": goal.title,
+            "revision": goal.revision,
+        })),
+        "intentPreview": clip_chars(&intent, SNAPSHOT_INTENT_CHARS),
+        "intentChars": intent_chars,
+        "intentTruncated": intent_chars > SNAPSHOT_INTENT_CHARS,
+        "activeSkillId": state.active_skill_id,
+        "activeSkillName": active_skill.map(|skill| skill.name.clone()).unwrap_or_default(),
+        "schemas": schemas.iter().map(|schema| serde_json::json!({
+            "id": schema.id,
+            "name": schema.name,
+            "fields": schema.fields.len(),
+            "relations": schema.relations.len(),
+        })).collect::<Vec<_>>(),
+        "drafts": drafts.iter().map(|draft| serde_json::json!({
+            "id": draft.id,
+            "name": draft.name,
+            "kind": draft.kind,
+            "inputs": draft.inputs.len(),
+            "steps": draft.steps.len(),
+            "edges": draft.edges.len(),
+        })).collect::<Vec<_>>(),
+        "plans": plans.iter().map(|plan| serde_json::json!({
+            "id": plan.id,
+            "title": plan.title,
+            "patches": plan.patches.len(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Renders the snapshot as terse lines: one header, one line per record id.
+fn render_snapshot(body: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let list = |key: &str| {
+        body.get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut lines = Vec::new();
+    match body.get("goal").filter(|goal| !goal.is_null()) {
+        Some(goal) => lines.push(format!(
+            "goal: {}  rev {}  {}",
+            text(goal, "id"),
+            goal.get("revision")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            text(goal, "title")
+        )),
+        None => lines.push("goal: none (import or create one first)".to_owned()),
+    }
+    let intent = text(body, "intentPreview");
+    if !intent.is_empty() {
+        lines.push(format!(
+            "intent: {}",
+            intent.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
+    }
+    if body
+        .get("intentTruncated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        lines.push(format!(
+            "... INCOMPLETE: intent is {} chars; run `fnscope goal show` for the full goal and outline.",
+            body.get("intentChars")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        ));
+    }
+    lines.push(format!(
+        "skill: {}  {}",
+        text(body, "activeSkillId"),
+        text(body, "activeSkillName")
+    ));
+
+    let schemas = list("schemas");
+    if schemas.is_empty() {
+        lines.push("schemas (0): none".to_owned());
+    } else {
+        lines.push(format!("schemas ({}):", schemas.len()));
+        for schema in &schemas {
+            lines.push(format!(
+                "  {}  {}  {} fields, {} relations",
+                text(schema, "name"),
+                text(schema, "id"),
+                schema
+                    .get("fields")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                schema
+                    .get("relations")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+
+    let drafts = list("drafts");
+    if drafts.is_empty() {
+        lines.push("drafts (0): none".to_owned());
+    } else {
+        lines.push(format!("drafts ({}):", drafts.len()));
+        for draft in &drafts {
+            lines.push(format!(
+                "  {}  {}  {}  {} in, {} steps, {} edges",
+                text(draft, "name"),
+                text(draft, "id"),
+                text(draft, "kind"),
+                draft
+                    .get("inputs")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                draft
+                    .get("steps")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                draft
+                    .get("edges")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+
+    let plans = list("plans");
+    if plans.is_empty() {
+        lines.push("plans (0): none".to_owned());
+    } else {
+        lines.push(format!("plans ({}):", plans.len()));
+        for plan in &plans {
+            lines.push(format!(
+                "  {}  {}  {} patch(es)",
+                text(plan, "title"),
+                text(plan, "id"),
+                plan.get("patches")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Char-safe clip with an ellipsis; the intent preview stays valid UTF-8.
+fn clip_chars(text: &str, max: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// Creates a project blueprint, forwarding to a healthy active server when one exists.
 ///
 /// A healthy `server.json` owns the write so a second listener is never started; an
@@ -2923,6 +3122,7 @@ async fn main() -> Result<()> {
         }
         Commands::Projects { db } => run_projects(db),
         Commands::Forget { target_dir, db } => run_forget(target_dir, db),
+        Commands::Snapshot { path, db, json } => run_snapshot(path, db, json),
         Commands::Create {
             path,
             name,
@@ -4253,6 +4453,75 @@ mod tests {
         assert_eq!(detail.replies.len(), 1);
     }
 
+    #[test]
+    fn snapshot_reads_goal_schemas_drafts_and_plans_once() {
+        let out = TestDir::new("snapshot");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        let store = Store::open(&db).expect("store opens");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let goal_file = out.path().join("goal.txt");
+        fs::write(
+            &goal_file,
+            format!("Snapshot goal\n\n{}", "long intent ".repeat(60)),
+        )
+        .expect("write goal");
+        run_goal(GoalCommands::Import {
+            path: target.clone(),
+            file: goal_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("import goal");
+        run_schema_create(&target, r#"{"name":"User"}"#, Some(db.clone()), true)
+            .expect("create schema");
+        run_draft_create(
+            &target,
+            r#"{"name":"loadUser","kind":"function"}"#,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create draft");
+        let plan_file = out.path().join("plan.json");
+        fs::write(
+            &plan_file,
+            r#"{"title":"Snapshot plan","patches":[{"title":"First"}]}"#,
+        )
+        .expect("plan json");
+        run_plan(PlanCommands::Upsert {
+            path: target.clone(),
+            file: plan_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("save plan");
+
+        let body = snapshot_body(&store, Path::new(&root)).expect("snapshot");
+        assert_eq!(body["schemas"].as_array().expect("schemas").len(), 1);
+        assert_eq!(body["schemas"][0]["name"], "User");
+        assert_eq!(body["drafts"][0]["name"], "loadUser");
+        assert_eq!(body["plans"][0]["title"], "Snapshot plan");
+        assert_eq!(body["intentTruncated"], true);
+        let text = render_snapshot(&body);
+        assert!(text.starts_with("goal: goal_"), "{text}");
+        assert!(text.contains("INCOMPLETE"));
+        assert!(text.contains("schemas (1):"));
+        assert!(text.contains("drafts (1):"));
+        assert!(text.contains("plans (1):"));
+        assert!(text.contains("skill: builtin-default"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tool_commands_list_and_call_against_a_workspace_server() {
         use crate::cli::ToolCommands;
@@ -4318,6 +4587,48 @@ mod tests {
             db: Some(db.clone()),
         })
         .expect("tool call");
+        // One batch binds ids from earlier steps and reuses the same dispatcher.
+        let batch = serde_json::json!([
+            {"as": "user", "tool": "blueprint.upsertSchema", "args": {"schema": {"name": "BatchUser", "fields": [{"name": "id", "fieldType": "string", "required": true}]}}},
+            {"as": "draft", "tool": "blueprint.upsertDraft", "args": {"draft": {"name": "batchLoad", "kind": "function", "steps": []}}},
+            {"tool": "blueprint.wireEdge", "args": {"fnId": "$draft.fnId", "kind": "reads", "targetSchemaId": "$user.schemaId"}}
+        ])
+        .to_string();
+        tool::run(ToolCommands::Batch {
+            json: Some(batch),
+            file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .expect("tool batch");
+        assert!(store
+            .list_schemas(&target)
+            .expect("schemas")
+            .iter()
+            .any(|schema| schema.name == "BatchUser"));
+        let drafted = store
+            .list_drafts(&target)
+            .expect("drafts")
+            .into_iter()
+            .find(|draft| draft.name == "batchLoad")
+            .expect("batch draft");
+        assert_eq!(drafted.edges.len(), 1);
+        // The first failure stops the batch.
+        assert!(tool::run(ToolCommands::Batch {
+            json: Some(
+                serde_json::json!([
+                    {"tool": "blueprint.upsertSchema", "args": {}},
+                    {"tool": "goal.list", "args": {}}
+                ])
+                .to_string()
+            ),
+            file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .is_err());
         tool::run(ToolCommands::Describe {
             names: vec![
                 "goal.list".to_owned(),

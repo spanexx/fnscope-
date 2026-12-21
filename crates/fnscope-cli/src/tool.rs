@@ -6,7 +6,7 @@
 //! `--json` and are fetched on demand with `tool describe`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -57,6 +57,13 @@ pub fn run(command: ToolCommands) -> Result<()> {
             server,
             db,
         } => call(&name, json.as_deref(), file.as_deref(), scope, server, db),
+        ToolCommands::Batch {
+            json,
+            file,
+            scope,
+            server,
+            db,
+        } => batch(json.as_deref(), file.as_deref(), scope, server, db),
     }
 }
 
@@ -708,6 +715,211 @@ fn call(
     Ok(())
 }
 
+/// One step of a `tool batch`: a tool, its arguments and an optional alias.
+#[derive(Clone, Debug, PartialEq)]
+struct BatchStep {
+    /// Name the step's observation data is bound to (`$alias.path`).
+    alias: Option<String>,
+    /// Canonical or resolvable tool name.
+    tool: String,
+    /// Arguments, interpolated just before the call runs.
+    args: Value,
+}
+
+/// Runs an ordered array of tool calls over the dispatcher, binding ids as it goes.
+///
+/// Each call goes through the same REST route (and the same plan-mode/access
+/// checks) as `tool call`; the first failure stops the batch with a non-zero exit.
+fn batch(
+    json_spec: Option<&str>,
+    file: Option<&Path>,
+    scope: Option<String>,
+    server: Option<String>,
+    db: Option<PathBuf>,
+) -> Result<()> {
+    let base = server_base_url(server);
+    let scope = resolve_scope(scope, &base, db)?;
+    let steps = batch_calls(json_spec, file)?;
+    let settings = defaults();
+    let mut aliases: BTreeMap<String, Value> = BTreeMap::new();
+    let total = steps.len();
+    for (index, step) in steps.iter().enumerate() {
+        let number = index + 1;
+        let args = interpolate(&step.args, &aliases)?;
+        let payload = call_payload(&step.tool, args, &settings.turn_mode, &settings.access);
+        let (status, body) = active_server::dispatch_request(
+            &base,
+            "POST",
+            &format!("/api/scopes/{scope}/agent/tools/call"),
+            Some(&payload),
+        )?;
+        if status != 200 {
+            println!(
+                "[{number}/{total}] {} FAILED: HTTP {status} {}",
+                step.tool,
+                server_error(&body)
+            );
+            anyhow::bail!("batch stopped at step {number} ({})", step.tool);
+        }
+        let ok = body.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let summary = body
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !ok {
+            let message = body
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or(summary);
+            println!("[{number}/{total}] {} FAILED: {message}", step.tool);
+            anyhow::bail!("batch stopped at step {number} ({})", step.tool);
+        }
+        let bound = step
+            .alias
+            .as_ref()
+            .map(|alias| format!(" (as {alias})"))
+            .unwrap_or_default();
+        println!("[{number}/{total}] {} ok {summary}{bound}", step.tool);
+        if let Some(alias) = &step.alias {
+            aliases.insert(
+                alias.clone(),
+                body.get("data").cloned().unwrap_or(Value::Null),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Reads and validates the batch array from `--json`, `--file` or stdin.
+fn batch_calls(json_spec: Option<&str>, file: Option<&Path>) -> Result<Vec<BatchStep>> {
+    batch_calls_with(json_spec, file, &mut std::io::stdin())
+}
+
+/// Testable form of [`batch_calls`] with an injected stdin.
+fn batch_calls_with(
+    json_spec: Option<&str>,
+    file: Option<&Path>,
+    stdin: &mut dyn Read,
+) -> Result<Vec<BatchStep>> {
+    let spec = match (json_spec, file) {
+        (Some(spec), _) => spec.to_owned(),
+        (None, Some(file)) if file == Path::new("-") => "-".to_owned(),
+        (None, Some(file)) => format!("@{}", file.display()),
+        (None, None) => anyhow::bail!("batch needs --json <array>, --json - or --file <path>"),
+    };
+    let text = input::read_spec(&spec, stdin)?;
+    let value: Value = serde_json::from_str(text.trim()).context("batch input must be JSON")?;
+    parse_batch(value)
+}
+
+/// Validates one batch array into ordered steps.
+fn parse_batch(value: Value) -> Result<Vec<BatchStep>> {
+    let items = value
+        .as_array()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("batch input must be a JSON array of tool calls"))?;
+    if items.is_empty() {
+        anyhow::bail!("batch input is empty");
+    }
+    let mut seen = BTreeSet::new();
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let number = index + 1;
+            let object = item
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("step {number} must be an object"))?;
+            let tool = object
+                .get("tool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|tool| !tool.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("step {number} is missing `tool`"))?
+                .to_owned();
+            let alias = object
+                .get("as")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|alias| !alias.is_empty())
+                .map(str::to_owned);
+            if let Some(alias) = &alias {
+                if !seen.insert(alias.clone()) {
+                    anyhow::bail!("step {number} reuses alias `{alias}`");
+                }
+            }
+            let args = object.get("args").cloned().unwrap_or_else(|| json!({}));
+            if !args.is_object() {
+                anyhow::bail!("step {number} `args` must be a JSON object");
+            }
+            Ok(BatchStep { alias, tool, args })
+        })
+        .collect()
+}
+
+/// Substitutes `$alias.path` references in strings, recursively through args.
+fn interpolate(value: &Value, aliases: &BTreeMap<String, Value>) -> Result<Value> {
+    match value {
+        Value::String(text) => interpolate_text(text, aliases),
+        Value::Array(items) => Ok(Value::Array(
+            items
+                .iter()
+                .map(|item| interpolate(item, aliases))
+                .collect::<Result<Vec<_>>>()?,
+        )),
+        Value::Object(map) => Ok(Value::Object(
+            map.iter()
+                .map(|(key, item)| Ok((key.clone(), interpolate(item, aliases)?)))
+                .collect::<Result<serde_json::Map<_, _>>>()?,
+        )),
+        other => Ok(other.clone()),
+    }
+}
+
+/// Resolves one string: a whole-string reference keeps its JSON type.
+fn interpolate_text(text: &str, aliases: &BTreeMap<String, Value>) -> Result<Value> {
+    let Some(rest) = text.strip_prefix('$') else {
+        return Ok(Value::String(text.to_owned()));
+    };
+    let (alias, path) = rest.split_once('.').unwrap_or((rest, ""));
+    let Some(bound) = aliases.get(alias) else {
+        // Not a reference (for example the literal "$schema"): leave it alone.
+        return Ok(Value::String(text.to_owned()));
+    };
+    if path.is_empty() {
+        return Ok(bound.clone());
+    }
+    lookup_path(bound, path).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown reference `{text}`; `{alias}` returned: {}",
+            available_keys(bound)
+        )
+    })
+}
+
+/// Walks a dotted path through objects and array indices.
+fn lookup_path(root: &Value, path: &str) -> Option<Value> {
+    let mut current = root;
+    for segment in path.split('.').filter(|segment| !segment.is_empty()) {
+        current = match current {
+            Value::Object(map) => map.get(segment)?,
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current.clone())
+}
+
+/// Top-level keys of a bound value, for an actionable unknown-reference error.
+fn available_keys(value: &Value) -> String {
+    match value {
+        Value::Object(map) => map.keys().cloned().collect::<Vec<_>>().join(", "),
+        Value::Array(items) => format!("array of {}", items.len()),
+        other => compact(other),
+    }
+}
+
 /// Server base URL: `--server`, `FNSCOPE_SERVER_URL`, then the loopback default.
 fn server_base_url(server: Option<String>) -> String {
     resolve_server_url(server, defaults().server_url.clone())
@@ -1114,5 +1326,93 @@ mod tests {
         assert_eq!(unknown.len(), 1);
         assert_eq!(unknown[0].0, "blueprint.addUser");
         assert!(unknown[0].1.contains(&"blueprint.upsertSchema".to_owned()));
+    }
+
+    #[test]
+    fn batch_parsing_requires_tool_unique_aliases_and_object_args() {
+        let steps = parse_batch(json!([
+            {"as": "user", "tool": "blueprint.upsertSchema", "args": {"schema": {"name": "User"}}},
+            {"tool": "goal.list"}
+        ]))
+        .expect("batch");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].alias.as_deref(), Some("user"));
+        assert_eq!(steps[1].args, json!({}));
+        assert!(parse_batch(json!({})).is_err());
+        assert!(parse_batch(json!([])).is_err());
+        assert!(parse_batch(json!([{ "args": {} }])).is_err());
+        assert!(parse_batch(json!([
+            {"tool": "a"},
+            {"tool": "b", "as": "x"},
+            {"tool": "c", "as": "x"}
+        ]))
+        .is_err());
+        assert!(parse_batch(json!([{ "tool": "a", "args": [] }])).is_err());
+    }
+
+    #[test]
+    fn batch_interpolates_aliases_and_keeps_literals() {
+        let mut aliases = BTreeMap::new();
+        aliases.insert(
+            "user".to_owned(),
+            json!({"schemaId": "sch_1", "tags": ["a", "b"], "meta": {"ok": true}}),
+        );
+        let args = json!({
+            "schema": {
+                "name": "Wallet",
+                "relations": [{"targetSchemaId": "$user.schemaId", "kind": "belongsTo"}]
+            },
+            "ids": ["$user.schemaId", "$user.meta.ok"],
+            "literal": "$schema",
+            "count": 2
+        });
+        let resolved = interpolate(&args, &aliases).expect("resolve");
+        assert_eq!(
+            resolved["schema"]["relations"][0]["targetSchemaId"],
+            "sch_1"
+        );
+        assert_eq!(resolved["ids"], json!(["sch_1", true]));
+        assert_eq!(resolved["literal"], "$schema");
+        assert_eq!(resolved["count"], 2);
+        assert!(interpolate(&json!("$user.nope"), &aliases).is_err());
+        // An unknown alias is a literal, not a reference.
+        assert_eq!(
+            interpolate(&json!("$missing.path"), &aliases).expect("literal"),
+            json!("$missing.path")
+        );
+        assert_eq!(
+            interpolate(&json!("$user.tags.1"), &aliases).expect("index"),
+            json!("b")
+        );
+        assert_eq!(
+            interpolate(&json!("$user"), &aliases).expect("whole"),
+            aliases["user"]
+        );
+    }
+
+    #[test]
+    fn batch_reads_inline_file_and_stdin() {
+        let mut stdin = Cursor::new(String::new());
+        let steps =
+            batch_calls_with(Some(r#"[{"tool":"goal.list"}]"#), None, &mut stdin).expect("inline");
+        assert_eq!(steps[0].tool, "goal.list");
+
+        let dir = TestDir::new("batch-file");
+        let file = dir.path().join("batch.json");
+        fs::write(&file, r#"[{"tool":"plan.list","args":{}}]"#).expect("write");
+        let mut stdin = Cursor::new(String::new());
+        assert_eq!(
+            batch_calls_with(None, Some(&file), &mut stdin).expect("file")[0].tool,
+            "plan.list"
+        );
+
+        let mut stdin = Cursor::new(r#"[{"tool":"skill.list"}]"#.to_owned());
+        assert_eq!(
+            batch_calls_with(Some("-"), None, &mut stdin).expect("stdin")[0].tool,
+            "skill.list"
+        );
+
+        let mut stdin = Cursor::new(String::new());
+        assert!(batch_calls_with(None, None, &mut stdin).is_err());
     }
 }
