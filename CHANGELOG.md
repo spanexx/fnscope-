@@ -3,6 +3,26 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — tool mode switch (MCP | CLI | Both)
+
+### Added
+
+- `toolMode` in `ai.json` (`mcp` default, `cli`, `both`) with a `FNSCOPE_OPENCODE_TOOL_MODE`
+  override, an AI Settings Tool mode selector with helper copy, a fresh-session warning,
+  the CLI binary status and a mode badge in the assistant metadata/export.
+- CLI tool mode omits `mcp.fnscope` from the generated OpenCode config (zero fnscope tool
+  schemas, no MCP startup), scopes the sidecar shell with `FNSCOPE_DB`, `FNSCOPE_SCOPE`
+  (the bare scope id) and `FNSCOPE_SERVER_URL`, respawns the sidecar when the CLI turn
+  policy changes, and teaches the assistant the fnscope CLI from the same shared guidance
+  builder; Both keeps MCP enabled and adds the CLI.
+- Per-mode OpenCode session isolation (`opencode`, `opencode-cli`, `opencode-both`) so a
+  mode switch starts clean while the MCP session stays reusable.
+- `fnscope tool list` / `fnscope tool call` over the REST dispatcher, `FNSCOPE_DB` and
+  `FNSCOPE_SCOPE` defaults, bounded `goal show` paging with an outline, and native
+  `plan get|upsert|delete`, `skill get`, `goal propose`, `draft edge`,
+  `annotation reply|progress` verbs; the dispatcher rejects unknown access levels and
+  mutating calls in plan mode, and rescans after a successful mutating call.
+
 ## Unreleased — token quick wins
 
 ### Changed

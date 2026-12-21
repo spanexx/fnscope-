@@ -779,6 +779,9 @@ export type AgentRuntime = string;
 /** Saved assistant runtime preference: auto, builtin, opencode or an external engine id. */
 export type AgentRuntimePreference = string;
 
+/** Tool interface the assistant sees: the MCP bridge, the fnscope CLI, or both. */
+export type ToolMode = 'mcp' | 'cli' | 'both';
+
 /** Declared capabilities of one agent engine. */
 export interface AgentEngineCapabilities {
   streaming: boolean;
@@ -909,6 +912,16 @@ export interface AiSettings {
   opencodeBinary?: string;
   /** Why OpenCode is unavailable, when it is. */
   opencodeReason?: string | null;
+  /** Effective tool interface for assistant turns; defaults to MCP. */
+  toolMode: ToolMode;
+  /** True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved tool mode. */
+  toolModeEnvOverride?: boolean;
+  /** True when the fnscope CLI binary resolved for CLI/Both turns. */
+  cliAvailable?: boolean;
+  /** Resolved fnscope executable path; empty when unresolved. */
+  cliBinary?: string;
+  /** Why the CLI binary is unavailable, when it is. */
+  cliReason?: string | null;
   error?: string;
 }
 
@@ -926,6 +939,8 @@ export interface AiSettingsUpdate {
   tokenCeiling: AssistantTokenCeiling;
   compactionMode: AssistantCompactionMode;
   agentRuntime?: AgentRuntimePreference;
+  /** Tool interface to persist; omitted preserves the saved value. */
+  toolMode?: ToolMode;
 }
 
 /** Result of one tiny model request. */

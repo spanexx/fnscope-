@@ -263,6 +263,7 @@ fn execute_scope_with_ui(
         terminal,
         store,
         mode,
+        "mcp",
         annotation_turn,
         harness,
         ui,
@@ -306,12 +307,14 @@ fn execute_scope_with_ui(
 }
 
 /// Builds the tool registry for one scope; only the parent gets `task`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_registry(
     scope_id: &str,
     root: &Path,
     terminal: &Arc<crate::terminal::SessionRegistry>,
     store: &Arc<Store>,
     mode: &str,
+    tool_mode: &str,
     annotation_turn: bool,
     harness: Option<Arc<dyn ExternalHarness>>,
     ui: Arc<dyn UiBridgeTransport>,
@@ -404,7 +407,9 @@ pub(crate) fn build_registry(
         root.to_path_buf(),
         Arc::clone(store),
     )));
-    for tool in crate::agent::tools::goal::goal_tools(root.to_path_buf(), Arc::clone(store)) {
+    for tool in
+        crate::agent::tools::goal::goal_tools(root.to_path_buf(), Arc::clone(store), tool_mode)
+    {
         registry.register(tool);
     }
     registry.register(Box::new(SearchFunctionsTool::new(

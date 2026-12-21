@@ -7,6 +7,12 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// Default character budget for one `goal show` page.
+///
+/// A 135k-char goal is the failure this bound exists for; the outline plus the
+/// footer let an agent read the rest with `--offset`.
+pub const GOAL_PAGE_CHARS: usize = 12_000;
+
 /// Top-level argument parser: a subcommand, or a bare target that implies `open`.
 ///
 /// The `open` flags are repeated at the top level so `fnscope ./src --port 4311`
@@ -167,6 +173,19 @@ pub enum Commands {
         db: Option<PathBuf>,
     },
 
+    /// One compact read of the active goal, skills, schemas, drafts and plans.
+    Snapshot {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Create a project and record its intended stack before any code exists.
     Create {
         /// Directory to create (an existing directory or a missing leaf).
@@ -211,8 +230,8 @@ pub enum Commands {
 
     /// Audit a project's blueprint, schemas and drafts for deterministic gaps.
     Check {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// SQLite store path; defaults to the per-user data directory.
@@ -226,8 +245,8 @@ pub enum Commands {
 
     /// Plan or write generated source files from the blueprint.
     Generate {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Build the plan only and write nothing.
@@ -282,21 +301,21 @@ pub enum Commands {
 
     /// Import and manage the user-owned project goal and its edit proposals.
     Goal {
-        /// One goal operation (`list`, `import`, `show`, `approve`, `reject`).
+        /// One goal operation (`list`, `import`, `show`, `propose`, `approve`, `reject`).
         #[command(subcommand)]
         command: GoalCommands,
     },
 
-    /// List and import detachable planning skills.
+    /// List, read and import detachable planning skills.
     Skill {
-        /// One skill operation (`list`, `import`).
+        /// One skill operation (`list`, `get`, `import`).
         #[command(subcommand)]
         command: SkillCommands,
     },
 
-    /// List goal-driven per-patch plans.
+    /// List, read, save and delete goal-driven per-patch plans.
     Plan {
-        /// One plan operation (`list`).
+        /// One plan operation (`list`, `get`, `upsert`, `delete`).
         #[command(subcommand)]
         command: PlanCommands,
     },
@@ -308,9 +327,9 @@ pub enum Commands {
         command: TypeCommands,
     },
 
-    /// List and show project annotations (read-only in CLI v1).
+    /// List, show and progress project annotations.
     Annotation {
-        /// One annotation operation (`list`, `show`).
+        /// One annotation operation (`list`, `show`, `reply`, `progress`).
         #[command(subcommand)]
         command: AnnotationCommands,
     },
@@ -321,6 +340,13 @@ pub enum Commands {
         #[command(subcommand)]
         command: ChangeCommands,
     },
+
+    /// List and call the workspace server's native tool dispatcher.
+    Tool {
+        /// One tool operation (`list`, `call`).
+        #[command(subcommand)]
+        command: ToolCommands,
+    },
 }
 
 /// Goal subcommands; import accepts JSON (`title`, `intent`, `constraints`) or plain text.
@@ -328,8 +354,8 @@ pub enum Commands {
 pub enum GoalCommands {
     /// List every goal in a project and the active goal pointer.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -340,8 +366,8 @@ pub enum GoalCommands {
     },
     /// Import a goal file and activate it.
     Import {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Goal file: JSON or plain text (first line title, rest intent).
         #[arg(long, value_name = "FILE")]
@@ -354,13 +380,41 @@ pub enum GoalCommands {
         json: bool,
     },
     /// Show one goal with revisions and plans (default: the active goal).
+    ///
+    /// The goal intent is paged by characters: at most `--limit` (default
+    /// 12000) chars from the 1-based `--offset` (default 1, `0` is treated as
+    /// 1), with an outline and a paging recipe when the goal does not fit.
     Show {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Goal id; defaults to the active goal.
         #[arg(long, value_name = "ID")]
         goal_id: Option<String>,
+        /// 1-based character offset into the goal intent text (0 is treated as 1).
+        #[arg(long, value_name = "N", default_value_t = 1)]
+        offset: usize,
+        /// Maximum characters of the goal intent to print.
+        #[arg(long, value_name = "N", default_value_t = GOAL_PAGE_CHARS)]
+        limit: usize,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Propose a goal edit; the user must approve it before it becomes live.
+    Propose {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Goal id; defaults to the active goal.
+        #[arg(long, value_name = "ID")]
+        goal_id: Option<String>,
+        /// Goal file: JSON (`title`, `intent`, `constraints`) or plain text; `-` reads stdin.
+        #[arg(long, value_name = "FILE|-")]
+        file: PathBuf,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
@@ -370,8 +424,8 @@ pub enum GoalCommands {
     },
     /// Approve a proposed goal revision.
     Approve {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Goal id.
         #[arg(long, value_name = "ID")]
@@ -388,8 +442,8 @@ pub enum GoalCommands {
     },
     /// Reject a proposed goal revision.
     Reject {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Goal id.
         #[arg(long, value_name = "ID")]
@@ -411,8 +465,8 @@ pub enum GoalCommands {
 pub enum SkillCommands {
     /// List the builtin and custom skills and the active skill.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -423,8 +477,8 @@ pub enum SkillCommands {
     },
     /// Import a custom skill from JSON or plain text and select it.
     Import {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Skill file: JSON (`name`, `description`, `instructions`) or plain text.
         #[arg(long, value_name = "FILE")]
@@ -436,19 +490,76 @@ pub enum SkillCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Read one skill by id or name with its full instructions.
+    Get {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Skill id or display name.
+        skill: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
-/// Plan subcommands.
+/// Plan subcommands; upsert takes the same PlanRecord JSON the HTTP route takes.
 #[derive(Debug, Subcommand)]
 pub enum PlanCommands {
     /// List saved plans, optionally for one goal.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Filter plans by goal id; defaults to every plan.
         #[arg(long, value_name = "ID")]
         goal_id: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read one plan with its ordered patches.
+    Get {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Plan id.
+        plan_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or replace a plan from PlanRecord JSON.
+    Upsert {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Plan JSON file, or `-` for stdin.
+        #[arg(long, value_name = "FILE|-")]
+        file: PathBuf,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete one plan and its patches.
+    Delete {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Plan id.
+        plan_id: String,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
         db: Option<PathBuf>,
@@ -463,8 +574,8 @@ pub enum PlanCommands {
 pub enum TypeCommands {
     /// List every type/model definition in a project.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -475,8 +586,8 @@ pub enum TypeCommands {
     },
     /// Show one type/model definition by id.
     Show {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Type/model id.
         #[arg(long = "id", value_name = "ID")]
@@ -490,13 +601,13 @@ pub enum TypeCommands {
     },
 }
 
-/// Annotation subcommands (read-only parity v1; apply/resolve stay API/browser).
+/// Annotation subcommands; apply/resolve stay API/browser.
 #[derive(Debug, Subcommand)]
 pub enum AnnotationCommands {
     /// List annotations with exact status counts; optional status filter.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Status filter: active, open, stale, resolved, dismissed or all.
         #[arg(long, value_name = "STATUS", default_value = "all")]
@@ -510,11 +621,42 @@ pub enum AnnotationCommands {
     },
     /// Show one annotation with replies and planned proposals.
     Show {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Annotation id.
         #[arg(long = "id", value_name = "ID")]
+        annotation_id: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a planned proposal reply to an active annotation.
+    Reply {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Annotation id.
+        annotation_id: String,
+        /// Reply body describing the planned change.
+        #[arg(long, value_name = "TEXT")]
+        body: String,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark an active annotation as being worked on (status in_progress).
+    Progress {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+        /// Annotation id.
         annotation_id: String,
         /// SQLite store path; defaults to the per-user data directory.
         #[arg(long, value_name = "FILE")]
@@ -530,8 +672,8 @@ pub enum AnnotationCommands {
 pub enum ChangeCommands {
     /// List Change Blueprints with status counts.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Status filter: all, preview, applied, promoted, rejected or stale.
         #[arg(long, value_name = "STATUS", default_value = "all")]
@@ -545,8 +687,8 @@ pub enum ChangeCommands {
     },
     /// Show one Change Blueprint with its targeted patches.
     Show {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
         /// Change Blueprint id.
         #[arg(long = "id", value_name = "ID")]
@@ -565,8 +707,8 @@ pub enum ChangeCommands {
 pub enum SchemaCommands {
     /// List every schema in a project, in creation order.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// SQLite store path; defaults to the per-user data directory.
@@ -580,8 +722,8 @@ pub enum SchemaCommands {
 
     /// Create a schema from a JSON body.
     Create {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Schema JSON, `@file`, or `-` for stdin.
@@ -599,8 +741,8 @@ pub enum SchemaCommands {
 
     /// Read one schema by id.
     Get {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Stable schema id.
@@ -617,8 +759,8 @@ pub enum SchemaCommands {
 
     /// Replace a schema's fields and relations from a JSON body.
     Update {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Schema JSON with its `id`, `@file`, or `-` for stdin.
@@ -636,8 +778,8 @@ pub enum SchemaCommands {
 
     /// Delete one schema while no other schema points at it.
     Delete {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Stable schema id.
@@ -654,8 +796,8 @@ pub enum SchemaCommands {
 
     /// List function-to-schema touchpoints inferred by the last scan.
     Links {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// SQLite store path; defaults to the per-user data directory.
@@ -673,8 +815,8 @@ pub enum SchemaCommands {
 pub enum DraftCommands {
     /// List every draft in a project, in creation order.
     List {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// SQLite store path; defaults to the per-user data directory.
@@ -688,8 +830,8 @@ pub enum DraftCommands {
 
     /// Create a draft from a JSON body.
     Create {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Draft JSON, `@file`, or `-` for stdin.
@@ -707,8 +849,8 @@ pub enum DraftCommands {
 
     /// Read one draft by id.
     Get {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Stable draft id (`fn_` prefix).
@@ -725,8 +867,8 @@ pub enum DraftCommands {
 
     /// Replace a draft's inputs, steps and edges from a JSON body.
     Update {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Draft JSON with its `id`, `@file`, or `-` for stdin.
@@ -744,8 +886,8 @@ pub enum DraftCommands {
 
     /// Delete one draft and its child rows.
     Delete {
-        /// Project directory.
-        #[arg(long, value_name = "DIR")]
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
         path: PathBuf,
 
         /// Stable draft id (`fn_` prefix).
@@ -758,6 +900,131 @@ pub enum DraftCommands {
         /// Print the result as a single JSON object.
         #[arg(long)]
         json: bool,
+    },
+
+    /// Wire a draft function to a schema or a peer draft.
+    Edge {
+        /// Project directory; defaults to FNSCOPE_SCOPE (a path or scope id).
+        #[arg(long, value_name = "DIR", env = "FNSCOPE_SCOPE")]
+        path: PathBuf,
+
+        /// Draft function that owns the edge.
+        #[arg(long = "fn-id", value_name = "ID")]
+        fn_id: String,
+
+        /// Target kind: `schema` or `draft`.
+        #[arg(long, value_name = "schema|draft", default_value = "schema")]
+        target_kind: String,
+
+        /// Target schema or draft id.
+        #[arg(long, value_name = "ID")]
+        target_id: String,
+
+        /// Relation kind, e.g. `reads`, `mutates` or `calls`.
+        #[arg(long, value_name = "KIND")]
+        kind: String,
+
+        /// Optional display label.
+        #[arg(long, value_name = "L")]
+        label: Option<String>,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+
+        /// Print the result as a single JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Dispatcher commands for CLI tool mode; backed by the running workspace server.
+#[derive(Debug, Subcommand)]
+pub enum ToolCommands {
+    /// List the native tool names for one scope, compact by default.
+    List {
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print the raw JSON catalog instead of the compact grouped list.
+        #[arg(long)]
+        json: bool,
+        /// Only list one namespace group, e.g. `blueprint`.
+        #[arg(long, value_name = "NAMESPACE")]
+        group: Option<String>,
+        /// Case-insensitive substring filter over tool names and descriptions.
+        #[arg(long, value_name = "TERM")]
+        search: Option<String>,
+    },
+    /// Print compact specs (fields and examples) for one or more tools.
+    ///
+    /// Names accept `blueprint.upsertSchema`, `blueprint_upsertSchema`,
+    /// `fnscope_blueprint_upsertSchema` and unambiguous suffixes like
+    /// `upsertSchema`. Exits non-zero only when no requested name resolves.
+    Describe {
+        /// One or more tool names; all are fetched in one call.
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+        /// Print structured JSON (with the full input schema) instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Call one native tool through the workspace server.
+    Call {
+        /// Canonical tool name, e.g. `goal.get`.
+        name: String,
+        /// Arguments JSON, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-", conflicts_with = "file")]
+        json: Option<String>,
+        /// Arguments JSON file, or `-` for stdin.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+    },
+    /// Run a JSON array of tool calls in order, binding ids from earlier results.
+    ///
+    /// Each step is `{"as": "user", "tool": "blueprint.upsertSchema", "args": {...}}`;
+    /// `as` is optional, and later steps interpolate earlier results with
+    /// `"$user.schemaId"` inside any string. Stops at the first failed call.
+    Batch {
+        /// Calls JSON array, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-", conflicts_with = "file")]
+        json: Option<String>,
+        /// Calls JSON file, or `-` for stdin.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
     },
 }
 
@@ -1530,5 +1797,301 @@ mod tests {
             }
             other => panic!("expected plan list, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn goal_show_accepts_paging_flags() {
+        let cli = Cli::try_parse_from([
+            "fnscope", "goal", "show", "--path", "app", "--offset", "120", "--limit", "50",
+        ])
+        .expect("goal show paging parses");
+        match cli.command.expect("goal is a subcommand") {
+            Commands::Goal {
+                command: GoalCommands::Show { offset, limit, .. },
+            } => {
+                assert_eq!(offset, 120);
+                assert_eq!(limit, 50);
+            }
+            other => panic!("expected goal show, got {other:?}"),
+        }
+
+        let defaults =
+            Cli::try_parse_from(["fnscope", "goal", "show", "--path", "app"]).expect("defaults");
+        match defaults.command.expect("goal is a subcommand") {
+            Commands::Goal {
+                command: GoalCommands::Show { offset, limit, .. },
+            } => {
+                assert_eq!(offset, 1);
+                assert_eq!(limit, GOAL_PAGE_CHARS);
+            }
+            other => panic!("expected goal show, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn native_verb_subcommands_parse_ids_files_and_flags() {
+        let propose = Cli::try_parse_from([
+            "fnscope",
+            "goal",
+            "propose",
+            "--path",
+            "app",
+            "--goal-id",
+            "goal_1",
+            "--file",
+            "-",
+            "--json",
+        ])
+        .expect("goal propose parses");
+        assert!(matches!(
+            propose.command.expect("goal subcommand"),
+            Commands::Goal {
+                command: GoalCommands::Propose { goal_id: Some(id), file, json: true, .. }
+            } if id == "goal_1" && file == PathBuf::from("-")
+        ));
+
+        let skill = Cli::try_parse_from(["fnscope", "skill", "get", "--path", "app", "Reviewer"])
+            .expect("skill get parses");
+        assert!(matches!(
+            skill.command.expect("skill subcommand"),
+            Commands::Skill {
+                command: SkillCommands::Get { skill, .. }
+            } if skill == "Reviewer"
+        ));
+
+        let get = Cli::try_parse_from(["fnscope", "plan", "get", "--path", "app", "plan_1"])
+            .expect("plan get parses");
+        assert!(matches!(
+            get.command.expect("plan subcommand"),
+            Commands::Plan {
+                command: PlanCommands::Get { plan_id, .. }
+            } if plan_id == "plan_1"
+        ));
+
+        let upsert = Cli::try_parse_from([
+            "fnscope",
+            "plan",
+            "upsert",
+            "--path",
+            "app",
+            "--file",
+            "plan.json",
+        ])
+        .expect("plan upsert parses");
+        assert!(matches!(
+            upsert.command.expect("plan subcommand"),
+            Commands::Plan {
+                command: PlanCommands::Upsert { file, .. }
+            } if file == PathBuf::from("plan.json")
+        ));
+
+        let delete = Cli::try_parse_from(["fnscope", "plan", "delete", "--path", "app", "plan_1"])
+            .expect("plan delete parses");
+        assert!(matches!(
+            delete.command.expect("plan subcommand"),
+            Commands::Plan {
+                command: PlanCommands::Delete { plan_id, .. }
+            } if plan_id == "plan_1"
+        ));
+
+        let edge = Cli::try_parse_from([
+            "fnscope",
+            "draft",
+            "edge",
+            "--path",
+            "app",
+            "--fn-id",
+            "fn_1",
+            "--target-kind",
+            "draft",
+            "--target-id",
+            "fn_2",
+            "--kind",
+            "calls",
+            "--label",
+            "invokes",
+        ])
+        .expect("draft edge parses");
+        assert!(matches!(
+            edge.command.expect("draft subcommand"),
+            Commands::Draft {
+                command: DraftCommands::Edge {
+                    fn_id,
+                    target_kind,
+                    target_id,
+                    kind,
+                    label: Some(label),
+                    ..
+                }
+            } if fn_id == "fn_1"
+                && target_kind == "draft"
+                && target_id == "fn_2"
+                && kind == "calls"
+                && label == "invokes"
+        ));
+
+        let reply = Cli::try_parse_from([
+            "fnscope",
+            "annotation",
+            "reply",
+            "--path",
+            "app",
+            "annotation_1",
+            "--body",
+            "planned fix",
+        ])
+        .expect("annotation reply parses");
+        assert!(matches!(
+            reply.command.expect("annotation subcommand"),
+            Commands::Annotation {
+                command: AnnotationCommands::Reply { annotation_id, body, .. }
+            } if annotation_id == "annotation_1" && body == "planned fix"
+        ));
+
+        let progress = Cli::try_parse_from([
+            "fnscope",
+            "annotation",
+            "progress",
+            "--path",
+            "app",
+            "annotation_1",
+        ])
+        .expect("annotation progress parses");
+        assert!(matches!(
+            progress.command.expect("annotation subcommand"),
+            Commands::Annotation {
+                command: AnnotationCommands::Progress { annotation_id, .. }
+            } if annotation_id == "annotation_1"
+        ));
+    }
+
+    #[test]
+    fn tool_subcommands_parse_scope_server_and_json_inputs() {
+        let list = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "list",
+            "--scope",
+            "project-demo",
+            "--server",
+            "http://127.0.0.1:4311",
+            "--json",
+        ])
+        .expect("tool list parses");
+        match list.command.expect("tool is a subcommand") {
+            Commands::Tool {
+                command:
+                    ToolCommands::List {
+                        scope,
+                        server,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(scope.as_deref(), Some("project-demo"));
+                assert_eq!(server.as_deref(), Some("http://127.0.0.1:4311"));
+                assert!(json);
+            }
+            other => panic!("expected tool list, got {other:?}"),
+        }
+
+        let call = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "call",
+            "goal.get",
+            "--json",
+            "-",
+            "--scope",
+            "project-demo",
+        ])
+        .expect("tool call parses");
+        match call.command.expect("tool is a subcommand") {
+            Commands::Tool {
+                command:
+                    ToolCommands::Call {
+                        name,
+                        json,
+                        file,
+                        scope,
+                        ..
+                    },
+            } => {
+                assert_eq!(name, "goal.get");
+                assert_eq!(json.as_deref(), Some("-"));
+                assert!(file.is_none());
+                assert_eq!(scope.as_deref(), Some("project-demo"));
+            }
+            other => panic!("expected tool call, got {other:?}"),
+        }
+
+        let file =
+            Cli::try_parse_from(["fnscope", "tool", "call", "goal.get", "--file", "args.json"])
+                .expect("tool call file parses");
+        assert!(matches!(
+            file.command.expect("tool subcommand"),
+            Commands::Tool {
+                command: ToolCommands::Call { file: Some(file), json: None, .. }
+            } if file == PathBuf::from("args.json")
+        ));
+
+        assert!(
+            Cli::try_parse_from([
+                "fnscope",
+                "tool",
+                "call",
+                "goal.get",
+                "--json",
+                "{}",
+                "--file",
+                "args.json",
+            ])
+            .is_err(),
+            "--json and --file must conflict"
+        );
+
+        let filtered = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "list",
+            "--group",
+            "blueprint",
+            "--search",
+            "upsert",
+        ])
+        .expect("filtered list parses");
+        match filtered.command.expect("tool subcommand") {
+            Commands::Tool {
+                command: ToolCommands::List { group, search, .. },
+            } => {
+                assert_eq!(group.as_deref(), Some("blueprint"));
+                assert_eq!(search.as_deref(), Some("upsert"));
+            }
+            other => panic!("expected filtered list, got {other:?}"),
+        }
+
+        let describe = Cli::try_parse_from([
+            "fnscope",
+            "tool",
+            "describe",
+            "blueprint.upsertSchema",
+            "upsertDraft",
+            "--json",
+        ])
+        .expect("tool describe parses");
+        match describe.command.expect("tool subcommand") {
+            Commands::Tool {
+                command: ToolCommands::Describe { names, json, .. },
+            } => {
+                assert_eq!(names, vec!["blueprint.upsertSchema", "upsertDraft"]);
+                assert!(json);
+            }
+            other => panic!("expected tool describe, got {other:?}"),
+        }
+
+        assert!(
+            Cli::try_parse_from(["fnscope", "tool", "describe"]).is_err(),
+            "describe needs at least one name"
+        );
     }
 }

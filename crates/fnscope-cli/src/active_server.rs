@@ -33,8 +33,11 @@ impl std::error::Error for RouteUnavailable {}
 /// The record is only trusted after a bounded `GET /api/health` returns the
 /// fnscope marker, the same workspace version and the same embedded UI hash.
 /// A healthy but older server is not reused: its bundle is exactly what the
-/// cache/build-drift guard exists to reject.
+/// cache/build-drift guard exists to reject. An omitted `db` falls back to
+/// `FNSCOPE_DB`, so a CLI-mode shell session finds the same server as the UI.
 pub fn resolve(db: Option<&Path>) -> Option<ActiveServer> {
+    let db = db.map(Path::to_path_buf).or_else(crate::env_db);
+    let db = db.as_deref();
     let path = fnscope_store::active_server_path(db);
     let server = match fnscope_store::read_active_server(&path) {
         Ok(Some(server)) => server,
@@ -154,7 +157,12 @@ pub fn refresh_remote(port: u16) -> Result<()> {
     Ok(())
 }
 
-/// Sends one schema request to an active server and returns its status and JSON body.
+/// Loopback base URL for one workspace server port.
+pub fn loopback_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Sends one request to an active server and returns its status and JSON body.
 ///
 /// A non-JSON error page is wrapped as `{"error": "<text>"}` so callers can surface
 /// the server's message instead of a parser failure.
@@ -164,15 +172,49 @@ pub fn scoped_request(
     path_and_query: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<(u16, serde_json::Value)> {
-    let url = format!("http://127.0.0.1:{port}{path_and_query}");
+    request_json(&loopback_url(port), method, path_and_query, body)
+}
+
+/// Sends one JSON request to an explicit base URL (e.g. `FNSCOPE_SERVER_URL`).
+///
+/// This is the one HTTP shape every forwarding command uses, so `--server`
+/// reaches the same routes as the active-server record.
+pub fn request_json(
+    base_url: &str,
+    method: &str,
+    path_and_query: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value)> {
+    send_json(agent(), base_url, method, path_and_query, body)
+}
+
+/// Sends one dispatcher request; tool calls may generate code or scan for minutes.
+pub fn dispatch_request(
+    base_url: &str,
+    method: &str,
+    path_and_query: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value)> {
+    send_json(dispatch_agent(), base_url, method, path_and_query, body)
+}
+
+/// Shared request body: status and parsed JSON, with non-JSON pages wrapped.
+fn send_json(
+    agent: &ureq::Agent,
+    base_url: &str,
+    method: &str,
+    path_and_query: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value)> {
+    let url = format!("{}{path_and_query}", base_url.trim_end_matches('/'));
     let fallback = serde_json::Value::Null;
     let payload = body.unwrap_or(&fallback);
     let mut response = match method {
-        "GET" => agent().get(&url).call(),
-        "POST" => agent().post(&url).send_json(payload),
-        "PUT" => agent().put(&url).send_json(payload),
-        "DELETE" => agent().delete(&url).call(),
-        other => anyhow::bail!("unsupported schema method {other}"),
+        "GET" => agent.get(&url).call(),
+        "POST" => agent.post(&url).send_json(payload),
+        "PUT" => agent.put(&url).send_json(payload),
+        "DELETE" => agent.delete(&url).call(),
+        other => anyhow::bail!("unsupported HTTP method {other}"),
     }
     .map_err(|error| anyhow::anyhow!("{method} {url} failed: {error}"))?;
     let status = response.status().as_u16();
@@ -183,6 +225,23 @@ pub fn scoped_request(
     let value =
         serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "error": text.trim() }));
     Ok((status, value))
+}
+
+/// Reads a running server's default scope id from `/api/scopes`.
+pub fn default_scope(port: u16) -> Option<String> {
+    default_scope_at(&loopback_url(port))
+}
+
+/// Same as [`default_scope`] for an explicit base URL.
+pub fn default_scope_at(base_url: &str) -> Option<String> {
+    let (status, value) = request_json(base_url, "GET", "/api/scopes", None).ok()?;
+    if status != 200 {
+        return None;
+    }
+    value
+        .get("defaultScope")
+        .and_then(|id| id.as_str())
+        .map(str::to_owned)
 }
 
 /// Reports whether the live server lists a scope id; `None` when the probe fails.
@@ -229,13 +288,22 @@ pub(crate) fn get_json(port: u16, path_and_query: &str) -> Result<serde_json::Va
 /// Shared timeout-bounded HTTP client; every call targets a local loopback server.
 fn agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(1)))
-            .http_status_as_error(false)
-            .build();
-        ureq::Agent::new_with_config(config)
-    })
+    AGENT.get_or_init(|| agent_with_timeout(Duration::from_secs(1)))
+}
+
+/// Dispatcher client: the same shape with room for a real tool run.
+fn dispatch_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| agent_with_timeout(Duration::from_secs(120)))
+}
+
+/// Builds one agent with a global timeout and HTTP statuses kept as values.
+fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 /// Pulls a readable `error` field from a JSON body, else a trimmed slice.

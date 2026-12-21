@@ -351,6 +351,16 @@ const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'ai-status'
 );
 const {
+  TOOL_MODES,
+  TOOL_MODE_HELP,
+  TOOL_MODE_LABEL,
+  normalizeToolMode,
+  toolModeBadge,
+  toolModeBinaryStatus,
+  toolModeEnvOverrideNote,
+  toolModeSwitchWarning,
+} = await bundle('src/lib/toolMode.ts', 'tool-mode');
+const {
   activeVariantLabel,
   filterModels,
   groupModels,
@@ -421,7 +431,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher } = await bundle(
+const { applyBlueprintPatch, fetchAiSettings, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher, saveAiSettings } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -2487,6 +2497,24 @@ test('multi-step export keeps every message, thought and tool call whole in Mark
   assert.ok(!markdown.split('\n').some((line) => line.includes('{"ok":true,"status":"completed"')));
 });
 
+test('session export runtime carries the tool mode only when provided', () => {
+  const base = {
+    sessionId: 'session-mode',
+    scope: { id: 'scope-mode', label: 'Mode', rootDir: '.' },
+    turns: [],
+    mode: 'build',
+    access: 'full',
+    now: new Date('2026-12-19T00:00:00Z'),
+  };
+  assert.equal(buildSessionExport(base).runtime, undefined);
+  const exported = buildSessionExport({
+    ...base,
+    runtime: { agent: 'opencode', engineName: 'OpenCode', toolMode: 'both' },
+  });
+  assert.equal(exported.runtime.toolMode, 'both');
+  assert.match(renderSessionMarkdown(exported), /- Tool mode: both/);
+});
+
 test('engine session ids are shortened while the full id stays copyable', () => {
   assert.equal(shortenSessionId('ses_d7f6bd820ffe02XCuXISg5qwh3'), 'ses_d7f6bd\u2026qwh3');
   assert.equal(shortenSessionId('  short-id  '), 'short-id');
@@ -2552,6 +2580,126 @@ test('the AI header pill collapses the old badges into one honest state', () => 
     '\u2022\u2022\u2022\u2022\u2022\u2022'
   );
   assert.match(maskedKeyPlaceholder({ apiKeySet: false, apiKeyHint: null }), /sk-/);
+});
+
+test('tool mode selector copy and CLI status stay honest per mode', () => {
+  assert.deepEqual(TOOL_MODES, ['mcp', 'cli', 'both']);
+  assert.deepEqual(
+    TOOL_MODES.map((mode) => TOOL_MODE_LABEL[mode]),
+    ['MCP', 'CLI', 'Both']
+  );
+  assert.equal(
+    TOOL_MODE_HELP.mcp,
+    "Uses fnscope's MCP tool bridge. Full UI and permission integration."
+  );
+  assert.equal(
+    TOOL_MODE_HELP.cli,
+    'Unplugs MCP completely (zero MCP tool schemas) and instructs the assistant to use the fnscope CLI. Starts a fresh engine session.'
+  );
+  assert.equal(
+    TOOL_MODE_HELP.both,
+    'Keeps MCP enabled and also exposes the CLI (experimental; MCP schemas still sent).'
+  );
+  assert.equal(normalizeToolMode(undefined), 'mcp');
+  assert.equal(normalizeToolMode('cli'), 'cli');
+  assert.equal(normalizeToolMode('both'), 'both');
+  assert.equal(normalizeToolMode('invalid'), 'mcp');
+  assert.equal(toolModeBadge('mcp'), 'MCP');
+  assert.equal(toolModeBadge('cli'), 'CLI');
+  assert.equal(toolModeBadge('both'), 'Both');
+  assert.equal(toolModeBadge(undefined), '');
+
+  assert.equal(toolModeSwitchWarning('mcp', 'mcp'), null);
+  assert.match(toolModeSwitchWarning('cli', 'mcp'), /fresh engine session/);
+  assert.match(toolModeSwitchWarning('both', 'mcp'), /archive stays intact/);
+
+  assert.equal(toolModeBinaryStatus({ toolMode: 'mcp', cliAvailable: true }), null);
+  assert.deepEqual(
+    toolModeBinaryStatus({ toolMode: 'cli', cliAvailable: true, cliBinary: 'tools/fnscope' }),
+    { tone: 'ok', text: 'fnscope CLI: tools/fnscope' }
+  );
+  assert.deepEqual(
+    toolModeBinaryStatus({ toolMode: 'both', cliAvailable: false, cliReason: 'not on PATH' }),
+    { tone: 'err', text: 'fnscope CLI unavailable: not on PATH' }
+  );
+  assert.deepEqual(toolModeBinaryStatus({ toolMode: 'cli', cliAvailable: false }), {
+    tone: 'err',
+    text: 'fnscope CLI unavailable: fnscope binary not found',
+  });
+  assert.equal(toolModeEnvOverrideNote(false), null);
+  assert.match(toolModeEnvOverrideNote(true), /FNSCOPE_OPENCODE_TOOL_MODE/);
+});
+
+test('AI settings default the tool mode to MCP and round-trip CLI and Both', async () => {
+  const original = globalThis.fetch;
+  const requests = [];
+  let reply = {};
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), method: init?.method ?? 'GET', body: init?.body });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(reply),
+      json: async () => reply,
+    };
+  };
+  const base = {
+    configured: true,
+    apiKeySet: true,
+    apiKeyHint: null,
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'local',
+    enrichScans: false,
+    source: 'saved',
+    tokenCeiling: 200000,
+    compactionMode: 'deterministic',
+  };
+  try {
+    reply = base;
+    const missing = await fetchAiSettings();
+    assert.equal(missing.toolMode, 'mcp');
+    assert.equal(missing.toolModeEnvOverride, false);
+    assert.equal(missing.cliAvailable, false);
+    assert.equal(missing.cliBinary, '');
+
+    reply = {
+      ...base,
+      toolMode: 'cli',
+      toolModeEnvOverride: true,
+      cliAvailable: true,
+      cliBinary: ' tools/fnscope ',
+    };
+    const cli = await fetchAiSettings();
+    assert.equal(cli.toolMode, 'cli');
+    assert.equal(cli.toolModeEnvOverride, true);
+    assert.equal(cli.cliAvailable, true);
+    assert.equal(cli.cliBinary, 'tools/fnscope');
+
+    reply = { ...base, toolMode: 'both', cliAvailable: false, cliReason: 'fnscope not on PATH' };
+    const both = await fetchAiSettings();
+    assert.equal(both.toolMode, 'both');
+    assert.equal(both.cliReason, 'fnscope not on PATH');
+
+    reply = { ...base, toolMode: 'nonsense' };
+    assert.equal((await fetchAiSettings()).toolMode, 'mcp');
+
+    reply = { ...base, toolMode: 'cli' };
+    const saved = await saveAiSettings({
+      baseUrl: base.baseUrl,
+      model: base.model,
+      enrichScans: false,
+      tokenCeiling: 200000,
+      compactionMode: 'deterministic',
+      toolMode: 'cli',
+    });
+    assert.equal(saved.toolMode, 'cli');
+    const put = requests.at(-1);
+    assert.equal(put.url, '/api/ai/settings');
+    assert.equal(put.method, 'PUT');
+    assert.equal(JSON.parse(put.body).toolMode, 'cli');
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test('the assistant context badge is compact while the full line stays available', () => {

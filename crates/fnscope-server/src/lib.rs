@@ -160,6 +160,7 @@ impl AppState {
         ));
         opencode.set_engine_dir(&engines_dir);
         engines.apply_preference(&ai.settings.agent_runtime);
+        opencode.apply_tool_mode(&ai.settings.tool_mode);
         let registry = Arc::new(workspace::ScopeRegistry::new(config));
         let rescan = rescan::RescanCoordinator::new(registry.store(), Arc::clone(&registry));
         Self {
@@ -2270,6 +2271,12 @@ struct AgentToolCallRequest {
     /// Validated by the tool's own advertised schema at dispatch time.
     #[serde(default)]
     arguments: Value,
+    /// Turn mode the caller runs under; `plan` rejects mutating calls.
+    #[serde(default)]
+    mode: Option<String>,
+    /// Access level the caller runs under (`full` or `limited`).
+    #[serde(default)]
+    access: Option<String>,
 }
 
 /// Builds the native-tool bridge context for one registered project scope.
@@ -2311,6 +2318,7 @@ fn mcp_context(
         terminal: Arc::clone(&state.terminal),
         store,
         ui,
+        tool_mode: state.opencode.tool_mode(),
     })
 }
 
@@ -2359,16 +2367,49 @@ async fn scoped_agent_tool_call(
     if name.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "tool name is required".to_owned());
     }
+    // Unknown access levels are rejected so a typo never silently runs as full.
+    if let Some(access) = request.access.as_deref().map(str::trim) {
+        if !matches!(access, "" | "full" | "limited") {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("unknown access level: {access}"),
+            );
+        }
+    }
     let arguments = if request.arguments.is_null() {
         json!({})
     } else {
         request.arguments
     };
+    let mutating = agent::opencode::tool_is_mutating(&name, &arguments);
+    // Plan mode is read-only: the stateless route cannot ask for an approval, so
+    // reject a mutating call instead of dispatching it silently.
+    if request
+        .mode
+        .as_deref()
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("plan"))
+        && mutating
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            format!("tool {name} mutates the project and plan mode is read-only"),
+        );
+    }
     let called =
         tokio::task::spawn_blocking(move || agent::mcp_bridge::call_tool(&ctx, &name, arguments))
             .await;
     match called {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if mutating && ok {
+                // A CLI dispatcher call does not ride the OpenCode SSE rescan path;
+                // refresh now so the graph and UI reflect the mutation.
+                let coordinator = Arc::clone(&state.rescan);
+                let _ =
+                    tokio::task::spawn_blocking(move || coordinator.rescan_all("agent-tool")).await;
+            }
+            Json(value).into_response()
+        }
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("agent tool call task failed: {error}"),
@@ -2802,6 +2843,7 @@ fn reload_ai(state: &AppState) {
     state
         .engines
         .apply_preference(&runtime.settings.agent_runtime);
+    state.opencode.apply_tool_mode(&runtime.settings.tool_mode);
     *state
         .ai
         .write()
@@ -2819,6 +2861,12 @@ fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
     let engines = state.engines.list();
     view.agent_runtime = engines.active;
     view.agent_runtime_preference = engines.preference;
+    view.tool_mode = state.opencode.tool_mode();
+    view.tool_mode_env_override = state.opencode.tool_mode_env_override().is_some();
+    let (cli_available, cli_binary, cli_reason) = agent::opencode::fnscope_cli_status();
+    view.cli_available = cli_available;
+    view.cli_binary = cli_binary;
+    view.cli_reason = cli_reason;
     view.opencode_available = opencode.available;
     view.opencode_binary = opencode.binary;
     view.opencode_reason = opencode.reason;
@@ -7887,6 +7935,66 @@ mod tests {
 
         let empty = body_json(call(app, schema_request("GET", &base, None)).await).await;
         assert_eq!(empty["schemas"].as_array().expect("array").len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_tool_call_route_rejects_bad_access_and_plan_mutations() {
+        let dir = std::env::temp_dir().join(format!(
+            "fnscope-agent-tool-call-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir must be creatable");
+        let (app, scope_id) = schema_project_app(&dir).await;
+        let url = format!("/api/scopes/{scope_id}/agent/tools/call");
+
+        let bad_access = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &url,
+                Some(json!({ "name": "goal.list", "arguments": {}, "access": "owner" })),
+            ),
+        )
+        .await;
+        assert_eq!(bad_access.status(), StatusCode::BAD_REQUEST);
+        assert!(body_json(bad_access).await["error"]
+            .as_str()
+            .expect("error text")
+            .contains("unknown access level"));
+
+        let plan_mutation = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &url,
+                Some(json!({
+                    "name": "workspace.write_file",
+                    "arguments": { "path": "README.md", "content": "x" },
+                    "mode": "plan"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(plan_mutation.status(), StatusCode::FORBIDDEN);
+        assert!(body_json(plan_mutation).await["error"]
+            .as_str()
+            .expect("error text")
+            .contains("plan mode is read-only"));
+        assert!(!dir.join("demo").join("README.md").exists());
+
+        let plan_read = call(
+            app.clone(),
+            schema_request(
+                "POST",
+                &url,
+                Some(json!({ "name": "goal.list", "arguments": {}, "mode": "plan" })),
+            ),
+        )
+        .await;
+        assert_eq!(plan_read.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

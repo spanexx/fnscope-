@@ -2,15 +2,17 @@
 
 mod active_server;
 mod cli;
+mod input;
 mod launch;
 mod mcp;
 mod source;
+mod tool;
 mod workspace;
 
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context, Result};
@@ -20,7 +22,8 @@ use fnscope_enrich::{CachedEnricher, EnrichCacheStore, Enricher, FileCache, Noop
 use fnscope_model::{DraftFnRecord, EnrichCache, ProjectBlueprint, SchemaRecord};
 use fnscope_server::ai_settings::{self, AiSettings};
 use fnscope_store::{
-    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome, Store,
+    CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
+    ProjectSummary, Store,
 };
 
 use crate::active_server::ActiveServer;
@@ -29,6 +32,74 @@ use crate::cli::{
     PlanCommands, SchemaCommands, SkillCommands, TypeCommands,
 };
 use crate::workspace::WorkspaceSelection;
+
+/// Most outline headings printed for a paged goal.
+const GOAL_OUTLINE_MAX: usize = 100;
+
+/// Environment-supplied defaults, resolved once before any command runs.
+///
+/// The sidecar exports these in CLI tool mode so every shell call targets the
+/// same store, project and server as the UI; an explicit flag always wins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EnvDefaults {
+    /// `FNSCOPE_DB`: store path used when `--db` is omitted.
+    db: Option<PathBuf>,
+    /// `FNSCOPE_SCOPE`: project scope used when `--path`/`--scope` is omitted.
+    scope: Option<String>,
+    /// `FNSCOPE_SERVER_URL`: workspace server used when `--server` is omitted.
+    server_url: Option<String>,
+    /// `FNSCOPE_TURN_MODE`: plan or build, forwarded with dispatcher calls.
+    turn_mode: String,
+    /// `FNSCOPE_ACCESS`: full or limited, forwarded with dispatcher calls.
+    access: String,
+    /// `FNSCOPE_TOOL_MODE`: active tool interface (`mcp`, `cli` or `both`).
+    tool_mode: String,
+}
+
+impl EnvDefaults {
+    /// Reads the process environment.
+    fn from_env() -> Self {
+        Self::resolve(|name| std::env::var(name).ok())
+    }
+
+    /// Pure resolver so tests never mutate the process environment.
+    fn resolve(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let text = |name: &str| {
+            lookup(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            db: text("FNSCOPE_DB").map(PathBuf::from),
+            scope: text("FNSCOPE_SCOPE"),
+            server_url: text("FNSCOPE_SERVER_URL"),
+            turn_mode: text("FNSCOPE_TURN_MODE").unwrap_or_else(|| "build".to_owned()),
+            access: text("FNSCOPE_ACCESS").unwrap_or_else(|| "full".to_owned()),
+            tool_mode: text("FNSCOPE_TOOL_MODE").unwrap_or_else(|| "mcp".to_owned()),
+        }
+    }
+}
+
+/// Process-wide defaults; `main` initializes them before dispatch.
+pub(crate) fn defaults() -> &'static EnvDefaults {
+    static DEFAULTS: OnceLock<EnvDefaults> = OnceLock::new();
+    DEFAULTS.get_or_init(EnvDefaults::from_env)
+}
+
+/// `FNSCOPE_DB`, used as the fallback for every `--db`.
+pub(crate) fn env_db() -> Option<PathBuf> {
+    defaults().db.clone()
+}
+
+/// Explicit flag wins; the environment only fills an omitted value.
+fn resolve_db(flag: Option<PathBuf>, env: Option<PathBuf>) -> Option<PathBuf> {
+    flag.or(env)
+}
+
+/// Applies `FNSCOPE_DB` to one `--db` value.
+fn with_env_db(db: Option<PathBuf>) -> Option<PathBuf> {
+    resolve_db(db, env_db())
+}
 
 /// Scans a tree into the store, or into `--out` when a file was requested.
 pub fn run_scan(
@@ -41,6 +112,7 @@ pub fn run_scan(
     excludes: Vec<String>,
 ) -> Result<()> {
     println!("scanning {} ...", target_dir.display());
+    let db = with_env_db(db);
     let source = source::resolve(&target_dir, db.as_deref())?;
     let options = build_options(source.scan_dir.clone(), include, excludes);
     let ai = load_ai(db.as_deref());
@@ -85,6 +157,7 @@ pub async fn run_open(
 ) -> Result<()> {
     let bind: SocketAddr = format!("{host}:{port}").parse()?;
     let invoke_mode = invoke.into();
+    let db = with_env_db(db);
     let ai = load_ai(db.as_deref());
     let enrich = enrich || (ai.enrich_scans && ai.configured());
     let store = open_store(db.clone())?;
@@ -141,15 +214,16 @@ pub async fn run_open(
     launch::serve_with_browser(config).await
 }
 
-/// Opens the store named by `--db`, or the per-user default.
+/// Opens the store named by `--db` (or `FNSCOPE_DB`), or the per-user default.
 fn open_store(db: Option<PathBuf>) -> Result<Arc<Store>> {
-    let path = db.unwrap_or_else(fnscope_store::default_path);
+    let path = with_env_db(db).unwrap_or_else(fnscope_store::default_path);
     Ok(Arc::new(Store::open(path)?))
 }
 
 /// Reads the browser-saved AI settings, falling back to env/defaults on error.
 fn load_ai(db: Option<&Path>) -> AiSettings {
-    let path = ai_settings::config_path(db);
+    let db = resolve_db(db.map(Path::to_path_buf), env_db());
+    let path = ai_settings::config_path(db.as_deref());
     ai_settings::effective(&path).unwrap_or_else(|error| {
         eprintln!("warning: {error}; using environment/default AI settings");
         ai_settings::defaults()
@@ -324,6 +398,205 @@ fn run_forget(target_dir: PathBuf, db: Option<PathBuf>) -> Result<()> {
         println!("no stored project for {}", target_dir.display());
     }
     Ok(())
+}
+
+/// Longest intent preview printed by `snapshot`.
+const SNAPSHOT_INTENT_CHARS: usize = 400;
+
+/// One compact read of the active goal, skills, schemas, drafts and plans.
+fn run_snapshot(path: PathBuf, db: Option<PathBuf>, json: bool) -> Result<()> {
+    let (_, root) = schema_target(&path)?;
+    let store = open_store(db)?;
+    let body = snapshot_body(&store, Path::new(&root))?;
+    if json {
+        println!("{}", serde_json::to_string(&body)?);
+    } else {
+        print!("{}", render_snapshot(&body));
+    }
+    Ok(())
+}
+
+/// Collects the starting state once so text and `--json` cannot drift.
+fn snapshot_body(store: &Store, root: &Path) -> Result<serde_json::Value> {
+    let state = store.goal_state(root)?;
+    let goal = match state.active_goal_id.as_deref() {
+        Some(id) => store.get_goal(root, id)?,
+        None => None,
+    };
+    let skills = store.list_skills(root)?;
+    let active_skill = skills
+        .iter()
+        .find(|skill| skill.id == state.active_skill_id);
+    let schemas = store.list_schemas(root)?;
+    let drafts = store.list_drafts(root)?;
+    let plans = store.list_plans(root)?;
+    let intent = goal
+        .as_ref()
+        .map(|goal| goal.intent.clone())
+        .unwrap_or_default();
+    let intent_chars = intent.chars().count();
+    Ok(serde_json::json!({
+        "goal": goal.as_ref().map(|goal| serde_json::json!({
+            "id": goal.id,
+            "title": goal.title,
+            "revision": goal.revision,
+        })),
+        "intentPreview": clip_chars(&intent, SNAPSHOT_INTENT_CHARS),
+        "intentChars": intent_chars,
+        "intentTruncated": intent_chars > SNAPSHOT_INTENT_CHARS,
+        "activeSkillId": state.active_skill_id,
+        "activeSkillName": active_skill.map(|skill| skill.name.clone()).unwrap_or_default(),
+        "schemas": schemas.iter().map(|schema| serde_json::json!({
+            "id": schema.id,
+            "name": schema.name,
+            "fields": schema.fields.len(),
+            "relations": schema.relations.len(),
+        })).collect::<Vec<_>>(),
+        "drafts": drafts.iter().map(|draft| serde_json::json!({
+            "id": draft.id,
+            "name": draft.name,
+            "kind": draft.kind,
+            "inputs": draft.inputs.len(),
+            "steps": draft.steps.len(),
+            "edges": draft.edges.len(),
+        })).collect::<Vec<_>>(),
+        "plans": plans.iter().map(|plan| serde_json::json!({
+            "id": plan.id,
+            "title": plan.title,
+            "patches": plan.patches.len(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Renders the snapshot as terse lines: one header, one line per record id.
+fn render_snapshot(body: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let list = |key: &str| {
+        body.get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut lines = Vec::new();
+    match body.get("goal").filter(|goal| !goal.is_null()) {
+        Some(goal) => lines.push(format!(
+            "goal: {}  rev {}  {}",
+            text(goal, "id"),
+            goal.get("revision")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            text(goal, "title")
+        )),
+        None => lines.push("goal: none (import or create one first)".to_owned()),
+    }
+    let intent = text(body, "intentPreview");
+    if !intent.is_empty() {
+        lines.push(format!(
+            "intent: {}",
+            intent.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
+    }
+    if body
+        .get("intentTruncated")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        lines.push(format!(
+            "... INCOMPLETE: intent is {} chars; run `fnscope goal show` for the full goal and outline.",
+            body.get("intentChars")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        ));
+    }
+    lines.push(format!(
+        "skill: {}  {}",
+        text(body, "activeSkillId"),
+        text(body, "activeSkillName")
+    ));
+
+    let schemas = list("schemas");
+    if schemas.is_empty() {
+        lines.push("schemas (0): none".to_owned());
+    } else {
+        lines.push(format!("schemas ({}):", schemas.len()));
+        for schema in &schemas {
+            lines.push(format!(
+                "  {}  {}  {} fields, {} relations",
+                text(schema, "name"),
+                text(schema, "id"),
+                schema
+                    .get("fields")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                schema
+                    .get("relations")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+
+    let drafts = list("drafts");
+    if drafts.is_empty() {
+        lines.push("drafts (0): none".to_owned());
+    } else {
+        lines.push(format!("drafts ({}):", drafts.len()));
+        for draft in &drafts {
+            lines.push(format!(
+                "  {}  {}  {}  {} in, {} steps, {} edges",
+                text(draft, "name"),
+                text(draft, "id"),
+                text(draft, "kind"),
+                draft
+                    .get("inputs")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                draft
+                    .get("steps")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                draft
+                    .get("edges")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+
+    let plans = list("plans");
+    if plans.is_empty() {
+        lines.push("plans (0): none".to_owned());
+    } else {
+        lines.push(format!("plans ({}):", plans.len()));
+        for plan in &plans {
+            lines.push(format!(
+                "  {}  {}  {} patch(es)",
+                text(plan, "title"),
+                text(plan, "id"),
+                plan.get("patches")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+            ));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Char-safe clip with an ellipsis; the intent preview stays valid UTF-8.
+fn clip_chars(text: &str, max: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// Creates a project blueprint, forwarding to a healthy active server when one exists.
@@ -700,7 +973,116 @@ pub fn run_draft(command: DraftCommands) -> Result<()> {
             db,
             json,
         } => run_draft_delete(&path, &fn_id, db, json),
+        DraftCommands::Edge {
+            path,
+            fn_id,
+            target_kind,
+            target_id,
+            kind,
+            label,
+            db,
+            json,
+        } => run_draft_edge(
+            &path,
+            &fn_id,
+            &target_kind,
+            &target_id,
+            &kind,
+            label,
+            db,
+            json,
+        ),
     }
+}
+
+/// Wires one draft function to a schema or peer draft, deduplicating the edge.
+fn run_draft_edge(
+    path: &Path,
+    fn_id: &str,
+    target_kind: &str,
+    target_id: &str,
+    kind: &str,
+    label: Option<String>,
+    db: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let (_, root) = schema_target(path)?;
+    let store = open_store(db)?;
+    let root = Path::new(&root);
+    let target_kind = target_kind.trim().to_ascii_lowercase();
+    if target_kind != "schema" && target_kind != "draft" {
+        anyhow::bail!("--target-kind must be schema or draft");
+    }
+    let kind = kind.trim();
+    if kind.is_empty() {
+        anyhow::bail!("--kind is required");
+    }
+    let mut draft = store
+        .get_draft(root, fn_id)?
+        .ok_or_else(|| anyhow::anyhow!("unknown draft: {fn_id}"))?;
+    let target_exists = if target_kind == "draft" {
+        store
+            .list_drafts(root)?
+            .iter()
+            .any(|entry| entry.id == target_id)
+    } else {
+        store
+            .list_schemas(root)?
+            .iter()
+            .any(|entry| entry.id == target_id)
+    };
+    if !target_exists {
+        anyhow::bail!("unknown {target_kind}: {target_id}");
+    }
+    let existing = draft
+        .edges
+        .iter()
+        .find(|edge| {
+            edge.target_kind == target_kind && edge.target_id == target_id && edge.kind == kind
+        })
+        .map(|edge| edge.id.clone());
+    let (edge_id, created) = match existing {
+        Some(edge_id) => (edge_id, false),
+        None => {
+            draft.edges.push(fnscope_model::FnSchemaEdge {
+                id: String::new(),
+                fn_id: fn_id.to_owned(),
+                target_kind: target_kind.clone(),
+                target_id: target_id.to_owned(),
+                kind: kind.to_owned(),
+                label,
+            });
+            let saved = store.upsert_draft(root, &draft)?;
+            let edge_id = saved
+                .edges
+                .iter()
+                .find(|edge| {
+                    edge.target_kind == target_kind
+                        && edge.target_id == target_id
+                        && edge.kind == kind
+                })
+                .map(|edge| edge.id.clone())
+                .unwrap_or_default();
+            (edge_id, true)
+        }
+    };
+    let body = serde_json::json!({
+        "ok": true,
+        "fnId": fn_id,
+        "edgeId": edge_id,
+        "targetKind": target_kind,
+        "targetId": target_id,
+        "kind": kind,
+        "created": created,
+    });
+    if json {
+        println!("{}", serde_json::to_string(&body)?);
+    } else if created {
+        println!("linked {fn_id} to {target_kind} {target_id} ({kind}) as {edge_id}");
+    } else {
+        println!("edge already exists: {edge_id}");
+    }
+    Ok(())
 }
 
 /// Runs one `fnscope goal` subcommand.
@@ -756,6 +1138,8 @@ pub fn run_goal(command: GoalCommands) -> Result<()> {
         GoalCommands::Show {
             path,
             goal_id,
+            offset,
+            limit,
             db,
             json,
         } => {
@@ -779,23 +1163,65 @@ pub fn run_goal(command: GoalCommands) -> Result<()> {
                 "revisions": revisions,
                 "plans": plans,
             });
-            if json {
-                println!("{}", serde_json::to_string(&body)?);
+            // Page the exact text the command already printed, so a 135k goal
+            // never floods one shell observation while small goals stay unchanged.
+            let full_text = if json {
+                serde_json::to_string(&body)?
             } else {
-                println!("{}  revision {}  {}", goal.id, goal.revision, goal.title);
-                println!("  intent: {}", goal.intent);
-                for revision in &revisions {
+                render_goal_text(&body)
+            };
+            let page = if json {
+                let keys: Vec<&str> = body
+                    .as_object()
+                    .map(|object| object.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                page_text(&full_text, offset, limit, json_outline(&full_text, &keys))
+            } else {
+                page_goal_text(&full_text, offset, limit)
+            };
+            if page.offset == 1 && !page.truncated {
+                println!("{full_text}");
+                return Ok(());
+            }
+            if json {
+                let goal_id = body
+                    .pointer("/goal/id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                println!(
+                    "{}",
+                    serde_json::to_string(&goal_page_json(&page, goal_id))?
+                );
+            } else {
+                print!("{}", page.content);
+                if !page.content.ends_with('\n') {
+                    println!();
+                }
+                if page.truncated {
                     println!(
-                        "  revision {}  {}  by {}",
-                        revision.revision, revision.status, revision.author
+                        "... truncated: showing {} of {} chars; rerun with --offset {} --limit {}",
+                        page.shown,
+                        page.total,
+                        page.next_offset(),
+                        page.limit
+                    );
+                } else {
+                    println!(
+                        "... end of goal: showing {} of {} chars from offset {}",
+                        page.shown, page.total, page.offset
                     );
                 }
-                for plan in &plans {
-                    println!("  plan {}  {} patch(es)", plan.title, plan.patches.len());
-                }
+                print_goal_outline(&page);
             }
             Ok(())
         }
+        GoalCommands::Propose {
+            path,
+            goal_id,
+            file,
+            db,
+            json,
+        } => run_goal_propose(&path, goal_id, &file, db, json),
         GoalCommands::Approve {
             path,
             goal_id,
@@ -837,17 +1263,304 @@ pub fn run_goal(command: GoalCommands) -> Result<()> {
     }
 }
 
+/// One markdown heading located inside the goal text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OutlineEntry {
+    heading: String,
+    line: usize,
+    offset: usize,
+}
+
+/// One bounded window of the goal text plus the outline of the whole text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GoalPage {
+    content: String,
+    offset: usize,
+    limit: usize,
+    shown: usize,
+    total: usize,
+    truncated: bool,
+    outline: Vec<OutlineEntry>,
+    outline_capped: bool,
+}
+
+impl GoalPage {
+    /// Offset for the next page; only meaningful when `truncated`.
+    fn next_offset(&self) -> usize {
+        self.offset + self.shown
+    }
+}
+
+/// Cuts one character window out of the goal text and outlines markdown headings.
+fn page_goal_text(text: &str, offset: usize, limit: usize) -> GoalPage {
+    page_text(text, offset, limit, markdown_outline(text))
+}
+
+/// Cuts one character window and keeps the pre-computed outline of the whole text.
+///
+/// Offsets are 1-based: `--offset 1` is the first character. `0` is clamped to `1`
+/// so callers that count already-shown characters still start at the beginning.
+fn page_text(text: &str, offset: usize, limit: usize, outline: Vec<OutlineEntry>) -> GoalPage {
+    let limit = limit.max(1);
+    let chars: Vec<char> = text.chars().collect();
+    let total = chars.len();
+    let offset = offset.max(1);
+    let start = offset.saturating_sub(1).min(total);
+    let end = start.saturating_add(limit).min(total);
+    let content: String = chars[start..end].iter().collect();
+    let mut outline = outline;
+    let outline_capped = outline.len() > GOAL_OUTLINE_MAX;
+    outline.truncate(GOAL_OUTLINE_MAX);
+    GoalPage {
+        content,
+        offset,
+        limit,
+        shown: end - start,
+        total,
+        truncated: end < total,
+        outline,
+        outline_capped,
+    }
+}
+
+/// Renders the human `goal show` text that paging applies to.
+///
+/// It mirrors the original one-line-per-item output, so a goal under the
+/// budget prints exactly what it printed before paging existed.
+fn render_goal_text(body: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let count = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    let goal = &body["goal"];
+    let revision = goal
+        .get("revision")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    let mut lines = vec![
+        format!(
+            "{}  revision {revision}  {}",
+            text(goal, "id"),
+            text(goal, "title")
+        ),
+        format!("  intent: {}", text(goal, "intent")),
+    ];
+    for revision in body["revisions"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  revision {}  {}  by {}",
+            revision
+                .get("revision")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            text(revision, "status"),
+            text(revision, "author")
+        ));
+    }
+    for plan in body["plans"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  plan {}  {} patch(es)",
+            text(plan, "title"),
+            count(plan, "patches")
+        ));
+    }
+    lines.join("\n")
+}
+
+/// Finds markdown headings at the start of a line with their character offsets.
+fn markdown_outline(text: &str) -> Vec<OutlineEntry> {
+    let mut entries = Vec::new();
+    // 1-based like `--offset`, so an outline offset can be passed straight back.
+    let mut offset = 1usize;
+    for (index, raw) in text.split('\n').enumerate() {
+        let line = raw.trim_end();
+        let level = line.chars().take_while(|ch| *ch == '#').count();
+        if (1..=6).contains(&level) && line.chars().nth(level) == Some(' ') {
+            entries.push(OutlineEntry {
+                heading: line.trim().to_owned(),
+                line: index + 1,
+                offset,
+            });
+        }
+        offset += raw.chars().count() + 1;
+    }
+    entries
+}
+
+/// Outlines the top-level keys of a serialized JSON document.
+///
+/// A JSON goal serializes to one long line, so markdown headings never match;
+/// key positions give the model the same "where to page next" hints.
+fn json_outline(text: &str, keys: &[&str]) -> Vec<OutlineEntry> {
+    keys.iter()
+        .filter_map(|key| {
+            let needle = format!("\"{key}\"");
+            let byte = text.find(&needle)?;
+            Some(OutlineEntry {
+                heading: (*key).to_owned(),
+                line: text[..byte].matches('\n').count() + 1,
+                offset: text[..byte].chars().count() + 1,
+            })
+        })
+        .collect()
+}
+
+/// Wire shape of one page for `--json`.
+fn goal_page_json(page: &GoalPage, goal_id: &str) -> serde_json::Value {
+    let next_offset = page
+        .truncated
+        .then(|| serde_json::json!(page.next_offset()))
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::json!({
+        "goalId": goal_id,
+        "offset": page.offset,
+        "limit": page.limit,
+        "shown": page.shown,
+        "fullChars": page.total,
+        "truncated": page.truncated,
+        "nextOffset": next_offset,
+        "content": page.content,
+        "outline": page.outline.iter().map(|entry| serde_json::json!({
+            "heading": entry.heading,
+            "line": entry.line,
+            "offset": entry.offset,
+        })).collect::<Vec<_>>(),
+        "outlineCapped": page.outline_capped,
+    })
+}
+
+/// Prints the outline with offsets so the next page can be requested exactly.
+fn print_goal_outline(page: &GoalPage) {
+    if page.outline.is_empty() {
+        return;
+    }
+    println!("  outline:");
+    for entry in &page.outline {
+        println!(
+            "    {}  @ {} (line {})",
+            entry.heading, entry.offset, entry.line
+        );
+    }
+    if page.outline_capped {
+        println!("    ... outline capped at {GOAL_OUTLINE_MAX} sections");
+    }
+}
+
+/// Proposes a goal edit from JSON fields or plain goal text.
+fn run_goal_propose(
+    path: &Path,
+    goal_id: Option<String>,
+    file: &Path,
+    db: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let (_, root) = schema_target(path)?;
+    let text = input::read_file(file, &mut std::io::stdin())?;
+    let (title, intent, constraints) = parse_goal_proposal(&text)?;
+    let store = open_store(db)?;
+    let root = Path::new(&root);
+    let goal_id = match goal_id {
+        Some(id) => id,
+        None => store
+            .goal_state(root)?
+            .active_goal_id
+            .ok_or_else(|| anyhow::anyhow!("no active goal; pass --goal-id"))?,
+    };
+    let revision = store
+        .propose_goal_edit(
+            root,
+            &goal_id,
+            title.as_deref(),
+            intent.as_deref(),
+            constraints,
+            "proposed from the CLI",
+        )?
+        .ok_or_else(|| anyhow::anyhow!("unknown goal: {goal_id}"))?;
+    if json {
+        println!("{}", serde_json::to_string(&revision)?);
+    } else {
+        println!(
+            "proposed goal revision {} for {goal_id}; approve it with `fnscope goal approve --goal-id {goal_id} --revision {}`",
+            revision.revision, revision.revision
+        );
+    }
+    Ok(())
+}
+
+/// Parses a proposal file: JSON fields when present, else plain goal text.
+fn parse_goal_proposal(
+    text: &str,
+) -> Result<(Option<String>, Option<String>, Option<Vec<String>>)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("goal proposal text is empty");
+    }
+    if trimmed.starts_with('{') {
+        let value: serde_json::Value = serde_json::from_str(trimmed)
+            .context("goal proposal must be JSON fields or plain text")?;
+        let field = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let title = field("title");
+        let intent = field("intent");
+        let constraints = value
+            .get("constraints")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            });
+        if title.is_none() && intent.is_none() && constraints.is_none() {
+            anyhow::bail!("goal proposal JSON needs at least one of title, intent or constraints");
+        }
+        return Ok((title, intent, constraints));
+    }
+    let (title, intent, constraints) = fnscope_model::parse_goal_text(trimmed);
+    Ok((
+        Some(title),
+        Some(intent),
+        (!constraints.is_empty()).then_some(constraints),
+    ))
+}
+
 /// Runs one `fnscope skill` subcommand.
 pub fn run_skill(command: SkillCommands) -> Result<()> {
     match command {
         SkillCommands::List { path, db, json } => {
             let (_, root) = schema_target(&path)?;
             let store = open_store(db)?;
-            let skills = store.list_skills(Path::new(&root))?;
+            let tool_mode = defaults().tool_mode.clone();
+            // The mode-specific cookbook is surfaced only for the active interface;
+            // custom skills and the default planner always stay.
+            let skills: Vec<_> = store
+                .list_skills(Path::new(&root))?
+                .into_iter()
+                .filter(|skill| fnscope_model::builtin_skill_in_mode(&skill.id, &tool_mode))
+                .collect();
             let state = store.goal_state(Path::new(&root))?;
             let body = serde_json::json!({
                 "skills": skills,
                 "activeSkillId": state.active_skill_id,
+                "toolMode": tool_mode,
             });
             if json {
                 println!("{}", serde_json::to_string(&body)?);
@@ -859,7 +1572,11 @@ pub fn run_skill(command: SkillCommands) -> Result<()> {
                         ""
                     };
                     let kind = if skill.builtin { "builtin" } else { "custom" };
-                    println!("{}  {}  {}{}", skill.id, kind, skill.name, active);
+                    let read_only = if skill.builtin { "  [read-only]" } else { "" };
+                    println!(
+                        "{}  {}  {}{}{}",
+                        skill.id, kind, skill.name, read_only, active
+                    );
                 }
             }
             Ok(())
@@ -882,6 +1599,36 @@ pub fn run_skill(command: SkillCommands) -> Result<()> {
                 println!("{}", serde_json::to_string(&body)?);
             } else {
                 println!("imported skill {}: {}", skill.name, skill.id);
+            }
+            Ok(())
+        }
+        SkillCommands::Get {
+            path,
+            skill,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let found = match store.get_skill(root, &skill)? {
+                Some(found) => Some(found),
+                // A display name is a friendlier selector than the generated id.
+                None => store.list_skills(root)?.into_iter().find(|entry| {
+                    entry.id == skill || entry.name.eq_ignore_ascii_case(skill.trim())
+                }),
+            };
+            let found = found.ok_or_else(|| anyhow::anyhow!("unknown skill: {skill}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&found)?);
+            } else {
+                let kind = if found.builtin { "builtin" } else { "custom" };
+                let read_only = if found.builtin { "  [read-only]" } else { "" };
+                println!("{}  {}  {}{}", found.id, kind, found.name, read_only);
+                if !found.description.is_empty() {
+                    println!("  description: {}", found.description);
+                }
+                println!("{}", found.instructions);
             }
             Ok(())
         }
@@ -1070,6 +1817,56 @@ pub fn run_annotation(command: AnnotationCommands) -> Result<()> {
             }
             Ok(())
         }
+        AnnotationCommands::Reply {
+            path,
+            annotation_id,
+            body,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            // The CLI acts as the assistant: agents may only add planned proposals.
+            let reply = store.add_annotation_reply(
+                Path::new(&root),
+                &annotation_id,
+                "agent",
+                &body,
+                "planned",
+                None,
+            )?;
+            if json {
+                println!("{}", serde_json::to_string(&reply)?);
+            } else {
+                println!("replied to {annotation_id}: {}", reply.id);
+            }
+            Ok(())
+        }
+        AnnotationCommands::Progress {
+            path,
+            annotation_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let root = Path::new(&root);
+            let annotation = store
+                .get_annotation(root, &annotation_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown annotation: {annotation_id}"))?;
+            if matches!(annotation.status.as_str(), "resolved" | "dismissed") {
+                anyhow::bail!("annotation is not active: {annotation_id}");
+            }
+            let updated = store
+                .set_annotation_status(root, &annotation_id, "in_progress", None)?
+                .ok_or_else(|| anyhow::anyhow!("unknown annotation: {annotation_id}"))?;
+            if json {
+                println!("{}", serde_json::to_string(&updated)?);
+            } else {
+                println!("annotation {annotation_id} is in progress");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1175,7 +1972,83 @@ pub fn run_plan(command: PlanCommands) -> Result<()> {
             }
             Ok(())
         }
+        PlanCommands::Get {
+            path,
+            plan_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            let plan = store
+                .get_plan(Path::new(&root), &plan_id)?
+                .ok_or_else(|| anyhow::anyhow!("unknown plan: {plan_id}"))?;
+            print_plan(&plan, json)
+        }
+        PlanCommands::Upsert {
+            path,
+            file,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let text = input::read_file(&file, &mut std::io::stdin())?;
+            let plan: fnscope_model::PlanRecord =
+                serde_json::from_str(&text).context("plan body must be a JSON PlanRecord")?;
+            let store = open_store(db)?;
+            let saved = store.save_plan(Path::new(&root), &plan)?;
+            print_plan(&saved, json)
+        }
+        PlanCommands::Delete {
+            path,
+            plan_id,
+            db,
+            json,
+        } => {
+            let (_, root) = schema_target(&path)?;
+            let store = open_store(db)?;
+            if !store.delete_plan(Path::new(&root), &plan_id)? {
+                anyhow::bail!("unknown plan: {plan_id}");
+            }
+            if json {
+                println!("{}", serde_json::json!({ "ok": true, "deleted": plan_id }));
+            } else {
+                println!("deleted plan {plan_id}");
+            }
+            Ok(())
+        }
     }
+}
+
+/// Prints one plan as JSON or as a patch list.
+fn print_plan(plan: &fnscope_model::PlanRecord, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(plan)?);
+        return Ok(());
+    }
+    println!(
+        "{}  {}  ({} patch(es))",
+        plan.id,
+        plan.title,
+        plan.patches.len()
+    );
+    println!(
+        "  goal: {}  revision {}  skill {}",
+        plan.goal_id, plan.goal_revision, plan.skill_id
+    );
+    if !plan.summary.is_empty() {
+        println!("  summary: {}", plan.summary);
+    }
+    for (index, patch) in plan.patches.iter().enumerate() {
+        println!(
+            "  {}. [{}] {} — {}",
+            index + 1,
+            patch.status,
+            patch.title,
+            patch.summary
+        );
+    }
+    Ok(())
 }
 
 /// Resolves a project folder to its deterministic scope id and canonical root.
@@ -1539,11 +2412,46 @@ fn print_draft_deleted(body: &serde_json::Value, json: bool) -> Result<()> {
 
 /// Resolves a project folder to its deterministic scope id and canonical root.
 fn schema_target(path: &Path) -> Result<(String, String)> {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = scoped_project_path(path)?;
+    let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.to_path_buf());
     let root = fnscope_store::canonical_root(&absolute)
         .with_context(|| format!("project folder {} is not readable", path.display()))?;
     let scope_id = fnscope_server::scope_id_for_root(&root);
     Ok((scope_id, root))
+}
+
+/// Maps `FNSCOPE_SCOPE`'s value to a project root when it names a scope, not a folder.
+///
+/// `--path` carries the environment default through clap, so a scope id arrives
+/// as a path; the store is the only authority that can translate it back to a
+/// directory. An explicit `--path` that differs from the env value is untouched.
+fn scoped_project_path(path: &Path) -> Result<PathBuf> {
+    if path.is_dir() {
+        return Ok(path.to_path_buf());
+    }
+    let Some(scope) = defaults().scope.as_deref() else {
+        return Ok(path.to_path_buf());
+    };
+    if path != Path::new(scope) {
+        return Ok(path.to_path_buf());
+    }
+    let projects = open_store(None)?.list_projects()?;
+    match project_root_for_scope(scope, &projects) {
+        Some(root) => Ok(root),
+        None => anyhow::bail!(
+            "FNSCOPE_SCOPE names unknown scope {scope:?}; pass --path or scan that project first"
+        ),
+    }
+}
+
+/// Finds the stored project root for a scope id (or its display label).
+fn project_root_for_scope(scope: &str, projects: &[ProjectSummary]) -> Option<PathBuf> {
+    projects
+        .iter()
+        .find(|project| {
+            fnscope_server::scope_id_for_root(&project.root) == scope || project.label == scope
+        })
+        .map(|project| PathBuf::from(&project.root))
 }
 
 /// Reads a schema body from inline JSON, `@file` or stdin (`-`).
@@ -2019,6 +2927,7 @@ pub async fn run_mcp(
     host: String,
 ) -> Result<()> {
     let bind: SocketAddr = format!("{host}:{port}").parse()?;
+    let db = with_env_db(db);
     let active = active_server::resolve(db.as_deref());
     let store = Store::open(db.unwrap_or_else(fnscope_store::default_path))?;
 
@@ -2170,6 +3079,8 @@ fn missing_api_key_error(name: &str) -> anyhow::Error {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Resolve FNSCOPE_* once; every command reads the same snapshot afterwards.
+    let _ = defaults();
     let cli = Cli::parse();
 
     let command = cli.resolved_command();
@@ -2211,6 +3122,7 @@ async fn main() -> Result<()> {
         }
         Commands::Projects { db } => run_projects(db),
         Commands::Forget { target_dir, db } => run_forget(target_dir, db),
+        Commands::Snapshot { path, db, json } => run_snapshot(path, db, json),
         Commands::Create {
             path,
             name,
@@ -2235,7 +3147,7 @@ async fn main() -> Result<()> {
             scope,
             port,
             host,
-        } => run_mcp(db, scope, port, host).await,
+        } => run_mcp(db, scope.or_else(|| defaults().scope.clone()), port, host).await,
         Commands::Schema { command } => run_schema(command),
         Commands::Draft { command } => run_draft(command),
         Commands::Goal { command } => run_goal(command),
@@ -2244,6 +3156,7 @@ async fn main() -> Result<()> {
         Commands::Type { command } => run_type(command),
         Commands::Annotation { command } => run_annotation(command),
         Commands::Change { command } => run_change(command),
+        Commands::Tool { command } => tool::run(command),
     }
 }
 
@@ -3103,6 +4016,630 @@ mod tests {
 
         run_draft_delete(&target, &draft.id, Some(db.clone()), true).expect("forwarded delete");
         assert!(store.list_drafts(&target).expect("list").is_empty());
+
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn env_defaults_fill_only_absent_values() {
+        let empty = EnvDefaults::resolve(|_| None);
+        assert_eq!(
+            empty,
+            EnvDefaults {
+                db: None,
+                scope: None,
+                server_url: None,
+                turn_mode: "build".to_owned(),
+                access: "full".to_owned(),
+                tool_mode: "mcp".to_owned(),
+            }
+        );
+
+        let filled = EnvDefaults::resolve(|name| match name {
+            "FNSCOPE_DB" => Some(" team.db ".to_owned()),
+            "FNSCOPE_SCOPE" => Some("project-demo".to_owned()),
+            "FNSCOPE_SERVER_URL" => Some("http://127.0.0.1:4311".to_owned()),
+            "FNSCOPE_TURN_MODE" => Some("plan".to_owned()),
+            "FNSCOPE_ACCESS" => Some("limited".to_owned()),
+            "FNSCOPE_TOOL_MODE" => Some("cli".to_owned()),
+            _ => None,
+        });
+        assert_eq!(filled.db, Some(PathBuf::from("team.db")));
+        assert_eq!(filled.scope.as_deref(), Some("project-demo"));
+        assert_eq!(filled.server_url.as_deref(), Some("http://127.0.0.1:4311"));
+        assert_eq!(filled.turn_mode, "plan");
+        assert_eq!(filled.access, "limited");
+        assert_eq!(filled.tool_mode, "cli");
+
+        // An explicit --db always outranks FNSCOPE_DB.
+        assert_eq!(
+            resolve_db(
+                Some(PathBuf::from("flag.db")),
+                Some(PathBuf::from("env.db"))
+            ),
+            Some(PathBuf::from("flag.db"))
+        );
+        assert_eq!(
+            resolve_db(None, Some(PathBuf::from("env.db"))),
+            Some(PathBuf::from("env.db"))
+        );
+        assert_eq!(resolve_db(None, None), None);
+    }
+
+    #[test]
+    fn stored_scope_selectors_resolve_to_project_roots() {
+        let root = format!("base{}demo", std::path::MAIN_SEPARATOR);
+        let project = || ProjectSummary {
+            root: root.clone(),
+            display_root: "demo".to_owned(),
+            label: "Demo".to_owned(),
+            note: String::new(),
+            generated_at: String::new(),
+            function_count: 1,
+            file_count: 1,
+            revision: 1,
+            updated_at: String::new(),
+        };
+        let scope_id = fnscope_server::scope_id_for_root(&root);
+        assert_eq!(
+            project_root_for_scope(&scope_id, &[project()]),
+            Some(PathBuf::from(&root))
+        );
+        assert_eq!(
+            project_root_for_scope("Demo", &[project()]),
+            Some(PathBuf::from(&root))
+        );
+        assert_eq!(project_root_for_scope("elsewhere", &[project()]), None);
+    }
+
+    #[test]
+    fn goal_paging_is_bounded_by_chars_and_lists_headings() {
+        let text = format!(
+            "# Big goal\n\nintro text\n\n## Section A\n{}\n## Section B\ntail",
+            "x".repeat(400)
+        );
+        let page = page_goal_text(&text, 0, 50);
+        assert_eq!(page.total, text.chars().count());
+        assert_eq!(page.offset, 1, "offset 0 is treated as the first page");
+        assert_eq!(page.shown, 50);
+        assert_eq!(page.content.chars().count(), 50);
+        assert!(page.truncated);
+        assert_eq!(page.next_offset(), 51);
+        let headings: Vec<&str> = page
+            .outline
+            .iter()
+            .map(|entry| entry.heading.as_str())
+            .collect();
+        assert_eq!(headings, vec!["# Big goal", "## Section A", "## Section B"]);
+        for entry in &page.outline {
+            let at: String = text.chars().skip(entry.offset - 1).collect();
+            assert!(
+                at.starts_with(&entry.heading),
+                "outline offset {} must point at {}",
+                entry.offset,
+                entry.heading
+            );
+        }
+
+        let second = page_goal_text(&text, page.next_offset(), 50);
+        assert_eq!(second.offset, 51);
+        assert_eq!(second.shown, 50);
+        assert_eq!(
+            second.content.chars().next(),
+            text.chars().nth(50),
+            "the second page starts exactly after the first"
+        );
+
+        let whole = page_goal_text(&text, 1, text.chars().count());
+        assert!(!whole.truncated);
+        assert_eq!(whole.content, text);
+
+        let past_end = page_goal_text(&text, text.chars().count() + 5, 50);
+        assert_eq!(past_end.shown, 0);
+        assert!(!past_end.truncated);
+        assert!(past_end.content.is_empty());
+
+        let wire = goal_page_json(&page, "goal-123");
+        assert_eq!(wire["goalId"], "goal-123");
+        assert_eq!(wire["offset"], 1);
+        assert_eq!(wire["limit"], 50);
+        assert_eq!(wire["shown"], 50);
+        assert_eq!(wire["fullChars"], page.total);
+        assert_eq!(wire["truncated"], true);
+        assert_eq!(wire["nextOffset"], 51);
+        assert_eq!(wire["outline"][0]["heading"], "# Big goal");
+        assert_eq!(wire["outline"][0]["offset"], 1);
+        assert_eq!(wire["outlineCapped"], false);
+        let tail = goal_page_json(&whole, "goal-123");
+        assert!(tail["nextOffset"].is_null());
+        assert_eq!(tail["truncated"], false);
+    }
+
+    #[test]
+    fn goal_show_first_page_keeps_the_full_id_and_header() {
+        let text = format!(
+            "goal_000000000000000018f2e6a3df700dac0000  revision 1  Wallet support groundwork\n  intent: {}",
+            "x".repeat(500)
+        );
+        let page = page_goal_text(&text, 1, 100);
+        assert!(
+            page.content
+                .starts_with("goal_000000000000000018f2e6a3df700dac0000"),
+            "{}",
+            page.content
+        );
+        assert!(page
+            .content
+            .contains("  revision 1  Wallet support groundwork"));
+        // The default and an explicit 0 both mean the first character.
+        assert_eq!(page_goal_text(&text, 0, 100).content, page.content);
+        assert_eq!(page_goal_text(&text, 1, 100).content, page.content);
+    }
+
+    #[test]
+    fn goal_pages_continue_without_gaps_or_repeats() {
+        let text: String = (0..200)
+            .map(|index| char::from(b'a' + (index % 26) as u8))
+            .collect();
+        let first = page_goal_text(&text, 1, 40);
+        let second = page_goal_text(&text, first.next_offset(), 40);
+        let third = page_goal_text(&text, second.next_offset(), 40);
+        assert_eq!(second.offset, 41);
+        assert_eq!(third.offset, 81);
+        let joined = format!("{}{}{}", first.content, second.content, third.content);
+        assert_eq!(joined, text.chars().take(120).collect::<String>());
+        assert_eq!(second.content.chars().next(), text.chars().nth(40));
+    }
+
+    #[test]
+    fn goal_paging_is_char_safe_for_multibyte_text() {
+        let text = "héllo→世界🎯".repeat(20);
+        let first = page_goal_text(&text, 1, 7);
+        let second = page_goal_text(&text, first.next_offset(), 7);
+        assert_eq!(first.content.chars().count(), 7);
+        assert_eq!(second.content.chars().count(), 7);
+        assert_eq!(
+            format!("{}{}", first.content, second.content),
+            text.chars().take(14).collect::<String>()
+        );
+        // Slicing by chars never panics or splits a multibyte sequence.
+        assert!(text.is_char_boundary(text.len()));
+    }
+
+    #[test]
+    fn goal_proposals_parse_json_fields_and_plain_text() {
+        assert_eq!(
+            parse_goal_proposal(r#"{"intent":"ship the switch"}"#).expect("json"),
+            (None, Some("ship the switch".to_owned()), None)
+        );
+        assert_eq!(
+            parse_goal_proposal(r#"{"title":"T","constraints":["no new deps","keep tests"]}"#)
+                .expect("json fields"),
+            (
+                Some("T".to_owned()),
+                None,
+                Some(vec!["no new deps".to_owned(), "keep tests".to_owned()])
+            )
+        );
+        let plain = parse_goal_proposal("Fix login\n\nMake it work").expect("plain");
+        assert_eq!(plain.0.as_deref(), Some("Fix login"));
+        assert_eq!(plain.1.as_deref(), Some("Make it work"));
+        assert!(parse_goal_proposal("   ").is_err());
+        assert!(parse_goal_proposal("{}").is_err());
+    }
+
+    #[test]
+    fn native_verb_commands_round_trip_against_the_local_store() {
+        let out = TestDir::new("native-verbs");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        let store = Store::open(&db).expect("store opens");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+
+        // goal propose records a revision and leaves the live goal alone.
+        let goal_file = out.path().join("goal.txt");
+        fs::write(&goal_file, "Ship the switch\n\nMake tool mode real.").expect("write goal");
+        run_goal(GoalCommands::Import {
+            path: target.clone(),
+            file: goal_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("import goal");
+        let active = store
+            .goal_state(Path::new(&root))
+            .expect("state")
+            .active_goal_id
+            .expect("active goal");
+        let proposal_file = out.path().join("proposal.json");
+        fs::write(
+            &proposal_file,
+            r#"{"intent":"Make tool mode real and tested."}"#,
+        )
+        .expect("write proposal");
+        run_goal(GoalCommands::Propose {
+            path: target.clone(),
+            goal_id: Some(active.clone()),
+            file: proposal_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("propose");
+        let proposals = store
+            .goal_revisions(Path::new(&root), &active)
+            .expect("revisions");
+        assert!(proposals
+            .iter()
+            .any(|revision| revision.status == "proposed" && revision.intent.contains("tested")));
+
+        // plan upsert -> get -> delete.
+        let plan_file = out.path().join("plan.json");
+        fs::write(
+            &plan_file,
+            serde_json::json!({
+                "title": "First plan",
+                "summary": "one patch",
+                "patches": [{ "title": "Wire it", "summary": "connect the command" }]
+            })
+            .to_string(),
+        )
+        .expect("write plan");
+        run_plan(PlanCommands::Upsert {
+            path: target.clone(),
+            file: plan_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("upsert plan");
+        let plan = store
+            .list_plans(Path::new(&root))
+            .expect("plans")
+            .pop()
+            .expect("plan");
+        run_plan(PlanCommands::Get {
+            path: target.clone(),
+            plan_id: plan.id.clone(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("get plan");
+        run_plan(PlanCommands::Delete {
+            path: target.clone(),
+            plan_id: plan.id.clone(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("delete plan");
+        assert!(store
+            .list_plans(Path::new(&root))
+            .expect("plans")
+            .is_empty());
+
+        // skill get accepts an id or a display name.
+        let skill_file = out.path().join("skill.json");
+        fs::write(
+            &skill_file,
+            r#"{"name":"Reviewer","description":"checks","instructions":"review carefully"}"#,
+        )
+        .expect("write skill");
+        run_skill(SkillCommands::Import {
+            path: target.clone(),
+            file: skill_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("import skill");
+        run_skill(SkillCommands::Get {
+            path: target.clone(),
+            skill: "Reviewer".to_owned(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("get skill by name");
+        run_skill(SkillCommands::Get {
+            path: target.clone(),
+            skill: "builtin-default".to_owned(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("get builtin skill");
+
+        // draft edge adds once and deduplicates on retry.
+        let draft_body = serde_json::json!({ "kind": "service", "name": "Orders" });
+        run_draft_create(&target, &draft_body.to_string(), Some(db.clone()), true)
+            .expect("create draft");
+        let draft = store
+            .list_drafts(&target)
+            .expect("drafts")
+            .pop()
+            .expect("draft");
+        run_schema_create(&target, r#"{"name":"Order"}"#, Some(db.clone()), true)
+            .expect("create schema");
+        let schema = store
+            .list_schemas(&target)
+            .expect("schemas")
+            .pop()
+            .expect("schema");
+        run_draft_edge(
+            &target,
+            &draft.id,
+            "schema",
+            &schema.id,
+            "reads",
+            Some("loads".to_owned()),
+            Some(db.clone()),
+            true,
+        )
+        .expect("edge");
+        run_draft_edge(
+            &target,
+            &draft.id,
+            "schema",
+            &schema.id,
+            "reads",
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("edge retry");
+        let wired = store
+            .get_draft(&target, &draft.id)
+            .expect("get")
+            .expect("draft");
+        assert_eq!(
+            wired
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == "reads")
+                .count(),
+            1
+        );
+        assert!(run_draft_edge(
+            &target,
+            &draft.id,
+            "schema",
+            "sch_missing",
+            "reads",
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .is_err());
+
+        // annotation reply then progress.
+        let annotation = store
+            .create_annotation(
+                &target,
+                &fnscope_model::Annotation {
+                    target_kind: "draft".to_owned(),
+                    target_id: draft.id.clone(),
+                    title: "Tighten".to_owned(),
+                    body: "Please tighten it".to_owned(),
+                    ..Default::default()
+                },
+            )
+            .expect("annotation");
+        run_annotation(AnnotationCommands::Reply {
+            path: target.clone(),
+            annotation_id: annotation.id.clone(),
+            body: "planned: tighten the steps".to_owned(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("reply");
+        run_annotation(AnnotationCommands::Progress {
+            path: target.clone(),
+            annotation_id: annotation.id.clone(),
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("progress");
+        let detail = store
+            .annotation_detail(&target, &annotation.id)
+            .expect("detail")
+            .expect("annotation");
+        assert_eq!(detail.annotation.status, "in_progress");
+        assert_eq!(detail.replies.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_reads_goal_schemas_drafts_and_plans_once() {
+        let out = TestDir::new("snapshot");
+        let target = out.path().join("demo");
+        let db = out.path().join("fnscope.db");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        let store = Store::open(&db).expect("store opens");
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let goal_file = out.path().join("goal.txt");
+        fs::write(
+            &goal_file,
+            format!("Snapshot goal\n\n{}", "long intent ".repeat(60)),
+        )
+        .expect("write goal");
+        run_goal(GoalCommands::Import {
+            path: target.clone(),
+            file: goal_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("import goal");
+        run_schema_create(&target, r#"{"name":"User"}"#, Some(db.clone()), true)
+            .expect("create schema");
+        run_draft_create(
+            &target,
+            r#"{"name":"loadUser","kind":"function"}"#,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create draft");
+        let plan_file = out.path().join("plan.json");
+        fs::write(
+            &plan_file,
+            r#"{"title":"Snapshot plan","patches":[{"title":"First"}]}"#,
+        )
+        .expect("plan json");
+        run_plan(PlanCommands::Upsert {
+            path: target.clone(),
+            file: plan_file,
+            db: Some(db.clone()),
+            json: true,
+        })
+        .expect("save plan");
+
+        let body = snapshot_body(&store, Path::new(&root)).expect("snapshot");
+        assert_eq!(body["schemas"].as_array().expect("schemas").len(), 1);
+        assert_eq!(body["schemas"][0]["name"], "User");
+        assert_eq!(body["drafts"][0]["name"], "loadUser");
+        assert_eq!(body["plans"][0]["title"], "Snapshot plan");
+        assert_eq!(body["intentTruncated"], true);
+        let text = render_snapshot(&body);
+        assert!(text.starts_with("goal: goal_"), "{text}");
+        assert!(text.contains("INCOMPLETE"));
+        assert!(text.contains("schemas (1):"));
+        assert!(text.contains("drafts (1):"));
+        assert!(text.contains("plans (1):"));
+        assert!(text.contains("skill: builtin-default"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tool_commands_list_and_call_against_a_workspace_server() {
+        use crate::cli::ToolCommands;
+
+        let out = TestDir::new("tool-http");
+        let db = out.path().join("fnscope.db");
+        let target = out.path().join("demo");
+        run_create(
+            target.clone(),
+            "demo".to_owned(),
+            "Rust".to_owned(),
+            None,
+            None,
+            None,
+            Some(db.clone()),
+            true,
+        )
+        .expect("create project");
+        let store = Arc::new(Store::open(&db).expect("store opens"));
+        let config = fnscope_server::stored_workspace_config(
+            &store,
+            "127.0.0.1:0".parse().expect("address"),
+            InvokeMode::Simulate,
+        )
+        .expect("stored config");
+        let server = fnscope_server::WorkspaceServer::start(config)
+            .await
+            .expect("server starts");
+        let base = active_server::loopback_url(server.addr().port());
+        let root = fnscope_store::canonical_root(&target).expect("canonical root");
+        let scope = fnscope_server::scope_id_for_root(&root);
+
+        // The default scope is discoverable from the server itself.
+        assert_eq!(
+            active_server::default_scope(server.addr().port()).as_deref(),
+            Some(scope.as_str())
+        );
+
+        tool::run(ToolCommands::List {
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+            json: true,
+            group: None,
+            search: None,
+        })
+        .expect("tool list");
+        tool::run(ToolCommands::List {
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+            json: false,
+            group: Some("goal".to_owned()),
+            search: None,
+        })
+        .expect("tool list --group");
+        tool::run(ToolCommands::Call {
+            name: "goal.list".to_owned(),
+            json: None,
+            file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .expect("tool call");
+        // One batch binds ids from earlier steps and reuses the same dispatcher.
+        let batch = serde_json::json!([
+            {"as": "user", "tool": "blueprint.upsertSchema", "args": {"schema": {"name": "BatchUser", "fields": [{"name": "id", "fieldType": "string", "required": true}]}}},
+            {"as": "draft", "tool": "blueprint.upsertDraft", "args": {"draft": {"name": "batchLoad", "kind": "function", "steps": []}}},
+            {"tool": "blueprint.wireEdge", "args": {"fnId": "$draft.fnId", "kind": "reads", "targetSchemaId": "$user.schemaId"}}
+        ])
+        .to_string();
+        tool::run(ToolCommands::Batch {
+            json: Some(batch),
+            file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .expect("tool batch");
+        assert!(store
+            .list_schemas(&target)
+            .expect("schemas")
+            .iter()
+            .any(|schema| schema.name == "BatchUser"));
+        let drafted = store
+            .list_drafts(&target)
+            .expect("drafts")
+            .into_iter()
+            .find(|draft| draft.name == "batchLoad")
+            .expect("batch draft");
+        assert_eq!(drafted.edges.len(), 1);
+        // The first failure stops the batch.
+        assert!(tool::run(ToolCommands::Batch {
+            json: Some(
+                serde_json::json!([
+                    {"tool": "blueprint.upsertSchema", "args": {}},
+                    {"tool": "goal.list", "args": {}}
+                ])
+                .to_string()
+            ),
+            file: None,
+            scope: Some(scope.clone()),
+            server: Some(base.clone()),
+            db: Some(db.clone()),
+        })
+        .is_err());
+        tool::run(ToolCommands::Describe {
+            names: vec![
+                "goal.list".to_owned(),
+                "fnscope_blueprint_listSchemas".to_owned(),
+            ],
+            scope: Some(scope),
+            server: Some(base),
+            db: Some(db),
+            json: true,
+        })
+        .expect("tool describe");
 
         server.shutdown().await;
     }

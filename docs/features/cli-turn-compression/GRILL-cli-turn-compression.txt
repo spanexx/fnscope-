@@ -1,0 +1,83 @@
+GRILL - CLI turn compression: batch, snapshot and a leaner first turn
+Pack: cli-turn-compression
+Route: feature-pipeline (follow-up pack on feature/tool-mode-switch)
+Date: 2026-12-21
+Status: Locked
+
+GOAL CONTRACT
+Outcome: cut a standard CLI blueprint turn from 14 steps toward 5-7 by removing sequential
+round-trips, not by weakening the interface: one batched call chain, one starting-state read,
+no trailing read-backs, and a first turn that does not need a skill load.
+Evidence: unit tests per helper, a live dispatcher test for batch, full workspace/UI gates,
+and one browser CLI arm re-run with the step count.
+Scope: fnscope-cli (batch, snapshot), fnscope-server guidance, fnscope-model cookbook.
+Authority: design decisions delegated; merge and stable remain human gates.
+Budget: no new tool semantics, no MCP tools/list change, no sidecar/session/ai.json change.
+
+GROUNDING (audit of this worktree)
+- `fnscope tool call` already dispatches through `POST /agent/tools/call` with mode/access
+  from `FNSCOPE_TURN_MODE`/`FNSCOPE_ACCESS`; plan-mode 403 and unknown-access 400 are server-side.
+- `fnscope goal show` pages the rendered goal text; `page_text` is 1-based since 56d96da.
+- The CLI has `fnscope goal show`, `skill get`, `plan get|upsert|delete` and `tool list|call`.
+- The CLI guidance is a transport block in `guidance.rs` (6,791 chars total in CLI mode) and the
+  detailed recipes live in the built-in `fnscope-cli` skill (3,859 chars).
+
+DECISIONS
+[agent decision] Add `fnscope tool batch` under the existing tool dispatcher, taking a JSON
+array of `{as?, tool, args}` steps, binding each successful observation's `data` to its alias
+and interpolating `$alias.path` into later arguments.
+WHY: the remaining CLI turns are sequential because each mutation needs the previous id;
+batch removes 3-4 turns without a new server capability and reuses the same REST route so
+plan-mode/access checks cannot be bypassed.
+SOURCE: user proposal 1; tool.rs call.
+
+[agent decision] Whole-string references keep their JSON type; dotted paths walk objects and
+array indices; an unknown alias stays a literal (so `$schema` is safe), while a known alias
+with a missing path is an error that lists the available keys; duplicate aliases are rejected.
+WHY: predictable interpolation without a template language or silent typos.
+SOURCE: user proposal 1.
+
+[agent decision] A batch stops at the first failed call, prints one compact line per executed
+step (`[i/n] tool ok summary` or `FAILED: message`) and exits non-zero.
+WHY: partial chains must never look complete, and the compact lines are what the model reads.
+SOURCE: user proposal 1.
+
+[agent decision] Add `fnscope snapshot` as one store read: active goal id/title/revision, a
+400-char intent preview with an INCOMPLETE marker, active skill, and every schema/draft/plan
+id with name and counts; `--json` shares the same body.
+WHY: replaces four separate list turns with one bounded read and cannot drift between text
+and JSON.
+SOURCE: user proposal 2.
+
+[agent decision] Mutating tool echoes already carry the persisted ids and counts
+(`schemaId`, `fnId`, `edgeId`, `planId`, field/step/patch counts); add the guidance rule "do
+not call get* to re-verify unless recovering from an error" instead of changing handlers.
+WHY: the data is already there; the extra turns were behavioral, and changing handler payloads
+would break the stable JSON schema.
+SOURCE: user proposal 3; catalog.rs specs.
+
+[agent decision] Demote `fnscope-cli` to advanced flows (Windows quoting, annotations/change
+blueprints, recovery) in the CLI guidance and keep the standard path inline; update the
+cookbook to lead with snapshot, batch and describe.
+WHY: the 3,859-char cookbook cost a full turn and stayed in history for every later step;
+standard blueprint work fits in the fast path.
+SOURCE: user proposal 4.
+
+[agent decision] Chain independent reads with `&&` in one shell call.
+WHY: zero Rust, one less round-trip per independent read group.
+SOURCE: user proposal 2.
+
+[agent decision] Use the real catalog shapes in every example (`{schema:{...}}`,
+`{draft:{...}}`, `fnId` + `targetSchemaId`, `fieldType`, `sourceField`), not the proposal's
+idealized property names.
+WHY: the proposal itself says property names will match what the handlers expect.
+SOURCE: catalog.rs; blueprint tool tests.
+
+[agent decision] The `oal_...` header fix stays the 1-based offset change from 56d96da.
+WHY: same root cause already fixed and tested.
+SOURCE: ledger 136.
+
+NON-GOALS
+- No server-side composite read endpoint for snapshot (the store is local to the CLI).
+- No change to MCP tools/list, sidecar config, session isolation or ai.json defaults.
+- No new permission model; batch calls the same dispatcher as tool call.

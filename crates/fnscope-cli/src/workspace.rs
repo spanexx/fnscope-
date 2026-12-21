@@ -99,10 +99,16 @@ impl WorkspaceSelection {
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
         };
-        let scopes = if scopes.is_empty() {
-            parse_env_scopes(env_scope.as_deref())?
+        let (scopes, default_scope) = if !scopes.is_empty() {
+            (scopes, default_scope)
         } else {
-            scopes
+            let env = parse_env_scopes(env_scope.as_deref())?;
+            // A bare id (the sidecar's FNSCOPE_SCOPE) selects the default scope;
+            // only `ID=PATH` entries are scope overrides.
+            let (ids, selectors): (Vec<String>, Vec<String>) =
+                env.into_iter().partition(|part| !part.contains('='));
+            let default_scope = default_scope.or_else(|| ids.first().cloned());
+            (selectors, default_scope)
         };
         Ok(Self {
             config,
@@ -828,6 +834,43 @@ mod tests {
         .expect("flag sources");
         assert_eq!(flag_wins.config, Some(PathBuf::from("flag.json")));
         assert_eq!(flag_wins.scopes, vec!["flag=flag"]);
+    }
+
+    #[test]
+    fn env_bare_scope_selects_the_default_instead_of_an_override() {
+        let selection = WorkspaceSelection::from_sources(
+            None,
+            Vec::new(),
+            None,
+            None,
+            Some("project-demo".to_owned()),
+        )
+        .expect("bare env scope");
+        assert!(selection.scopes.is_empty());
+        assert_eq!(selection.default_scope.as_deref(), Some("project-demo"));
+
+        // An explicit --default-scope outranks the environment id.
+        let explicit = WorkspaceSelection::from_sources(
+            None,
+            Vec::new(),
+            Some("beta".to_owned()),
+            None,
+            Some("project-demo".to_owned()),
+        )
+        .expect("explicit default");
+        assert_eq!(explicit.default_scope.as_deref(), Some("beta"));
+
+        // `ID=PATH` keeps its override meaning.
+        let overrides = WorkspaceSelection::from_sources(
+            None,
+            Vec::new(),
+            None,
+            None,
+            Some("alpha=src".to_owned()),
+        )
+        .expect("override");
+        assert_eq!(overrides.scopes, vec!["alpha=src"]);
+        assert!(overrides.default_scope.is_none());
     }
 
     #[test]

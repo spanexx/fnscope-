@@ -1472,11 +1472,14 @@ pub fn skill_slug(skill_id: &str) -> String {
     slugify(skill_id)
 }
 
-/// Folder/frontmatter name for a skill: the builtin keeps `builtin-default`; custom
-/// skills use their user-visible name (`teach` -> `teach`).
+/// Folder/frontmatter name for a skill: the default keeps `builtin-default`,
+/// the mode cookbooks keep their slug, custom skills use their user-visible name.
 pub fn skill_folder_slug(skill: &SkillRecord) -> String {
-    if skill.builtin || skill.id == DEFAULT_SKILL_ID {
+    if skill.id == DEFAULT_SKILL_ID {
         return DEFAULT_SKILL_ID.to_owned();
+    }
+    if is_builtin_skill_id(&skill.id) {
+        return skill.id.clone();
     }
     let slug = slugify(&skill.name);
     if slug == "skill" && skill.name.trim().is_empty() {
@@ -1513,6 +1516,85 @@ changing the goal yourself."
         builtin: true,
         created_at: String::new(),
         updated_at: String::new(),
+    }
+}
+
+/// Built-in CLI workflow cookbook, promoted in CLI and Both tool modes.
+pub const CLI_SKILL_ID: &str = "fnscope-cli";
+
+/// Built-in MCP workflow cookbook, promoted in MCP and Both tool modes.
+pub const MCP_SKILL_ID: &str = "fnscope-mcp";
+
+/// Cookbook bodies compiled into the binary; checked in as Markdown so they are
+/// reviewable like docs and served from memory on every platform.
+const CLI_SKILL_MARKDOWN: &str = include_str!("skills/fnscope-cli.md");
+const MCP_SKILL_MARKDOWN: &str = include_str!("skills/fnscope-mcp.md");
+
+/// The two tool-interface cookbooks, always present and never stored per project.
+///
+/// They are ordinary [`SkillRecord`]s with `builtin: true`, so `skill.list` and
+/// `skill.get` serve them with the same shape as the default planning skill.
+pub fn tool_mode_skills() -> Vec<SkillRecord> {
+    vec![
+        SkillRecord {
+            id: CLI_SKILL_ID.to_owned(),
+            name: "fnscope CLI Workflow Cookbook".to_owned(),
+            description:
+                "Canonical fnscope tool loop, safe JSON input and core payloads for CLI mode."
+                    .to_owned(),
+            instructions: CLI_SKILL_MARKDOWN.to_owned(),
+            builtin: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        },
+        SkillRecord {
+            id: MCP_SKILL_ID.to_owned(),
+            name: "fnscope MCP Workflow Cookbook".to_owned(),
+            description: "Multi-step blueprint, annotation and paging workflow for MCP mode."
+                .to_owned(),
+            instructions: MCP_SKILL_MARKDOWN.to_owned(),
+            builtin: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        },
+    ]
+}
+
+/// Every code-owned skill in list order: the default planner, then the cookbooks.
+pub fn builtin_skills() -> Vec<SkillRecord> {
+    let mut skills = vec![default_skill()];
+    skills.extend(tool_mode_skills());
+    skills
+}
+
+/// Resolves a code-owned skill by id/slug; empty means the default planner.
+pub fn builtin_skill(id: &str) -> Option<SkillRecord> {
+    let id = id.trim();
+    if id.is_empty() || id == DEFAULT_SKILL_ID {
+        return Some(default_skill());
+    }
+    tool_mode_skills().into_iter().find(|skill| skill.id == id)
+}
+
+/// True when `id` names a code-owned, read-only skill.
+pub fn is_builtin_skill_id(id: &str) -> bool {
+    id == DEFAULT_SKILL_ID || tool_mode_skills().iter().any(|skill| skill.id == id.trim())
+}
+
+/// True when the built-in cookbook belongs to one tool mode (`mcp`, `cli` or `both`).
+///
+/// The default planner has no mode and is always surfaced.
+pub fn builtin_skill_in_mode(id: &str, tool_mode: &str) -> bool {
+    // Unknown saved values behave like the MCP default.
+    let mode = match tool_mode.trim().to_ascii_lowercase().as_str() {
+        "cli" => "cli",
+        "both" => "both",
+        _ => "mcp",
+    };
+    match id.trim() {
+        CLI_SKILL_ID => mode != "mcp",
+        MCP_SKILL_ID => mode != "cli",
+        _ => true,
     }
 }
 
@@ -3000,5 +3082,57 @@ mod tests {
         });
         let decoded: BlueprintFinding = serde_json::from_value(bare).expect("patch is optional");
         assert_eq!(decoded.patch, None);
+    }
+
+    #[test]
+    fn tool_mode_cookbooks_stay_within_their_inline_budgets() {
+        let cli = builtin_skill(CLI_SKILL_ID).expect("cli cookbook");
+        let mcp = builtin_skill(MCP_SKILL_ID).expect("mcp cookbook");
+        assert!(cli.builtin && mcp.builtin);
+        assert!(
+            cli.instructions.len() <= 4_500,
+            "fnscope-cli is {} chars",
+            cli.instructions.len()
+        );
+        assert!(
+            mcp.instructions.len() <= 3_200,
+            "fnscope-mcp is {} chars",
+            mcp.instructions.len()
+        );
+        // The CLI cookbook never teaches an MCP entry point.
+        for forbidden in ["fnscope_", "tools.discover", "fnscope MCP server"] {
+            assert!(!cli.instructions.contains(forbidden), "leaked {forbidden}");
+        }
+    }
+
+    #[test]
+    fn builtin_skills_resolve_by_slug_and_surface_per_mode() {
+        for id in [DEFAULT_SKILL_ID, CLI_SKILL_ID, MCP_SKILL_ID] {
+            assert!(is_builtin_skill_id(id), "{id}");
+            assert_eq!(builtin_skill(id).expect("builtin").id, id);
+        }
+        assert_eq!(builtin_skill("  ").expect("default").id, DEFAULT_SKILL_ID);
+        assert!(builtin_skill("fnscope-nope").is_none());
+        assert!(!is_builtin_skill_id("skill_abc"));
+        assert_eq!(builtin_skills().len(), 3);
+
+        assert!(builtin_skill_in_mode(CLI_SKILL_ID, "cli"));
+        assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "mcp"));
+        assert!(builtin_skill_in_mode(MCP_SKILL_ID, "mcp"));
+        assert!(!builtin_skill_in_mode(MCP_SKILL_ID, "cli"));
+        assert!(builtin_skill_in_mode(CLI_SKILL_ID, "both"));
+        assert!(builtin_skill_in_mode(MCP_SKILL_ID, "both"));
+        assert!(builtin_skill_in_mode(DEFAULT_SKILL_ID, "cli"));
+        // An unknown saved value behaves like the MCP default.
+        assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "shell"));
+    }
+
+    #[test]
+    fn builtin_skill_folders_keep_their_own_slugs() {
+        let cli = builtin_skill(CLI_SKILL_ID).expect("cli");
+        let mcp = builtin_skill(MCP_SKILL_ID).expect("mcp");
+        assert_eq!(skill_folder_slug(&default_skill()), DEFAULT_SKILL_ID);
+        assert_eq!(skill_folder_slug(&cli), CLI_SKILL_ID);
+        assert_eq!(skill_folder_slug(&mcp), MCP_SKILL_ID);
     }
 }

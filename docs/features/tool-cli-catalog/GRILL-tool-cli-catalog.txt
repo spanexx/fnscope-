@@ -1,0 +1,112 @@
+GRILL - tool CLI catalog, batched describe and two-tier guidance
+Pack: tool-cli-catalog
+Route: feature-pipeline (follow-up pack on the tool-mode-switch branch)
+Date: 2026-12-20
+Status: Locked
+
+GOAL CONTRACT
+Outcome: CLI tool mode gets a compact catalog, one batched `tool describe`, a canonical
+`fnscope tool` workflow and two read-only built-in cookbooks (`fnscope-cli`, `fnscope-mcp`)
+that move cookbook detail out of the always-on system prompt.
+Evidence: unit tests per layer, full workspace/UI gates, and one browser A/B per tool mode.
+Scope: fnscope-model, fnscope-store, fnscope-server, fnscope-cli, ui/src, docs.
+Authority: design decisions delegated; merge and stable remain human gates.
+Budget: no new tool semantics, no sidecar config or session changes, no second prompt source.
+
+GROUNDING (audit of this worktree)
+- Skill records are code-owned (`fnscope-model::default_skill`) plus per-project rows;
+  `fnscope-store::{list_skills,get_skill,update_skill,delete_skill}` own them and
+  `sync_skill_files` materializes `.agents/skills/<slug>/SKILL.md` (OpenCode discovery and
+  `goal_context.rs` both point at that file).
+- `skill.list`/`skill.get` are handled in `agent/tools/goal.rs`; the CLI mirrors them in
+  `fnscope-cli/src/main.rs::run_skill`.
+- `GET /api/scopes/{id}/agent/mcp` and `/agent/tools` serve the same registry
+  (`mcp_bridge::list_tools`); canonical names are resolved by
+  `fnscope-agent/src/tool_names.rs::resolve_tool_name`.
+- `fnscope tool list` currently prints every tool name grouped by namespace; `tool call`
+  takes `--json`/`--file` and prints pretty JSON when `--json` was used.
+- The CLI transport block in `guidance.rs` is 3,201 chars; the whole CLI system prompt is
+  8,301 chars.
+
+DECISIONS
+[agent decision] The two cookbooks are code-owned `SkillRecord`s in fnscope-model built from
+checked-in Markdown with `include_str!`, served by the existing skill list/get paths.
+WHY: one compiled source is shared by the MCP handler, the CLI and the prompt tests; no
+runtime file I/O and no second prompt source.
+SOURCE: fnscope-model default_skill; user requirement 4A.
+
+[agent decision] Built-in cookbooks are still materialized as `.agents/skills/<slug>/SKILL.md`
+like the default skill.
+WHY: the existing skill contract and `goal_context` pointer both address that file, and
+OpenCode discovers skills there; the compiled constant stays authoritative and rewrites it.
+SOURCE: fnscope-store sync_skill_files; goal_context.rs.
+
+[agent decision] `fnscope-` is reserved for built-ins: custom create/update rejects that slug
+prefix and every built-in id is rejected by update/delete.
+WHY: explicit precedence is documented and no project skill can shadow a cookbook.
+SOURCE: store create_skill/update_skill/delete_skill.
+
+[agent decision] Mode surfacing filters code-owned cookbooks by the effective tool mode:
+the server's `skill.list` uses `McpContext.tool_mode` (the saved/env mode), and the CLI's
+`skill list` uses `FNSCOPE_TOOL_MODE` (default `mcp`); custom skills always stay.
+WHY: each surface already knows its mode, so no new global state or store column is needed.
+SOURCE: opencode.rs tool_mode(); user requirement 4A.2.
+
+[agent decision] `tool describe` reuses `GET /api/scopes/{id}/agent/tools` and filters
+client-side; no HTTP route or query parameter changes.
+WHY: the catalog is ~20 KB, already cached by the server, and an additive query filter would
+require a contract update for no measurable gain.
+SOURCE: lib.rs scoped_agent_tools; user requirement 2.5.
+
+[agent decision] Name resolution reuses `fnscope_agent::tool_names::resolve_tool_name`, and
+`tool list`/MCP tools/list keep canonical names only.
+WHY: one normalizer means dot, underscore, `fnscope_` and unambiguous suffix spellings agree
+everywhere; aliases are accepted but never advertised.
+SOURCE: tool_names.rs; user requirement 2.2.
+
+[agent decision] The compact list clips each summary to 22 chars and asserts the full
+59-tool catalog stays at or below 3,000 chars.
+WHY: measured line lengths put the full catalog at 2,831 chars before markers, leaving room
+for [mut] while staying readable.
+SOURCE: user requirement 1.1.
+
+[agent decision] UI-only tools (`ui.*`, `app.*`) are hidden from the default text list only
+when `FNSCOPE_TOOL_MODE=cli`, with a footer count; `--json` stays byte-identical to the served
+catalog.
+WHY: the CLI is the only interface in CLI mode, while in MCP mode the dispatcher can still
+reach the UI bridge; --json is a machine contract that must not change.
+SOURCE: user requirement 1.3.
+
+[agent decision] Curated example payloads live beside the schemas in
+`agent/catalog.rs::example_for` and are executed against the real handlers in unit tests.
+WHY: examples printed to users must be copy-paste valid, and only a handler test proves the
+semantic constraints that JSON Schema cannot express.
+SOURCE: blueprint/goal tool tests; user requirement 2.3.
+
+[agent decision] `fnscope tool call` prints the observation data as one compact JSON line.
+WHY: stdout is piped into tools; pretty printing only adds whitespace.
+SOURCE: tool.rs call; user requirement 2.6.
+
+[agent decision] The CLI guidance keeps the transport facts and the 3-step loop, and moves
+quoting, payloads, recovery and playbook detail into `fnscope-cli`; MCP guidance gains only a
+selective `skill.get fnscope-mcp` pointer, and Both references both without inlining them.
+WHY: two tiers, one owner per rule, and a CLI prompt under 6,800 chars.
+SOURCE: guidance.rs; user requirement 4D.
+
+[agent decision] `goal.propose` and `change_blueprint.propose` are not tools in this build;
+the cookbooks name the real equivalents (`goal.proposeEdit`, `annotation.reply` plus
+`plan.upsert`).
+WHY: examples must match the shipped catalog; the requested names do not exist.
+SOURCE: fnscope tool list on the running server.
+
+[agent decision] The literal `tools.discover` is not written into CLI guidance or the
+`fnscope-cli` cookbook.
+WHY: the hard zero-MCP-terms rule forbids teaching the name; the anti-probe rule is stated as
+"do not probe --help for payloads or send empty {} payloads", which covers the behavior.
+SOURCE: tool-mode-switch GRILL; user requirement 3.3.
+
+NON-GOALS
+- No change to sidecar config generation, session isolation, ai.json defaults or token accounting.
+- No dynamic MCP tools/list mutation.
+- No removal of native CLI subcommands or `tool list --json`.
+- No forced skill loading on trivial lookups.

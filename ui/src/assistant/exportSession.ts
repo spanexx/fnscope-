@@ -93,6 +93,8 @@ export interface SessionExport {
     agent: AgentRuntime | null;
     engineName?: string;
     engineSessionId?: string | null;
+    /** Tool interface in effect for the session (`mcp`, `cli` or `both`). */
+    toolMode?: string;
   };
   messages: ExportedMessage[];
   toolCalls: ExportedToolCall[];
@@ -113,6 +115,8 @@ export interface SessionExportInput {
     agent: AgentRuntime | null;
     engineName?: string;
     engineSessionId?: string | null;
+    /** Tool interface in effect for the session (`mcp`, `cli` or `both`). */
+    toolMode?: string;
   };
   now?: Date;
 }
@@ -435,6 +439,9 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
     lines.push(`- Runtime: ${engine}`);
     if (exportValue.runtime.engineSessionId) {
       lines.push(`- Engine session: ${exportValue.runtime.engineSessionId}`);
+    }
+    if (exportValue.runtime.toolMode) {
+      lines.push(`- Tool mode: ${exportValue.runtime.toolMode}`);
     }
   }
   lines.push('', `Messages: ${exportValue.messages.length}`, `Tool calls: ${exportValue.toolCalls.length}`);

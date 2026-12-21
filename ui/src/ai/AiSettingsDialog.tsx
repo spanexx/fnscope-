@@ -45,7 +45,16 @@ import type {
   AssistantCompactionMode,
   AssistantTokenCeiling,
   ScopeDescriptor,
+  ToolMode,
 } from '../lib/types';
+import {
+  TOOL_MODE_HELP,
+  TOOL_MODE_LABEL,
+  TOOL_MODES,
+  toolModeBinaryStatus,
+  toolModeEnvOverrideNote,
+  toolModeSwitchWarning,
+} from '../lib/toolMode';
 import { useFocusTrap } from '../state/useFocusTrap';
 import ModelBrowser from './ModelBrowser';
 import WatcherSettings from './WatcherSettings';
@@ -140,6 +149,7 @@ export default function AiSettingsDialog({
     DEFAULT_COMPACTION_MODE
   );
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimePreference>('auto');
+  const [toolMode, setToolMode] = useState<ToolMode>('mcp');
   const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
   const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -172,6 +182,7 @@ export default function AiSettingsDialog({
         setTokenCeiling(budgets.tokenCeiling);
         setCompactionMode(budgets.compactionMode);
         setAgentRuntime(loaded.agentRuntimePreference ?? 'auto');
+        setToolMode(loaded.toolMode);
         setError(loaded.error ?? null);
       })
       .catch((caught) => {
@@ -336,9 +347,11 @@ export default function AiSettingsDialog({
         enrichScans,
         ...budgets,
         agentRuntime,
+        toolMode,
       });
       setSettings(saved);
       setModelSource(saved.modelSource ?? '');
+      setToolMode(saved.toolMode);
       setApiKey('');
       setShowKey(false);
       onSaved();
@@ -395,6 +408,7 @@ export default function AiSettingsDialog({
       setTokenCeiling(budgets.tokenCeiling);
       setCompactionMode(budgets.compactionMode);
       setAgentRuntime(reset.agentRuntimePreference ?? 'auto');
+      setToolMode(reset.toolMode);
       onSaved();
       setNotice('Saved settings removed.');
     } catch (caught) {
@@ -406,6 +420,15 @@ export default function AiSettingsDialog({
   }
 
   function renderModelTab() {
+    const activeToolMode = settings?.toolMode ?? 'mcp';
+    const toolModeWarning = toolModeSwitchWarning(toolMode, activeToolMode);
+    const toolModeStatus = toolModeBinaryStatus({
+      toolMode,
+      cliAvailable: settings?.cliAvailable,
+      cliBinary: settings?.cliBinary,
+      cliReason: settings?.cliReason,
+    });
+    const toolModeEnvNote = toolModeEnvOverrideNote(settings?.toolModeEnvOverride);
     return (
       <div className="space-y-4">
         <div className="space-y-2 border-b border-line/60 pb-3">
@@ -467,6 +490,51 @@ export default function AiSettingsDialog({
               )}
               {installing ? 'Installing OpenCode…' : 'Install OpenCode'}
             </button>
+          ) : null}
+        </div>
+
+        <div className="space-y-2 border-b border-line/60 pb-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
+                Tool mode
+              </p>
+              <p className="mt-0.5 text-[10.5px] leading-4 text-muted">
+                {TOOL_MODE_HELP[toolMode]}
+              </p>
+            </div>
+            <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-bg p-0.5">
+              {TOOL_MODES.map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={toolMode === mode}
+                  disabled={busy}
+                  onClick={() => setToolMode(mode)}
+                  title={TOOL_MODE_HELP[mode]}
+                  className={segmentClass(toolMode === mode)}
+                >
+                  {TOOL_MODE_LABEL[mode]}
+                </button>
+              ))}
+            </div>
+          </div>
+          {toolModeWarning ? (
+            <p className="rounded border border-warn/35 bg-warn/10 px-2 py-1 text-[10.5px] leading-4 text-warn">
+              {toolModeWarning}
+            </p>
+          ) : null}
+          {toolModeStatus ? (
+            <p
+              className={`font-mono text-[10px] leading-4 ${
+                toolModeStatus.tone === 'ok' ? 'text-ok' : 'text-err'
+              }`}
+            >
+              {toolModeStatus.text}
+            </p>
+          ) : null}
+          {toolModeEnvNote ? (
+            <p className="font-mono text-[10px] leading-4 text-warn">{toolModeEnvNote}</p>
           ) : null}
         </div>
 
