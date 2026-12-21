@@ -4,7 +4,7 @@
  */
 import type { ActionChip, ActionChipStatus } from './actions';
 import type { Turn } from './AssistantProvider';
-import type { AgentEventView } from '../lib/types';
+import type { AgentEventView, AssistantMessageStatus } from '../lib/types';
 import {
   hasUnresolvedFailures,
   scopeEventSteps,
@@ -96,12 +96,23 @@ function pendingApproval(events: readonly AgentEventView[]): boolean {
   return false;
 }
 
-/** Builds one scope's metadata from its durable event rows. */
+/** True when an archived turn can no longer produce events; its scope is sealed. */
+export function isTurnTerminal(status: AssistantMessageStatus | undefined): boolean {
+  return status === 'complete' || status === 'interrupted';
+}
+
+/** Builds one scope's metadata from its durable event rows.
+ *
+ * `terminal` comes from the archived turn status: an interrupted or complete
+ * turn is sealed even when its ScopeSealed row never arrived (crash, kill,
+ * aborted fetch), so no spinner survives a reload.
+ */
 export function executionScopeEventMeta(
   events: readonly AgentEventView[],
-  id: string
+  id: string,
+  terminal = false
 ): ExecutionScopeMeta {
-  const sealed = events.some((event) => event.kind === 'ScopeSealed');
+  const sealed = terminal || events.some((event) => event.kind === 'ScopeSealed');
   const steps = scopeEventSteps(events, sealed);
   const tasks = scopeTasks(events);
   const summary = scopeToolSummary(events);
@@ -193,7 +204,7 @@ export function showsReplyBubble(content: string): boolean {
         : ordinal;
     const id = `s${seq}`;
     const meta = turn.events?.length
-      ? executionScopeEventMeta(turn.events, id)
+      ? executionScopeEventMeta(turn.events, id, isTurnTerminal(turn.status))
       : executionScopeMeta(turn.actions ?? [], id);
     scopes.set(turn.id, meta);
   }

@@ -1827,6 +1827,36 @@ test('a later phase settles earlier thought rows even without their completion f
   assert.equal(steps.filter((step) => step.state === 'working').length, 0);
 });
 
+test('an interrupted archived turn is sealed instead of spinning forever', () => {
+  const events = [
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    {
+      seq: 2,
+      kind: 'ActionStarted',
+      callId: 'c1',
+      payload: { label: 'Read  a.ts' },
+      createdAt: '',
+    },
+  ];
+  // Without a terminal status the scope is open (the live case).
+  assert.equal(executionScopeEventMeta(events, 's2').state, 'open');
+  // The archive says the turn was interrupted: it must render sealed.
+  const terminal = executionScopeEventMeta(events, 's2', true);
+  assert.equal(terminal.state, 'sealed');
+  assert.equal(terminal.footer, 'Scope sealed \u00b7 Exited');
+  const turn = {
+    id: 1,
+    role: 'assistant',
+    content: '',
+    seq: 2,
+    status: 'interrupted',
+    events,
+  };
+  const live = deriveLiveStatus([turn], 1e12);
+  assert.equal(live.sealed, true);
+  assert.notEqual(live.label, 'Working');
+});
+
 test('completed thoughts keep full reasoning beyond 12k and expose the short summary header', () => {
   const full = 'deep reasoning '.repeat(2_000);
   const events = [
