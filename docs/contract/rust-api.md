@@ -2848,6 +2848,9 @@ pub fn set_assistant_message_meta(
   stores `prompt - cached` and `completion - reasoning` (saturating); OpenCode already reports
   disjoint `tokens.input` (cache read excluded), `output`, `reasoning` and `cache.read`.
   Consumers add the buckets, never a subset twice.
+- Provider HTTP failures retry up to 4 attempts with bounded exponential backoff
+  (750 ms doubling, capped at 8 s) honoring a short `Retry-After`; an empty provider reply
+  retries up to 3 times before the turn seals `error`.
 - `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
   gains `model`, `usage` and `duration_ms` and each engine writes the message meta
   after its status/content update.

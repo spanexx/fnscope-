@@ -178,7 +178,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     // from the latest TasksUpdated event before the first model call.
     let mut tasks: Vec<TaskItem> = config.initial_tasks.clone();
     let mut tasks_complete_nudged = false;
-    let mut empty_reply_retried = false;
+    let mut empty_reply_retries = 0u32;
     let mut pending_task_nudges = 0u32;
 
     for step in 1..=config.max_steps.max(1) {
@@ -219,8 +219,8 @@ pub fn run<M: AgentModel, S: EventSink>(
             (None, Some(error)) => {
                 // An empty provider reply is transient far more often than fatal;
                 // retry once before turning it into a sealed failure.
-                if !empty_reply_retried && error.contains("empty answer") {
-                    empty_reply_retried = true;
+                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES && error.contains("empty answer") {
+                    empty_reply_retries += 1;
                     // Close this step's thought before the retry opens the next
                     // one, so the UI never keeps an orphaned spinner.
                     sink.emit(AgentEvent::ThoughtCompleted {
@@ -702,6 +702,9 @@ pub fn run<M: AgentModel, S: EventSink>(
 
 /// Maximum continuation nudges before a text-only reply with open tasks seals.
 const MAX_PENDING_TASK_NUDGES: u32 = 2;
+
+/// Empty provider replies retried before the turn seals an error.
+const MAX_EMPTY_REPLY_RETRIES: u32 = 3;
 
 /// Titles of the tasks that are not completed yet, in list order.
 fn open_task_titles(tasks: &[TaskItem]) -> Vec<String> {
