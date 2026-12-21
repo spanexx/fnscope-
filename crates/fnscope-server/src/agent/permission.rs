@@ -151,12 +151,72 @@ impl ServerPermission {
             _ => Policy::build().evaluate(&call.name, resource),
         }
     }
+
+    /// Plan mode is read-only, and no call may widen it by running live code
+    /// or delegating to another mode.
+    fn plan(&self, call: &ToolCall) -> Effect {
+        match call.name.as_str() {
+            // A build child would inherit a build gate from a plan-only turn.
+            "task" => Effect::Deny,
+            // Live invoke runs project code; only an explicit simulate is a read.
+            "workspace.invokeFn" => {
+                if call.args.get("live").and_then(serde_json::Value::as_bool) == Some(false) {
+                    Effect::Allow
+                } else {
+                    Effect::Deny
+                }
+            }
+            // A flow is a read only when every step is one.
+            "flow.run" => {
+                let read_only = call
+                    .args
+                    .get("steps")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|steps| steps.iter().all(plan_safe_flow_step));
+                if read_only {
+                    Effect::Allow
+                } else {
+                    Effect::Deny
+                }
+            }
+            _ => Policy::plan().evaluate(&call.name, "*"),
+        }
+    }
+}
+
+/// One flow step is plan-safe when it is a read and cannot execute code.
+fn plan_safe_flow_step(step: &serde_json::Value) -> bool {
+    let tool = step
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if tool.is_empty() || tool == "task" || tool == "flow.run" {
+        return false;
+    }
+    if tool == "workspace.invokeFn" {
+        return step
+            .pointer("/args/live")
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
+    }
+    Policy::plan().evaluate(tool, "*") == Effect::Allow
 }
 
 impl PermissionGate for ServerPermission {
     fn check(&self, call: &ToolCall) -> Effect {
+        // A destructive shell is refused before any remembered rule or policy.
+        if matches!(call.name.as_str(), "terminal.run" | "terminal.send")
+            && fnscope_agent::destructive_shell(
+                call.args
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+            )
+        {
+            return Effect::Deny;
+        }
         if self.mode == "plan" {
-            return Policy::plan().evaluate(&call.name, "*");
+            return self.plan(call);
         }
         let resource = resource(call);
         if self.allowed_by_memory(call) {
@@ -438,6 +498,74 @@ mod tests {
                 json!({ "path": "/tmp/fnscope-spill/s2/call.json" })
             )),
             Effect::Allow
+        );
+    }
+
+    #[test]
+    fn plan_mode_cannot_run_live_code_or_delegate_to_a_build_child() {
+        let gate = ServerPermission::new("s2", "plan");
+        assert_eq!(
+            gate.check(&call(
+                "task",
+                json!({ "subagent_type": "build", "prompt": "make it" })
+            )),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call("workspace.invokeFn", json!({ "fnId": "hotel" }))),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call(
+                "workspace.invokeFn",
+                json!({ "fnId": "hotel", "live": false })
+            )),
+            Effect::Allow
+        );
+        let read_flow = json!({ "steps": [
+            { "tool": "workspace.read_file", "args": { "path": "src/a.ts" } }
+        ] });
+        assert_eq!(gate.check(&call("flow.run", read_flow)), Effect::Allow);
+        let live_flow = json!({ "steps": [
+            { "tool": "workspace.read_file", "args": { "path": "src/a.ts" } },
+            { "tool": "workspace.invokeFn", "args": { "fnId": "hotel" } }
+        ] });
+        assert_eq!(gate.check(&call("flow.run", live_flow)), Effect::Deny);
+    }
+
+    #[test]
+    fn destructive_shells_are_denied_even_after_an_always_rule() {
+        let mut gate = ServerPermission::new("s2", "build");
+        gate.remember(&call(
+            "terminal.run",
+            json!({ "command": "rm -rf node_modules" }),
+        ));
+        // The remembered `rm` prefix would allow it, but the target is destructive.
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "rm -rf /" }))),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "rm -fr /var" }))),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call(
+                "terminal.run",
+                json!({ "command": "sh -c 'rm -rf /'" })
+            )),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call(
+                "terminal.run",
+                json!({ "command": "echo x && rm -rf /" })
+            )),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "sudo rm -rf /" }))),
+            Effect::Deny
         );
     }
 
