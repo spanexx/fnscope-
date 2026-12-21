@@ -420,8 +420,19 @@ export function scopeEventSteps(
     if (callId) byCall.set(callId, steps.length - 1);
     if (permissionTool) permissionByTool.set(permissionTool, steps.length - 1);
   }
-  if (!sealed) return steps;
-  return steps.map((step) =>
+  // At most one row may be active at a time, and it must be the newest row. A
+  // later phase (tool run, interim prose, final reply, retry, cancel or error)
+  // implicitly closes every earlier open thought even when its explicit
+  // completion frame never arrived. The built-in loop runs calls serially, so
+  // the last row is the only legitimate live phase.
+  const last = steps.length - 1;
+  const settled = steps.map((step, index) =>
+    index !== last && step.state === 'working'
+      ? { ...step, state: 'done' as const, callId: undefined }
+      : step
+  );
+  if (!sealed) return settled;
+  return settled.map((step) =>
     step.state === 'working'
       ? { ...step, state: 'done', callId: undefined }
       : step.callId

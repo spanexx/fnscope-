@@ -221,8 +221,13 @@ pub fn run<M: AgentModel, S: EventSink>(
                 // retry once before turning it into a sealed failure.
                 if !empty_reply_retried && error.contains("empty answer") {
                     empty_reply_retried = true;
-                    sink.emit(AgentEvent::ThoughtSummary {
+                    // Close this step's thought before the retry opens the next
+                    // one, so the UI never keeps an orphaned spinner.
+                    sink.emit(AgentEvent::ThoughtCompleted {
+                        step,
+                        duration_ms: thought_started.elapsed().as_millis() as u64,
                         summary: "The provider returned an empty reply; retrying once.".to_owned(),
+                        full_text: Some(streamed_thought.clone()),
                     });
                     transcript.push(TranscriptMessage::system(
                         "The provider returned an empty reply. Answer the question or call a tool; never return an empty message.",
