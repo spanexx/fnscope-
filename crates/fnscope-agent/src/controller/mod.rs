@@ -179,6 +179,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     let mut tasks: Vec<TaskItem> = config.initial_tasks.clone();
     let mut tasks_complete_nudged = false;
     let mut empty_reply_retried = false;
+    let mut pending_task_nudges = 0u32;
 
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
@@ -273,6 +274,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                     summary,
                     full_text: Some(full_text),
                 });
+                if nudge_open_tasks(
+                    sink,
+                    &mut transcript,
+                    &tasks,
+                    &mut pending_task_nudges,
+                    &text,
+                ) {
+                    continue;
+                }
                 sink.emit(AgentEvent::FinalReply {
                     content: text.clone(),
                 });
@@ -305,6 +315,17 @@ pub fn run<M: AgentModel, S: EventSink>(
             });
         }
         last_text = text.clone();
+        if calls.is_empty()
+            && nudge_open_tasks(
+                sink,
+                &mut transcript,
+                &tasks,
+                &mut pending_task_nudges,
+                &text,
+            )
+        {
+            continue;
+        }
         if !text.trim().is_empty() {
             transcript.push(TranscriptMessage::assistant(text.clone()));
         }
@@ -672,6 +693,56 @@ pub fn run<M: AgentModel, S: EventSink>(
             transcript,
         },
     )
+}
+
+/// Maximum continuation nudges before a text-only reply with open tasks seals.
+const MAX_PENDING_TASK_NUDGES: u32 = 2;
+
+/// Titles of the tasks that are not completed yet, in list order.
+fn open_task_titles(tasks: &[TaskItem]) -> Vec<String> {
+    tasks
+        .iter()
+        .filter(|task| task.status != "completed")
+        .map(|task| task.title.clone())
+        .collect()
+}
+
+/// Asks the model to keep working when it tried to finish with open tasks.
+///
+/// Returns true when the turn must continue instead of sealing. The nudge is
+/// bounded so a model that insists on finishing cannot loop forever, and it
+/// never rewrites the model's answer: the final text stays exactly what the
+/// model said once the nudges are spent.
+fn nudge_open_tasks<S: EventSink>(
+    sink: &mut S,
+    transcript: &mut Vec<TranscriptMessage>,
+    tasks: &[TaskItem],
+    nudges: &mut u32,
+    text: &str,
+) -> bool {
+    if *nudges >= MAX_PENDING_TASK_NUDGES {
+        return false;
+    }
+    let pending = open_task_titles(tasks);
+    if pending.is_empty() {
+        return false;
+    }
+    *nudges += 1;
+    sink.emit(AgentEvent::ThoughtSummary {
+        summary: format!(
+            "Still unfinished: {}. Finish them or update the task list.",
+            pending.join(", ")
+        ),
+    });
+    if !text.trim().is_empty() {
+        transcript.push(TranscriptMessage::assistant(text));
+    }
+    transcript.push(TranscriptMessage::system(format!(
+        "You still have {} incomplete task(s): {}. Do not finish yet: complete them, or update todo_write so it matches reality, then reply.",
+        pending.len(),
+        pending.join(", ")
+    )));
+    true
 }
 
 /// Picks the complete reasoning for one step without collapsing whitespace.
