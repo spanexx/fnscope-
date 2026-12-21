@@ -2855,6 +2855,11 @@ pub fn set_assistant_message_meta(
 - Provider HTTP failures retry up to 4 attempts with bounded exponential backoff
   (750 ms doubling, capped at 8 s) honoring a short `Retry-After`; an empty provider reply
   retries up to 3 times before the turn seals `error`.
+- The provider request carries the saved `thinking` variant as `reasoning_effort` (and omits
+  `temperature` then), an output ceiling of 32k tokens so reasoning cannot truncate a reply to
+  an empty message, and connect/read timeouts instead of one global 120 s timeout. An empty
+  stream reports its `finish_reason` and reasoning tokens, and a stream that produced any
+  fragment is never re-sent as a second full request.
 - `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
   gains `model`, `usage` and `duration_ms` and each engine writes the message meta
   after its status/content update.

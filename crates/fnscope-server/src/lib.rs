@@ -204,6 +204,7 @@ fn load_ai_runtime(path: &Path) -> AiRuntime {
                 &settings.model,
                 settings.api_key.as_deref(),
             )
+            .map(|backend| backend.with_thinking(&settings.thinking))
             .map(|backend| Arc::new(backend) as Arc<dyn assistant::AssistantBackend>);
             AiRuntime {
                 settings,

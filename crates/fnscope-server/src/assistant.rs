@@ -1125,7 +1125,12 @@ pub(crate) fn build_messages_with_images(
 }
 
 /// Enough room for a prose answer plus a tool fence; the old 800 truncated plans.
-const MAX_ANSWER_TOKENS: u32 = 4096;
+/// Output ceiling for one model call.
+///
+/// Reasoning tokens count against it on reasoning models, so a small cap can
+/// truncate a reply to an empty message (`finish_reason: length`). 32k matches
+/// the high tier OpenCode uses for these models.
+const MAX_ANSWER_TOKENS: u32 = 32_000;
 
 /// One native tool call returned by a provider.
 #[derive(Clone, Debug, PartialEq)]
@@ -1252,6 +1257,8 @@ pub struct OpenAiAssistant {
     base_url: String,
     api_key: String,
     model: String,
+    /// Saved reasoning/thinking variant (`low`, `high`, `max`); empty is the provider default.
+    thinking: String,
     /// Stable per-process id for routing/caching gateways such as OpenCode.
     session_id: String,
     agent: ureq::Agent,
@@ -1304,17 +1311,42 @@ impl OpenAiAssistant {
                 }
             })?;
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
+            // A reasoning stream can be silent for minutes between bytes, but a
+            // dead connection should fail fast: bound connect and each read
+            // instead of the whole request.
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_resolve(Some(Duration::from_secs(10)))
+            .timeout_per_read(Some(Duration::from_secs(300)))
             .http_status_as_error(false)
             .build();
         Some(Self {
             base_url: base_url.to_owned(),
             api_key,
             model: model.to_owned(),
+            thinking: String::new(),
             session_id: new_session_id(),
             agent: ureq::Agent::new_with_config(config),
             usage: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Sets the saved reasoning/thinking variant sent as `reasoning_effort`.
+    pub fn with_thinking(mut self, thinking: &str) -> Self {
+        self.thinking = thinking.trim().to_owned();
+        self
+    }
+
+    /// Applies the saved reasoning effort and sampling to one request body.
+    ///
+    /// OpenCode maps the selected variant to `reasoning_effort` and omits
+    /// temperature for reasoning models, so fnscope does the same; without a
+    /// variant it keeps the old low-temperature default.
+    fn apply_model_options(&self, body: &mut serde_json::Value) {
+        if self.thinking.is_empty() {
+            body["temperature"] = serde_json::json!(0.2);
+        } else {
+            body["reasoning_effort"] = serde_json::json!(self.thinking);
+        }
     }
 }
 
@@ -1434,12 +1466,12 @@ impl AssistantBackend for OpenAiAssistant {
         let messages = build_messages(system, history, prompt, image);
 
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "temperature": 0.2,
             "max_tokens": MAX_ANSWER_TOKENS,
         });
+        self.apply_model_options(&mut body);
         let response = self.send_chat(&url, &body, None)?;
         let status = response.status();
         let text = response
@@ -1494,9 +1526,9 @@ impl AssistantBackend for OpenAiAssistant {
         let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "temperature": 0.2,
             "max_tokens": MAX_ANSWER_TOKENS,
         });
+        self.apply_model_options(&mut body);
         if !tools.is_empty() {
             body["tools"] = serde_json::Value::Array(tools.to_vec());
             body["tool_choice"] = serde_json::json!("auto");
@@ -1544,11 +1576,20 @@ impl AssistantBackend for OpenAiAssistant {
         images: &[String],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<BackendReply, String> {
-        match self.stream_with_tools(system, history, prompt, image, tools, images, on_delta) {
+        // Count streamed fragments: an empty stream must be retried, not re-sent.
+        // Falling back to a second full request after a completed stream doubles
+        // cost and latency without visibility.
+        let deltas = std::cell::Cell::new(0usize);
+        let mut counted = |text: &str| {
+            deltas.set(deltas.get() + 1);
+            on_delta(text);
+        };
+        match self.stream_with_tools(system, history, prompt, image, tools, images, &mut counted) {
             Ok(reply) => Ok(reply),
             // A gateway that rejects `stream` still answers normally; the
-            // fallback forwards its whole reasoning as one delta.
-            Err(_) => {
+            // fallback forwards its whole reasoning as one delta. Only when the
+            // stream produced nothing at all.
+            Err(error) if deltas.get() == 0 && !error.contains("empty answer") => {
                 let reply = self
                     .answer_with_tools_with_images(system, history, prompt, image, tools, images)?;
                 let text = match &reply {
@@ -1562,6 +1603,9 @@ impl AssistantBackend for OpenAiAssistant {
                 }
                 Ok(reply)
             }
+            // Anything else is already visible to the user and must not be
+            // re-sent as a second full request.
+            Err(error) => Err(error),
         }
     }
 }
@@ -1651,7 +1695,8 @@ impl OpenAiAssistant {
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let body = chat_stream_body(&self.model, messages, tools);
+        let mut body = chat_stream_body(&self.model, messages, tools);
+        self.apply_model_options(&mut body);
         let mut response = self.send_chat(&url, &body, Some("text/event-stream"))?;
         let status = response.status();
         if !status.is_success() {
@@ -1678,7 +1723,6 @@ fn chat_stream_body(
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "temperature": 0.2,
         "max_tokens": MAX_ANSWER_TOKENS,
         "stream": true,
         "stream_options": { "include_usage": true },
@@ -1890,6 +1934,7 @@ fn read_chat_stream<R: std::io::BufRead>(
     let mut calls: std::collections::BTreeMap<usize, (String, String, String)> =
         std::collections::BTreeMap::new();
     let mut saw_data = false;
+    let mut finish_reason = String::new();
     let mut raw = String::new();
     for line in reader.lines() {
         let line = line.map_err(|error| format!("assistant stream read failed: {error}"))?;
@@ -1917,6 +1962,14 @@ fn read_chat_stream<R: std::io::BufRead>(
         // A usage frame may carry no choices at all, so read it before the delta.
         if let Some(observed) = usage_from_body(&frame) {
             merge_frame_usage(usage, observed);
+        }
+        if let Some(reason) = frame
+            .pointer("/choices/0/finish_reason")
+            .and_then(serde_json::Value::as_str)
+        {
+            if !reason.is_empty() {
+                finish_reason = reason.to_owned();
+            }
         }
         let Some(delta) = frame.pointer("/choices/0/delta") else {
             continue;
@@ -1996,7 +2049,26 @@ fn read_chat_stream<R: std::io::BufRead>(
     let reasoning = (!reasoning.trim().is_empty()).then_some(reasoning);
     if calls.is_empty() {
         if prose.trim().is_empty() {
-            return Err("assistant stream ended without an answer".to_owned());
+            // Surface why the provider produced nothing so a truncated
+            // reasoning step is diagnosed instead of blindly retried.
+            let detail = usage
+                .as_ref()
+                .map(|observed| {
+                    format!(
+                        "; completion_tokens {}, reasoning_tokens {}",
+                        observed.usage.output_tokens + observed.usage.reasoning_tokens,
+                        observed.usage.reasoning_tokens
+                    )
+                })
+                .unwrap_or_default();
+            return Err(format!(
+                "assistant returned an empty answer (stream finish_reason: {}{detail})",
+                if finish_reason.is_empty() {
+                    "unknown"
+                } else {
+                    &finish_reason
+                },
+            ));
         }
         return Ok(BackendReply::Text {
             text: prose,
@@ -2500,6 +2572,38 @@ mod tests {
         );
         assert_eq!(with_tools["stream_options"]["include_usage"], true);
         assert_eq!(with_tools["tools"][0]["type"], "function");
+    }
+
+    #[test]
+    fn reasoning_effort_replaces_temperature_when_a_thinking_variant_is_saved() {
+        let backend = OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None)
+            .expect("loopback needs no key")
+            .with_thinking("max");
+        let mut body = serde_json::json!({});
+        backend.apply_model_options(&mut body);
+        assert_eq!(body["reasoning_effort"], "max");
+        assert!(body.get("temperature").is_none());
+        let plain =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        let mut body = serde_json::json!({});
+        plain.apply_model_options(&mut body);
+        assert_eq!(body["temperature"], 0.2);
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn an_empty_stream_reports_finish_reason_and_reasoning_tokens() {
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":4096,\"total_tokens\":5296,\"completion_tokens_details\":{\"reasoning_tokens\":4000}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut usage = None;
+        let error = read_chat_stream(std::io::Cursor::new(frames), &mut |_| {}, &mut usage)
+            .expect_err("an empty stream is an error");
+        assert!(error.contains("empty answer"), "{error}");
+        assert!(error.contains("finish_reason: length"), "{error}");
+        assert!(error.contains("reasoning_tokens 4000"), "{error}");
     }
 
     #[test]

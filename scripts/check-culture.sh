@@ -53,6 +53,9 @@ PATH_EXCEPTIONS=(
 PATH_EXCEPTION_DIRS=(
   '.reports/reviews/'
   '.reports/ui-workspace-audit/'
+  # Parity evidence reports quote real workspace paths and session ids as proof
+  # of what was measured, exactly like the review reports above.
+  '.reports/builtin-assistant-parity/'
 )
 # Glob exceptions: GRILL files quote user prompts and ledger output verbatim,
 # so an absolute path inside one is quoted evidence, not a configuration.
