@@ -31,6 +31,6 @@ Contract: no HTTP change
 - [x] `cargo fmt --all -- --check`.
 - [x] `cargo test --workspace -- --test-threads=1`.
 - [x] `bash scripts/check-culture.sh`.
-- [ ] Surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh`.
-- [ ] Browser CLI arm re-run to measure the step count.
-- [ ] VERIFY and ledger.
+- [x] Surfaces rebuilt/reinstalled and `bash scripts/check-surfaces.sh`.
+- [x] Browser CLI arm re-run to measure the step count.
+- [x] VERIFY and ledger.
