@@ -185,7 +185,7 @@ impl FenceModel {
         };
         format!(
             "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
-             only the loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
+             only the loaded tools are callable in this turn):\n{}\n\n\
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. When the user asks to focus on, isolate or \
              switch to a function, class, file, module or the whole project, call `workspace.setFocus` \
@@ -210,7 +210,7 @@ impl FenceModel {
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use only the \
              native tool-calling interface; never emit a fenced action block. The final answer \
              must be only the answer; do not repeat the plan, numbered steps or internal notes in \
-             it. State results only from tool observations.\n\n{}",
+             it. State results only from tool observations.\n\nCallable now: {}\n\n{}",
             clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
             directory,
             active,
