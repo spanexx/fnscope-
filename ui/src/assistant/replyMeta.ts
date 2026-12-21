@@ -39,14 +39,15 @@ export function formatReplyTokens(tokens: number | undefined): string {
 }
 
 /**
- * Token headline parts. Cached reads are reported apart from fresh input so a
- * mostly cached total does not read as billed input; output folds in reasoning.
+ * Token headline parts. The server stores disjoint buckets: input is already
+ * uncached and output already excludes reasoning, so nothing is folded here.
+ * Reasoning stays in the hover title.
  */
 function tokenHeadline(usage: AssistantUsage | undefined): string[] {
   if (!usage) return [];
   const input = formatReplyTokens(usage.inputTokens);
   const cached = formatReplyTokens(usage.cachedTokens);
-  const output = formatReplyTokens(usage.outputTokens + usage.reasoningTokens);
+  const output = formatReplyTokens(usage.outputTokens);
   if (cached) {
     const parts: string[] = [];
     if (input) parts.push(`${input} in`);
@@ -84,7 +85,7 @@ export function replyMetaTitle(meta: ReplyMeta): string {
   if (usage) {
     const detail: string[] = [];
     const count = (value: number) => value.toLocaleString('en-US');
-    if (usage.inputTokens) detail.push(`input ${count(usage.inputTokens)}`);
+    if (usage.inputTokens) detail.push(`input (uncached) ${count(usage.inputTokens)}`);
     if (usage.cachedTokens) detail.push(`cached ${count(usage.cachedTokens)}`);
     if (usage.outputTokens) detail.push(`output ${count(usage.outputTokens)}`);
     if (usage.reasoningTokens) detail.push(`reasoning ${count(usage.reasoningTokens)}`);
