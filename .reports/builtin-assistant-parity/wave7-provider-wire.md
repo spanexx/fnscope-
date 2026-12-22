@@ -141,6 +141,39 @@ No P0; usage accounting reconciles exactly (51,394 + 398,720 + 11,451 + 27,153 =
   by the operator and drives long reasoning. Compared with hotel-7 (529k tokens, 635 s,
   43k reasoning) this run is much leaner and avoids the resume/duplicate-step churn.
 
+## Final Scout 1 verification on PR #77 (`9878431` + `e257a79`)
+
+Both fresh hospitality runs used the same model (`subq-savant-1.4-free`, `thinking: max`), fresh
+project roots, retained logs and built-in `agent_traces` rows (26 rows each: `turn.start` + 24
+`model.step` + `turn.finish`). Neither completed; both hit the 24-step cap because
+`workspace.generateCode` still wrote comment stubs (Scout 3 fix queued) and the model then
+hand-rewrote TypeScript.
+
+| Metric | Default (`hotel-scout1-default`) | Native messages (`hotel-scout1-native`, `FNSCOPE_NATIVE_MESSAGES=1`) |
+| --- | ---: | ---: |
+| Seal | `step_limit` at 24 steps, tasks 5/7 | `step_limit` at 24 steps, tasks 4/6 |
+| ActionProposed / Observation / ActionFailed | 45 / 38 / 7 | 34 / 31 / 3 |
+| Uncached input | 47,573 | 63,809 |
+| Cache read | 302,720 | 373,248 |
+| Output | 12,565 | 8,682 |
+| Reasoning | 37,090 | **18,289** (-50.7%) |
+| Total tokens | 399,948 | 464,028 (+16.0%) |
+| Wall time (row) | 501,588 ms | **417,434 ms** (-16.8%) |
+| Median thought | 11.16 s | **7.63 s** (-31.6%) |
+| Empty-reply retries | 0 | 0 |
+| W4 provider retries / fallbacks | 0 / 0 | 0 / 0 |
+| Stream lines | 24, all `tool_calls`, outcome=ok | 24, all `tool_calls`, outcome=ok |
+
+Reading: the native replay path is accepted by the gateway and materially cuts reasoning and
+latency (reasoning 37.1k -> 18.3k, median 11.16 s -> 7.63 s) but sends more cached prompt
+tokens and both arms were capped by the known stub-codegen repair loop. Keep native replay
+opt-in (`FNSCOPE_NATIVE_MESSAGES=1`) until the Scout 3 codegen/validation fixes land and a
+completion run confirms it. Earlier `hotel-10` on `7a8e649` completed in 14 steps / 229,350
+tokens / 362.3 s / 0 retries (default), which remains the completion evidence before the
+no-temperature and trace changes. Tracer/logging findings: every successful stream call logs
+one `assistant stream:` line with `finish_reason`, completion and reasoning tokens; every
+`model.step` trace row carries finishReason/completion/reasoning/duration.
+
 ## Gate
 
 - `cargo test -p fnscope-server --lib -- assistant`: both W7 tests plus the env-ceiling test
