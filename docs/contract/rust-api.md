@@ -1931,7 +1931,11 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
 
 - `AssistantRequest.access` is `full` (default) or `limited`; an unknown value is a 400.
 - `full` allows standard reads, writes, blueprint mutations, codegen and shell commands, while explicit
-  deny rules still win (`rm -rf *`, `sudo *` on `terminal.run`). `plan` mode still denies mutations.
+  deny rules still win. A destructive shell segment (`rm -r`/`-R` targeting an absolute, home,
+  variable, parent or root-glob path; `sudo`/`doas`; `mkfs`; `dd of=`; shutdown/reboot; or an inline
+  `sh -c` script containing one) is denied before any remembered rule or policy. `plan` mode denies
+  mutations, live code execution and delegation: `workspace.invokeFn` runs only with `live:false`,
+  `flow.run` only when every step is a read, and `task` is denied.
 - `limited` asks before `terminal.run`/`terminal.send`, `write_file`, `patch_file`, `generateCode`
   with `dryRun:false`, and blueprint deletes; reads and dry-run codegen stay allowed.
 - Clicking **Always** stores a session rule in schema 11 table `agent_permission_rules`. Shell rules
@@ -1976,8 +1980,8 @@ Store schema version is **12**: `assistant_messages` gains `reply_to_seq INTEGER
   path, `- find` and `+ replace`; every other tool shows its name and pretty-printed arguments.
   `resources` carries the command or path as chips. The UI renders both above the reply buttons.
 - `Full Access` is audited in tests across reads, writes, patches, blueprint upserts/edges/deletes,
-  codegen, invoke, focus, `ui.*` and standard shells; only the explicit `rm -rf *` and `sudo *`
-  denies remain.
+  codegen, invoke, focus, `ui.*` and standard shells; only destructive shell segments
+  (`destructive_shell`) and the plan-mode isolation rules remain as denies.
 
 ### Replies
 

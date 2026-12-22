@@ -19,11 +19,15 @@ One primary orchestrator; every child runs `opencode-go/subq-savant-1.4-free#max
 
 | Wave | Branch | Root-cause class | State |
 |---|---|---|---|
-| W1 | `feature/builtin-assistant-parity` | Premature final with open tasks -> bounded continuation nudge (no answer rewrite) | implementing |
-| W2 | (stacked on W1) | Token-accounting honesty (include_usage, one convention, failed-call usage, child usage) | brief dispatched |
-| W3 | (stacked) | Native guidance parity for the built-in engine | queued |
-| W4 | (stacked) | Provider resilience + real prompt budget + cache-stable prefix | queued |
-| W5 | (stacked) | Tool-call robustness (malformed JSON, alias dispatch, hints, discovery gating) | queued |
+| W1 | `feature/builtin-assistant-parity` (`3af973e`, PR #70) | Premature final with open tasks -> bounded continuation nudge (no answer rewrite) | committed; live run 5->18 steps, sealed on an empty provider reply |
+| W2 | `feature/builtin-parity-thought-lifecycle` (`3c51501`, PR #71) | Orphaned thought spinners -> implicit settle invariant + explicit retry completion | committed; 190 UI tests, 31 agent tests, live invariant probe |
+| W3 | `feature/builtin-parity-usage-stream` (`126ac8a`, PR #73) | Stream usage frames + one disjoint-bucket convention | committed; 49 assistant tests, 190 UI tests, D-64 |
+| W4 | `feature/builtin-parity-provider-retry` (`e3ed637`, PR #74) | Provider retry/backoff + bounded empty-reply retries | committed; 32 agent, 50 assistant tests |
+| W5 | `feature/builtin-parity-permission-hardening` | Destructive-shell guard + plan-mode isolation (live invoke, flow steps, task delegation) | implementing; 4 agent / 9 server permission tests green |
+| W6 | queued | Native guidance parity for the built-in engine | queued |
+| W7 | queued | Cache-stable prompt prefix + real budget enforcement | queued |
+| W8 | queued | Tool-call robustness (`{}` coercion, alias dispatch, hints, discovery gating) + `upsertDraft` edge preservation | queued |
+| W9 | queued | Cancel-aware approvals | queued |
 
 ## Shared locks
 

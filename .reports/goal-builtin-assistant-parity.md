@@ -138,11 +138,11 @@ Ranked highlights feeding the waves:
 
 | Wave | Branch | State | Evidence |
 |---|---|---|---|
-| W1 | `feature/builtin-assistant-parity` | done (commit `3af973e`): bounded continuation nudge | live re-run: 5 -> 18 steps, 8 -> 35 calls, sealed `error` on an empty provider reply (progress, not complete) |
-| W2 | `feature/builtin-parity-thought-lifecycle` | implementing: thought-row lifecycle (A-7) | reducer test + live mid-run capture |
-| W3 | stacked | briefed: accounting honesty | `brief-wave2-accounting.md` |
-| W4 | stacked | queued: native guidance parity | - |
-| W5 | stacked | queued: resilience + budget + cache prefix | - |
+| W1 | `feature/builtin-assistant-parity` | done (commit `3af973e`, PR #70): bounded continuation nudge | live re-run: 5 -> 18 steps, 8 -> 35 calls, sealed `error` on an empty provider reply |
+| W2 | `feature/builtin-parity-thought-lifecycle` | done (`3c51501`, PR #71): thought-row lifecycle (A-7) | 190 UI tests, live invariant probe; screenshot on the top verification run |
+| W3 | `feature/builtin-parity-usage-stream` | done (`126ac8a`, PR #73): streamed usage frames + disjoint buckets | 49 assistant tests, 190 UI tests, D-64 resolved |
+| W4 | `feature/builtin-parity-provider-retry` | done (`e3ed637`, PR #74): provider backoff + empty-reply retries | 32 controller / 50 assistant tests |
+| W5 | `feature/builtin-parity-permission-hardening` | implementing: destructive-shell guard + plan-mode isolation | 4 agent / 9 server permission tests |
 
 ## 7. Open risks / gaps
 

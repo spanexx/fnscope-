@@ -143,6 +143,77 @@ fn wildcard(pattern: &str, value: &str) -> bool {
     pattern.ends_with('*') || rest.is_empty()
 }
 
+/// True when a shell command contains a segment that is destructive by nature.
+///
+/// The command is split on shell separators and every segment is classified, so
+/// `rm -fr /`, `sh -c 'rm -rf /'` and `echo x && rm -rf /` are all caught, unlike
+/// the old prefix rule. This is a guard beside the permission gate and the
+/// sandbox, never a replacement for either.
+pub fn destructive_shell(command: &str) -> bool {
+    command
+        .split(|ch| matches!(ch, ';' | '|' | '&' | '\n'))
+        .any(|segment| segment_destructive(segment.trim()))
+}
+
+/// Classifies one command segment; an inline shell script recurses once.
+fn segment_destructive(segment: &str) -> bool {
+    let mut tokens: Vec<&str> = segment.split_whitespace().collect();
+    // Skip environment assignments: `FOO=bar rm ...`.
+    while tokens.first().is_some_and(|token| token.contains('=')) {
+        tokens.remove(0);
+    }
+    let Some((program, args)) = tokens.split_first() else {
+        return false;
+    };
+    let program = program.trim_matches(|ch| matches!(ch, '\'' | '"'));
+    // `/usr/bin/sudo` and `sudo` are the same command.
+    let name = program.rsplit('/').next().unwrap_or(program);
+    match name {
+        "sudo" | "doas" | "mkfs" | "shutdown" | "reboot" | "halt" | "poweroff" => true,
+        "dd" => args
+            .iter()
+            .any(|arg| arg.starts_with("of=") || arg.starts_with("if=/dev/")),
+        "rm" => rm_is_destructive(args),
+        "sh" | "bash" | "zsh" | "dash" => match args.iter().position(|arg| *arg == "-c") {
+            Some(index) => {
+                let payload = args[index + 1..].join(" ");
+                destructive_shell(payload.trim_matches(|ch| matches!(ch, '\'' | '"')))
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// True when an `rm` invocation is recursive and targets something outside a
+/// relative project path (absolute, home, variable, parent or root glob).
+fn rm_is_destructive(args: &[&str]) -> bool {
+    let mut recursive = false;
+    let mut targets: Vec<&str> = Vec::new();
+    for arg in args {
+        if arg.starts_with('-') && arg.len() > 1 {
+            let flags = arg.trim_start_matches('-');
+            if flags.contains('r') || flags.contains('R') {
+                recursive = true;
+            }
+        } else if !arg.is_empty() {
+            targets.push(arg);
+        }
+    }
+    if !recursive {
+        return false;
+    }
+    targets.iter().any(|target| {
+        let target = target.trim_matches(|ch| matches!(ch, '\'' | '"'));
+        target.starts_with('/')
+            || target.starts_with('~')
+            || target.starts_with('$')
+            || target.starts_with("..")
+            || target.contains('*')
+            || target == "."
+    })
+}
+
 /// The user's answer to a suspended permission request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PermissionReply {
@@ -222,6 +293,22 @@ mod tests {
         let mut build = Policy::build();
         build.remember_allow("terminal.run");
         assert_eq!(build.evaluate("terminal.run", "*"), Effect::Allow);
+    }
+
+    #[test]
+    fn destructive_shell_segments_are_caught() {
+        assert!(destructive_shell("rm -rf /"));
+        assert!(destructive_shell("rm -fr /"));
+        assert!(destructive_shell("sh -c 'rm -rf /'"));
+        assert!(destructive_shell("echo x && rm -rf /"));
+        assert!(destructive_shell("sudo apt install x"));
+        assert!(destructive_shell("dd if=/dev/zero of=/dev/sda"));
+        assert!(destructive_shell("rm -rf *"));
+        // Normal cleanup stays allowed: relative target, no root glob.
+        assert!(!destructive_shell("rm -rf node_modules"));
+        assert!(!destructive_shell("git status"));
+        assert!(!destructive_shell("cargo test -p fnscope-agent"));
+        assert!(!destructive_shell("rm -f build.log"));
     }
 
     #[test]
