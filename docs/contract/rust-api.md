@@ -2817,11 +2817,11 @@ idempotent ALTER loop and read `None`; nothing else in the table changes.
 ```rust
 #[serde(rename_all = "camelCase")]
 pub struct AssistantUsage {
-    pub input_tokens: u64,     // prompt tokens billed for the call
-    pub output_tokens: u64,    // completion tokens
-    pub reasoning_tokens: u64, // provider subset detail
-    pub cached_tokens: u64,    // prompt tokens served from cache
-    pub total_tokens: u64,     // provider total; subset rules differ per provider
+    pub input_tokens: u64,     // uncached prompt tokens (fresh input)
+    pub output_tokens: u64,    // completion tokens excluding reasoning
+    pub reasoning_tokens: u64, // reasoning tokens, a separate bucket
+    pub cached_tokens: u64,    // prompt tokens served from cache, a separate bucket
+    pub total_tokens: u64,     // provider total; the sum of the buckets when absent
 }
 
 pub struct BackendUsage { pub model: Option<String>, pub usage: AssistantUsage }
@@ -2840,7 +2840,14 @@ pub fn set_assistant_message_meta(
 
 - `OpenAiAssistant` records its model plus the `usage` object of each response
   (`prompt_tokens`, `completion_tokens`, cached/reasoning details, `total_tokens`);
-  streamed usage is read best-effort from frames that carry it.
+  the streaming body sends `stream_options: {"include_usage": true}` and reads the final
+  usage-only frame; frames merge field by field (max per field), so a partial frame never
+  erases an earlier count.
+- Every adapter stores disjoint buckets. OpenAI-shaped `prompt_tokens` includes
+  `cached_tokens` and `completion_tokens` includes `reasoning_tokens`, so `OpenAiAssistant`
+  stores `prompt - cached` and `completion - reasoning` (saturating); OpenCode already reports
+  disjoint `tokens.input` (cache read excluded), `output`, `reasoning` and `cache.read`.
+  Consumers add the buckets, never a subset twice.
 - `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
   gains `model`, `usage` and `duration_ms` and each engine writes the message meta
   after its status/content update.
@@ -3110,10 +3117,11 @@ only canonical names.
 ### Assistant token headline
 
 `ui/src/assistant/replyMeta.ts`: with `cached > 0` the row shows
-`{in} in · {cached} cached · {out} out` where `out = output + reasoning`; with
-`cached == 0` it shows `{in} in · {out} out`, and total-only usage keeps `{total} tokens`.
-The hover title keeps exact integers: input (uncached), cached, output, reasoning and total
-processed. `opencode.rs` accounting is unchanged.
+`{in} in · {cached} cached · {out} out` where `in = inputTokens` (already uncached) and
+`out = outputTokens` (reasoning is never folded in); with `cached == 0` it shows
+`{in} in · {out} out`, and total-only usage keeps `{total} tokens`. The hover title keeps exact
+integers: input (uncached), cached, output, reasoning and total processed. `opencode.rs` token
+mapping is unchanged; `assistant.rs` normalizes OpenAI-shaped usage to the same disjoint buckets.
 
 ## 55. Tool mode switch: MCP, CLI or Both (2026-12-19, additive)
 

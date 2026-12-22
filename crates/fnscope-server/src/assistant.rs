@@ -1352,19 +1352,22 @@ fn provider_error(status: u16, body: &str) -> String {
     }
 }
 
-/// Provider-reported token counts for one model call.
+/// Provider-reported token counts for one model call, in disjoint buckets.
+///
+/// Every adapter normalizes to this shape so consumers can add the buckets
+/// without knowing which provider produced them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantUsage {
-    /// Prompt tokens billed for the call.
+    /// Uncached prompt tokens (fresh input).
     pub input_tokens: u64,
-    /// Completion tokens produced by the call.
+    /// Completion tokens excluding reasoning.
     pub output_tokens: u64,
-    /// Reasoning tokens, a provider-reported subset detail.
+    /// Reasoning tokens, a separate bucket.
     pub reasoning_tokens: u64,
-    /// Prompt tokens served from the provider cache.
+    /// Prompt tokens served from the provider cache, a separate bucket.
     pub cached_tokens: u64,
-    /// Provider total; adapters set it because subset rules differ per provider.
+    /// Provider total; the sum of the buckets when the provider omits it.
     pub total_tokens: u64,
 }
 
@@ -1620,17 +1623,7 @@ impl OpenAiAssistant {
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": MAX_ANSWER_TOKENS,
-            "stream": true,
-        });
-        if !tools.is_empty() {
-            body["tools"] = serde_json::Value::Array(tools.to_vec());
-            body["tool_choice"] = serde_json::json!("auto");
-        }
+        let body = chat_stream_body(&self.model, messages, tools);
         let mut request = self
             .agent
             .post(&url)
@@ -1655,6 +1648,30 @@ impl OpenAiAssistant {
         self.record_stream_usage(usage);
         Ok(reply)
     }
+}
+
+/// Streaming chat body.
+///
+/// `stream_options.include_usage` makes OpenAI-shaped providers send one final
+/// usage-only frame; without it most streams report no token counts at all.
+fn chat_stream_body(
+    model: &str,
+    messages: Vec<serde_json::Value>,
+    tools: &[serde_json::Value],
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": MAX_ANSWER_TOKENS,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+    if !tools.is_empty() {
+        body["tools"] = serde_json::Value::Array(tools.to_vec());
+        body["tool_choice"] = serde_json::json!("auto");
+    }
+    body
 }
 
 /// Parses a non-streaming chat completion body into the backend reply.
@@ -1736,13 +1753,18 @@ fn usage_from_body(value: &serde_json::Value) -> Option<BackendUsage> {
     Some(BackendUsage { model, usage })
 }
 
-/// Maps an OpenAI `usage` object; missing detail fields stay zero.
+/// Maps an OpenAI `usage` object to disjoint buckets.
+///
+/// OpenAI's `prompt_tokens` already includes `cached_tokens`, and
+/// `completion_tokens` already includes `reasoning_tokens`; storing them
+/// as-is would double count every consumer that adds the buckets. `input`
+/// is therefore fresh prompt text and `output` is visible completion text.
 fn openai_usage(value: &serde_json::Value) -> AssistantUsage {
-    let input = value
+    let prompt = value
         .get("prompt_tokens")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
-    let output = value
+    let completion = value
         .get("completion_tokens")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
@@ -1754,10 +1776,12 @@ fn openai_usage(value: &serde_json::Value) -> AssistantUsage {
         .pointer("/prompt_tokens_details/cached_tokens")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
+    let input = prompt.saturating_sub(cached);
+    let output = completion.saturating_sub(reasoning);
     let total = value
         .get("total_tokens")
         .and_then(serde_json::Value::as_u64)
-        .unwrap_or(input + output);
+        .unwrap_or(input + cached + output + reasoning);
     AssistantUsage {
         input_tokens: input,
         output_tokens: output,
@@ -1768,15 +1792,31 @@ fn openai_usage(value: &serde_json::Value) -> AssistantUsage {
 }
 
 /// Merges one stream frame's usage into the accumulated value.
+///
+/// Frames are cumulative snapshots, so each field takes the larger value: a
+/// frame that carries only one field must never erase an earlier count.
 fn merge_frame_usage(accumulated: &mut Option<BackendUsage>, observed: BackendUsage) {
     match accumulated {
         Some(current) => {
             if observed.model.is_some() {
                 current.model = observed.model;
             }
-            if !observed.usage.is_empty() {
-                current.usage = observed.usage;
-            }
+            current.usage.input_tokens =
+                current.usage.input_tokens.max(observed.usage.input_tokens);
+            current.usage.output_tokens = current
+                .usage
+                .output_tokens
+                .max(observed.usage.output_tokens);
+            current.usage.reasoning_tokens = current
+                .usage
+                .reasoning_tokens
+                .max(observed.usage.reasoning_tokens);
+            current.usage.cached_tokens = current
+                .usage
+                .cached_tokens
+                .max(observed.usage.cached_tokens);
+            current.usage.total_tokens =
+                current.usage.total_tokens.max(observed.usage.total_tokens);
         }
         None => *accumulated = Some(observed),
     }
@@ -2262,8 +2302,10 @@ mod tests {
         });
         let observed = usage_from_body(&body).expect("usage");
         assert_eq!(observed.model.as_deref(), Some("gpt-4o-mini"));
-        assert_eq!(observed.usage.input_tokens, 1200);
-        assert_eq!(observed.usage.output_tokens, 340);
+        // OpenAI prompt includes the cache read and completion includes reasoning;
+        // the stored buckets are disjoint, so both are subtracted.
+        assert_eq!(observed.usage.input_tokens, 400);
+        assert_eq!(observed.usage.output_tokens, 220);
         assert_eq!(observed.usage.reasoning_tokens, 120);
         assert_eq!(observed.usage.cached_tokens, 800);
         assert_eq!(observed.usage.total_tokens, 1540);
@@ -2275,6 +2317,97 @@ mod tests {
         let observed = usage_from_body(&nested).expect("nested");
         assert_eq!(observed.usage.total_tokens, 15);
         assert!(usage_from_body(&serde_json::json!({ "choices": [] })).is_none());
+    }
+
+    #[test]
+    fn openai_usage_normalizes_inclusive_subsets_to_disjoint_buckets() {
+        let no_total = serde_json::json!({
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 340,
+                "prompt_tokens_details": { "cached_tokens": 800 },
+                "completion_tokens_details": { "reasoning_tokens": 120 }
+            }
+        });
+        let observed = usage_from_body(&no_total).expect("usage");
+        assert_eq!(observed.usage.input_tokens, 400);
+        assert_eq!(observed.usage.cached_tokens, 800);
+        assert_eq!(observed.usage.output_tokens, 220);
+        assert_eq!(observed.usage.reasoning_tokens, 120);
+        // Without a provider total the buckets add up to the full processed count.
+        assert_eq!(observed.usage.total_tokens, 1540);
+    }
+
+    #[test]
+    fn stream_usage_frames_merge_field_by_field() {
+        let mut usage = None;
+        merge_frame_usage(
+            &mut usage,
+            BackendUsage {
+                model: Some("m".to_owned()),
+                usage: AssistantUsage {
+                    input_tokens: 10,
+                    ..Default::default()
+                },
+            },
+        );
+        merge_frame_usage(
+            &mut usage,
+            BackendUsage {
+                model: None,
+                usage: AssistantUsage {
+                    output_tokens: 5,
+                    ..Default::default()
+                },
+            },
+        );
+        merge_frame_usage(
+            &mut usage,
+            BackendUsage {
+                model: None,
+                usage: AssistantUsage {
+                    total_tokens: 15,
+                    ..Default::default()
+                },
+            },
+        );
+        let merged = usage.expect("usage");
+        assert_eq!(merged.model.as_deref(), Some("m"));
+        assert_eq!(
+            (
+                merged.usage.input_tokens,
+                merged.usage.output_tokens,
+                merged.usage.total_tokens
+            ),
+            (10, 5, 15)
+        );
+    }
+
+    #[test]
+    fn usage_only_final_frame_is_read() {
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut usage = None;
+        let reply = read_chat_stream(std::io::Cursor::new(frames), &mut |_| {}, &mut usage)
+            .expect("stream");
+        assert!(matches!(reply, BackendReply::Text { .. }));
+        assert_eq!(usage.expect("usage").usage.total_tokens, 15);
+    }
+
+    #[test]
+    fn stream_request_asks_for_the_final_usage_frame() {
+        let body = chat_stream_body("m", Vec::new(), &[]);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        let with_tools = chat_stream_body(
+            "m",
+            Vec::new(),
+            &[serde_json::json!({ "type": "function" })],
+        );
+        assert_eq!(with_tools["stream_options"]["include_usage"], true);
+        assert_eq!(with_tools["tools"][0]["type"], "function");
     }
 
     #[test]
