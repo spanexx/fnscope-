@@ -1062,6 +1062,41 @@ fn an_empty_provider_reply_is_retried_once() {
 }
 
 #[test]
+fn empty_provider_replies_retry_three_times_then_seal_an_error() {
+    struct AlwaysEmpty {
+        calls: usize,
+    }
+    impl AgentModel for AlwaysEmpty {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.calls += 1;
+            Err("assistant returned an empty answer".to_owned())
+        }
+    }
+    let mut model = AlwaysEmpty { calls: 0 };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s19",
+        19,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Error);
+    // The first attempt plus three bounded retries, then an honest error seal.
+    assert_eq!(model.calls, 4);
+}
+
+#[test]
 fn a_cancelled_turn_seals_cancelled_without_an_invented_answer() {
     let registry = registry();
     let mut model = Scripted::new(vec![ModelReply::Final("never".to_owned())]);

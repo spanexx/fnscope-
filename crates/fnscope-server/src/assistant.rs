@@ -1440,18 +1440,7 @@ impl AssistantBackend for OpenAiAssistant {
             "temperature": 0.2,
             "max_tokens": MAX_ANSWER_TOKENS,
         });
-        let mut request = self
-            .agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
-        if is_opencode(&self.base_url) {
-            request = request.header("x-opencode-session", &self.session_id);
-        }
-        let response = request
-            .send_json(&body)
-            .map_err(|error| format!("assistant request failed: {error}"))?;
+        let response = self.send_chat(&url, &body, None)?;
         let status = response.status();
         let text = response
             .into_body()
@@ -1512,18 +1501,7 @@ impl AssistantBackend for OpenAiAssistant {
             body["tools"] = serde_json::Value::Array(tools.to_vec());
             body["tool_choice"] = serde_json::json!("auto");
         }
-        let mut request = self
-            .agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
-        if is_opencode(&self.base_url) {
-            request = request.header("x-opencode-session", &self.session_id);
-        }
-        let response = request
-            .send_json(&body)
-            .map_err(|error| format!("assistant request failed: {error}"))?;
+        let response = self.send_chat(&url, &body, None)?;
         let status = response.status();
         let text = response
             .into_body()
@@ -1589,6 +1567,56 @@ impl AssistantBackend for OpenAiAssistant {
 }
 
 impl OpenAiAssistant {
+    /// Posts one chat request, retrying rate limits, overloads and transport errors.
+    ///
+    /// The request is rebuilt per attempt because it is single-use. With
+    /// `http_status_as_error(false)` a non-2xx response comes back `Ok`; only a
+    /// retryable status is retried, and the provider's own message is preserved
+    /// for the caller by the unchanged status check at each call site.
+    fn send_chat(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        accept: Option<&str>,
+    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let mut request = self
+                .agent
+                .post(url)
+                .header("Authorization", &format!("Bearer {}", self.api_key))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
+            if is_opencode(&self.base_url) {
+                request = request.header("x-opencode-session", &self.session_id);
+            }
+            if let Some(accept) = accept {
+                request = request.header("Accept", accept);
+            }
+            match request.send_json(body) {
+                Ok(response)
+                    if attempt < PROVIDER_ATTEMPTS
+                        && !response.status().is_success()
+                        && retryable_status(response.status().as_u16()) =>
+                {
+                    let delay = retry_delay(attempt - 1, retry_after_secs(&response));
+                    // Drain the body so the connection can be reused.
+                    let _ = response.into_body().read_to_string();
+                    std::thread::sleep(delay);
+                }
+                Ok(response) => return Ok(response),
+                Err(error) => {
+                    if attempt < PROVIDER_ATTEMPTS {
+                        std::thread::sleep(retry_delay(attempt - 1, None));
+                        continue;
+                    }
+                    return Err(format!("assistant request failed: {error}"));
+                }
+            }
+        }
+    }
+
     /// Replaces the recorded usage from one complete response body.
     fn record_body_usage(&self, body: &str) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
@@ -1624,19 +1652,7 @@ impl OpenAiAssistant {
         let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let body = chat_stream_body(&self.model, messages, tools);
-        let mut request = self
-            .agent
-            .post(&url)
-            .header("Authorization", &format!("Bearer {}", self.api_key))
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .header("User-Agent", concat!("fnscope/", env!("CARGO_PKG_VERSION")));
-        if is_opencode(&self.base_url) {
-            request = request.header("x-opencode-session", &self.session_id);
-        }
-        let mut response = request
-            .send_json(&body)
-            .map_err(|error| format!("assistant stream failed: {error}"))?;
+        let mut response = self.send_chat(&url, &body, Some("text/event-stream"))?;
         let status = response.status();
         if !status.is_success() {
             let text = response.body_mut().read_to_string().unwrap_or_default();
@@ -1734,6 +1750,40 @@ fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
         reasoning,
         calls,
     })
+}
+
+/// Attempts for one provider request before the failure is returned.
+const PROVIDER_ATTEMPTS: u32 = 4;
+/// First backoff for a retryable provider failure; doubles per attempt.
+const PROVIDER_BASE_DELAY_MS: u64 = 750;
+/// Longest single backoff, so one turn never stalls for long.
+const PROVIDER_MAX_DELAY_MS: u64 = 8_000;
+
+/// True for provider statuses worth retrying: rate limit, overload, timeout.
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 524)
+}
+
+/// Backoff for one retry.
+///
+/// A short provider `Retry-After` wins; otherwise the delay doubles from
+/// `PROVIDER_BASE_DELAY_MS` and stops at `PROVIDER_MAX_DELAY_MS`. Delays stay
+/// deterministic so tests can assert them.
+fn retry_delay(attempt: u32, retry_after_secs: Option<u64>) -> std::time::Duration {
+    if let Some(secs) = retry_after_secs {
+        return std::time::Duration::from_secs(secs.min(PROVIDER_MAX_DELAY_MS / 1000));
+    }
+    let doubled = PROVIDER_BASE_DELAY_MS.saturating_mul(1u64 << attempt.min(6));
+    std::time::Duration::from_millis(doubled.min(PROVIDER_MAX_DELAY_MS))
+}
+
+/// Parses a `Retry-After` header in seconds (HTTP dates are ignored).
+fn retry_after_secs(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
 /// Extracts model and token counts from one OpenAI-compatible body or stream frame.
@@ -2408,6 +2458,21 @@ mod tests {
         );
         assert_eq!(with_tools["stream_options"]["include_usage"], true);
         assert_eq!(with_tools["tools"][0]["type"], "function");
+    }
+
+    #[test]
+    fn provider_retry_classification_and_backoff_are_bounded() {
+        assert!(retryable_status(429));
+        assert!(retryable_status(503));
+        assert!(!retryable_status(400));
+        assert_eq!(retry_delay(0, None), std::time::Duration::from_millis(750));
+        assert_eq!(retry_delay(1, None), std::time::Duration::from_millis(1500));
+        assert_eq!(
+            retry_delay(9, None),
+            std::time::Duration::from_millis(8_000)
+        );
+        assert_eq!(retry_delay(0, Some(2)), std::time::Duration::from_secs(2));
+        assert_eq!(retry_delay(0, Some(60)), std::time::Duration::from_secs(8));
     }
 
     #[test]
