@@ -130,6 +130,18 @@ installer/config is inspected.
   reports rather than being silently folded into this wave.
   SOURCE: `.reports/builtin-assistant-parity/critic-w7-{harness,accounting,runtime-ux}.md`.
 
+- **A-11 / Native OpenAI message replay is implemented as an opt-in evaluation path (`FNSCOPE_NATIVE_MESSAGES=1`), not default on yet.**
+  WHY: a fresh A/B hospitality run on the same model (default 37,090 reasoning / 11.16 s median /
+  501.6 s vs native 18,289 reasoning / 7.63 s median / 417.4 s) shows a real reasoning/latency
+  win, but both arms hit the 24-step cap due the separate Scout 3 comment-stub codegen repair
+  loop, and native sent 464k total tokens vs 400k (more cached prompt). Flipping the default now
+  would ship an unproven completion path; keep the opt-in toggle and re-run after Scout 3/2.
+  Rejected: implementing native replay without a toggle (loses the verified legacy fallback), and
+  not measuring it (leaves Scout 1 item 4 unresolved).
+  SOURCE: `hotel-scout1-default` (session `as_000000000000000018f3843c894045230000`) and
+  `hotel-scout1-native` (session `as_000000000000000018f384c304e8eef90000`), logs
+  `server-4313-scout1-default.log` / `server-4314-scout1-native.log`, traces 26 rows each.
+
 ## 4b. Operator addenda
 
 - 2026-12-21: thought-spinner lifecycle bug (A-7) folded into the streaming/UI layer.

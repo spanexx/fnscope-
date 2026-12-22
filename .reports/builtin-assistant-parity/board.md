@@ -49,8 +49,9 @@ One primary orchestrator; every child runs `opencode-go/subq-savant-1.4-free#max
 
 | ID | Job | Agent | Model | Owned files | Status |
 |---|---|---|---|---|---|
-| W7-A | Provider wire gaps: output-limit adaptation, max_completion_tokens, no temperature, all-path logging, retry logs, BackendUsage.finish_reason | general | `opencode-go/subq-savant-1.4-free#max` | `crates/fnscope-server/src/assistant.rs` | running |
-| W7-B | Length-cutoff no-blind-retry, `Callable now` after conversation, built-in `agent_traces` rows (`model.step`, `turn.start/finish`) | general | `opencode-go/subq-savant-1.4-free#max` | `controller/{mod,tests}.rs`, `agent/model.rs`, `agent/run/mod.rs` | running |
+| W7-A | Provider wire gaps: output-limit adaptation, max_completion_tokens, no temperature, all-path logging, retry logs, BackendUsage.finish_reason | general | `opencode-go/subq-savant-1.4-free#max` | `crates/fnscope-server/src/assistant.rs` | done (64 assistant tests; committed `9878431`) |
+| W7-B | Length-cutoff no-blind-retry, `Callable now` after conversation, built-in `agent_traces` rows (`model.step`, `turn.start/finish`) | general | `opencode-go/subq-savant-1.4-free#max` | `controller/{mod,tests}.rs`, `agent/model.rs`, `agent/run/mod.rs` | done (71 agent + 144 server agent tests; committed `9878431`) |
+| SCOUT1-NATIVE | Opt-in native OpenAI message replay (`FNSCOPE_NATIVE_MESSAGES`) for A/B evaluation | general | `opencode-go/subq-savant-1.4-free#max` | `controller/contract.rs`, `controller/mod.rs`, `agent/model.rs`, `assistant.rs` | running |
 
 Shared locks unchanged. Orchestrator integrates, runs cargo/UI/culture gates, then runs one clean
 hospitality verification with logs and `agent_traces` retained.
@@ -60,9 +61,12 @@ hospitality verification with logs and `agent_traces` retained.
 | ID | Job | Agent | Model | Owned output | Status |
 |---|---|---|---|---|---|
 | SUBVIEW | Live openable subagent view in isolated worktree `feature-subagent-view-live` | general | SubQ #max | `ui/src/assistant/*`, `ui/scripts/test-lib.mjs` | running |
-| S2-VERIFY | Verify built-in vs OpenCode call sites, plan Scout 2 work packages | general | SubQ #max | `.reports/builtin-assistant-parity/scout2-verification.md` | running |
-| S3-AUDIT | Scout 3 call-site plan + 200k context/compaction read-only audit | general | SubQ #max | `.reports/builtin-assistant-parity/diag/scout-3-context-audit.md` | running |
-| S2-REVIEW | Read-only review of W7-FIX-B + native replay plan | explore | SubQ #max | report only | running |
+| S2-VERIFY | Verify built-in vs OpenCode call sites, plan Scout 2 work packages | general | SubQ #max | `.reports/builtin-assistant-parity/scout2-verification.md` | done (built-in never calls sync_workspace; real double scan tool-internal + end-of-turn) |
+| S3-AUDIT | Scout 3 call-site plan + 200k context/compaction read-only audit | general | SubQ #max | `.reports/builtin-assistant-parity/diag/scout-3-context-audit.md` | done (no clipping/compaction fired; classifier seam `tool.rs:153-212`; stub root cause missing project language) |
+| S2-REVIEW | Read-only review of W7-FIX-B + native replay plan | explore | SubQ #max | report only | done (P1 stale usage merge fixed in `9878431`; native toggle plan) |
+| S2-B | WP2 SQLite event batch API + rollback/concurrency tests (`feature-scout2-between-step`) | general | SubQ #max | `fnscope-store/src/lib.rs`, `run/sink.rs`, `trace.rs` | running |
+| S3-A | Scout 3 WP-1 inline persistence confirmation + mutation classifier + WP-2 validation errors (`feature-scout3-step-count`) | general | SubQ #max | `fnscope-agent/src/tool.rs`, `mutation.rs`, `agent/tools/blueprint.rs`, `opencode.rs` delegation | running |
+| PROMPT-AUDIT | Read-only prompt architecture/cache/compaction audit vs OpenCode v1.19.5 | general | SubQ #max | report only | running |
 
 Next: commit/push Scout 1 (`feature/builtin-parity-provider-wire`, PR #77), then implement Scout 2
 in isolated worktree stacked on Scout 1, then Scout 3 stacked on Scout 2. One writer per shared

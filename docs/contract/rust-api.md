@@ -2868,7 +2868,9 @@ pub fn set_assistant_message_meta(
   a second full request. Every stream/reply attempt logs `finish_reason`, completion and
   reasoning tokens, retries log every attempt, and built-in turns keep `turn.start`,
   per-call `model.step` and `turn.finish` rows in `agent_traces` with
-  `finish_reason`/token counts.
+  `finish_reason`/token counts. Native OpenAI message replay is opt-in with
+  `FNSCOPE_NATIVE_MESSAGES=1` (proper system/assistant(tool_calls)/tool(tool_call_id)
+  messages); the legacy flattened transcript remains the default.
 - `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
   gains `model`, `usage` and `duration_ms` and each engine writes the message meta
   after its status/content update.
