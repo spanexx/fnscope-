@@ -1590,6 +1590,9 @@ impl AssistantBackend for OpenAiAssistant {
             // fallback forwards its whole reasoning as one delta. Only when the
             // stream produced nothing at all.
             Err(error) if deltas.get() == 0 && !error.contains("empty answer") => {
+                eprintln!(
+                    "assistant stream failed before any output ({error}); retrying without streaming"
+                );
                 let reply = self
                     .answer_with_tools_with_images(system, history, prompt, image, tools, images)?;
                 let text = match &reply {
@@ -2017,6 +2020,24 @@ fn read_chat_stream<R: std::io::BufRead>(
             }
         }
     }
+    // One line per stream so the retained server log shows truncation and
+    // reasoning volume even when the reply itself is empty.
+    eprintln!(
+        "assistant stream: finish_reason={} completion_tokens={} reasoning_tokens={}",
+        if finish_reason.is_empty() {
+            "unknown"
+        } else {
+            &finish_reason
+        },
+        usage
+            .as_ref()
+            .map(|observed| observed.usage.output_tokens + observed.usage.reasoning_tokens)
+            .unwrap_or(0),
+        usage
+            .as_ref()
+            .map(|observed| observed.usage.reasoning_tokens)
+            .unwrap_or(0),
+    );
     if !saw_data {
         // The gateway ignored `stream` and answered with one JSON body.
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
