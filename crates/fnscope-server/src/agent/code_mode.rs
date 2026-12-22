@@ -507,7 +507,9 @@ impl Tool for CodeTool {
 }
 
 /// The one tiny advertised schema: a script and its authoring language.
-fn code_run_spec() -> ToolSpec {
+///
+/// Shared with the MCP bridge so both hosts advertise the exact same tool.
+pub(crate) fn code_run_spec() -> ToolSpec {
     ToolSpec {
         name: CODE_TOOL_NAME.to_owned(),
         description: "Run a JavaScript (or TypeScript) script against the fnscope SDK. Prefer ONE \

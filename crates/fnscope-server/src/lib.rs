@@ -2312,6 +2312,14 @@ fn mcp_context(
             tool_scope_id.clone(),
         ))
     });
+    // The MCP JSON-RPC route carries no turn policy. A live turn's scope row
+    // knows its mode; access is never persisted, so it defaults to full.
+    let mode = store
+        .get_agent_scope(&session_id, &tool_scope_id)
+        .ok()
+        .flatten()
+        .map(|scope| scope.mode)
+        .unwrap_or_else(|| "build".to_owned());
     Ok(agent::mcp_bridge::McpContext {
         scope_id: scope.id.clone(),
         tool_scope_id,
@@ -2320,6 +2328,10 @@ fn mcp_context(
         store,
         ui,
         tool_mode: state.opencode.tool_mode(),
+        session_id,
+        mode,
+        access: "full".to_owned(),
+        rescan: Some(Arc::clone(&state.rescan)),
     })
 }
 
@@ -2396,9 +2408,21 @@ async fn scoped_agent_tool_call(
             format!("tool {name} mutates the project and plan mode is read-only"),
         );
     }
-    let called =
-        tokio::task::spawn_blocking(move || agent::mcp_bridge::call_tool(&ctx, &name, arguments))
-            .await;
+    // `code.run` itself has no outer effect, so it is never rejected here; the
+    // same mode/access pair is handed to Code Mode so every nested call still
+    // obeys plan/limited policy inside the script.
+    let mode = request.mode;
+    let access = request.access;
+    let called = tokio::task::spawn_blocking(move || {
+        agent::mcp_bridge::call_tool_with_mode_access(
+            &ctx,
+            &name,
+            arguments,
+            mode.as_deref(),
+            access.as_deref(),
+        )
+    })
+    .await;
     match called {
         Ok(value) => {
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);

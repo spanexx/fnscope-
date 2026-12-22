@@ -2,6 +2,7 @@
 
 mod active_server;
 mod cli;
+mod code;
 mod input;
 mod launch;
 mod mcp;
@@ -52,7 +53,7 @@ struct EnvDefaults {
     turn_mode: String,
     /// `FNSCOPE_ACCESS`: full or limited, forwarded with dispatcher calls.
     access: String,
-    /// `FNSCOPE_TOOL_MODE`: active tool interface (`mcp`, `cli` or `both`).
+    /// `FNSCOPE_TOOL_MODE`: active tool interface (`mcp`, `cli`, `both` or `code`).
     tool_mode: String,
 }
 
@@ -3157,6 +3158,14 @@ async fn main() -> Result<()> {
         Commands::Annotation { command } => run_annotation(command),
         Commands::Change { command } => run_change(command),
         Commands::Tool { command } => tool::run(command),
+        Commands::Code {
+            script,
+            json,
+            language,
+            scope,
+            server,
+            db,
+        } => code::run(script, json, language, scope, server, db),
     }
 }
 
