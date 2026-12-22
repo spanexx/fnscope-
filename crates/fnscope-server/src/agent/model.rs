@@ -3,9 +3,12 @@
 //! Providers receive the native tool list from the one registry; prose is final
 //! and is never parsed for a fenced action block.
 
-use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply, TurnUsage};
+use crate::assistant::{
+    AssistantBackend, AssistantMessage, BackendReply, TurnUsage, NATIVE_MESSAGES_UNSUPPORTED,
+};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
 const MAX_TRANSCRIPT_CHARS: usize = 240_000;
@@ -29,6 +32,8 @@ pub struct FenceModel {
     last_image_signature: Option<String>,
     /// Model and token usage accumulated across this turn's backend calls.
     usage: Arc<Mutex<TurnUsage>>,
+    /// Optional per-step trace sink; `None` keeps tracing off.
+    tracer: Option<Arc<crate::agent::trace::Tracer>>,
 }
 
 impl FenceModel {
@@ -51,19 +56,75 @@ impl FenceModel {
             mode: "build".to_owned(),
             last_image_signature: None,
             usage,
+            tracer: None,
         }
     }
 
-    /// Adds the backend's latest model/token report to the turn total.
-    fn record_usage(&self) {
-        let Some(observed) = self.backend.last_usage() else {
+    /// Attaches a tracer so every model step records its usage and outcome.
+    pub fn with_tracer(mut self, tracer: Arc<crate::agent::trace::Tracer>) -> Self {
+        self.tracer = Some(tracer);
+        self
+    }
+
+    /// Records one model step: merges observed usage once and traces the outcome.
+    ///
+    /// The merge happens whether or not a tracer is attached, so tracing never
+    /// changes the turn's token totals. A failed call still leaves a trace row
+    /// with its error and duration even when the provider reported no usage.
+    fn record_step(&self, started: Instant, outcome: &str, error: Option<&str>) {
+        // A failed call can leave the previous step's usage in the backend slot;
+        // only merge on success so stale counts never double-count the turn.
+        let observed = if outcome == "ok" {
+            self.backend.last_usage()
+        } else {
+            None
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let finish_reason = observed
+            .as_ref()
+            .and_then(|usage| usage.finish_reason.clone());
+        let model = observed.as_ref().and_then(|usage| usage.model.clone());
+        let tokens = observed
+            .as_ref()
+            .map(|usage| usage.usage.clone())
+            .unwrap_or_default();
+        if let Some(observed) = observed {
+            let mut accumulated = self
+                .usage
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            accumulated.merge(observed);
+        }
+        let Some(tracer) = self.tracer.as_ref() else {
             return;
         };
-        let mut accumulated = self
-            .usage
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        accumulated.merge(observed);
+        let error_text = error.map(|error| error.chars().take(300).collect::<String>());
+        let error_suffix = error_text
+            .as_deref()
+            .map(|error| format!(" error={error}"))
+            .unwrap_or_default();
+        let message = format!(
+            "finish_reason={} completion_tokens={} reasoning_tokens={} duration_ms={duration_ms} outcome={outcome}{error_suffix}",
+            finish_reason.as_deref().unwrap_or("unknown"),
+            tokens.output_tokens + tokens.reasoning_tokens,
+            tokens.reasoning_tokens,
+        );
+        tracer.record(
+            "model.step",
+            message,
+            Some(serde_json::json!({
+                "outcome": outcome,
+                "model": model,
+                "finishReason": finish_reason,
+                "inputTokens": tokens.input_tokens,
+                "outputTokens": tokens.output_tokens,
+                "reasoningTokens": tokens.reasoning_tokens,
+                "cachedTokens": tokens.cached_tokens,
+                "totalTokens": tokens.total_tokens,
+                "durationMs": duration_ms,
+                "error": error_text,
+            })),
+        );
     }
 }
 
@@ -74,21 +135,49 @@ impl AgentModel for FenceModel {
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String> {
+        let started = Instant::now();
         let images = self.take_transcript_images(transcript);
-        let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools_with_images(
-            &self.system,
-            &self.history,
-            &prompt,
-            self.image.as_deref(),
-            &advertised
-                .iter()
-                .map(ToolSpec::to_openai)
-                .collect::<Vec<_>>(),
-            &images,
-        )?;
-        self.record_usage();
-        self.interpret(raw)
+        let tools = advertised
+            .iter()
+            .map(ToolSpec::to_openai)
+            .collect::<Vec<_>>();
+        // Native replay is opt-in; a backend without it falls back to the
+        // legacy flattened prompt instead of failing the turn.
+        let native = if native_messages_enabled() {
+            let mut native_images = images.clone();
+            if let Some(image) = self.image.as_deref() {
+                native_images.insert(0, image.to_owned());
+            }
+            let messages = self.native_messages(transcript, capabilities, &native_images);
+            match self
+                .backend
+                .answer_with_messages_with_tools(messages, &tools)
+            {
+                Err(error) if error == NATIVE_MESSAGES_UNSUPPORTED => None,
+                result => Some(result),
+            }
+        } else {
+            None
+        };
+        let result = match native {
+            Some(result) => result,
+            None => {
+                let prompt = self.prompt(transcript, capabilities, advertised);
+                self.backend.answer_with_tools_with_images(
+                    &self.system,
+                    &self.history,
+                    &prompt,
+                    self.image.as_deref(),
+                    &tools,
+                    &images,
+                )
+            }
+        };
+        match &result {
+            Ok(_) => self.record_step(started, "ok", None),
+            Err(error) => self.record_step(started, "error", Some(error)),
+        }
+        self.interpret(result?)
     }
 
     fn complete_streaming(
@@ -98,22 +187,48 @@ impl AgentModel for FenceModel {
         advertised: &[ToolSpec],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelReply, String> {
+        let started = Instant::now();
         let images = self.take_transcript_images(transcript);
-        let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools_streaming_with_images(
-            &self.system,
-            &self.history,
-            &prompt,
-            self.image.as_deref(),
-            &advertised
-                .iter()
-                .map(ToolSpec::to_openai)
-                .collect::<Vec<_>>(),
-            &images,
-            on_delta,
-        )?;
-        self.record_usage();
-        self.interpret(raw)
+        let tools = advertised
+            .iter()
+            .map(ToolSpec::to_openai)
+            .collect::<Vec<_>>();
+        let native = if native_messages_enabled() {
+            let mut native_images = images.clone();
+            if let Some(image) = self.image.as_deref() {
+                native_images.insert(0, image.to_owned());
+            }
+            let messages = self.native_messages(transcript, capabilities, &native_images);
+            match self
+                .backend
+                .answer_with_messages_streaming(messages, &tools, &mut *on_delta)
+            {
+                Err(error) if error == NATIVE_MESSAGES_UNSUPPORTED => None,
+                result => Some(result),
+            }
+        } else {
+            None
+        };
+        let result = match native {
+            Some(result) => result,
+            None => {
+                let prompt = self.prompt(transcript, capabilities, advertised);
+                self.backend.answer_with_tools_streaming_with_images(
+                    &self.system,
+                    &self.history,
+                    &prompt,
+                    self.image.as_deref(),
+                    &tools,
+                    &images,
+                    on_delta,
+                )
+            }
+        };
+        match &result {
+            Ok(_) => self.record_step(started, "ok", None),
+            Err(error) => self.record_step(started, "error", Some(error)),
+        }
+        self.interpret(result?)
     }
 
     fn set_mode(&mut self, mode: &str) {
@@ -157,24 +272,16 @@ impl FenceModel {
         images
     }
 
-    /// Renders the bounded prompt for one step; both complete paths share it.
-    fn prompt(
-        &self,
-        transcript: &[TranscriptMessage],
-        capabilities: &[ToolSpec],
-        advertised: &[ToolSpec],
-    ) -> String {
+    /// Renders the context, rules, capability directory and fixed instructions.
+    ///
+    /// Kept separate so the native message path puts the same text in one
+    /// system message while the legacy prompt stays byte-identical.
+    fn static_instructions(&self, capabilities: &[ToolSpec]) -> String {
         let directory = capabilities
             .iter()
             .map(|tool| format!("- {}: {}", tool.name, tool.description))
             .collect::<Vec<_>>()
             .join("\n");
-        let active = advertised
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let conversation = render_transcript(transcript);
         let rules = if self.mode == "plan" {
             "Mode: plan. Read, list, search, get, listSchemas, discover, todo_write and invoke are \
              allowed. File writes, code generation, blueprint mutations and terminal run/send are \
@@ -185,7 +292,7 @@ impl FenceModel {
         };
         format!(
             "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
-             only the loaded tools are callable in this turn):\n{}\n\nCallable now: {}\n\n\
+             only the loaded tools are callable in this turn):\n{}\n\n\
              For multi-step requests, first call `todo_write` with a short task list, and update it \
              (in_progress then completed) as you work. When the user asks to focus on, isolate or \
              switch to a function, class, file, module or the whole project, call `workspace.setFocus` \
@@ -210,12 +317,143 @@ impl FenceModel {
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use only the \
              native tool-calling interface; never emit a fenced action block. The final answer \
              must be only the answer; do not repeat the plan, numbered steps or internal notes in \
-             it. State results only from tool observations.\n\n{}",
+             it. State results only from tool observations.",
             clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
-            directory,
-            active,
-            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
+            directory
         )
+    }
+
+    /// Renders the bounded prompt for one step; both complete paths share it.
+    ///
+    /// The `Callable now` line stays last so a `tools.discover` call only changes
+    /// the tail, never the cached conversation prefix.
+    fn prompt(
+        &self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
+    ) -> String {
+        let active = advertised
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let conversation = render_transcript(transcript);
+        format!(
+            "{}\n\n{}\n\nCallable now: {}",
+            self.static_instructions(capabilities),
+            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS),
+            active
+        )
+    }
+
+    /// Builds the OpenAI-style message list for opt-in native replay.
+    ///
+    /// Each transcript message keeps its role and tool metadata so a provider
+    /// can pair an assistant `tool_calls` turn with its `tool` results instead
+    /// of reading one flattened user transcript.
+    fn native_messages(
+        &self,
+        transcript: &[TranscriptMessage],
+        capabilities: &[ToolSpec],
+        images: &[String],
+    ) -> Vec<serde_json::Value> {
+        let instructions = self.static_instructions(capabilities);
+        let system = self.system.trim();
+        let content = if system.is_empty() {
+            instructions
+        } else {
+            format!("{system}\n\n{instructions}")
+        };
+        let mut messages = vec![serde_json::json!({ "role": "system", "content": content })];
+        for message in &self.history {
+            let role = match message.role.as_str() {
+                "assistant" => "assistant",
+                _ => "user",
+            };
+            messages.push(serde_json::json!({ "role": role, "content": message.content }));
+        }
+        for message in transcript {
+            match message.role.as_str() {
+                "assistant" => {
+                    if message.tool_calls.is_empty() {
+                        messages.push(serde_json::json!({
+                            "role": "assistant",
+                            "content": message.content,
+                        }));
+                    } else {
+                        let calls = message
+                            .tool_calls
+                            .iter()
+                            .map(|call| {
+                                serde_json::json!({
+                                    "id": call.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": call.name,
+                                        "arguments": serde_json::to_string(&call.args)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    },
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        // Empty prose must be null, not "", when calls are present.
+                        let content = if message.content.is_empty() {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::Value::String(message.content.clone())
+                        };
+                        messages.push(serde_json::json!({
+                            "role": "assistant",
+                            "content": content,
+                            "tool_calls": calls,
+                        }));
+                    }
+                }
+                "tool" => {
+                    if let Some(call_id) = &message.tool_call_id {
+                        messages.push(serde_json::json!({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": message.content,
+                        }));
+                    } else {
+                        // Legacy messages carry no call id; keep them readable.
+                        let suffix = message
+                            .tool_name
+                            .as_deref()
+                            .map(|name| format!(" ({name})"))
+                            .unwrap_or_default();
+                        messages.push(serde_json::json!({
+                            "role": "user",
+                            "content": format!("Tool observation{suffix}: {}", message.content),
+                        }));
+                    }
+                }
+                "system" => messages.push(serde_json::json!({
+                    "role": "system",
+                    "content": message.content,
+                })),
+                _ => messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": message.content,
+                })),
+            }
+        }
+        if !images.is_empty() {
+            let mut content = vec![serde_json::json!({
+                "type": "text",
+                "text": "Attached image from a tool result.",
+            })];
+            for url in images {
+                content.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": url },
+                }));
+            }
+            messages.push(serde_json::json!({ "role": "user", "content": content }));
+        }
+        messages
     }
 
     /// Turns one provider reply into the controller's final or tool-call shape.
@@ -255,6 +493,24 @@ fn render_transcript(transcript: &[TranscriptMessage]) -> String {
         out.push_str(&format!("{}: {}\n", message.role, message.content));
     }
     out
+}
+
+/// True when the opt-in native message replay is enabled for this call.
+///
+/// Read from the environment at call time, not cached, so one process can
+/// exercise both paths and the default stays off.
+fn native_messages_enabled() -> bool {
+    std::env::var("FNSCOPE_NATIVE_MESSAGES")
+        .ok()
+        .is_some_and(|value| parse_native_flag(&value))
+}
+
+/// Accepts `1`, `true`, `on` and `yes` case-insensitively; everything else is off.
+fn parse_native_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
 }
 
 /// Converts one `ToolContent::Image` into an OpenAI-compatible image data URL.
@@ -379,6 +635,7 @@ mod tests {
                         total_tokens: 15,
                         ..crate::assistant::AssistantUsage::default()
                     },
+                    finish_reason: None,
                 })
             }
         }
@@ -457,5 +714,253 @@ mod tests {
         assert_eq!(clipped.chars().count(), MAX_CONTEXT_CHARS);
         let small = clip_keep_head("short context", MAX_CONTEXT_CHARS);
         assert_eq!(small, "short context");
+    }
+
+    #[test]
+    fn prompt_puts_the_callable_line_after_the_conversation() {
+        struct UnusedBackend;
+        impl AssistantBackend for UnusedBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+        }
+        let model = FenceModel::new(
+            Arc::new(UnusedBackend),
+            "sys".to_owned(),
+            Vec::new(),
+            "CONTEXT-HEAD".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let transcript = vec![TranscriptMessage::user("conversation-marker")];
+        let capabilities = vec![ToolSpec::object("read_file", "Read a file", &[])];
+        let advertised = vec![ToolSpec::object("read_file", "Read a file", &[])];
+        let prompt = model.prompt(&transcript, &capabilities, &advertised);
+        let context = prompt.find("CONTEXT-HEAD").expect("context");
+        let conversation = prompt.find("conversation-marker").expect("conversation");
+        let callable = prompt.find("Callable now:").expect("callable line");
+        assert!(
+            context < conversation,
+            "context stays ahead of the conversation"
+        );
+        assert!(conversation < callable, "callable line is the tail");
+        assert!(prompt[callable..].contains("read_file"));
+    }
+
+    #[test]
+    fn fence_model_with_tracer_records_each_model_step() {
+        struct TraceBackend;
+        impl AssistantBackend for TraceBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+
+            fn answer_with_tools(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                _tools: &[serde_json::Value],
+            ) -> Result<BackendReply, String> {
+                Ok(BackendReply::Text {
+                    text: "ok".to_owned(),
+                    reasoning: None,
+                })
+            }
+
+            fn last_usage(&self) -> Option<crate::assistant::BackendUsage> {
+                Some(crate::assistant::BackendUsage {
+                    model: Some("model-trace".to_owned()),
+                    usage: crate::assistant::AssistantUsage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        reasoning_tokens: 2,
+                        cached_tokens: 3,
+                        total_tokens: 20,
+                    },
+                    finish_reason: Some("tool_calls".to_owned()),
+                })
+            }
+        }
+        use fnscope_store::Store;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fnscope-model-trace-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let tracer = Arc::new(crate::agent::trace::Tracer::new(
+            Arc::clone(&store),
+            session.id.clone(),
+            "s1",
+            None,
+        ));
+        let usage = Arc::new(Mutex::new(TurnUsage::default()));
+        let mut model = FenceModel::new(
+            Arc::new(TraceBackend),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::clone(&usage),
+        )
+        .with_tracer(Arc::clone(&tracer));
+        let transcript = vec![TranscriptMessage::user("hi")];
+        model.complete(&transcript, &[], &[]).expect("complete");
+        let rows = store
+            .list_agent_traces(&session.id, "s1", 0)
+            .expect("traces");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].stage, "model.step");
+        assert!(rows[0].message.contains("finish_reason=tool_calls"));
+        assert!(rows[0].message.contains("completion_tokens=7"));
+        assert!(rows[0].message.contains("outcome=ok"));
+        let data: serde_json::Value =
+            serde_json::from_str(rows[0].data_json.as_deref().expect("data")).expect("json");
+        assert_eq!(data["finishReason"], "tool_calls");
+        assert_eq!(data["inputTokens"], 10);
+        assert_eq!(data["outputTokens"], 5);
+        assert_eq!(data["reasoningTokens"], 2);
+        let total = usage.lock().expect("usage").clone();
+        assert_eq!(total.usage.input_tokens, 10);
+        assert_eq!(total.usage.output_tokens, 5);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Backend stub for the native mapping tests, which never call it.
+    struct NativeUnused;
+
+    impl AssistantBackend for NativeUnused {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn native_model() -> FenceModel {
+        FenceModel::new(
+            Arc::new(NativeUnused),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        )
+    }
+
+    #[test]
+    fn native_messages_pair_an_assistant_tool_call_with_its_tool_result() {
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "read_file".to_owned(),
+            args: serde_json::json!({ "path": "a" }),
+        };
+        let transcript = vec![
+            TranscriptMessage::user("read a"),
+            TranscriptMessage::assistant_with_calls("Reading.", vec![call.clone()]),
+            TranscriptMessage::tool_for(&call, "read_file: ok -> read a"),
+        ];
+        let capabilities = vec![ToolSpec::object("read_file", "Read a file", &[])];
+        let messages = native_model().native_messages(&transcript, &capabilities, &[]);
+        assert_eq!(messages[0]["role"], "system");
+        let system = messages[0]["content"].as_str().expect("system text");
+        assert!(system.starts_with("sys\n\n"), "{system}");
+        assert!(system.contains("Mode: build"), "{system}");
+        assert!(system.contains("- read_file: Read a file"), "{system}");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "read a");
+        assert_eq!(messages[2]["role"], "assistant");
+        assert_eq!(messages[2]["content"], "Reading.");
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "call-1");
+        assert_eq!(messages[2]["tool_calls"][0]["type"], "function");
+        assert_eq!(
+            messages[2]["tool_calls"][0]["function"]["name"],
+            "read_file"
+        );
+        let arguments = messages[2]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .expect("arguments are a JSON string");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(arguments).expect("arguments json"),
+            serde_json::json!({ "path": "a" })
+        );
+        assert_eq!(messages[3]["role"], "tool");
+        assert_eq!(messages[3]["tool_call_id"], "call-1");
+        assert_eq!(messages[3]["content"], "read_file: ok -> read a");
+        let assistants = messages
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .count();
+        assert_eq!(assistants, 1, "one assistant turn, no duplicate push");
+    }
+
+    #[test]
+    fn native_messages_use_null_content_for_a_call_only_assistant_turn() {
+        let call = ToolCall {
+            id: "call-2".to_owned(),
+            name: "read_file".to_owned(),
+            args: serde_json::json!({}),
+        };
+        let transcript = vec![TranscriptMessage::assistant_with_calls("", vec![call])];
+        let messages = native_model().native_messages(&transcript, &[], &[]);
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn native_messages_keep_legacy_tool_text_and_attach_images_once() {
+        let transcript = vec![
+            TranscriptMessage::user("show"),
+            TranscriptMessage::tool("ui.captureViewport: ok -> captured"),
+        ];
+        let images = vec!["data:image/jpeg;base64,AAAA".to_owned()];
+        let messages = native_model().native_messages(&transcript, &[], &images);
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(
+            messages[2]["content"],
+            "Tool observation: ui.captureViewport: ok -> captured"
+        );
+        let last = messages.last().expect("image message");
+        assert_eq!(last["role"], "user");
+        assert_eq!(last["content"][0]["type"], "text");
+        assert_eq!(last["content"][1]["image_url"]["url"], images[0]);
+    }
+
+    #[test]
+    fn native_flag_accepts_only_the_documented_on_values() {
+        for value in ["1", "true", "TRUE", "on", "Yes", " yes "] {
+            assert!(parse_native_flag(value), "{value} should enable");
+        }
+        for value in ["", "0", "false", "off", "no", "enabled"] {
+            assert!(!parse_native_flag(value), "{value} should stay off");
+        }
     }
 }

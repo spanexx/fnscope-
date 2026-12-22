@@ -254,6 +254,7 @@ fn execute_scope_with_ui(
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool, TurnUsage)> {
+    let started = Instant::now();
     let annotation_turn =
         question.contains("@annotation") || context.contains("Annotation context (");
     let harness = harness.filter(|_| !annotation_turn);
@@ -272,7 +273,34 @@ fn execute_scope_with_ui(
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
     let usage = Arc::new(Mutex::new(TurnUsage::default()));
-    let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage));
+    let tracer = Arc::new(crate::agent::trace::Tracer::new(
+        Arc::clone(store),
+        session_id.to_owned(),
+        scope_id.to_owned(),
+        None,
+    ));
+    tracer.record(
+        "turn.start",
+        format!(
+            "runtime=builtin mode={mode} access={access} project={} question_chars={}",
+            root.display(),
+            question.chars().count()
+        ),
+        Some(serde_json::json!({
+            "runtime": "builtin",
+            "mode": mode,
+            "access": access,
+            "source": "builtin",
+            "assistantSeq": assistant_seq,
+            "root": root.to_string_lossy(),
+            "questionChars": question.chars().count(),
+            "contextChars": context.chars().count(),
+            "historyCount": history.len(),
+            "image": image.is_some(),
+        })),
+    );
+    let mut model = FenceModel::new(backend, system, history, context, image, Arc::clone(&usage))
+        .with_tracer(Arc::clone(&tracer));
     let mut sink = StoreSink {
         store: Arc::clone(store),
         session_id: session_id.to_owned(),
@@ -303,6 +331,34 @@ fn execute_scope_with_ui(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
+    // Trace persistence is diagnostic: the tracer swallows store errors, so a
+    // failed write never fails a turn that otherwise succeeded.
+    let duration_ms = started.elapsed().as_millis() as u64;
+    tracer.record(
+        "turn.finish",
+        format!(
+            "reason={} steps={} model={} input_tokens={} output_tokens={} reasoning_tokens={} cached_tokens={} total_tokens={} duration_ms={duration_ms}",
+            outcome.reason.as_str(),
+            outcome.steps,
+            turn_usage.model.as_deref().unwrap_or("unknown"),
+            turn_usage.usage.input_tokens,
+            turn_usage.usage.output_tokens,
+            turn_usage.usage.reasoning_tokens,
+            turn_usage.usage.cached_tokens,
+            turn_usage.usage.total_tokens,
+        ),
+        Some(serde_json::json!({
+            "reason": outcome.reason.as_str(),
+            "steps": outcome.steps,
+            "model": turn_usage.model.clone(),
+            "inputTokens": turn_usage.usage.input_tokens,
+            "outputTokens": turn_usage.usage.output_tokens,
+            "reasoningTokens": turn_usage.usage.reasoning_tokens,
+            "cachedTokens": turn_usage.usage.cached_tokens,
+            "totalTokens": turn_usage.usage.total_tokens,
+            "durationMs": duration_ms,
+        })),
+    );
     Ok((outcome, sink.wrote, turn_usage))
 }
 

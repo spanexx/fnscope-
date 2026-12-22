@@ -218,9 +218,19 @@ pub fn run<M: AgentModel, S: EventSink>(
             (Some(reply), _) => reply,
             (None, Some(error)) => {
                 // An empty provider reply is transient far more often than fatal;
-                // retry once before turning it into a sealed failure.
-                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES && error.contains("empty answer") {
+                // retry it a bounded number of times. A length cutoff is different:
+                // the provider stopped at the output ceiling, so the same prompt
+                // would truncate again and the retry only burns tokens.
+                let truncated = error.contains("finish_reason: length");
+                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES
+                    && error.contains("empty answer")
+                    && !truncated
+                {
                     empty_reply_retries += 1;
+                    eprintln!(
+                        "assistant empty reply retry: attempt={} step={} error={}",
+                        empty_reply_retries, step, error
+                    );
                     // Close this step's thought before the retry opens the next
                     // one, so the UI never keeps an orphaned spinner.
                     sink.emit(AgentEvent::ThoughtCompleted {
@@ -234,6 +244,12 @@ pub fn run<M: AgentModel, S: EventSink>(
                     ));
                     continue;
                 }
+                if truncated {
+                    eprintln!(
+                        "assistant empty reply not retried: step={} error={}",
+                        step, error
+                    );
+                }
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -243,8 +259,9 @@ pub fn run<M: AgentModel, S: EventSink>(
                 sink.emit(AgentEvent::ActionFailed {
                     call_id: format!("model-step-{step}"),
                     error: error.clone(),
-                    retryable: true,
+                    retryable: !truncated,
                 });
+                eprintln!("assistant model step failed: step={} error={}", step, error);
                 return finish(
                     sink,
                     ControllerOutcome {
@@ -331,9 +348,12 @@ pub fn run<M: AgentModel, S: EventSink>(
         {
             continue;
         }
-        if !text.trim().is_empty() {
-            transcript.push(TranscriptMessage::assistant(text.clone()));
-        }
+        // One assistant message per tool-call step, even with empty prose:
+        // native replay needs the call ids before their tool results.
+        transcript.push(TranscriptMessage::assistant_with_calls(
+            text.clone(),
+            calls.clone(),
+        ));
         if calls.is_empty() {
             sink.emit(AgentEvent::FinalReply {
                 content: text.clone(),
@@ -366,7 +386,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         retryable: true,
                     });
                     signatures.push(call_signature(&call, "invalid"));
-                    transcript.push(TranscriptMessage::tool(message));
+                    transcript.push(TranscriptMessage::tool_for(&call, message));
                     continue;
                 }
             }
@@ -405,9 +425,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                             child_scope_id: None,
                             output: Some(output.clone()),
                         });
-                        transcript.push(TranscriptMessage::tool(format!(
-                            "todo_write: ok -> {summary} | data={output}"
-                        )));
+                        transcript.push(TranscriptMessage::tool_for(
+                            &call,
+                            format!("todo_write: ok -> {summary} | data={output}"),
+                        ));
                         if !tasks_complete_nudged
                             && !tasks.is_empty()
                             && tasks.iter().all(|task| task.status == "completed")
@@ -429,7 +450,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                             error: error.clone(),
                             retryable: true,
                         });
-                        transcript.push(TranscriptMessage::tool(format!("todo_write: {error}")));
+                        transcript.push(TranscriptMessage::tool_for(
+                            &call,
+                            format!("todo_write: {error}"),
+                        ));
                         signatures.push(call_signature(&call, "invalid"));
                     }
                 }
@@ -453,9 +477,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                     child_scope_id: None,
                     output: Some(output.clone()),
                 });
-                transcript.push(TranscriptMessage::tool(format!(
-                    "tools.discover: ok -> {summary} | data={output}"
-                )));
+                transcript.push(TranscriptMessage::tool_for(
+                    &call,
+                    format!("tools.discover: ok -> {summary} | data={output}"),
+                ));
                 signatures.push(call_signature(&call, "ok"));
                 continue;
             }
@@ -472,7 +497,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     error: message.clone(),
                     retryable: true,
                 });
-                transcript.push(TranscriptMessage::tool(message));
+                transcript.push(TranscriptMessage::tool_for(&call, message));
                 signatures.push(call_signature(&call, "not-loaded"));
                 continue;
             }
@@ -621,7 +646,12 @@ pub fn run<M: AgentModel, S: EventSink>(
                                 message.push('\n');
                                 message.push_str(line);
                             }
-                            transcript.push(TranscriptMessage::tool(message));
+                            // A diagnostic is follow-up system context, not a
+                            // second tool result for the same call id.
+                            transcript.push(TranscriptMessage::system(format!(
+                                "Tool {} diagnostic: {message}",
+                                call.name
+                            )));
                         }
                     }
                 }
@@ -660,7 +690,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                     retryable,
                 });
             }
-            transcript.push(TranscriptMessage::tool_with_content(
+            transcript.push(TranscriptMessage::tool_for_with_content(
+                &call,
                 observation.transcript(),
                 observation.content.clone(),
             ));

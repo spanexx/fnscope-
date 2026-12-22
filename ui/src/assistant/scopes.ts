@@ -11,6 +11,7 @@ import {
   scopeTasks,
   scopeToolSummary,
   toolCategory,
+  type ScopeTask,
 } from './agentEvents';
 
 /** Sealed scopes are immutable history; open scopes can still grow. */
@@ -185,6 +186,18 @@ export function toggleCollapsedScope(
 /** A reply bubble renders only once it has text; an empty working turn stays scope-only. */
 export function showsReplyBubble(content: string): boolean {
   return content.trim().length > 0;
+}
+
+/** Latest task list across the conversation, for the pinned panel above the composer. */
+export function latestTasks(turns: readonly Turn[]): ScopeTask[] {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index];
+    if (turn.role !== 'assistant') continue;
+    const sealed = isTurnTerminal(turn.status);
+    const tasks = scopeTasks(turn.events, sealed);
+    if (tasks.length) return tasks;
+  }
+  return [];
 }
 
 /** Derives one scope per assistant batch, in render order. */export function executionScopes(turns: readonly Turn[]): Map<number, ExecutionScopeMeta> {

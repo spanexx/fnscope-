@@ -49,58 +49,85 @@ impl fmt::Debug for CancelToken {
 /// One message passed to the model adapter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptMessage {
-    /// `user`, `assistant` or `tool`.
+    /// `user`, `assistant`, `tool` or `system`.
     pub role: String,
     /// Rendered content.
     pub content: String,
     /// Image/file/text attachments produced by a tool observation.
     pub attachments: Vec<ToolContent>,
+    /// Provider call id this tool message answers; native replay pairs on it.
+    pub tool_call_id: Option<String>,
+    /// Tool name this tool message answers, kept beside the call id.
+    pub tool_name: Option<String>,
+    /// Calls the assistant requested in this message, replayed natively.
+    pub tool_calls: Vec<ToolCall>,
 }
 
 impl TranscriptMessage {
+    /// Shared shape for messages that carry no native tool metadata.
+    fn plain(role: &str, content: String, attachments: Vec<ToolContent>) -> Self {
+        Self {
+            role: role.to_owned(),
+            content,
+            attachments,
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
     /// User question or tool observation written as a user-role tool result.
     pub fn user(content: impl Into<String>) -> Self {
-        Self {
-            role: "user".to_owned(),
-            content: content.into(),
-            attachments: Vec::new(),
-        }
+        Self::plain("user", content.into(), Vec::new())
     }
 
     /// Assistant text preceding tool calls.
     pub fn assistant(content: impl Into<String>) -> Self {
+        Self::plain("assistant", content.into(), Vec::new())
+    }
+
+    /// Assistant prose plus the calls it requested, kept as one native turn.
+    ///
+    /// Native replay needs the assistant turn before its tool results so a
+    /// provider can pair each tool message with the call that produced it.
+    pub fn assistant_with_calls(content: impl Into<String>, calls: Vec<ToolCall>) -> Self {
         Self {
-            role: "assistant".to_owned(),
-            content: content.into(),
-            attachments: Vec::new(),
+            tool_calls: calls,
+            ..Self::plain("assistant", content.into(), Vec::new())
         }
     }
 
     /// Tool observation.
     pub fn tool(content: impl Into<String>) -> Self {
-        Self {
-            role: "tool".to_owned(),
-            content: content.into(),
-            attachments: Vec::new(),
-        }
+        Self::plain("tool", content.into(), Vec::new())
     }
 
     /// Tool observation with multimodal attachments for the next model step.
     pub fn tool_with_content(content: impl Into<String>, attachments: Vec<ToolContent>) -> Self {
+        Self::plain("tool", content.into(), attachments)
+    }
+
+    /// Tool observation answering one specific call, so native replay can pair them.
+    pub fn tool_for(call: &ToolCall, content: impl Into<String>) -> Self {
+        Self::tool_for_with_content(call, content, Vec::new())
+    }
+
+    /// Call-aware tool observation that still carries multimodal attachments.
+    pub fn tool_for_with_content(
+        call: &ToolCall,
+        content: impl Into<String>,
+        attachments: Vec<ToolContent>,
+    ) -> Self {
         Self {
-            role: "tool".to_owned(),
-            content: content.into(),
-            attachments,
+            tool_call_id: Some(call.id.clone()),
+            tool_name: Some(call.name.clone()),
+            ..Self::plain("tool", content.into(), attachments)
         }
     }
 
     /// Dynamic tail message (task list, mode rules) for the next model call.
     pub fn system(content: impl Into<String>) -> Self {
-        Self {
-            role: "system".to_owned(),
-            content: content.into(),
-            attachments: Vec::new(),
-        }
+        Self::plain("system", content.into(), Vec::new())
     }
 }
 

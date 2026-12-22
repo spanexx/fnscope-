@@ -1097,6 +1097,46 @@ fn empty_provider_replies_retry_three_times_then_seal_an_error() {
 }
 
 #[test]
+fn a_length_truncated_empty_reply_seals_without_a_retry() {
+    struct Truncated {
+        calls: usize,
+    }
+    impl AgentModel for Truncated {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.calls += 1;
+            Err("assistant returned an empty answer (stream finish_reason: length; completion_tokens 4096, reasoning_tokens 4000)".to_owned())
+        }
+    }
+    let mut model = Truncated { calls: 0 };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s20",
+        20,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(model.calls, 1, "a length cutoff must not be retried");
+    assert_eq!(outcome.reason, SealingReason::Error);
+    assert!(outcome.answer.contains("finish_reason: length"));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ActionFailed { error, retryable, .. }
+            if error.contains("finish_reason: length") && !retryable
+    )));
+}
+
+#[test]
 fn a_cancelled_turn_seals_cancelled_without_an_invented_answer() {
     let registry = registry();
     let mut model = Scripted::new(vec![ModelReply::Final("never".to_owned())]);
@@ -1343,4 +1383,46 @@ fn continued_repetition_only_ends_at_the_step_limit() {
         event,
         AgentEvent::ScopeSealed { reason } if reason != "step_limit"
     )));
+}
+
+#[test]
+fn a_tool_call_step_replays_as_paired_assistant_and_tool_messages() {
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Reading.".to_owned(),
+            calls: vec![call("call-1", "read_file", "src/greet.ts")],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s2",
+        2,
+        "build",
+        "Read greet.ts",
+        &mut model,
+        &registry(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Done.");
+    let transcript = &model.transcripts[1];
+    let assistants: Vec<&TranscriptMessage> = transcript
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 1, "one assistant message per tool step");
+    assert_eq!(assistants[0].content, "Reading.");
+    assert_eq!(assistants[0].tool_calls.len(), 1);
+    assert_eq!(assistants[0].tool_calls[0].id, "call-1");
+    assert_eq!(assistants[0].tool_calls[0].name, "read_file");
+    let tools: Vec<&TranscriptMessage> = transcript
+        .iter()
+        .filter(|message| message.role == "tool")
+        .collect();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].tool_call_id.as_deref(), Some("call-1"));
+    assert_eq!(tools[0].tool_name.as_deref(), Some("read_file"));
 }
