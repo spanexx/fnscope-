@@ -27,7 +27,7 @@ use fnscope_model::{
     SchemaRecord, SchemaRelation, SkillRecord, Step, StepKind, SymbolBreadcrumb, TypeDefinition,
     DEFAULT_SKILL_ID, GOAL_FILE_PATH,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 /// Schema revision for the normalized store.
 pub const STORE_SCHEMA_VERSION: i64 = 27;
@@ -294,6 +294,32 @@ pub struct AgentEvent {
     pub payload_json: String,
     /// Creation instant.
     pub created_at: String,
+}
+
+/// One event to append in a batch; the store allocates its id, seq and timestamp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAgentEvent {
+    /// Event kind, e.g. `Observation`.
+    pub kind: String,
+    /// Tool call this event belongs to, when any.
+    pub call_id: Option<String>,
+    /// Event payload JSON.
+    pub payload_json: String,
+}
+
+impl NewAgentEvent {
+    /// Builds one batch event from the fields `append_agent_event` takes.
+    pub fn new(
+        kind: impl Into<String>,
+        call_id: Option<&str>,
+        payload_json: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            call_id: call_id.map(str::to_owned),
+            payload_json: payload_json.into(),
+        }
+    }
 }
 
 /// One durable engine-session binding for a fnscope conversation.
@@ -4401,6 +4427,73 @@ impl Store {
         Ok(())
     }
 
+    /// Appends a batch of events in one transaction and allocates contiguous seqs.
+    ///
+    /// One lock and one transaction cover the whole batch, so a burst of events
+    /// costs a single write-lock acquisition instead of one per row. `MAX(seq)`
+    /// is read inside that transaction and never cached in memory: another
+    /// process (`fnscope scan`, `fnscope mcp`) can write this database too, so
+    /// SQLite's write lock, not this process, is the authority on the next seq.
+    pub fn append_agent_events(
+        &self,
+        session_id: &str,
+        scope_id: &str,
+        events: &[NewAgentEvent],
+    ) -> Result<Vec<AgentEvent>> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Reject the whole batch before taking the lock; the message matches
+        // the single-event path so callers see no difference.
+        if events.iter().any(|event| event.kind.trim().is_empty()) {
+            bail!("event kind must not be empty");
+        }
+        let mut connection = self.lock();
+        // IMMEDIATE takes the write lock before MAX(seq) is read, so no other
+        // process can commit a row between our read and our inserts.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let first_seq: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_events
+             WHERE session_id = ?1 AND scope_id = ?2",
+            params![session_id, scope_id],
+            |row| row.get(0),
+        )?;
+        let now = Utc::now().to_rfc3339();
+        let mut stored = Vec::with_capacity(events.len());
+        for (offset, event) in events.iter().enumerate() {
+            let id = new_assistant_id("ae");
+            let seq = first_seq + offset as i64;
+            transaction.execute(
+                "INSERT INTO agent_events
+                     (id, session_id, scope_id, seq, kind, call_id, payload_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    &id,
+                    session_id,
+                    scope_id,
+                    seq,
+                    &event.kind,
+                    &event.call_id,
+                    &event.payload_json,
+                    &now
+                ],
+            )?;
+            stored.push(AgentEvent {
+                id,
+                scope_id: scope_id.to_owned(),
+                seq,
+                kind: event.kind.clone(),
+                call_id: event.call_id.clone(),
+                payload_json: event.payload_json.clone(),
+                created_at: now.clone(),
+            });
+        }
+        // Any insert error returns early and drops `transaction`, which rolls
+        // the whole batch back; no prefix is ever left behind.
+        transaction.commit()?;
+        Ok(stored)
+    }
+
     /// Appends one event and allocates the next monotonic seq inside the session's scope.
     pub fn append_agent_event(
         &self,
@@ -4410,44 +4503,14 @@ impl Store {
         call_id: Option<&str>,
         payload_json: &str,
     ) -> Result<AgentEvent> {
-        if kind.trim().is_empty() {
-            bail!("event kind must not be empty");
-        }
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let seq: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_events
-             WHERE session_id = ?1 AND scope_id = ?2",
-            params![session_id, scope_id],
-            |row| row.get(0),
+        let mut stored = self.append_agent_events(
+            session_id,
+            scope_id,
+            &[NewAgentEvent::new(kind, call_id, payload_json)],
         )?;
-        let id = new_assistant_id("ae");
-        let now = Utc::now().to_rfc3339();
-        transaction.execute(
-            "INSERT INTO agent_events
-                 (id, session_id, scope_id, seq, kind, call_id, payload_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                &id,
-                session_id,
-                scope_id,
-                seq,
-                kind,
-                call_id,
-                payload_json,
-                &now
-            ],
-        )?;
-        transaction.commit()?;
-        Ok(AgentEvent {
-            id,
-            scope_id: scope_id.to_owned(),
-            seq,
-            kind: kind.to_owned(),
-            call_id: call_id.map(str::to_owned),
-            payload_json: payload_json.to_owned(),
-            created_at: now,
-        })
+        stored
+            .pop()
+            .context("a one-event batch must return one stored event")
     }
 
     /// Lists one session scope's events after `after_seq` (0 means all), oldest first.
@@ -10545,6 +10608,219 @@ mod tests {
             .expect("scope")
             .expect("row");
         assert_eq!(again.seal_reason.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn batched_events_store_contiguous_seqs_in_input_order() {
+        let dir = TestDir::new("agent-events-batch");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/batch")
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+
+        let stored = store
+            .append_agent_events(
+                &session.id,
+                "s2",
+                &[
+                    NewAgentEvent::new("ActionProposed", Some("call-1"), "{\"tool\":\"read\"}"),
+                    NewAgentEvent::new("Observation", Some("call-1"), "{\"ok\":true}"),
+                    NewAgentEvent::new("ThoughtCompleted", None, "{}"),
+                ],
+            )
+            .expect("batch");
+        assert_eq!(
+            stored.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(stored[1].kind, "Observation");
+        assert_eq!(stored[1].call_id.as_deref(), Some("call-1"));
+        assert!(stored.iter().all(|event| event.scope_id == "s2"
+            && event.id.starts_with("ae_")
+            && !event.created_at.is_empty()));
+        assert_eq!(
+            store.list_agent_events(&session.id, "s2", 0).expect("list"),
+            stored,
+            "listing returns the stored rows in input order"
+        );
+
+        // An empty batch is a no-op that allocates no seq.
+        assert!(store
+            .append_agent_events(&session.id, "s2", &[])
+            .expect("empty batch")
+            .is_empty());
+        let next = store
+            .append_agent_event(&session.id, "s2", "ScopeSealed", None, "{}")
+            .expect("single event");
+        assert_eq!(next.seq, 4);
+    }
+
+    #[test]
+    fn an_invalid_event_rejects_the_whole_batch() {
+        let dir = TestDir::new("agent-events-invalid");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/invalid")
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+
+        let error = store
+            .append_agent_events(
+                &session.id,
+                "s2",
+                &[
+                    NewAgentEvent::new("ScopeOpened", None, "{}"),
+                    NewAgentEvent::new("   ", None, "{}"),
+                    NewAgentEvent::new("Observation", None, "{}"),
+                ],
+            )
+            .expect_err("blank kind");
+        assert!(error.to_string().contains("event kind must not be empty"));
+        assert!(
+            store
+                .list_agent_events(&session.id, "s2", 0)
+                .expect("list")
+                .is_empty(),
+            "the first valid row must not survive a rejected batch"
+        );
+        // No seq was consumed: the next accepted row still starts at 1.
+        let next = store
+            .append_agent_event(&session.id, "s2", "ScopeOpened", None, "{}")
+            .expect("retry");
+        assert_eq!(next.seq, 1);
+    }
+
+    #[test]
+    fn a_failed_insert_rolls_back_the_whole_batch() {
+        let dir = TestDir::new("agent-events-rollback");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/rollback")
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+        {
+            let connection = store.lock();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER reject_batch_event BEFORE INSERT ON agent_events
+                     WHEN NEW.kind = 'Explode'
+                     BEGIN SELECT RAISE(ABORT, 'exploding event'); END;",
+                )
+                .expect("trigger");
+        }
+
+        let result = store.append_agent_events(
+            &session.id,
+            "s2",
+            &[
+                NewAgentEvent::new("ScopeOpened", None, "{}"),
+                NewAgentEvent::new("Explode", None, "{}"),
+                NewAgentEvent::new("Observation", None, "{}"),
+            ],
+        );
+        assert!(result.is_err(), "the trigger must abort the batch");
+        assert!(
+            store
+                .list_agent_events(&session.id, "s2", 0)
+                .expect("list")
+                .is_empty(),
+            "rows inserted before the failure must be rolled back"
+        );
+    }
+
+    #[test]
+    fn concurrent_event_appends_stay_contiguous_without_deadlock() {
+        use std::sync::Arc;
+
+        let dir = TestDir::new("agent-events-concurrent");
+        let store = Arc::new(Store::open(dir.path().join("fnscope.db")).expect("open store"));
+        let session = store
+            .get_or_create_assistant_session("/projects/concurrent")
+            .expect("session");
+        store
+            .open_agent_scope("s2", &session.id, 2, None, "build", "Execution Scope")
+            .expect("open scope");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let mut handles = Vec::new();
+        for writer in 0..4u32 {
+            let store = Arc::clone(&store);
+            let session_id = session.id.clone();
+            let done_tx = done_tx.clone();
+            handles.push(std::thread::spawn(move || {
+                for round in 0..3 {
+                    if writer == 3 {
+                        // Mix in the one-event path as two separate appends.
+                        for index in 0..2 {
+                            let kind = format!("W{writer}R{round}E{index}");
+                            let call_id = format!("call-{writer}-{round}-{index}");
+                            store
+                                .append_agent_event(
+                                    &session_id,
+                                    "s2",
+                                    &kind,
+                                    Some(call_id.as_str()),
+                                    "{}",
+                                )
+                                .expect("single append");
+                        }
+                    } else {
+                        let events: Vec<NewAgentEvent> = (0..2)
+                            .map(|index| {
+                                NewAgentEvent::new(
+                                    format!("W{writer}R{round}E{index}"),
+                                    Some("batch-call"),
+                                    "{}",
+                                )
+                            })
+                            .collect();
+                        store
+                            .append_agent_events(&session_id, "s2", &events)
+                            .expect("batch append");
+                    }
+                }
+                done_tx.send(()).expect("report writer done");
+            }));
+        }
+        drop(done_tx);
+        for _ in 0..4 {
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("writers must finish without deadlock");
+        }
+        for handle in handles {
+            if handle.join().is_err() {
+                panic!("writer thread panicked");
+            }
+        }
+
+        let all = store.list_agent_events(&session.id, "s2", 0).expect("list");
+        assert_eq!(all.len(), 24);
+        assert_eq!(
+            all.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            (1..=24i64).collect::<Vec<_>>(),
+            "concurrent writers must leave no duplicate or missing seq"
+        );
+        // Each writer's own rows keep the order that writer emitted them in.
+        for writer in 0..4u32 {
+            let expected: Vec<String> = (0..3)
+                .flat_map(|round| (0..2).map(move |index| format!("W{writer}R{round}E{index}")))
+                .collect();
+            let prefix = format!("W{writer}R");
+            let seen: Vec<String> = all
+                .iter()
+                .filter(|event| event.kind.starts_with(prefix.as_str()))
+                .map(|event| event.kind.clone())
+                .collect();
+            assert_eq!(seen, expected, "writer {writer} lost its own order");
+        }
     }
 
     #[test]
