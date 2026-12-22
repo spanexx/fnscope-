@@ -36,6 +36,9 @@ impl Diagnostics for NoDiagnostics {
 }
 
 /// True for tools that change files on disk and therefore need a check.
+///
+/// Deliberately narrower than [`crate::mutation::is_mutating_tool`]: blueprint,
+/// plan and goal mutations change the database, not the files a stack check reads.
 pub fn is_mutation(tool: &str) -> bool {
     matches!(
         tool,

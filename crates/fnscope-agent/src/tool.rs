@@ -5,6 +5,7 @@
 //! Frontend-owned tools remain advertised specs until Wave 2 moves them onto the
 //! UI bridge.
 
+use crate::mutation;
 use crate::permission::{Effect, PermissionGate, PermissionReply};
 use crate::spill;
 use crate::tool_names::resolve_tool_name;
@@ -181,6 +182,13 @@ impl ToolObservation {
                 other => content.push(other),
             }
         }
+        // A successful mutation already landed; say so once so the model does
+        // not spend a follow-up get*/list* call re-reading what it just wrote.
+        if result.ok && !result.simulated {
+            if let Some(line) = persisted_confirmation(call, &result.summary, &data) {
+                content.push(ToolContent::Text(line));
+            }
+        }
         let mut metadata = json!({ "simulated": result.simulated });
         if truncated {
             metadata["truncated"] = json!(true);
@@ -261,6 +269,51 @@ impl ToolObservation {
         }
         text
     }
+}
+
+/// Ids worth surfacing after a write, most specific first.
+const PERSISTED_ID_KEYS: [&str; 6] = ["schemaId", "fnId", "edgeId", "path", "planId", "goalId"];
+
+/// Longest detail kept in the persistence hint.
+const PERSISTED_DETAIL_CHARS: usize = 160;
+
+/// Clips at a char boundary so one long summary cannot become a second payload.
+fn clip_detail(text: &str) -> String {
+    if text.chars().count() <= PERSISTED_DETAIL_CHARS {
+        return text.to_owned();
+    }
+    let mut clipped: String = text.chars().take(PERSISTED_DETAIL_CHARS - 1).collect();
+    clipped.push('…');
+    clipped
+}
+
+/// The one-line persistence confirmation for a successful call, or `None`.
+fn persisted_confirmation(call: &ToolCall, summary: &str, data: &Value) -> Option<String> {
+    if !mutation::persists_after_success(&call.name, &call.args) {
+        return None;
+    }
+    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let id = PERSISTED_ID_KEYS.iter().find_map(|key| {
+        data.get(*key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    });
+    let detail = match id {
+        // Skip an id the summary already carries so the hint stays short.
+        Some(id) if !summary.contains(id) => format!("{summary} [{id}]"),
+        _ => summary.clone(),
+    };
+    let detail = clip_detail(&detail);
+    // An idempotent edge re-wire succeeds without changing anything; say so
+    // instead of claiming a write that did not happen.
+    let prefix = if detail.contains("already exists") {
+        "no change: "
+    } else {
+        ""
+    };
+    Some(format!(
+        "Persisted ({prefix}{detail}). Do not call get*/list*/read_file to re-verify unless recovering from an error."
+    ))
 }
 
 /// One executable backend tool.
@@ -551,10 +604,13 @@ impl<'a> ToolDispatcher<'a> {
             ));
         };
         if let Err(error) = validate_arguments(spec, &call.args) {
+            let hint = expected_shape(&call.name, &call.args)
+                .map(|shape| format!("; expected {shape}"))
+                .unwrap_or_default();
             return Err(ToolObservation::failed(
                 call,
                 "validation",
-                format!("{}: {error}", call.name),
+                format!("{}: {error}{hint}", call.name),
             ));
         }
         Ok(())
@@ -796,8 +852,10 @@ struct BlueprintRelationInput {
     id: Option<String>,
     kind: String,
     target_schema_id: String,
+    /// Local foreign-key field binding such as `guestId`.
     #[serde(default)]
     source_field: Option<String>,
+    /// Deprecated alias of `sourceField`; send only one of the two.
     #[serde(default)]
     field: Option<String>,
     #[serde(default)]
@@ -971,7 +1029,7 @@ pub(crate) fn typed_schema<T: schemars::JsonSchema>(name: &str, description: &st
 pub fn upsert_schema_spec() -> ToolSpec {
     typed_schema::<UpsertSchemaArgs>(
         "blueprint.upsertSchema",
-        "Create or update a schema. Fields use name/fieldType/required/constraints; relations use kind/targetSchemaId/sourceField/label.",
+        "Create or update a schema. Fields use name/fieldType/required/constraints; relations use kind/targetSchemaId/sourceField (field is a deprecated alias)/label.",
     )
 }
 
@@ -981,6 +1039,19 @@ pub fn upsert_draft_spec() -> ToolSpec {
         "blueprint.upsertDraft",
         "Create or update a function draft. Required: name and kind (function, controller, service or handler). Inputs, steps and edges are typed; edges target schemas or peer drafts.",
     )
+}
+
+/// Required skeleton for a tool's most commonly omitted object field.
+///
+/// The dispatcher and the handler that owns the field quote the same text, so
+/// the model sees one shape instead of two slightly different guesses.
+pub fn expected_shape(name: &str, args: &Value) -> Option<&'static str> {
+    match name {
+        "blueprint.upsertDraft" if args.get("draft").is_none() => {
+            Some(r#"{"draft":{"name":"...","kind":"..."}}"#)
+        }
+        _ => None,
+    }
 }
 
 /// Typed schema for `workspace.invokeFn`, including stateful method sequences.
@@ -1260,6 +1331,168 @@ mod tests {
         )
         .unwrap_err()
         .contains("targetSchemaId"));
+    }
+
+    fn observe(name: &str, args: Value, result: ToolResult) -> ToolObservation {
+        ToolObservation::from_result(
+            &ToolCall {
+                id: format!("call-{name}"),
+                name: name.to_owned(),
+                args,
+            },
+            result,
+            Duration::from_millis(1),
+            ToolOrigin::Backend,
+        )
+    }
+
+    fn text_content(observation: &ToolObservation) -> Vec<&str> {
+        observation
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                ToolContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn persisted_hint_is_attached_once_to_a_successful_mutation() {
+        let observation = observe(
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            ToolResult::done("saved schema Room", json!({ "schemaId": "sch_room" })),
+        );
+        let texts = text_content(&observation);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(
+            texts[0],
+            "Persisted (saved schema Room [sch_room]). Do not call get*/list*/read_file to re-verify unless recovering from an error."
+        );
+        // The UI row stays the tool summary; only the model channel grows.
+        assert_eq!(observation.summary, "saved schema Room");
+    }
+
+    #[test]
+    fn persisted_hint_is_absent_for_read_only_failed_and_simulated_calls() {
+        let read = observe(
+            "workspace.read_file",
+            json!({ "path": "src/app.ts" }),
+            ToolResult::done("read src/app.ts", json!({ "path": "src/app.ts" })),
+        );
+        assert!(text_content(&read).is_empty());
+        let failed = observe(
+            "blueprint.upsertSchema",
+            json!({}),
+            ToolResult::failed("invalid schema"),
+        );
+        assert!(text_content(&failed).is_empty());
+        let simulated = observe(
+            "blueprint.upsertSchema",
+            json!({}),
+            ToolResult::simulated("would save", json!({})),
+        );
+        assert!(text_content(&simulated).is_empty());
+    }
+
+    #[test]
+    fn persisted_hint_is_absent_for_a_generate_code_dry_run() {
+        let dry = observe(
+            "workspace.generateCode",
+            json!({ "dryRun": true }),
+            ToolResult::done("would write 2 files", json!({})),
+        );
+        assert!(text_content(&dry).is_empty());
+        let write = observe(
+            "workspace.generateCode",
+            json!({ "dryRun": false }),
+            ToolResult::done("wrote 2 files", json!({})),
+        );
+        assert_eq!(text_content(&write).len(), 1);
+    }
+
+    #[test]
+    fn a_schema_upsert_transcript_ends_with_the_persisted_line() {
+        let observation = observe(
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            ToolResult::done("saved schema Room", json!({ "schemaId": "sch_room" })),
+        );
+        let texts = text_content(&observation);
+        let text = texts[0];
+        assert!(
+            observation
+                .transcript()
+                .ends_with(&format!("| text={text}")),
+            "{}",
+            observation.transcript()
+        );
+    }
+
+    #[test]
+    fn an_idempotent_edge_wire_is_reported_as_no_change() {
+        let observation = observe(
+            "blueprint.wireEdge",
+            json!({ "fnId": "fn_a", "kind": "calls", "targetDraftId": "fn_b" }),
+            ToolResult::done("the edge already exists", json!({ "edgeId": "edge_1" })),
+        );
+        assert_eq!(
+            text_content(&observation),
+            vec!["Persisted (no change: the edge already exists [edge_1]). Do not call get*/list*/read_file to re-verify unless recovering from an error."]
+        );
+        assert!(observation.ok);
+    }
+
+    #[test]
+    fn mcp_content_channel_carries_the_persisted_text() {
+        // `mcp_bridge::observation_json` maps every `ToolContent::Text` into
+        // `content[]` and embeds the transcript in its text block.
+        let observation = observe(
+            "workspace.write_file",
+            json!({ "path": "src/app.ts", "content": "x" }),
+            ToolResult::done("wrote src/app.ts", json!({ "path": "src/app.ts" })),
+        );
+        let texts = text_content(&observation);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].starts_with("Persisted (wrote src/app.ts)"));
+        assert!(observation.transcript().contains(texts[0]));
+    }
+
+    #[test]
+    fn an_upsert_draft_without_draft_names_the_expected_shape() {
+        let spec = upsert_draft_spec();
+        let registry = registry_with(
+            spec.clone(),
+            Echo {
+                spec,
+                result: ToolResult::done("unused", json!({})),
+            },
+        );
+        let mut gate = AllowAll;
+        let mut observer = NoopObserver;
+        let observation =
+            ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&ToolCall {
+                id: "call-draft".to_owned(),
+                name: "blueprint.upsertDraft".to_owned(),
+                args: json!({}),
+            });
+        assert!(!observation.ok);
+        assert_eq!(observation.error.as_ref().unwrap().kind, "validation");
+        assert_eq!(
+            observation.summary,
+            r#"blueprint.upsertDraft: missing required field `draft`; expected {"draft":{"name":"...","kind":"..."}}"#
+        );
+        assert!(!observation.summary.contains('\n'));
+    }
+
+    #[test]
+    fn the_relation_field_alias_is_marked_deprecated() {
+        let spec = upsert_schema_spec();
+        let field = &spec.parameters["properties"]["schema"]["properties"]["relations"]["items"]
+            ["properties"]["field"];
+        let description = field["description"].as_str().unwrap_or("");
+        assert!(description.contains("Deprecated alias"), "{description}");
     }
 
     #[derive(Default)]

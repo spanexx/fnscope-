@@ -39,7 +39,31 @@ impl Tool for UpsertSchemaTool {
         let Some(value) = call.args.get("schema") else {
             return ToolResult::failed("schema is required");
         };
-        let schema: SchemaRecord = match serde_json::from_value(value.clone()) {
+        // `SchemaRelation` accepts `sourceField` with `field` as a legacy alias,
+        // so serde rejects a relation that carries both. Resolve the alias here
+        // to keep the failure one actionable line instead of a parse error.
+        let mut value = value.clone();
+        if let Some(relations) = value.get_mut("relations").and_then(Value::as_array_mut) {
+            for (index, relation) in relations.iter_mut().enumerate() {
+                let Some(object) = relation.as_object_mut() else {
+                    continue;
+                };
+                let Some(field) = object.get("field").cloned() else {
+                    continue;
+                };
+                let Some(source) = object.get("sourceField").cloned() else {
+                    continue;
+                };
+                if field == source {
+                    let _ = object.remove("field");
+                } else {
+                    return ToolResult::failed(format!(
+                        "relations[{index}]: `field` and `sourceField` are the same attribute; pass only `sourceField`"
+                    ));
+                }
+            }
+        }
+        let schema: SchemaRecord = match serde_json::from_value(value) {
             Ok(schema) => schema,
             Err(error) => return ToolResult::failed(format!("invalid schema: {error}")),
         };
@@ -110,7 +134,9 @@ impl Tool for UpsertDraftTool {
 
     fn execute(&self, call: &ToolCall) -> ToolResult {
         let Some(value) = call.args.get("draft") else {
-            return ToolResult::failed("draft is required");
+            let shape = fnscope_agent::expected_shape("blueprint.upsertDraft", &call.args)
+                .unwrap_or(r#"{"draft":{}}"#);
+            return ToolResult::failed(format!("missing required field `draft`; expected {shape}"));
         };
         let draft: DraftFnRecord = match serde_json::from_value(value.clone()) {
             Ok(draft) => draft,
@@ -1118,6 +1144,69 @@ mod tests {
             draft_name.summary.contains(&fn_id),
             "{}",
             draft_name.summary
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_relation_with_both_field_and_source_field_is_resolved_or_rejected() {
+        let root = temp_root();
+        let store = test_store(&root);
+        let target = UpsertSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Guest", "fields": [] }}),
+        ));
+        assert!(target.ok, "{}", target.summary);
+        let target_id = target.data["schemaId"]
+            .as_str()
+            .expect("target id")
+            .to_owned();
+        let schema = UpsertSchemaTool::new(root.clone(), Arc::clone(&store));
+
+        // `field` is the legacy alias of `sourceField`: an equal pair collapses
+        // to the canonical key instead of failing serde's duplicate rule.
+        let same = schema.execute(&call(
+            "blueprint.upsertSchema",
+            json!({ "schema": {
+                "name": "Reservation",
+                "fields": [{ "name": "guestId", "fieldType": "string", "required": true }],
+                "relations": [{
+                    "kind": "belongsTo",
+                    "targetSchemaId": target_id.clone(),
+                    "field": "guestId",
+                    "sourceField": "guestId"
+                }]
+            }}),
+        ));
+        assert!(same.ok, "{}", same.summary);
+        let saved = GetSchemaTool::new(root.clone(), Arc::clone(&store)).execute(&call(
+            "blueprint.getSchema",
+            json!({ "schemaId": same.data["schemaId"].as_str().unwrap_or_default() }),
+        ));
+        assert!(saved.ok, "{}", saved.summary);
+        assert_eq!(
+            saved.data["schema"]["relations"][0]["sourceField"],
+            "guestId"
+        );
+
+        // Two different values for one attribute are ambiguous: refuse before
+        // serde reports a duplicate field the model cannot act on.
+        let conflict = schema.execute(&call(
+            "blueprint.upsertSchema",
+            json!({ "schema": {
+                "name": "Order",
+                "relations": [{
+                    "kind": "hasOne",
+                    "targetSchemaId": target_id,
+                    "field": "guestId",
+                    "sourceField": "customerId"
+                }]
+            }}),
+        ));
+        assert!(!conflict.ok);
+        assert_eq!(
+            conflict.summary,
+            "relations[0]: `field` and `sourceField` are the same attribute; pass only `sourceField`"
         );
         let _ = std::fs::remove_dir_all(root);
     }

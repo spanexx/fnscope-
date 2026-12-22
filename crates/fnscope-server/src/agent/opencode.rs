@@ -1540,28 +1540,10 @@ fn canonical_tool_name(tool: &str) -> String {
 /// Accepts both canonical `namespace.tool` names and OpenCode/MCP underscore
 /// names (`fnscope_workspace_write_file`).
 pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
+    // Keep this harness's spelling normalization at the boundary; the shared
+    // classifier owns the tool table and the `generateCode` dry-run rule.
     let suffix = tool_suffix(tool).replace('.', "_");
-    match suffix.as_str() {
-        "workspace_write_file"
-        | "workspace_patch_file"
-        | "workspace_scanProject"
-        | "terminal_run"
-        | "blueprint_upsertSchema"
-        | "blueprint_upsertDraft"
-        | "blueprint_upsertEdge"
-        | "blueprint_wireEdge"
-        | "blueprint_deleteSchema"
-        | "blueprint_deleteDraft"
-        | "goal_proposeEdit"
-        | "plan_upsert"
-        | "plan_delete"
-        | "bash"
-        | "write"
-        | "edit"
-        | "patch" => true,
-        "workspace_generateCode" => input.get("dryRun").and_then(Value::as_bool) != Some(true),
-        _ => false,
-    }
+    fnscope_agent::mutation::is_mutating_call(&suffix, input)
 }
 
 /// Extracts the inner fnscope observation object from OpenCode's MCP output text.
