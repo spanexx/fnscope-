@@ -2855,12 +2855,20 @@ pub fn set_assistant_message_meta(
   Consumers add the buckets, never a subset twice.
 - Provider HTTP failures retry up to 4 attempts with bounded exponential backoff
   (750 ms doubling, capped at 8 s) honoring a short `Retry-After`; an empty provider reply
-  retries up to 3 times before the turn seals `error`.
-- The provider request carries the saved `thinking` variant as `reasoning_effort` (and omits
-  `temperature` then), an output ceiling of 32k tokens so reasoning cannot truncate a reply to
-  an empty message, and connect/read timeouts instead of one global 120 s timeout. An empty
-  stream reports its `finish_reason` and reasoning tokens, and a stream that produced any
-  fragment is never re-sent as a second full request.
+  retries up to 3 times before the turn seals `error`, except an empty reply with
+  `finish_reason: length` (a truncated reasoning/reply is not blindly re-sent and seals
+  with its diagnostic).
+- The provider request carries the saved `thinking` variant as sanitized `reasoning_effort`
+  and never sends `temperature` (provider default sampling, matching OpenCode's undefined
+  temperature for this model), an output ceiling of 32k tokens (`FNSCOPE_MAX_OUTPUT_TOKENS`
+  can lower it) that adapts to a provider's 400/422 output-limit error by switching between
+  `max_tokens` and `max_completion_tokens` or lowering the value, and connect/read timeouts
+  instead of one global 120 s timeout. An empty stream reports its `finish_reason` and
+  reasoning tokens, and a stream that produced any non-empty fragment is never re-sent as
+  a second full request. Every stream/reply attempt logs `finish_reason`, completion and
+  reasoning tokens, retries log every attempt, and built-in turns keep `turn.start`,
+  per-call `model.step` and `turn.finish` rows in `agent_traces` with
+  `finish_reason`/token counts.
 - `FenceModel` merges `last_usage()` across the turn's model steps; `AgentTurnResult`
   gains `model`, `usage` and `duration_ms` and each engine writes the message meta
   after its status/content update.

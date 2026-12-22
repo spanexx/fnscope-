@@ -7,6 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
+    sync::atomic::Ordering,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -1280,6 +1281,10 @@ pub struct OpenAiAssistant {
     agent: ureq::Agent,
     /// Model and usage of the most recent call; shared because the trait takes &self.
     usage: std::sync::Mutex<Option<BackendUsage>>,
+    /// Current output ceiling; lowered when a provider rejects the configured one.
+    max_output_tokens: std::sync::atomic::AtomicU32,
+    /// True once a provider asked for `max_completion_tokens` instead of `max_tokens`.
+    use_max_completion_tokens: std::sync::atomic::AtomicBool,
 }
 
 impl OpenAiAssistant {
@@ -1343,26 +1348,119 @@ impl OpenAiAssistant {
             session_id: new_session_id(),
             agent: ureq::Agent::new_with_config(config),
             usage: std::sync::Mutex::new(None),
+            max_output_tokens: std::sync::atomic::AtomicU32::new(max_answer_tokens()),
+            use_max_completion_tokens: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// Sets the saved reasoning/thinking variant sent as `reasoning_effort`.
+    ///
+    /// A hand-edited settings file can carry a stale or unsafe token, so it is
+    /// normalized with the same rule curated model variants use; an invalid
+    /// value becomes empty and is never sent to the provider.
     pub fn with_thinking(mut self, thinking: &str) -> Self {
-        self.thinking = thinking.trim().to_owned();
+        self.thinking = crate::agent::curated::normalize_thinking(thinking);
         self
     }
 
-    /// Applies the saved reasoning effort and sampling to one request body.
+    /// Applies the saved reasoning effort to one request body.
     ///
-    /// OpenCode maps the selected variant to `reasoning_effort` and omits
-    /// temperature for reasoning models, so fnscope does the same; without a
-    /// variant it keeps the old low-temperature default.
+    /// Temperature is never sent: OpenCode's `temperature()` is undefined for
+    /// this model and the provider's default sampling is the parity target.
     fn apply_model_options(&self, body: &mut serde_json::Value) {
-        if self.thinking.is_empty() {
-            body["temperature"] = serde_json::json!(0.2);
-        } else {
+        if !self.thinking.is_empty() {
             body["reasoning_effort"] = serde_json::json!(self.thinking);
         }
+    }
+
+    /// Writes the current output ceiling into the field this provider accepts.
+    ///
+    /// The field name and value are per-backend state because a provider can
+    /// reject one name or one value at runtime; retries must use the adapted
+    /// shape instead of the configured default.
+    fn apply_output_limit(&self, body: &mut serde_json::Value) {
+        let limit = self.max_output_tokens.load(Ordering::Relaxed);
+        if self.use_max_completion_tokens.load(Ordering::Relaxed) {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("max_tokens");
+            }
+            body["max_completion_tokens"] = serde_json::json!(limit);
+        } else {
+            body["max_tokens"] = serde_json::json!(limit);
+        }
+    }
+
+    /// Adapts the output limit after a provider rejects it, returning whether
+    /// one retry with the adapted body is worthwhile.
+    ///
+    /// Only 400/422 are inspected: rate limits and overloads are retried by
+    /// `send_chat` and say nothing about the limit field. Adaptation is capped
+    /// by the caller, so a provider that keeps rejecting cannot loop forever.
+    fn adapt_output_error(&self, status: u16, body: &str) -> bool {
+        if !matches!(status, 400 | 422) {
+            return false;
+        }
+        let lower = body.to_ascii_lowercase();
+        // Some OpenAI models reject `max_tokens` outright and want the newer name.
+        if lower.contains("max_completion_tokens")
+            && (lower.contains("not supported")
+                || lower.contains("unsupported")
+                || lower.contains("unknown parameter")
+                || lower.contains("instead"))
+        {
+            // Already switched once: retrying the same body cannot help.
+            return !self.use_max_completion_tokens.swap(true, Ordering::Relaxed);
+        }
+        let mentions_field = lower.contains("max_tokens")
+            || lower.contains("max_output_tokens")
+            || lower.contains("max_completion_tokens");
+        let mentions_limit = [
+            "too large",
+            "too_large",
+            "invalid",
+            "exceed",
+            "maximum",
+            "limit",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle));
+        if !mentions_field || !mentions_limit {
+            return false;
+        }
+        let current = self.max_output_tokens.load(Ordering::Relaxed);
+        let lowered = error_integers(body)
+            .into_iter()
+            .filter(|value| *value >= 256 && *value < u64::from(current))
+            .max()
+            .map(|value| value as u32);
+        if let Some(lowered) = lowered {
+            self.max_output_tokens.store(lowered, Ordering::Relaxed);
+            return true;
+        }
+        if current > 1024 {
+            self.max_output_tokens.store(current / 2, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    /// Builds one non-streaming chat body with model options and output limit.
+    fn chat_body(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+    ) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+        });
+        if !tools.is_empty() {
+            body["tools"] = serde_json::Value::Array(tools.to_vec());
+            body["tool_choice"] = serde_json::json!("auto");
+        }
+        self.apply_model_options(&mut body);
+        self.apply_output_limit(&mut body);
+        body
     }
 }
 
@@ -1382,7 +1480,17 @@ fn is_opencode(base_url: &str) -> bool {
 
 /// Keeps the provider's own message instead of hiding it behind an HTTP status.
 fn provider_error(status: u16, body: &str) -> String {
-    let detail = serde_json::from_str::<serde_json::Value>(body)
+    let detail = provider_detail(body);
+    if detail.is_empty() {
+        format!("provider returned HTTP {status}")
+    } else {
+        format!("provider returned HTTP {status}: {detail}")
+    }
+}
+
+/// The provider's own message, or a trimmed body when it is not JSON.
+fn provider_detail(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|value| {
             value
@@ -1392,12 +1500,7 @@ fn provider_error(status: u16, body: &str) -> String {
                 .map(str::to_owned)
         })
         .filter(|detail| !detail.trim().is_empty())
-        .unwrap_or_else(|| body.trim().chars().take(400).collect());
-    if detail.is_empty() {
-        format!("provider returned HTTP {status}")
-    } else {
-        format!("provider returned HTTP {status}: {detail}")
-    }
+        .unwrap_or_else(|| body.trim().chars().take(400).collect())
 }
 
 /// Provider-reported token counts for one model call, in disjoint buckets.
@@ -1437,6 +1540,8 @@ pub struct BackendUsage {
     pub model: Option<String>,
     /// Token counts for the call.
     pub usage: AssistantUsage,
+    /// Provider finish reason (`stop`, `length`, `tool_calls`, …) when reported.
+    pub finish_reason: Option<String>,
 }
 
 /// Accumulated model and usage for one agent turn across its model steps.
@@ -1480,32 +1585,35 @@ impl AssistantBackend for OpenAiAssistant {
         image: Option<&str>,
     ) -> Result<String, String> {
         let messages = build_messages(system, history, prompt, image);
-
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": max_answer_tokens(),
-        });
-        self.apply_model_options(&mut body);
-        let response = self.send_chat(&url, &body, None)?;
-        let status = response.status();
+        let body = self.chat_body(messages, &[]);
+        let response = self.post_chat(&url, &body, None)?;
         let text = response
             .into_body()
             .read_to_string()
             .map_err(|error| format!("could not read assistant response: {error}"))?;
-        if !status.is_success() {
-            return Err(provider_error(status.as_u16(), &text));
-        }
         self.record_body_usage(&text);
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|_| "assistant returned a non-JSON body".to_owned())?;
-        value
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            log_reply_line("", None, "error");
+            return Err("assistant returned a non-JSON body".to_owned());
+        };
+        let finish_reason = finish_reason_of(&value).unwrap_or("").to_owned();
+        let observed = usage_from_body(&value);
+        let content = value
             .pointer("/choices/0/message/content")
             .and_then(|content| content.as_str())
             .map(str::to_owned)
-            .filter(|content| !content.trim().is_empty())
-            .ok_or_else(|| "assistant returned an empty answer".to_owned())
+            .filter(|content| !content.trim().is_empty());
+        match content {
+            Some(content) => {
+                log_reply_line(&finish_reason, observed.as_ref(), "ok");
+                Ok(content)
+            }
+            None => {
+                log_reply_line(&finish_reason, observed.as_ref(), "empty");
+                Err(empty_answer_error(&finish_reason, observed.as_ref()))
+            }
+        }
     }
 
     fn last_usage(&self) -> Option<BackendUsage> {
@@ -1539,27 +1647,35 @@ impl AssistantBackend for OpenAiAssistant {
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "max_tokens": max_answer_tokens(),
-        });
-        self.apply_model_options(&mut body);
-        if !tools.is_empty() {
-            body["tools"] = serde_json::Value::Array(tools.to_vec());
-            body["tool_choice"] = serde_json::json!("auto");
-        }
-        let response = self.send_chat(&url, &body, None)?;
-        let status = response.status();
+        let body = self.chat_body(messages, tools);
+        let response = self.post_chat(&url, &body, None)?;
         let text = response
             .into_body()
             .read_to_string()
             .map_err(|error| format!("could not read assistant response: {error}"))?;
-        if !status.is_success() {
-            return Err(provider_error(status.as_u16(), &text));
-        }
         self.record_body_usage(&text);
-        parse_chat_body(&text)
+        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let finish_reason = parsed
+            .as_ref()
+            .and_then(finish_reason_of)
+            .unwrap_or("")
+            .to_owned();
+        let observed = parsed.as_ref().and_then(usage_from_body);
+        match parse_chat_body(&text) {
+            Ok(reply) => {
+                log_reply_line(&finish_reason, observed.as_ref(), "ok");
+                Ok(reply)
+            }
+            Err(error) => {
+                let outcome = if error.contains("empty answer") {
+                    "empty"
+                } else {
+                    "error"
+                };
+                log_reply_line(&finish_reason, observed.as_ref(), outcome);
+                Err(error)
+            }
+        }
     }
 
     fn answer_with_tools_streaming(
@@ -1597,7 +1713,11 @@ impl AssistantBackend for OpenAiAssistant {
         // cost and latency without visibility.
         let deltas = std::cell::Cell::new(0usize);
         let mut counted = |text: &str| {
-            deltas.set(deltas.get() + 1);
+            // An empty fragment is not output: counting it would suppress the
+            // non-streaming fallback for a stream that showed the user nothing.
+            if !text.is_empty() {
+                deltas.set(deltas.get() + 1);
+            }
             on_delta(text);
         };
         match self.stream_with_tools(system, history, prompt, image, tools, images, &mut counted) {
@@ -1634,8 +1754,8 @@ impl OpenAiAssistant {
     ///
     /// The request is rebuilt per attempt because it is single-use. With
     /// `http_status_as_error(false)` a non-2xx response comes back `Ok`; only a
-    /// retryable status is retried, and the provider's own message is preserved
-    /// for the caller by the unchanged status check at each call site.
+    /// retryable status is retried here, and [`Self::post_chat`] adapts the
+    /// output limit or preserves the provider's message for the caller.
     fn send_chat(
         &self,
         url: &str,
@@ -1663,20 +1783,78 @@ impl OpenAiAssistant {
                         && !response.status().is_success()
                         && retryable_status(response.status().as_u16()) =>
                 {
+                    let status = response.status().as_u16();
                     let delay = retry_delay(attempt - 1, retry_after_secs(&response));
                     // Drain the body so the connection can be reused.
                     let _ = response.into_body().read_to_string();
+                    // Retries are logged so the retained server log can count them.
+                    eprintln!(
+                        "assistant retry: attempt={attempt} status={status} delay_ms={}",
+                        delay.as_millis()
+                    );
                     std::thread::sleep(delay);
                 }
                 Ok(response) => return Ok(response),
                 Err(error) => {
                     if attempt < PROVIDER_ATTEMPTS {
-                        std::thread::sleep(retry_delay(attempt - 1, None));
+                        let delay = retry_delay(attempt - 1, None);
+                        eprintln!(
+                            "assistant retry: attempt={attempt} transport {error} delay_ms={}",
+                            delay.as_millis()
+                        );
+                        std::thread::sleep(delay);
                         continue;
                     }
                     return Err(format!("assistant request failed: {error}"));
                 }
             }
+        }
+    }
+
+    /// Posts one chat request and adapts the output limit when the provider rejects it.
+    ///
+    /// At most one initial send plus two adapted retries run, so a provider
+    /// that keeps rejecting the limit cannot loop forever. `send_chat` already
+    /// retried transient failures; a remaining non-2xx is a request-shape error.
+    fn post_chat(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        accept: Option<&str>,
+    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let mut body = body.clone();
+        let mut adaptations = 0u32;
+        loop {
+            let response = match self.send_chat(url, &body, accept) {
+                Ok(response) => response,
+                Err(error) => {
+                    eprintln!("assistant call failed: transport {error}");
+                    return Err(error);
+                }
+            };
+            let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
+            let status = status.as_u16();
+            let text = response.into_body().read_to_string().unwrap_or_default();
+            if adaptations < OUTPUT_LIMIT_RETRIES && self.adapt_output_error(status, &text) {
+                adaptations += 1;
+                self.apply_output_limit(&mut body);
+                let field = if self.use_max_completion_tokens.load(Ordering::Relaxed) {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                };
+                eprintln!(
+                    "assistant output limit adapted: {field}={}",
+                    self.max_output_tokens.load(Ordering::Relaxed)
+                );
+                continue;
+            }
+            let detail = provider_detail(&text);
+            eprintln!("assistant call failed: status={status} {detail}");
+            return Err(provider_error(status, &text));
         }
     }
 
@@ -1716,12 +1894,8 @@ impl OpenAiAssistant {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = chat_stream_body(&self.model, messages, tools);
         self.apply_model_options(&mut body);
-        let mut response = self.send_chat(&url, &body, Some("text/event-stream"))?;
-        let status = response.status();
-        if !status.is_success() {
-            let text = response.body_mut().read_to_string().unwrap_or_default();
-            return Err(provider_error(status.as_u16(), &text));
-        }
+        self.apply_output_limit(&mut body);
+        let response = self.post_chat(&url, &body, Some("text/event-stream"))?;
         let reader = std::io::BufReader::new(response.into_body().into_reader());
         let mut usage = None;
         let reply = read_chat_stream(reader, on_delta, &mut usage)?;
@@ -1739,10 +1913,10 @@ fn chat_stream_body(
     messages: Vec<serde_json::Value>,
     tools: &[serde_json::Value],
 ) -> serde_json::Value {
+    // The output limit is applied by `apply_output_limit` so it can adapt per backend.
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "max_tokens": max_answer_tokens(),
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -1801,7 +1975,11 @@ fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
     }
     if calls.is_empty() {
         if prose.trim().is_empty() {
-            return Err("assistant returned an empty answer".to_owned());
+            let observed = usage_from_body(&value);
+            return Err(empty_answer_error(
+                finish_reason_of(&value).unwrap_or(""),
+                observed.as_ref(),
+            ));
         }
         return Ok(BackendReply::Text {
             text: prose,
@@ -1817,6 +1995,9 @@ fn parse_chat_body(text: &str) -> Result<BackendReply, String> {
 
 /// Attempts for one provider request before the failure is returned.
 const PROVIDER_ATTEMPTS: u32 = 4;
+/// Most retries after a provider rejected the output limit: one initial send
+/// plus this many adapted sends, so a stubborn provider cannot loop forever.
+const OUTPUT_LIMIT_RETRIES: u32 = 2;
 /// First backoff for a retryable provider failure; doubles per attempt.
 const PROVIDER_BASE_DELAY_MS: u64 = 750;
 /// Longest single backoff, so one turn never stalls for long.
@@ -1849,7 +2030,15 @@ fn retry_after_secs(response: &ureq::http::Response<ureq::Body>) -> Option<u64> 
         .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
-/// Extracts model and token counts from one OpenAI-compatible body or stream frame.
+/// Provider finish reason of the first choice, when non-empty.
+fn finish_reason_of(value: &serde_json::Value) -> Option<&str> {
+    value
+        .pointer("/choices/0/finish_reason")
+        .and_then(serde_json::Value::as_str)
+        .filter(|reason| !reason.is_empty())
+}
+
+/// Extracts model, token counts and finish reason from one body or stream frame.
 fn usage_from_body(value: &serde_json::Value) -> Option<BackendUsage> {
     let model = value
         .get("model")
@@ -1860,10 +2049,17 @@ fn usage_from_body(value: &serde_json::Value) -> Option<BackendUsage> {
         .or_else(|| value.pointer("/choices/0/usage"))
         .map(openai_usage)
         .unwrap_or_default();
-    if model.is_none() && usage.is_empty() {
+    let finish_reason = finish_reason_of(value).map(str::to_owned);
+    // A frame carrying only the finish reason still tells the orchestrator why
+    // the step ended, so it is worth merging even without token counts.
+    if model.is_none() && usage.is_empty() && finish_reason.is_none() {
         return None;
     }
-    Some(BackendUsage { model, usage })
+    Some(BackendUsage {
+        model,
+        usage,
+        finish_reason,
+    })
 }
 
 /// Maps an OpenAI `usage` object to disjoint buckets.
@@ -1917,6 +2113,9 @@ fn merge_frame_usage(accumulated: &mut Option<BackendUsage>, observed: BackendUs
             if observed.model.is_some() {
                 current.model = observed.model;
             }
+            if observed.finish_reason.is_some() {
+                current.finish_reason = observed.finish_reason;
+            }
             let prompt = (current.usage.input_tokens + current.usage.cached_tokens)
                 .max(observed.usage.input_tokens + observed.usage.cached_tokens);
             let completion = (current.usage.output_tokens + current.usage.reasoning_tokens)
@@ -1956,7 +2155,13 @@ fn read_chat_stream<R: std::io::BufRead>(
     let mut finish_reason = String::new();
     let mut raw = String::new();
     for line in reader.lines() {
-        let line = line.map_err(|error| format!("assistant stream read failed: {error}"))?;
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                log_stream_line(&finish_reason, usage.as_ref(), "stream_read_error");
+                return Err(format!("assistant stream read failed: {error}"));
+            }
+        };
         if raw.len() < 64 * 1024 {
             raw.push_str(&line);
             raw.push('\n');
@@ -1976,6 +2181,7 @@ fn read_chat_stream<R: std::io::BufRead>(
             .pointer("/error/message")
             .and_then(serde_json::Value::as_str)
         {
+            log_stream_line(&finish_reason, usage.as_ref(), "stream_error");
             return Err(format!("assistant stream error: {error}"));
         }
         // A usage frame may carry no choices at all, so read it before the delta.
@@ -1995,7 +2201,7 @@ fn read_chat_stream<R: std::io::BufRead>(
         };
         if let Some(text) = delta.get("content").and_then(serde_json::Value::as_str) {
             // A provider that streams both would duplicate text; reasoning wins.
-            if reasoning.is_empty() && calls.is_empty() {
+            if reasoning.is_empty() && calls.is_empty() && !text.is_empty() {
                 on_delta(text);
             }
             prose.push_str(text);
@@ -2003,7 +2209,11 @@ fn read_chat_stream<R: std::io::BufRead>(
         for key in ["reasoning_content", "reasoning", "thinking"] {
             if let Some(text) = delta.get(key).and_then(serde_json::Value::as_str) {
                 reasoning.push_str(text);
-                on_delta(text);
+                // Empty fragments are not output; forwarding them would make
+                // the caller count a delta that showed the user nothing.
+                if !text.is_empty() {
+                    on_delta(text);
+                }
             }
         }
         if let Some(items) = delta
@@ -2036,31 +2246,21 @@ fn read_chat_stream<R: std::io::BufRead>(
             }
         }
     }
-    // One line per stream so the retained server log shows truncation and
-    // reasoning volume even when the reply itself is empty.
-    eprintln!(
-        "assistant stream: finish_reason={} completion_tokens={} reasoning_tokens={}",
-        if finish_reason.is_empty() {
-            "unknown"
-        } else {
-            &finish_reason
-        },
-        usage
-            .as_ref()
-            .map(|observed| observed.usage.output_tokens + observed.usage.reasoning_tokens)
-            .unwrap_or(0),
-        usage
-            .as_ref()
-            .map(|observed| observed.usage.reasoning_tokens)
-            .unwrap_or(0),
-    );
     if !saw_data {
-        // The gateway ignored `stream` and answered with one JSON body.
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(observed) = usage_from_body(&value) {
+        // The gateway ignored `stream` and answered with one JSON body; parse
+        // it before logging so the line carries its finish reason and usage.
+        let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+        if let Some(value) = &parsed {
+            if let Some(observed) = usage_from_body(value) {
                 merge_frame_usage(usage, observed);
             }
         }
+        let reason = parsed
+            .as_ref()
+            .and_then(finish_reason_of)
+            .unwrap_or("")
+            .to_owned();
+        log_stream_line(&reason, usage.as_ref(), "non_stream_json");
         return parse_chat_body(&raw);
     }
     let calls: Vec<NativeToolCall> = calls
@@ -2084,29 +2284,16 @@ fn read_chat_stream<R: std::io::BufRead>(
         })
         .collect();
     let reasoning = (!reasoning.trim().is_empty()).then_some(reasoning);
+    if calls.is_empty() && prose.trim().is_empty() {
+        // Surface why the provider produced nothing so a truncated reasoning
+        // step is diagnosed instead of blindly retried.
+        log_stream_line(&finish_reason, usage.as_ref(), "empty");
+        return Err(empty_stream_answer_error(&finish_reason, usage.as_ref()));
+    }
+    // One line per stream so the retained server log shows truncation and
+    // reasoning volume even when the reply itself is empty.
+    log_stream_line(&finish_reason, usage.as_ref(), "ok");
     if calls.is_empty() {
-        if prose.trim().is_empty() {
-            // Surface why the provider produced nothing so a truncated
-            // reasoning step is diagnosed instead of blindly retried.
-            let detail = usage
-                .as_ref()
-                .map(|observed| {
-                    format!(
-                        "; completion_tokens {}, reasoning_tokens {}",
-                        observed.usage.output_tokens + observed.usage.reasoning_tokens,
-                        observed.usage.reasoning_tokens
-                    )
-                })
-                .unwrap_or_default();
-            return Err(format!(
-                "assistant returned an empty answer (stream finish_reason: {}{detail})",
-                if finish_reason.is_empty() {
-                    "unknown"
-                } else {
-                    &finish_reason
-                },
-            ));
-        }
         return Ok(BackendReply::Text {
             text: prose,
             reasoning,
@@ -2117,6 +2304,83 @@ fn read_chat_stream<R: std::io::BufRead>(
         reasoning,
         calls,
     })
+}
+
+/// Completion (visible plus reasoning) and reasoning token counts for a log line.
+fn usage_counts(usage: Option<&BackendUsage>) -> (u64, u64) {
+    usage
+        .map(|observed| {
+            (
+                observed.usage.output_tokens + observed.usage.reasoning_tokens,
+                observed.usage.reasoning_tokens,
+            )
+        })
+        .unwrap_or((0, 0))
+}
+
+/// One concise provider-call line shared by the stream and non-stream paths.
+fn call_log_line(
+    kind: &str,
+    finish_reason: &str,
+    usage: Option<&BackendUsage>,
+    outcome: &str,
+) -> String {
+    let (completion, reasoning) = usage_counts(usage);
+    format!(
+        "assistant {kind}: finish_reason={} completion_tokens={completion} \
+         reasoning_tokens={reasoning} outcome={outcome}",
+        if finish_reason.is_empty() {
+            "unknown"
+        } else {
+            finish_reason
+        }
+    )
+}
+
+/// Logs exactly one line for a stream outcome.
+fn log_stream_line(finish_reason: &str, usage: Option<&BackendUsage>, outcome: &str) {
+    eprintln!("{}", call_log_line("stream", finish_reason, usage, outcome));
+}
+
+/// Logs exactly one line for a non-streaming call outcome.
+fn log_reply_line(finish_reason: &str, usage: Option<&BackendUsage>, outcome: &str) {
+    eprintln!("{}", call_log_line("reply", finish_reason, usage, outcome));
+}
+
+/// Empty-answer diagnostic for a complete (non-stream) response.
+fn empty_answer_error(finish_reason: &str, usage: Option<&BackendUsage>) -> String {
+    let (completion, reasoning) = usage_counts(usage);
+    format!(
+        "assistant returned an empty answer (finish_reason: {}; completion_tokens {completion}, \
+         reasoning_tokens {reasoning})",
+        if finish_reason.is_empty() {
+            "unknown"
+        } else {
+            finish_reason
+        }
+    )
+}
+
+/// Empty-answer diagnostic for a stream, keeping the `stream finish_reason` shape.
+fn empty_stream_answer_error(finish_reason: &str, usage: Option<&BackendUsage>) -> String {
+    let (completion, reasoning) = usage_counts(usage);
+    format!(
+        "assistant returned an empty answer (stream finish_reason: {}; completion_tokens \
+         {completion}, reasoning_tokens {reasoning})",
+        if finish_reason.is_empty() {
+            "unknown"
+        } else {
+            finish_reason
+        }
+    )
+}
+
+/// Every unsigned integer mentioned in a provider error body.
+fn error_integers(body: &str) -> Vec<u64> {
+    body.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
 }
 
 /// Trims a question and returns a readable error when it is empty.
@@ -2515,6 +2779,7 @@ mod tests {
                     input_tokens: 10,
                     ..Default::default()
                 },
+                finish_reason: None,
             },
         );
         merge_frame_usage(
@@ -2525,6 +2790,7 @@ mod tests {
                     output_tokens: 5,
                     ..Default::default()
                 },
+                finish_reason: None,
             },
         );
         merge_frame_usage(
@@ -2535,6 +2801,7 @@ mod tests {
                     total_tokens: 15,
                     ..Default::default()
                 },
+                finish_reason: None,
             },
         );
         let merged = usage.expect("usage");
@@ -2560,6 +2827,7 @@ mod tests {
                     total_tokens: 120,
                     ..Default::default()
                 },
+                finish_reason: None,
             },
         );
         merge_frame_usage(
@@ -2572,6 +2840,7 @@ mod tests {
                     total_tokens: 120,
                     ..Default::default()
                 },
+                finish_reason: None,
             },
         );
         let merged = usage.expect("usage");
@@ -2620,20 +2889,210 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_effort_replaces_temperature_when_a_thinking_variant_is_saved() {
+    fn reasoning_effort_is_sent_only_for_a_valid_thinking_variant() {
         let backend = OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None)
             .expect("loopback needs no key")
             .with_thinking("max");
         let mut body = serde_json::json!({});
         backend.apply_model_options(&mut body);
         assert_eq!(body["reasoning_effort"], "max");
+        // Default provider sampling is the parity target; temperature is never sent.
         assert!(body.get("temperature").is_none());
+
         let plain =
             OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
         let mut body = serde_json::json!({});
         plain.apply_model_options(&mut body);
-        assert_eq!(body["temperature"], 0.2);
+        assert!(body.get("temperature").is_none());
         assert!(body.get("reasoning_effort").is_none());
+
+        // A stale hand-edited value is sanitized away instead of being sent.
+        let stale = OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None)
+            .expect("backend")
+            .with_thinking("bad value!");
+        let mut body = serde_json::json!({});
+        stale.apply_model_options(&mut body);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("temperature").is_none());
+    }
+
+    #[test]
+    fn request_bodies_carry_reasoning_effort_and_never_temperature() {
+        let backend = OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None)
+            .expect("backend")
+            .with_thinking("max");
+        // The legacy answer and the tool call share `chat_body`.
+        let body = backend.chat_body(Vec::new(), &[]);
+        assert_eq!(body["reasoning_effort"], "max");
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("max_tokens").is_some());
+        let tool_body = backend.chat_body(Vec::new(), &[serde_json::json!({ "type": "function" })]);
+        assert_eq!(tool_body["reasoning_effort"], "max");
+        assert!(tool_body.get("temperature").is_none());
+        assert_eq!(tool_body["tools"][0]["type"], "function");
+        // The streaming body takes the same options plus the stream fields.
+        let mut stream = chat_stream_body("m", Vec::new(), &[]);
+        backend.apply_model_options(&mut stream);
+        backend.apply_output_limit(&mut stream);
+        assert_eq!(stream["reasoning_effort"], "max");
+        assert!(stream.get("temperature").is_none());
+        assert!(stream.get("max_tokens").is_some());
+        assert_eq!(stream["stream"], true);
+    }
+
+    #[test]
+    fn apply_output_limit_writes_the_active_field() {
+        let backend =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        backend.max_output_tokens.store(1_234, Ordering::Relaxed);
+        let mut body = serde_json::json!({ "model": "m" });
+        backend.apply_output_limit(&mut body);
+        assert_eq!(body["max_tokens"], 1_234);
+        assert!(body.get("max_completion_tokens").is_none());
+        backend
+            .use_max_completion_tokens
+            .store(true, Ordering::Relaxed);
+        backend.apply_output_limit(&mut body);
+        assert_eq!(body["max_completion_tokens"], 1_234);
+        // The rejected field is removed so the provider sees only the accepted one.
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn adapt_output_error_clamps_an_excessive_limit() {
+        let backend =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        backend.max_output_tokens.store(32_000, Ordering::Relaxed);
+        assert!(backend.adapt_output_error(
+            400,
+            r#"{"error":{"message":"max_tokens 32000 is too large: maximum value is 16384"}}"#
+        ));
+        assert_eq!(backend.max_output_tokens.load(Ordering::Relaxed), 16_384);
+    }
+
+    #[test]
+    fn adapt_output_error_switches_to_max_completion_tokens() {
+        let backend =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        let body = "Unsupported parameter: 'max_tokens' is not supported with this model. \
+                    Use 'max_completion_tokens' instead.";
+        assert!(backend.adapt_output_error(400, body));
+        assert!(backend.use_max_completion_tokens.load(Ordering::Relaxed));
+        // The same error cannot adapt twice; the retry cap also bounds it.
+        assert!(!backend.adapt_output_error(400, body));
+    }
+
+    #[test]
+    fn adapt_output_error_ignores_unrelated_errors() {
+        let backend =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        backend.max_output_tokens.store(32_000, Ordering::Relaxed);
+        assert!(!backend.adapt_output_error(400, r#"{"error":{"message":"model is required"}}"#));
+        assert!(!backend.adapt_output_error(500, "max_tokens 32000 is too large"));
+        assert!(!backend.adapt_output_error(429, "rate limit exceeded"));
+        assert_eq!(backend.max_output_tokens.load(Ordering::Relaxed), 32_000);
+        assert!(!backend.use_max_completion_tokens.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn adapt_output_error_halves_when_no_usable_integer_is_named() {
+        let backend =
+            OpenAiAssistant::from_provider("http://127.0.0.1:9", "m", None).expect("backend");
+        backend.max_output_tokens.store(32_000, Ordering::Relaxed);
+        assert!(backend.adapt_output_error(422, "max_tokens is invalid for this model"));
+        assert_eq!(backend.max_output_tokens.load(Ordering::Relaxed), 16_000);
+        // A tiny ceiling stops adapting instead of shrinking without bound.
+        backend.max_output_tokens.store(1_024, Ordering::Relaxed);
+        assert!(!backend.adapt_output_error(422, "max_tokens is invalid for this model"));
+        assert_eq!(backend.max_output_tokens.load(Ordering::Relaxed), 1_024);
+    }
+
+    #[test]
+    fn error_integers_reads_every_number() {
+        assert_eq!(
+            error_integers("max_tokens 32000 is above the maximum 16384 (limit)"),
+            vec![32_000, 16_384]
+        );
+        assert!(error_integers("no numbers here").is_empty());
+    }
+
+    #[test]
+    fn call_log_lines_name_finish_reason_and_token_counts() {
+        let usage = BackendUsage {
+            model: None,
+            usage: AssistantUsage {
+                output_tokens: 100,
+                reasoning_tokens: 80,
+                ..Default::default()
+            },
+            finish_reason: Some("length".to_owned()),
+        };
+        let line = call_log_line("stream", "length", Some(&usage), "empty");
+        assert!(
+            line.starts_with("assistant stream: finish_reason=length"),
+            "{line}"
+        );
+        assert!(line.contains("completion_tokens=180"), "{line}");
+        assert!(line.contains("reasoning_tokens=80"), "{line}");
+        assert!(line.ends_with("outcome=empty"), "{line}");
+        let unknown = call_log_line("reply", "", None, "ok");
+        assert!(unknown.contains("finish_reason=unknown"), "{unknown}");
+        assert!(unknown.contains("completion_tokens=0"), "{unknown}");
+        assert!(unknown.contains("reasoning_tokens=0"), "{unknown}");
+    }
+
+    #[test]
+    fn finish_reason_is_recorded_in_backend_usage_and_merged() {
+        let body = serde_json::json!({
+            "model": "m",
+            "choices": [{ "finish_reason": "length", "message": { "content": "" } }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+        });
+        let observed = usage_from_body(&body).expect("usage");
+        assert_eq!(observed.finish_reason.as_deref(), Some("length"));
+        let mut merged = None;
+        merge_frame_usage(&mut merged, observed);
+        merge_frame_usage(
+            &mut merged,
+            BackendUsage {
+                finish_reason: Some("stop".to_owned()),
+                ..Default::default()
+            },
+        );
+        let merged = merged.expect("merged");
+        assert_eq!(merged.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(merged.usage.total_tokens, 14);
+    }
+
+    #[test]
+    fn an_empty_plain_body_reports_finish_reason_and_tokens() {
+        let body = concat!(
+            r#"{"choices":[{"finish_reason":"length","message":{"content":""}}],"#,
+            r#""usage":{"completion_tokens":4096,"completion_tokens_details":{"reasoning_tokens":4000}}}"#
+        );
+        let error = parse_chat_body(body).expect_err("an empty body is an error");
+        assert!(error.contains("empty answer"), "{error}");
+        assert!(error.contains("finish_reason: length"), "{error}");
+        assert!(error.contains("completion_tokens 4096"), "{error}");
+        assert!(error.contains("reasoning_tokens 4000"), "{error}");
+    }
+
+    #[test]
+    fn empty_stream_fragments_are_not_forwarded() {
+        let frames = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut deltas: Vec<String> = Vec::new();
+        read_chat_stream(
+            std::io::Cursor::new(frames),
+            &mut |text| deltas.push(text.to_owned()),
+            &mut None,
+        )
+        .expect("stream");
+        assert_eq!(deltas, vec!["hi".to_owned()]);
     }
 
     #[test]

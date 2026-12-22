@@ -218,9 +218,19 @@ pub fn run<M: AgentModel, S: EventSink>(
             (Some(reply), _) => reply,
             (None, Some(error)) => {
                 // An empty provider reply is transient far more often than fatal;
-                // retry once before turning it into a sealed failure.
-                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES && error.contains("empty answer") {
+                // retry it a bounded number of times. A length cutoff is different:
+                // the provider stopped at the output ceiling, so the same prompt
+                // would truncate again and the retry only burns tokens.
+                let truncated = error.contains("finish_reason: length");
+                if empty_reply_retries < MAX_EMPTY_REPLY_RETRIES
+                    && error.contains("empty answer")
+                    && !truncated
+                {
                     empty_reply_retries += 1;
+                    eprintln!(
+                        "assistant empty reply retry: attempt={} step={} error={}",
+                        empty_reply_retries, step, error
+                    );
                     // Close this step's thought before the retry opens the next
                     // one, so the UI never keeps an orphaned spinner.
                     sink.emit(AgentEvent::ThoughtCompleted {
@@ -234,6 +244,12 @@ pub fn run<M: AgentModel, S: EventSink>(
                     ));
                     continue;
                 }
+                if truncated {
+                    eprintln!(
+                        "assistant empty reply not retried: step={} error={}",
+                        step, error
+                    );
+                }
                 sink.emit(AgentEvent::ThoughtCompleted {
                     step,
                     duration_ms: thought_started.elapsed().as_millis() as u64,
@@ -243,8 +259,9 @@ pub fn run<M: AgentModel, S: EventSink>(
                 sink.emit(AgentEvent::ActionFailed {
                     call_id: format!("model-step-{step}"),
                     error: error.clone(),
-                    retryable: true,
+                    retryable: !truncated,
                 });
+                eprintln!("assistant model step failed: step={} error={}", step, error);
                 return finish(
                     sink,
                     ControllerOutcome {
