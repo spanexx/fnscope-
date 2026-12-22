@@ -6,6 +6,9 @@ use crate::permission::{AllowAll, Effect, PermissionReply};
 use crate::tools::{Tool, ToolResult, ToolSpec};
 use serde_json::json;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 struct ReadFile;
 
@@ -1425,4 +1428,370 @@ fn a_tool_call_step_replays_as_paired_assistant_and_tool_messages() {
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].tool_call_id.as_deref(), Some("call-1"));
     assert_eq!(tools[0].tool_name.as_deref(), Some("read_file"));
+}
+
+/// Shared counters for one scripted batch: overlap, completion order and log.
+#[derive(Default)]
+struct Probe {
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    finished: Mutex<Vec<String>>,
+    log: Mutex<Vec<String>>,
+}
+
+impl Probe {
+    fn enter(&self) {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+    }
+
+    fn leave(&self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn peak(&self) -> usize {
+        self.peak.load(Ordering::SeqCst)
+    }
+
+    fn log(&self, line: String) {
+        self.log.lock().unwrap().push(line);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn finish(&self, id: &str) {
+        self.finished.lock().unwrap().push(id.to_owned());
+    }
+
+    fn finished(&self) -> Vec<String> {
+        self.finished.lock().unwrap().clone()
+    }
+}
+
+/// Read-only fake: sleeps inside `execute` so overlap is observable.
+struct ProbeRead {
+    name: &'static str,
+    sleep: Duration,
+    probe: Arc<Probe>,
+    cancel: Option<CancelToken>,
+}
+
+impl Tool for ProbeRead {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(self.name, "probe read", &[("path", "string", true)])
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        self.probe.enter();
+        self.probe.log(format!("read:start:{}", call.id));
+        std::thread::sleep(self.sleep);
+        self.probe.log(format!("read:end:{}", call.id));
+        self.probe.leave();
+        self.probe.finish(&call.id);
+        if let Some(token) = &self.cancel {
+            token.cancel();
+        }
+        ToolResult::done(format!("read {}", call.id), json!({ "id": call.id }))
+    }
+}
+
+/// State-mutating fake used as the barrier between two reads.
+struct ProbeFocus {
+    probe: Arc<Probe>,
+}
+
+impl Tool for ProbeFocus {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::object(
+            "workspace.setFocus",
+            "probe focus",
+            &[("target", "string", false)],
+        )
+    }
+
+    fn execute(&self, call: &ToolCall) -> ToolResult {
+        assert_eq!(
+            self.probe.active.load(Ordering::SeqCst),
+            0,
+            "a mutating call must never overlap a read"
+        );
+        self.probe.log(format!("focus:start:{}", call.id));
+        std::thread::sleep(Duration::from_millis(60));
+        self.probe.log(format!("focus:end:{}", call.id));
+        self.probe.finish(&call.id);
+        ToolResult::done("focused", json!({ "kind": "function", "id": "f" }))
+    }
+}
+
+fn probe_call(id: &str, name: &str, path: &str) -> ToolCall {
+    ToolCall {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        args: json!({ "path": path }),
+    }
+}
+
+/// One tool step followed by a final reply, returning the outcome and events.
+fn run_calls(
+    registry: &ToolRegistry,
+    calls: Vec<ToolCall>,
+    gate: &mut dyn PermissionGate,
+    config: &ControllerConfig,
+) -> (ControllerOutcome, Recorder) {
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: String::new(),
+            calls,
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s-parallel",
+        1,
+        "build",
+        "Run the batch",
+        &mut model,
+        registry,
+        gate,
+        &mut sink,
+        &mut NoDiagnostics,
+        config,
+    );
+    (outcome, sink)
+}
+
+fn observation_ids(sink: &Recorder) -> Vec<String> {
+    sink.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Observation { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn read_only_calls_in_one_step_overlap() {
+    let probe = Arc::new(Probe::default());
+    let mut registry = ToolRegistry::new();
+    for name in ["workspace.read_file", "workspace.list_dir"] {
+        registry.register(Box::new(ProbeRead {
+            name,
+            sleep: Duration::from_millis(150),
+            probe: Arc::clone(&probe),
+            cancel: None,
+        }));
+    }
+    let started = Instant::now();
+    let (outcome, sink) = run_calls(
+        &registry,
+        vec![
+            probe_call("call-1", "workspace.read_file", "src/a.rs"),
+            probe_call("call-2", "workspace.list_dir", "src"),
+        ],
+        &mut AllowAll,
+        &ControllerConfig::default(),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(observation_ids(&sink).len(), 2);
+    assert_eq!(probe.peak(), 2, "the two reads must be active together");
+    assert!(
+        elapsed < Duration::from_millis(280),
+        "expected overlap, took {elapsed:?} for a 300ms serial sum"
+    );
+}
+
+#[test]
+fn a_mutating_call_is_a_barrier() {
+    let probe = Arc::new(Probe::default());
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ProbeRead {
+        name: "workspace.read_file",
+        sleep: Duration::from_millis(80),
+        probe: Arc::clone(&probe),
+        cancel: None,
+    }));
+    registry.register(Box::new(ProbeFocus {
+        probe: Arc::clone(&probe),
+    }));
+    registry.register(Box::new(ProbeRead {
+        name: "workspace.list_dir",
+        sleep: Duration::from_millis(80),
+        probe: Arc::clone(&probe),
+        cancel: None,
+    }));
+    let (outcome, _sink) = run_calls(
+        &registry,
+        vec![
+            probe_call("call-1", "workspace.read_file", "src/a.rs"),
+            ToolCall {
+                id: "call-2".to_owned(),
+                name: "workspace.setFocus".to_owned(),
+                args: json!({ "target": "f" }),
+            },
+            probe_call("call-3", "workspace.list_dir", "src"),
+        ],
+        &mut AllowAll,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(probe.peak(), 1, "the mutation is a barrier");
+    assert_eq!(
+        probe.lines(),
+        vec![
+            "read:start:call-1",
+            "read:end:call-1",
+            "focus:start:call-2",
+            "focus:end:call-2",
+            "read:start:call-3",
+            "read:end:call-3",
+        ]
+    );
+}
+
+#[test]
+fn observations_keep_provider_call_order() {
+    let probe = Arc::new(Probe::default());
+    let mut registry = ToolRegistry::new();
+    for (name, sleep) in [
+        ("workspace.read_file", 120),
+        ("workspace.list_dir", 20),
+        ("workspace.getFunction", 60),
+    ] {
+        registry.register(Box::new(ProbeRead {
+            name,
+            sleep: Duration::from_millis(sleep),
+            probe: Arc::clone(&probe),
+            cancel: None,
+        }));
+    }
+    let (outcome, sink) = run_calls(
+        &registry,
+        vec![
+            probe_call("call-1", "workspace.read_file", "src/a.rs"),
+            probe_call("call-2", "workspace.list_dir", "src"),
+            probe_call("call-3", "workspace.getFunction", "fn-a"),
+        ],
+        &mut AllowAll,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(
+        observation_ids(&sink),
+        vec![
+            "call-1".to_owned(),
+            "call-2".to_owned(),
+            "call-3".to_owned()
+        ]
+    );
+    if std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        > 1
+    {
+        assert_ne!(
+            probe.finished(),
+            vec!["call-1", "call-2", "call-3"],
+            "handlers must finish out of order for the order assertion to matter"
+        );
+    }
+}
+
+#[test]
+fn cancelled_batch_joins_started_calls() {
+    let cancel = CancelToken::new();
+    let probe = Arc::new(Probe::default());
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ProbeRead {
+        name: "workspace.read_file",
+        sleep: Duration::from_millis(100),
+        probe: Arc::clone(&probe),
+        cancel: None,
+    }));
+    registry.register(Box::new(ProbeRead {
+        name: "workspace.list_dir",
+        sleep: Duration::from_millis(20),
+        probe: Arc::clone(&probe),
+        cancel: Some(cancel.clone()),
+    }));
+    registry.register(Box::new(ProbeFocus {
+        probe: Arc::clone(&probe),
+    }));
+    let config = ControllerConfig {
+        cancel: cancel.clone(),
+        ..ControllerConfig::default()
+    };
+    let (outcome, sink) = run_calls(
+        &registry,
+        vec![
+            probe_call("call-1", "workspace.read_file", "src/a.rs"),
+            probe_call("call-2", "workspace.list_dir", "src"),
+            ToolCall {
+                id: "call-3".to_owned(),
+                name: "workspace.setFocus".to_owned(),
+                args: json!({ "target": "f" }),
+            },
+        ],
+        &mut AllowAll,
+        &config,
+    );
+    assert_eq!(outcome.reason, SealingReason::Cancelled);
+    assert_eq!(
+        observation_ids(&sink),
+        vec!["call-1".to_owned(), "call-2".to_owned()]
+    );
+    let finished = probe.finished();
+    assert!(finished.contains(&"call-1".to_owned()));
+    assert!(finished.contains(&"call-2".to_owned()));
+    assert!(
+        !finished.contains(&"call-3".to_owned()),
+        "the unstarted call must not run"
+    );
+    assert!(matches!(
+        sink.events.last(),
+        Some(AgentEvent::ScopeSealed { reason }) if reason == "cancelled"
+    ));
+}
+
+#[test]
+fn ask_permission_calls_stay_serial() {
+    struct AlwaysAsk;
+    impl PermissionGate for AlwaysAsk {
+        fn check(&self, _call: &ToolCall) -> Effect {
+            Effect::Ask
+        }
+        fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+            PermissionReply::Once
+        }
+        fn remember(&mut self, _call: &ToolCall) {}
+    }
+    let probe = Arc::new(Probe::default());
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(ProbeRead {
+        name: "workspace.read_file",
+        sleep: Duration::from_millis(40),
+        probe: Arc::clone(&probe),
+        cancel: None,
+    }));
+    let (outcome, sink) = run_calls(
+        &registry,
+        vec![
+            probe_call("call-1", "workspace.read_file", "src/a.rs"),
+            probe_call("call-2", "workspace.read_file", "src/b.rs"),
+        ],
+        &mut AlwaysAsk,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(probe.peak(), 1, "a prompt keeps the call serial");
+    let asked = sink
+        .events
+        .iter()
+        .filter(|event| matches!(event, AgentEvent::PermissionAsked { .. }))
+        .count();
+    assert_eq!(asked, 2);
 }

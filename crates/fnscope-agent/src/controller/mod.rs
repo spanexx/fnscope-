@@ -7,6 +7,7 @@ mod contract;
 mod discovery;
 mod guard;
 mod labels;
+mod parallel;
 mod tasks;
 mod ui_actions;
 
@@ -25,13 +26,14 @@ use crate::events::{args_preview, AgentEvent, TaskItem};
 use crate::flow::{run_flow, FlowRunArgs, FLOW_TOOL_NAME};
 use crate::permission::PermissionGate;
 use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
-use crate::tools::{ToolCall, ToolRegistry};
+use crate::tools::{ToolCall, ToolRegistry, ToolSpec};
 use discovery::{core_tools, discover_schemas};
 use guard::{alternating, call_signature, trailing_repeat};
 use labels::{
     describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
     thought_summary,
 };
+use parallel::{can_run_concurrently, execute_read_only};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tasks::with_tasks;
@@ -370,17 +372,100 @@ pub fn run<M: AgentModel, S: EventSink>(
             );
         }
 
-        for mut call in calls {
+        let mut index = 0;
+        while index < calls.len() {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
                 flush_workspace(config, "tool");
                 return finish(sink, cancelled(transcript, step));
             }
+            let mut call = calls[index].clone();
             // A read after a write must see the fresh graph: flush the batch's
             // deferred scan before dispatching a non-mutating call. Mutations
             // keep batching so one step costs one scan.
             if !is_workspace_mutation(&call.name) {
                 flush_workspace(config, "tool");
+            }
+            // Consecutive independent reads may share this step; any other call
+            // is a barrier that keeps the provider's order and the serial path.
+            let run_len = parallel_run_len(
+                &calls,
+                index,
+                registry,
+                gate,
+                &advertised,
+                &signatures,
+                config,
+            );
+            if run_len >= 2 {
+                if config.cancel.is_cancelled() {
+                    flush_workspace(config, "tool");
+                    return finish(sink, cancelled(transcript, step));
+                }
+                let run_calls: Vec<ToolCall> = calls[index..index + run_len].to_vec();
+                // Propose/start rows stay on the main thread in provider order;
+                // workers never touch the sink.
+                for call in &run_calls {
+                    sink.emit(AgentEvent::ActionProposed {
+                        call_id: call.id.clone(),
+                        tool: call.name.clone(),
+                        args_preview: args_preview(&call.args, config.args_preview_chars),
+                        args: Some(call.args.clone()),
+                        risk: "unknown".to_owned(),
+                        reason: None,
+                    });
+                    sink.emit(AgentEvent::ActionStarted {
+                        call_id: call.id.clone(),
+                        label: describe_action(call),
+                    });
+                }
+                let observations = execute_read_only(registry, &run_calls, scope_id);
+                // Observations replay in provider order even when handlers
+                // finish out of order, so scope rows stay deterministic.
+                for (call, observation) in run_calls.iter().zip(observations) {
+                    if observation.ok {
+                        sink.emit(AgentEvent::Observation {
+                            call_id: call.id.clone(),
+                            ok: true,
+                            summary: observation.summary.clone(),
+                            simulated: observation.simulated,
+                            duration_ms: Some(observation.duration_ms),
+                            child_scope_id: observation
+                                .data
+                                .get("childScopeId")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned),
+                            output: (!observation.data.is_null())
+                                .then(|| observation.data.to_string()),
+                        });
+                    } else {
+                        let retryable = observation
+                            .error
+                            .as_ref()
+                            .map(|error| error.kind != "permission")
+                            .unwrap_or(true);
+                        sink.emit(AgentEvent::ActionFailed {
+                            call_id: call.id.clone(),
+                            error: observation.summary.clone(),
+                            retryable,
+                        });
+                    }
+                    transcript.push(TranscriptMessage::tool_for_with_content(
+                        call,
+                        observation.transcript(),
+                        observation.content.clone(),
+                    ));
+                    let outcome_label = if observation.ok { "ok" } else { "error" };
+                    signatures.push(call_signature(call, outcome_label));
+                }
+                index += run_len;
+                // A cancel during the segment still emits every started call's
+                // row, then seals before the rest of the batch is launched.
+                if config.cancel.is_cancelled() {
+                    flush_workspace(config, "tool");
+                    return finish(sink, cancelled(transcript, step));
+                }
+                continue;
             }
             // Browser-owned actions are validated here so a bad view or block id
             // becomes a repairable failure instead of a post-seal UI error.
@@ -395,6 +480,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     });
                     signatures.push(call_signature(&call, "invalid"));
                     transcript.push(TranscriptMessage::tool_for(&call, message));
+                    index += 1;
                     continue;
                 }
             }
@@ -465,6 +551,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         signatures.push(call_signature(&call, "invalid"));
                     }
                 }
+                index += 1;
                 continue;
             }
             if call.name == "tools.discover" && !registry.is_executable(&call.name) {
@@ -490,6 +577,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     format!("tools.discover: ok -> {summary} | data={output}"),
                 ));
                 signatures.push(call_signature(&call, "ok"));
+                index += 1;
                 continue;
             }
             if registry.contains(&call.name)
@@ -507,6 +595,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 });
                 transcript.push(TranscriptMessage::tool_for(&call, message));
                 signatures.push(call_signature(&call, "not-loaded"));
+                index += 1;
                 continue;
             }
             let repeat = trailing_repeat(&signatures) + 1 >= config.repeat_threshold;
@@ -719,6 +808,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                 "error".to_owned()
             };
             signatures.push(call_signature(&call, &outcome_label));
+            index += 1;
         }
         // The batch is done: one scan covers every mutation it made, and the
         // next model step reads a fresh graph.
@@ -758,6 +848,67 @@ fn flush_workspace(config: &ControllerConfig, source: &str) {
             flush.flush(source);
         }
     }
+}
+
+/// Length of the concurrent run starting at `start`, or 1 when the call must
+/// stay on the serial path.
+///
+/// Only maximal runs of independent read-only calls qualify: a call that needs
+/// a prompt, a mutation, an unknown handler or a guard verdict is a barrier.
+fn parallel_run_len(
+    calls: &[ToolCall],
+    start: usize,
+    registry: &ToolRegistry,
+    gate: &dyn PermissionGate,
+    advertised: &[ToolSpec],
+    signatures: &[String],
+    config: &ControllerConfig,
+) -> usize {
+    let mut pending: Vec<String> = Vec::new();
+    for call in &calls[start..] {
+        if !advertised.iter().any(|spec| spec.name == call.name) {
+            break;
+        }
+        if !can_run_concurrently(call, registry, gate) {
+            break;
+        }
+        let key = signature_key(call);
+        // The guard decides on outcomes we do not know before execution, so a
+        // key that could repeat or alternate stays serial and keeps its verdict.
+        if pending.contains(&key) || recent_signature_key(signatures, &key, config) {
+            break;
+        }
+        pending.push(key);
+    }
+    if pending.len() >= 2 {
+        pending.len()
+    } else {
+        1
+    }
+}
+
+/// `(tool, normalized args)` part of a loop-guard signature, without the outcome.
+fn signature_key(call: &ToolCall) -> String {
+    let signature = call_signature(call, "ok");
+    signature
+        .rsplit_once('|')
+        .map(|(key, _)| key.to_owned())
+        .unwrap_or(signature)
+}
+
+/// Conservative repeat/alternation pre-check over the recent guard window.
+fn recent_signature_key(signatures: &[String], key: &str, config: &ControllerConfig) -> bool {
+    let window = config
+        .repeat_threshold
+        .max(config.alternating_threshold)
+        .saturating_sub(1);
+    signatures.iter().rev().take(window).any(|signature| {
+        signature
+            .rsplit_once('|')
+            .map(|(prefix, _)| prefix)
+            .unwrap_or(signature.as_str())
+            == key
+    })
 }
 
 /// Titles of the tasks that are not completed yet, in list order.
