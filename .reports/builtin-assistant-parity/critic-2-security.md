@@ -31,7 +31,7 @@ bash -lc 'rm -rf /'     env rm -rf /          nohup rm -rf /
 timeout 5 rm -rf /      echo $(rm -rf /)      echo `rm -rf /`
 eval 'rm -rf /'        su -c 'rm -rf /'       python3 -c 'import shutil; shutil.rmtree("/")'
 find / -delete         echo x > /etc/passwd  chmod -R 000 /
-mv /etc /tmp           Remove-Item -Recurse -Force C:\   rd /s /q C:\
+mv /etc /tmp           Remove-Item -Recurse -Force <drive>:\   rd /s /q <drive>:\
 ```
 
 The Windows cases matter because the PTY default shell on Windows is `powershell.exe`

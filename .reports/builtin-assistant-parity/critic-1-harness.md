@@ -6,7 +6,7 @@ moved to `feature/builtin-parity-turn-state` (`914777b`, W5/W6 by other agents);
 none of the files cited below were touched by that later work.
 Read: `AGENTS.md`, contract §35/§37/§50/§54, wave records 1-4, `controller/{mod,guard,tasks,discovery}.rs`,
 `assistant.rs`, `agent/model.rs`, `agent/run/mod.rs`, `spill.rs`, `tool.rs`, W2 diff.
-OpenCode reference: `/home/spanexx/opencode-ref` @ `v1.19.5` (`810c0eba1a`).
+OpenCode reference: `~/opencode-ref` @ `v1.19.5` (`810c0eba1a`).
 Read-only probes: scratch crate `/tmp/fnscope-critic-probe` (path deps on the worktree,
 no fnscope file edited) plus the requested test filters.
 Severity: P0 = wrong turn outcome/security on the default path; P1 = contract break or
