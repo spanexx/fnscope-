@@ -83,6 +83,12 @@ import {
 } from '../lib/contextRefs';
 import { assistantNeighbours } from './context';
 import { mergeEventLists, scopeFocus } from './agentEvents';
+import {
+  childScopeIds,
+  isChildScopeId,
+  mergeChildScopeEvent,
+  primaryScopeOf,
+} from './subagents';
 import { replySnippet } from './composer';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
@@ -116,27 +122,36 @@ export interface Turn {
   replyTo?: { seq: number; snippet: string };
 }
 
-/** Fetches the events of every child scope referenced by a parent event list. */
+/**
+ * Fetches the events of every child scope referenced by a parent event list.
+ * `parentScopeId` lets an in-flight `task` call be discovered before its
+ * Observation exists; a candidate that does not exist yet is ignored.
+ */
 export async function fetchChildScopes(
   scope: ScopeDescriptor,
   events: AgentEventView[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  parentScopeId?: string
 ): Promise<Record<string, AgentEventView[]>> {
-  const ids = [
-    ...new Set(
-      events
-        .map((event) =>
-          typeof event.payload?.childScopeId === 'string' ? event.payload.childScopeId : ''
-        )
-        .filter((id) => id.length > 0)
-    ),
-  ];
+  const ids = parentScopeId
+    ? childScopeIds(parentScopeId, events)
+    : [
+        ...new Set(
+          events
+            .map((event) =>
+              typeof event.payload?.childScopeId === 'string' ? event.payload.childScopeId : ''
+            )
+            .filter((id) => id.length > 0)
+        ),
+      ];
   const out: Record<string, AgentEventView[]> = {};
   await Promise.all(
     ids.map(async (id) => {
       try {
         const child = await fetchScopeEvents(scope, id, signal);
-        out[id] = child.events;
+        // A derived candidate may not exist yet: the route answers with no
+        // events and no scope metadata, and the row stays in discovering state.
+        if (child.scope || child.events.length) out[id] = child.events;
       } catch {
         // A child scope is additive; losing it must not hide the parent.
       }
@@ -170,7 +185,7 @@ async function fetchHydratedSession(
       const seq = turn.seq as number;
       try {
         const events = await fetchScopeEvents(scope, `s${seq}`, signal);
-        const childScopes = await fetchChildScopes(scope, events.events, signal);
+        const childScopes = await fetchChildScopes(scope, events.events, signal, `s${seq}`);
         return [seq, events.events, childScopes] as const;
       } catch {
         return null;
@@ -454,19 +469,38 @@ export function AssistantProvider({
       if (!scope || scope.compatibility) return;
       try {
         const persisted = await fetchScopeEvents(scope, scopeId, signal);
-        const childScopes = await fetchChildScopes(scope, persisted.events, signal);
+        const childScopes = await fetchChildScopes(scope, persisted.events, signal, scopeId);
         const merged = mergeEventLists(liveEvents.current.get(scopeId) ?? [], persisted.events);
         liveEvents.current.set(scopeId, merged);
+        // Child buffers keep their own live edge; durable rows overlay them.
+        const children: Record<string, AgentEventView[]> = {};
+        for (const [childId, events] of Object.entries(childScopes)) {
+          const childMerged = mergeEventLists(liveEvents.current.get(childId) ?? [], events);
+          liveEvents.current.set(childId, childMerged);
+          children[childId] = childMerged;
+        }
         setTurns((previous) =>
-          previous.map((turn) =>
-            typeof turn.seq === 'number' && `s${turn.seq}` === scopeId
-              ? {
-                  ...turn,
-                  events: merged,
-                  ...(Object.keys(childScopes).length ? { childScopes } : {}),
-                }
-              : turn
-          )
+          previous.map((turn) => {
+            if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+            const primary = `s${turn.seq}`;
+            if (primary === scopeId) {
+              return {
+                ...turn,
+                events: merged,
+                ...(Object.keys(children).length
+                  ? { childScopes: { ...turn.childScopes, ...children } }
+                  : {}),
+              };
+            }
+            // A child scope is never a turn of its own; it hangs off the parent.
+            if (isChildScopeId(scopeId) && primaryScopeOf(scopeId) === primary) {
+              return {
+                ...turn,
+                childScopes: { ...turn.childScopes, [scopeId]: merged, ...children },
+              };
+            }
+            return turn;
+          })
         );
       } catch {
         // An older server or a transient failure keeps the live buffer visible.
@@ -481,10 +515,13 @@ export function AssistantProvider({
       if (!scope || scope.compatibility) return;
       const ids = new Set<string>();
       for (const id of liveEvents.current.keys()) {
-        if (/^s\d+$/.test(id)) ids.add(id);
+        // Primary and child scopes both refresh; a running child must stay live.
+        if (/^s\d+(?:\.\d+)*$/.test(id)) ids.add(id);
       }
       for (const turn of turnsRef.current) {
-        if (turn.role === 'assistant' && typeof turn.seq === 'number') ids.add(`s${turn.seq}`);
+        if (turn.role !== 'assistant' || typeof turn.seq !== 'number') continue;
+        ids.add(`s${turn.seq}`);
+        for (const childId of Object.keys(turn.childScopes ?? {})) ids.add(childId);
       }
       if (discover) {
         try {
@@ -725,9 +762,25 @@ export function AssistantProvider({
               turn.id === existing.id ? { ...turn, events: [...list] } : turn
             );
           }
+          // Child frames (`s2.1`) attach to their parent turn's childScopes;
+          // they never become a top-level turn of their own.
+          if (isChildScopeId(scopeId)) {
+            const primary = primaryScopeOf(scopeId);
+            if (!primary) return previous;
+            return previous.map((turn) =>
+              turn.role === 'assistant' &&
+              typeof turn.seq === 'number' &&
+              `s${turn.seq}` === primary
+                ? {
+                    ...turn,
+                    childScopes: mergeChildScopeEvent(turn.childScopes, scopeId, event),
+                  }
+                : turn
+            );
+          }
           // A primary scope has no turn yet only while its request is running.
           // Render it live so a suspended permission is answerable before the
-          // response lands; child scopes (`s2.1`) stay attached to the parent.
+          // response lands.
           if (!/^s\d+$/.test(scopeId)) return previous;
           const id = ++turnSeq.current;
           liveTurnIds.current.set(scopeId, id);

@@ -51,6 +51,7 @@ import { terminalChipData, type ActionChipStatus } from './actions';
 import {
   executionScopeEventMeta,
   executionScopes,
+  isTurnTerminal,
   latestTasks,
   showsReplyBubble,
   type ExecutionScopeMeta,
@@ -61,6 +62,15 @@ import {
   scopeGroups,
   type ScopeEventStep,
 } from './agentEvents';
+import {
+  primaryScopeOf,
+  subagentPhase,
+  subagentPhaseLabel,
+  subagentTitle,
+  subagentViewId,
+  taskChildHints,
+  type TaskChildHint,
+} from './subagents';
 import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
 import { toolModeBadge } from '../lib/toolMode';
 import {
@@ -236,6 +246,8 @@ export default function AssistantPanel({
   const [sessionsOpen, setSessionsOpen] = useState(false);
   /** Non-main session opened read-only in the thread area; null is the orchestrator. */
   const [viewingSessionId, setViewingSessionId] = useState<string | null>(null);
+  /** Child subagent trail opened in the thread area; last entry is the live view. */
+  const [childTrail, setChildTrail] = useState<Array<{ turnId: number; childId: string }>>([]);
   const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
   const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
   const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
@@ -314,6 +326,7 @@ export default function AssistantPanel({
   // switch, and drop a selection that belonged to the previous project.
   useEffect(() => {
     setViewingSessionId(null);
+    setChildTrail([]);
     setSessionsOpen(false);
     if (!open || !scope || scope.compatibility) {
       setSessions([]);
@@ -668,7 +681,7 @@ export default function AssistantPanel({
               fetchScopeEvents(scope, scopeId),
               fetchScopeTrace(scope, scopeId).catch(() => []),
             ]);
-            const childScopes = await fetchChildScopes(scope, events.events);
+            const childScopes = await fetchChildScopes(scope, events.events, undefined, scopeId);
             if (trace.length) traces[scopeId] = trace;
             return {
               ...turn,
@@ -800,10 +813,35 @@ export default function AssistantPanel({
     return '';
   };
 
+  /** Opens a child scope; nested children keep the root turn id for Back. */
+  const openSubagent = (turnId: number, childId: string) => {
+    setViewingSessionId(null);
+    setChildTrail((previous) => [
+      ...previous,
+      { turnId: previous[0]?.turnId ?? turnId, childId },
+    ]);
+  };
+
+  /** Pops one level of the subagent trail; empty returns to the parent thread. */
+  const closeSubagent = () => {
+    setChildTrail((previous) => previous.slice(0, -1));
+  };
+
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
     const sealed = meta.state === 'sealed';
     const groups = scopeGroups(turn.events, sealed);
+    // Task rows are numbered in render order; the k-th one opens `s<N>.<k>`.
+    const taskHints = taskChildHints(meta.id, turn.events ?? []);
+    const taskHintByOrdinal = new Map<number, TaskChildHint>();
+    taskHints.forEach((hint, index) => taskHintByOrdinal.set(index + 1, hint));
+    const taskOrdinalByStep = new Map<string, number>();
+    let taskOrdinal = 0;
+    for (const group of groups) {
+      for (const step of group.steps) {
+        if (step.tool === 'task') taskOrdinalByStep.set(step.id, ++taskOrdinal);
+      }
+    }
     const stepsId = `scope-steps-${meta.id}`;
     const keyFor = (groupIndex: number) => `${turn.id}:${groups[groupIndex]?.id ?? groupIndex}`;
     const groupCollapsed = (groupIndex: number) => collapsedGroups.has(keyFor(groupIndex));
@@ -999,6 +1037,13 @@ export default function AssistantPanel({
                 const tail = restParts.join('  ');
                 const shellHead = step.shell ? 'Shell' : head;
                 const shellTail = step.shell ? step.shell.command : tail;
+                const taskOrdinalForStep = taskOrdinalByStep.get(step.id);
+                const taskHint =
+                  taskOrdinalForStep !== undefined
+                    ? taskHintByOrdinal.get(taskOrdinalForStep)
+                    : undefined;
+                const childKnown =
+                  taskHint !== undefined && turn.childScopes?.[taskHint.childId] !== undefined;
                 return (
                   <li
                     key={step.id}
@@ -1029,6 +1074,35 @@ export default function AssistantPanel({
                             </span>
                           ) : null}
                         </div>
+                        {taskHint ? (
+                          <button
+                            type="button"
+                            data-subagent-open={taskHint.childId}
+                            disabled={!childKnown}
+                            title={
+                              childKnown
+                                ? `Open ${taskHint.childId} in its own live view`
+                                : `Waiting for ${taskHint.childId} to appear`
+                            }
+                            onClick={() => openSubagent(turn.id, taskHint.childId)}
+                            className="mt-1 inline-flex max-w-full items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10.5px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {childKnown ? (
+                              <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Loader2
+                                className="h-2.5 w-2.5 shrink-0 animate-spin"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate">
+                              {childKnown ? 'Open subagent' : 'Discovering subagent'}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] opacity-80">
+                              {taskHint.childId}
+                            </span>
+                          </button>
+                        ) : null}
                         {step.state === 'failed' && step.detail ? (
                           <p className="mt-0.5 min-w-0 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-4 text-err">
                             {step.detail}
@@ -1620,6 +1694,7 @@ export default function AssistantPanel({
                 type="button"
                 data-session-entry={row.id}
                 onClick={() => {
+                  setChildTrail([]);
                   setViewingSessionId(row.id);
                   setSessionsOpen(false);
                 }}
@@ -1744,7 +1819,104 @@ export default function AssistantPanel({
           aria-live="polite"
         >
           <div ref={contentRef} className="space-y-3">
-          {viewingSession ? (
+          {childTrail.length ? (
+            (() => {
+              const openChild = childTrail[childTrail.length - 1];
+              if (!openChild) return null;
+              const parentTurn =
+                turns.find((turn) => turn.id === openChild.turnId) ??
+                turns.find(
+                  (turn) =>
+                    typeof turn.seq === 'number' &&
+                    `s${turn.seq}` === primaryScopeOf(openChild.childId)
+                );
+              const childEvents = parentTurn?.childScopes?.[openChild.childId];
+              const parentScopeId =
+                primaryScopeOf(openChild.childId) ??
+                (parentTurn && typeof parentTurn.seq === 'number'
+                  ? `s${parentTurn.seq}`
+                  : '');
+              const hints = parentScopeId
+                ? taskChildHints(parentScopeId, parentTurn?.events ?? [])
+                : [];
+              const title = subagentTitle(openChild.childId, childEvents, hints);
+              const parentSealed = parentTurn ? isTurnTerminal(parentTurn.status) : false;
+              const phase = subagentPhase(childEvents, parentSealed);
+              const meta = executionScopeEventMeta(
+                childEvents ?? [],
+                openChild.childId,
+                parentSealed
+              );
+              // Nested children stay flat on the root turn; this view owns its own.
+              const nestedChildren = Object.fromEntries(
+                Object.entries(parentTurn?.childScopes ?? {}).filter(([childId]) =>
+                  childId.startsWith(`${openChild.childId}.`)
+                )
+              );
+              const childTurn: Turn = {
+                id: subagentViewId(openChild.childId),
+                role: 'assistant',
+                content: '',
+                events: childEvents ?? [],
+                ...(Object.keys(nestedChildren).length
+                  ? { childScopes: nestedChildren }
+                  : {}),
+              };
+              const backTarget =
+                childTrail.length > 1 ? childTrail[childTrail.length - 2]?.childId : null;
+              return (
+                <div data-subagent-view={openChild.childId} className="min-w-0">
+                  <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 border-b border-line bg-surface/95 px-3 py-2 backdrop-blur">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-subagent-back
+                        onClick={closeSubagent}
+                        title={backTarget ? `Back to ${backTarget}` : 'Back to the parent thread'}
+                        className="inline-flex min-w-0 items-center gap-1 rounded border border-line bg-panel/70 px-1.5 py-0.5 text-[11.5px] text-muted transition-colors hover:border-accent/40 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                      >
+                        <ChevronLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 truncate">
+                          {backTarget ?? 'Back to parent'}
+                        </span>
+                      </button>
+                      <span
+                        data-subagent-phase={phase}
+                        className={`ml-auto shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] ${
+                          phase === 'failed'
+                            ? 'border-err/40 bg-err/10 text-err'
+                            : phase === 'working'
+                              ? 'border-accent/40 bg-accent/10 text-accent'
+                              : 'border-line bg-bg text-muted'
+                        }`}
+                      >
+                        {subagentPhaseLabel(phase)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex min-w-0 items-baseline gap-1.5">
+                      <span
+                        className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink"
+                        title={title}
+                      >
+                        {title}
+                      </span>
+                      <span className="shrink-0 rounded border border-line bg-bg px-1 py-0.5 font-mono text-[9.5px] text-faint">
+                        {openChild.childId}
+                      </span>
+                    </div>
+                  </div>
+                  {childEvents === undefined ? (
+                    <p className="flex items-center gap-2 px-1 text-[11.5px] text-muted">
+                      <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
+                      Waiting for the subagent scope to appear…
+                    </p>
+                  ) : (
+                    renderScope(childTurn, meta)
+                  )}
+                </div>
+              );
+            })()
+          ) : viewingSession ? (
             <div data-session-viewer={viewingSession.id} className="min-w-0">
               <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 border-b border-line bg-surface/95 px-3 py-2 backdrop-blur">
                 <div className="flex min-w-0 items-center gap-1.5">

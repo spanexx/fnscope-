@@ -254,6 +254,18 @@ const {
   scopeGroups,
   toolCategory,
 } = await bundle('src/assistant/agentEvents.ts', 'assistant-agent-events');
+const {
+  childScopeIds,
+  isChildScopeId,
+  mergeChildScopeEvent,
+  mergeChildScopeEvents,
+  primaryScopeOf,
+  subagentPhase,
+  subagentPhaseLabel,
+  subagentTitle,
+  subagentViewId,
+  taskChildHints,
+} = await bundle('src/assistant/subagents.ts', 'assistant-subagents');
 const { agentAccessKey, normalizeAgentAccess } = await bundle(
   'src/assistant/access.ts',
   'assistant-access'
@@ -1988,6 +2000,170 @@ test('live thought deltas stay at the active step instead of hoisting above step
   assert.equal(done[1].steps.length, 1);
   assert.equal(done[1].steps[0].kind, 'ThoughtCompleted');
   assert.equal(done[1].steps[0].summary, 'second');
+});
+
+test('subagent child ids combine task calls with observed child scope ids', () => {
+  const parentEvents = [
+    {
+      seq: 4,
+      kind: 'ActionProposed',
+      callId: 'call-task-1',
+      payload: {
+        tool: 'task',
+        args: {
+          prompt: 'Build the hotel app',
+          subagent_type: 'build',
+          description: 'Build hotel application',
+        },
+      },
+      createdAt: '',
+    },
+    {
+      seq: 5,
+      kind: 'ActionStarted',
+      callId: 'call-task-1',
+      payload: { label: 'Task  Build hotel application' },
+      createdAt: '',
+    },
+    {
+      seq: 6,
+      kind: 'ActionProposed',
+      callId: 'call-read',
+      payload: { tool: 'workspace.read_file' },
+      createdAt: '',
+    },
+    {
+      seq: 7,
+      kind: 'ActionProposed',
+      callId: 'call-task-2',
+      payload: { tool: 'task', argsPreview: '{"description":"Wire the lobby"}' },
+      createdAt: '',
+    },
+  ];
+  assert.deepEqual(childScopeIds('s2', parentEvents), ['s2.1', 's2.2']);
+  assert.deepEqual(
+    taskChildHints('s2', parentEvents).map((hint) => [hint.stepId, hint.childId, hint.title]),
+    [
+      ['event-4', 's2.1', 'Build hotel application'],
+      ['event-7', 's2.2', 'Wire the lobby'],
+    ]
+  );
+  assert.deepEqual(childScopeIds('s2.1', parentEvents), ['s2.1.1', 's2.1.2']);
+  // An observation names the real child; it wins over the positional guess.
+  const observed = [
+    ...parentEvents,
+    {
+      seq: 8,
+      kind: 'Observation',
+      callId: 'call-task-1',
+      payload: { ok: true, summary: 'task done', childScopeId: 's2.1' },
+      createdAt: '',
+    },
+  ];
+  assert.equal(taskChildHints('s2', observed)[0].childId, 's2.1');
+  // A payload id with no task proposal is still fetched.
+  assert.deepEqual(
+    childScopeIds('s2', [
+      {
+        seq: 1,
+        kind: 'Observation',
+        callId: 'legacy',
+        payload: { ok: true, childScopeId: 's2.7' },
+        createdAt: '',
+      },
+    ]),
+    ['s2.7']
+  );
+  assert.deepEqual(childScopeIds('bad', parentEvents), []);
+  assert.equal(primaryScopeOf('s2.1.1'), 's2');
+  assert.equal(primaryScopeOf('s2'), 's2');
+  assert.equal(primaryScopeOf('bad'), null);
+  assert.equal(isChildScopeId('s2.1'), true);
+  assert.equal(isChildScopeId('s2'), false);
+});
+
+test('live child events merge into childScopes without touching parent events', () => {
+  const parentEvents = [
+    { seq: 1, kind: 'ActionProposed', payload: { tool: 'task' }, createdAt: '' },
+  ];
+  const thoughtStart = { seq: 10, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' };
+  const delta = {
+    seq: 0,
+    kind: 'ThoughtDelta',
+    payload: { step: 1, text: 'streaming ' },
+    createdAt: '',
+  };
+  const durable = {
+    seq: 11,
+    kind: 'ActionProposed',
+    callId: 'child-1',
+    payload: { tool: 'workspace.read_file' },
+    createdAt: '',
+  };
+  let childScopes = {};
+  childScopes = mergeChildScopeEvent(childScopes, 's2.1', thoughtStart);
+  childScopes = mergeChildScopeEvent(childScopes, 's2.1', delta);
+  childScopes = mergeChildScopeEvent(childScopes, 's2.1', durable);
+  // The transient delta stays at the live edge, below the durable rows.
+  assert.deepEqual(
+    childScopes['s2.1'].map((event) => event.kind),
+    ['ThoughtStarted', 'ActionProposed', 'ThoughtDelta']
+  );
+  assert.equal(parentEvents.length, 1);
+  assert.equal(parentEvents[0].kind, 'ActionProposed');
+  // A durable overlay settles the streamed thought without hoisting it.
+  childScopes = mergeChildScopeEvents(childScopes, 's2.1', [
+    {
+      seq: 12,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 4, summary: 'done', fullText: 'streaming body' },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(
+    childScopes['s2.1'].filter((event) => event.kind === 'ThoughtDelta').length,
+    0
+  );
+  assert.equal(scopeEventSteps(childScopes['s2.1'])[0].kind, 'ThoughtCompleted');
+});
+
+test('subagent view derives its title and live phase from child events', () => {
+  const hints = [{ stepId: 'event-4', childId: 's2.1', title: 'Build hotel application' }];
+  assert.equal(subagentTitle('s2.1', undefined, hints), 'Build hotel application');
+  assert.equal(subagentTitle('s2.1', [], []), 's2.1');
+  assert.equal(
+    subagentTitle(
+      's2.1',
+      [{ seq: 1, kind: 'ScopeOpened', payload: { title: 'Child title' }, createdAt: '' }],
+      []
+    ),
+    'Child title'
+  );
+  assert.equal(subagentPhase(undefined), 'discovering');
+  assert.equal(
+    subagentPhase([{ seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' }]),
+    'working'
+  );
+  assert.equal(
+    subagentPhase([{ seq: 2, kind: 'ScopeSealed', payload: { reason: 'final' }, createdAt: '' }]),
+    'sealed'
+  );
+  assert.equal(
+    subagentPhase([{ seq: 2, kind: 'ScopeSealed', payload: { reason: 'error' }, createdAt: '' }]),
+    'failed'
+  );
+  // A sealed parent can no longer leave the child spinning.
+  assert.equal(
+    subagentPhase(
+      [{ seq: 2, kind: 'ActionFailed', payload: { error: 'x' }, createdAt: '' }],
+      true
+    ),
+    'failed'
+  );
+  assert.equal(subagentPhaseLabel(subagentPhase(undefined)), 'Discovering');
+  // Each child gets its own negative turn id so group collapse state cannot leak.
+  assert.ok(subagentViewId('s2.1') < 0);
+  assert.notEqual(subagentViewId('s2.1'), subagentViewId('s2.2'));
 });
 
 test('a duplicate ThoughtStarted frame never adds an empty thought row', () => {
