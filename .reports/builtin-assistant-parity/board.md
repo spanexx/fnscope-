@@ -25,7 +25,7 @@ One primary orchestrator; every child runs `opencode-go/subq-savant-1.4-free#max
 | W4 | `feature/builtin-parity-provider-retry` (`e3ed637`, PR #74) | Provider retry/backoff + bounded empty-reply retries | committed; 32 agent, 50 assistant tests |
 | W5 | `feature/builtin-parity-permission-hardening` (`7d03aa1`, PR #75) | Destructive-shell guard + plan-mode isolation (live invoke, flow steps, task delegation) | done; 4 agent / 9 server permission tests |
 | W6 | `feature/builtin-parity-turn-state` (`baa7a81`, `76ecc32`, PR #76) | Critic closure: archived turn status seals scopes, shell-guard bypasses closed, usage buckets re-derived | done; 191 UI, 50 assistant, 32 controller, 9 server tests; stack-top live run completed the task |
-| W7 | queued | Native guidance parity for the built-in engine | queued |
+| W7 | `feature/builtin-parity-provider-wire` (`d9ba873`, `0de8a02`, `7afea49`, `5f4bb78`, `4aa332c`, `b3e6554`, `7a8e649`, PR #77) | Provider wire parity, live thought-row hoist fix, pinned foldable/closeable task panel | in review / unmerged; 53 assistant + 195 UI tests; hotel-10 14 steps / 229,350 total / 362.3 s / 0 empty retries, no stacked thought rows, fold/close verified |
 | W8 | queued | Cache-stable prompt prefix + real budget enforcement | queued |
 | W9 | queued | Tool-call robustness (`{}` coercion, alias dispatch, hints, discovery gating) + `upsertDraft` edge preservation | queued |
 | W10 | queued | Cancel-aware approvals + Stop busy state (critic P1-1) | queued |

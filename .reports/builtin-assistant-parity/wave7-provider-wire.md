@@ -56,12 +56,99 @@ Honest reading: the truncation fix eliminated empty replies, and the turn sealed
 effort the model reasons more (27.2k). The 9.5k / 7.2 s targets need a lower thinking effort,
 which the operator locked to max - recorded as a trade-off, not a regression.
 
+## Follow-up fixes after the operator and critic pass
+
+- `5f4bb78` adds `FNSCOPE_MAX_OUTPUT_TOKENS` (`parse_output_limit` / `max_answer_tokens()`) so
+  an operator on a smaller-limit gateway can lower the 32k ceiling without a rebuild.
+- `4aa332c` fixes the live thought-row bug (operator: empty/"Thought" rows stack at the top):
+  `ThoughtDelta` frames carry `seq: 0`, so the periodic 1.5 s `mergeKnownScopes` refresh sorted
+  them above every durable step. `mergeEventLists` now keeps transient deltas at the live edge,
+  drops a delta once its `ThoughtCompleted` (or matching durable `ThoughtStarted`) is present,
+  and `scopeEventSteps` no-ops a duplicate `ThoughtStarted` instead of pushing a second empty
+  row. Settled thought rows with no summary/detail are dropped. Regression tests simulate live
+  deltas plus refresh (`live thought deltas stay at the active step...`, `a duplicate
+  ThoughtStarted frame never adds an empty thought row`; UI suite 195 tests green).
+- `b3e6554` pins the latest task list above the composer (`latestTasks(turns)` reads the newest
+  task list across the conversation, not just the last turn), scrollable inside a compact panel;
+  operator requested this so progress does not require scrolling the thread.
+- `7a8e649` lets that panel fold to a one-line summary (`Tasks x/y · active task`) and close to
+  a tiny `Tasks x/y` chip that reopens it; expanded/folded/closed states were exercised live in
+  the browser while `hotel-10` was running.
+
+## Critic pass (SubQ #max, read-only)
+
+Reports: `.reports/builtin-assistant-parity/critic-w7-{harness,accounting,runtime-ux}.md`.
+No P0; usage accounting reconciles exactly (51,394 + 398,720 + 11,451 + 27,153 = 488,718);
+`reasoning_effort` reaches all three bodies with `temperature` omitted. Disposition:
+
+- P1 open risk: flat 32k `max_tokens` ignores a model's own output limit (e.g. fresh-install
+  `gpt-4o-mini`, limit 16,384, rejects above it). Mitigated here by `5f4bb78`'s env override
+  for the operator's gateway; a catalog-limit clamp is still open for non-operator installs.
+- P2 provider wire: variant-less bodies still send `temperature: 0.2`; raw saved
+  `reasoning_effort` is unvalidated; early stream read/error frames skip the per-stream log;
+  stream fallback guard is coarse (up to 8 provider attempts) and there is no global per-call
+  cap; usage from a failed stream is not added to turn totals; pre-existing `max_tokens` field
+  name for OpenAI reasoning models. Logged as trade-offs, not hidden.
+- Inherited P1s (not introduced by W7, queued for W10/W11): `destructive_shell` wrappers,
+  `terminal.send` tool-wide remembered rule, MCP/HTTP bridge `AllowAll` in plan mode; Stop
+  frees the composer before the turn stops and built-in approval wait is cancel-blind.
+- P2 UI items in `critic-w7-runtime-ux.md` remain queued; the thought-row hoist it observed
+  is fixed by `4aa332c` above.
+- Log line now exists for every successful stream call: `hotel-7` retained log
+  (`/home/spanexx/parity-logs/server-4310-run2.log`) has 24 `assistant stream:` lines
+  (23 `finish_reason=tool_calls`, 1 `stop`) and 0 `retrying without streaming` / empty-answer
+  lines. `hotel-6` predated `7afea49`, which is why its log had none.
+
+## Verification continued
+
+- `hotel-7` (first run after the stream log landed): 24 steps, 45 ActionProposed / 44
+  ActionStarted / 1 ActionFailed, 24 ThoughtCompleted, 20 InterimMessage, sealed `final`;
+  79,055 uncached in, 395,648 cached, 11,567 out, 43,047 reasoning, 529,317 total, 635.2 s
+  wall, median thought 12.59 s, 0 empty-reply retries. Log had 24 stream lines, 23 `tool_calls`
+  + 1 `stop`, 0 fallback lines. This run still had the pre-`4aa332c` UI thought hoisting live
+  and a session resume; it is diagnostic evidence for provider logging, not the final UX run.
+
+- `hotel-10` final fresh run on HEAD `7a8e649` (built-in engine, `subq-savant-1.4-free`,
+  `thinking: max`): **completed**, live book / check-in / check-out test passed, Blueprint
+  diagram view opened, sealed `final`, tasks 6/6. Retained log
+  `/home/spanexx/parity-logs/server-4310-run5.log` has 14 `assistant stream:` lines
+  (13 `finish_reason=tool_calls`, 1 `stop`) and 0 retry/fallback/empty-answer lines.
+
+  | Metric | hotel-10 | W7 target |
+  | --- | ---: | ---: |
+  | Steps | 14 | - |
+  | Tool calls | 44 | - |
+  | Uncached input | 34,252 | - |
+  | Cache read | 162,688 | - |
+  | Output | 7,888 | - |
+  | Reasoning | 24,522 | ~9,500 |
+  | Total tokens | 229,350 | <= 771,737 |
+  | Wall time | 362.3 s (row 362,348 ms) | <= 329 s |
+  | Median thought | 13.38 s | ~7.2 s |
+  | Empty-reply retries | 0 | 0 |
+  | W4 provider retries / fallbacks | 0 / 0 | 0 |
+
+  Live UI evidence on this run: no leading `ThoughtStarted` rows at any sampled mid-run
+  checkpoint (`leadingThoughtStarted=0`; at the end 63 rendered rows, 0 working rows, 10 visible
+  settled `ThoughtCompleted` rows; the other 4 persisted thoughts were empty-reasoning rows
+  filtered by the settled-empty rule). The pinned task panel showed 6/6 tasks outside the
+  scrolling thread (panel bottom 754 px, thread bottom 624.25 px; `scrollTop=0` did not move it).
+  Fold turned it into a one-line `Tasks 6/6` summary, reopening restored all 6 items, Close
+  turned it into the tiny `Tasks 6/6` chip, and reopening restored the panel again.
+
+  Honest reading: total tokens and empty retries beat the targets; reasoning (24.5k), median
+  thought (13.38 s) and wall time (362 s vs 329 s) still miss because `thinking: max` was locked
+  by the operator and drives long reasoning. Compared with hotel-7 (529k tokens, 635 s,
+  43k reasoning) this run is much leaner and avoids the resume/duplicate-step churn.
+
 ## Gate
 
-- `cargo test -p fnscope-server --lib -- assistant`: 52 passed (two new tests:
-  `reasoning_effort_replaces_temperature_when_a_thinking_variant_is_saved`,
-  `an_empty_stream_reports_finish_reason_and_reasoning_tokens`).
-- `cargo test -p fnscope-server --lib`: 373 passed before the log-line follow-up.
-- `cargo fmt --all -- --check`: OK. `bash scripts/check-culture.sh`: `CULTURE_OK`.
+- `cargo test -p fnscope-server --lib -- assistant`: both W7 tests plus the env-ceiling test
+  (suite green); `cargo fmt --all -- --check`: OK. Earlier W7 gate: 52 assistant tests,
+  `cargo test -p fnscope-server --lib` 373 passed before the log-line follow-up.
+- UI: `bash ui/build.sh`, `npm run check` -> `UI_CHECK_OK (180 source files)`, `npm test` ->
+  **195 pass / 0 fail** (new tests: live thought-delta refresh ordering, duplicate
+  `ThoughtStarted` no-op, settled empty thought filter, latest task list, etc.).
+- `bash scripts/check-culture.sh`: `CULTURE_OK`.
 - Package batch gate for the crates untouched by this branch
   (`test-batch-w7.log`): recorded with the stack push.
