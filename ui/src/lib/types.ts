@@ -779,8 +779,8 @@ export type AgentRuntime = string;
 /** Saved assistant runtime preference: auto, builtin, opencode or an external engine id. */
 export type AgentRuntimePreference = string;
 
-/** Tool interface the assistant sees: the MCP bridge, the fnscope CLI, or both. */
-export type ToolMode = 'mcp' | 'cli' | 'both';
+/** Tool interface the assistant sees: the MCP bridge, Code Mode, the fnscope CLI, or both. */
+export type ToolMode = 'mcp' | 'code' | 'cli' | 'both';
 
 /** Declared capabilities of one agent engine. */
 export interface AgentEngineCapabilities {
