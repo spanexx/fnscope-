@@ -1898,8 +1898,9 @@ value leaves the built-in catalog unchanged. Only the parent scope registers MCP
   executable tool that is not loaded fails with a repair observation.
 - `todo_write { tasks }` replaces the task list, emits `TasksUpdated`, and injects the live list into
   the model tail. When every task is completed the controller appends one system nudge to finish.
-  In Wave 2 (§37) an open task never blocks or rewrites a final model reply: the scope seals
-  `final` with the exact model text. Deferred UI-only batches no longer exist.
+  A text-only final reply with open tasks gets at most two continuation nudges (a `ThoughtSummary`
+  plus a system tail message) before the scope seals `final`; the nudge never rewrites the model
+  text. Deferred UI-only batches no longer exist.
 
 ### Graph and blueprint tools
 
@@ -2195,8 +2196,9 @@ pub trait UiBridgeTransport: Send + Sync {
   `parameters`), `origin` (`backend` or `frontend`) and `permission` (`allow`/`ask`/`deny` from the
   build policy). The UI fetches it at startup and replaces the chip validator's argument rules so
   `workspace.applyFix` uses `{ patch }` and `blueprint.wireEdge` uses `fnId`.
-- `todo_write` no longer blocks completion: the unfinished-task nudge, deferred-batch nudge and
-  unfinished-answer rewrite are removed. An open task never changes a final reply.
+- `todo_write` keeps the turn honest without blocking forever: a text-only final reply with open
+  tasks is nudged at most twice, then seals `final` with the exact model text. The unfinished-answer
+  rewrite and the deferred-batch nudge remain removed.
 - `ScopeSealed.reason` is one of `final`, `cancelled`, `step_limit`, `error` or
   `permission_denied`; the store validates the same set. A cancellation keeps no invented final
   text; a final reply is emitted byte-for-byte.

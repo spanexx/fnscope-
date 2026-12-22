@@ -1129,7 +1129,7 @@ fn max_steps_seals_step_limit_without_overwriting_prose() {
 }
 
 #[test]
-fn an_open_todo_does_not_block_or_rewrite_a_final_reply() {
+fn an_open_todo_nudges_twice_then_keeps_the_exact_final_reply() {
     let registry = registry();
     let mut model = Scripted::new(vec![
         ModelReply::ToolCalls {
@@ -1142,6 +1142,8 @@ fn an_open_todo_does_not_block_or_rewrite_a_final_reply() {
                 ]}),
             }],
         },
+        ModelReply::Final("First claim.".to_owned()),
+        ModelReply::Final("Second claim.".to_owned()),
         ModelReply::Final("The exact final summary.".to_owned()),
     ]);
     let mut sink = Recorder::default();
@@ -1159,6 +1161,55 @@ fn an_open_todo_does_not_block_or_rewrite_a_final_reply() {
     );
     assert_eq!(outcome.reason, SealingReason::Final);
     assert_eq!(outcome.answer, "The exact final summary.");
+    let nudges = sink
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                AgentEvent::ThoughtSummary { summary } if summary.contains("Still unfinished")
+            )
+        })
+        .count();
+    assert_eq!(nudges, 2, "the nudge is bounded and stops after two");
+    assert!(model
+        .transcripts
+        .iter()
+        .flatten()
+        .any(|message| message.content.contains("Do not finish yet")));
+}
+
+#[test]
+fn a_completed_task_list_does_not_nudge_a_final_reply() {
+    let registry = registry();
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Planning.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "todo_write".to_owned(),
+                args: json!({ "tasks": [
+                    { "id": "t1", "title": "Finished", "status": "completed" }
+                ]}),
+            }],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s1",
+        1,
+        "build",
+        "Do it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.reason, SealingReason::Final);
+    assert_eq!(outcome.answer, "Done.");
     assert!(!sink.events.iter().any(|event| matches!(
         event,
         AgentEvent::ThoughtSummary { summary } if summary.contains("Still unfinished")
