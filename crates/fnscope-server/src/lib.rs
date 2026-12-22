@@ -2403,11 +2403,27 @@ async fn scoped_agent_tool_call(
         Ok(value) => {
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             if mutating && ok {
-                // A CLI dispatcher call does not ride the OpenCode SSE rescan path;
-                // refresh now so the graph and UI reflect the mutation.
+                // A CLI dispatcher call does not ride the OpenCode SSE rescan path.
+                // The registry tools already rescan the files they wrote, so in
+                // that case only the coordinator's fingerprint is stale: record
+                // the tree instead of walking it twice. DB-only mutations still
+                // need one real scan, and neither case may rescan every scope.
+                let already_scanned = value
+                    .pointer("/data/rescan")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let coordinator = Arc::clone(&state.rescan);
-                let _ =
-                    tokio::task::spawn_blocking(move || coordinator.rescan_all("agent-tool")).await;
+                let project_scope_id = scope.id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if already_scanned {
+                        coordinator.note_scan(&project_scope_id)
+                    } else {
+                        coordinator
+                            .rescan(&project_scope_id, "agent-tool")
+                            .map(|_| ())
+                    }
+                })
+                .await;
             }
             Json(value).into_response()
         }

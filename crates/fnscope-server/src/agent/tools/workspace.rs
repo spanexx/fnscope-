@@ -4,6 +4,7 @@
 //! as every other tool, so `plan` mode can deny them without special cases.
 
 use crate::agent::process::hide_console;
+use crate::agent::workspace_sync::WorkspaceSync;
 use crate::runner::{self, RunLimits, RunTarget};
 use crate::InvokeMode;
 use fnscope_agent::{Tool, ToolCall, ToolResult, ToolSpec};
@@ -74,6 +75,8 @@ pub(crate) struct GenerateTool {
     root: PathBuf,
     store: Arc<Store>,
     cancel: fnscope_agent::CancelToken,
+    /// When set, the turn owns the scan and this tool only records the change.
+    workspace_sync: Option<Arc<WorkspaceSync>>,
 }
 
 impl GenerateTool {
@@ -87,7 +90,14 @@ impl GenerateTool {
             root: root.into(),
             store,
             cancel,
+            workspace_sync: None,
         }
+    }
+
+    /// Defers the post-generation graph refresh to the turn's workspace gate.
+    pub(crate) fn with_workspace_sync(mut self, sync: Option<Arc<WorkspaceSync>>) -> Self {
+        self.workspace_sync = sync;
+        self
     }
 }
 
@@ -165,11 +175,18 @@ impl Tool for GenerateTool {
             return ToolResult::failed(format!("could not write generated files: {error}"));
         }
         plan.applied = true;
-        let functions = match crate::agent::tools::filesystem::rescan(&self.root, &self.store) {
-            Ok(functions) => functions,
-            Err(error) => {
-                return ToolResult::failed(format!("wrote files, but rescan failed: {error}"))
+        let (functions, rescanned) = match self.workspace_sync.as_ref() {
+            // One turn-level scan covers every file this generation wrote.
+            Some(sync) => {
+                sync.note(plan.files.iter().map(|file| file.path.clone()));
+                (None, false)
             }
+            None => match crate::agent::tools::filesystem::rescan(&self.root, &self.store) {
+                Ok(functions) => (Some(functions), true),
+                Err(error) => {
+                    return ToolResult::failed(format!("wrote files, but rescan failed: {error}"))
+                }
+            },
         };
         let changes: Vec<Value> = plan
             .files
@@ -194,18 +211,25 @@ impl Tool for GenerateTool {
                 })
             })
             .collect();
-        ToolResult::done(
-            format!(
-                "wrote {} file(s) and rescanned ({functions} functions)",
+        let summary = match functions {
+            Some(count) => format!(
+                "wrote {} file(s) and rescanned ({count} functions)",
                 plan.files.len()
             ),
+            None => format!(
+                "wrote {} file(s) (graph refresh deferred)",
+                plan.files.len()
+            ),
+        };
+        ToolResult::done(
+            summary,
             json!({
                 "dryRun": false,
                 "files": plan.files.len(),
                 "created": plan.created,
                 "updated": plan.updated,
                 "functions": functions,
-                "rescan": true,
+                "rescan": rescanned,
                 "changes": changes,
             }),
         )
@@ -215,12 +239,23 @@ impl Tool for GenerateTool {
 /// Invokes one function, live when a runtime exists, simulated otherwise.
 pub(crate) struct InvokeTool {
     root: PathBuf,
+    /// When set, a live run's possible file side effects are recorded for the turn.
+    workspace_sync: Option<Arc<WorkspaceSync>>,
 }
 
 impl InvokeTool {
     /// Builds the tool for one project root.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            workspace_sync: None,
+        }
+    }
+
+    /// Records a live invoke on the turn's workspace gate.
+    pub(crate) fn with_workspace_sync(mut self, sync: Option<Arc<WorkspaceSync>>) -> Self {
+        self.workspace_sync = sync;
+        self
     }
 }
 
@@ -326,6 +361,11 @@ impl Tool for InvokeTool {
             Ok(target) => target,
             Err(error) => return ToolResult::failed(error),
         };
+        // A live function can touch files as a side effect (even when it later
+        // fails), so the turn-level gate owns the refresh instead of this tool.
+        if let Some(sync) = self.workspace_sync.as_ref() {
+            sync.mark_dirty();
+        }
         match runner::invoke(mode, &target, &RunLimits::default(), &self.root) {
             Ok(envelope) => {
                 let response = fnscope_model::InvokeResponse::from(envelope);
@@ -687,6 +727,40 @@ mod tests {
         assert_eq!(result.data["data"]["steps"][0]["data"], 15);
         assert_eq!(result.data["data"]["steps"][1]["data"], 15);
         assert_eq!(result.data["data"]["finalState"]["value"], 15);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_dry_run_generation_does_not_mark_the_workspace_dirty() {
+        let root = temp_root("generate-dry");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        store
+            .create_project(
+                &root,
+                &fnscope_model::ProjectBlueprint {
+                    name: "demo".to_owned(),
+                    language: "TypeScript".to_owned(),
+                    framework: None,
+                    database: None,
+                    notes: None,
+                },
+            )
+            .expect("project");
+        let sync = Arc::new(WorkspaceSync::new(None, "project-test"));
+        let tool = GenerateTool::new(
+            root.clone(),
+            Arc::clone(&store),
+            fnscope_agent::CancelToken::new(),
+        )
+        .with_workspace_sync(Some(Arc::clone(&sync)));
+        let result = tool.execute(&ToolCall {
+            id: "call-dry".to_owned(),
+            name: "workspace.generateCode".to_owned(),
+            args: json!({ "dryRun": true }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["dryRun"], true);
+        assert!(!sync.is_dirty());
         let _ = std::fs::remove_dir_all(root);
     }
 }

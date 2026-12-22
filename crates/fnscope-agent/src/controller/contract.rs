@@ -185,6 +185,21 @@ pub trait EventSink {
     }
 }
 
+/// Runs deferred workspace work at safe points during a controller turn.
+///
+/// A tool marks its on-disk mutation on a shared implementation while it runs;
+/// the controller flushes once per tool batch, before a read that follows a
+/// mutation, and when a cancel interrupts a dirty batch. Keeping this a trait
+/// lets the pure controller stay workspace-agnostic, and an absent gate keeps
+/// turns without a workspace (unit fixtures, external harnesses) unchanged.
+pub trait WorkspaceFlush: fmt::Debug + Send + Sync {
+    /// Runs at most one pending scan; a no-op when nothing is dirty.
+    fn flush(&self, source: &str);
+
+    /// True while a deferred mutation still needs a scan.
+    fn is_dirty(&self) -> bool;
+}
+
 /// Controller limits.
 #[derive(Clone, Debug)]
 pub struct ControllerConfig {
@@ -200,6 +215,8 @@ pub struct ControllerConfig {
     pub cancel: CancelToken,
     /// Task list carried from the session's latest `TasksUpdated` event.
     pub initial_tasks: Vec<TaskItem>,
+    /// Optional gate that runs deferred workspace scans between tool batches.
+    pub workspace_flush: Option<Arc<dyn WorkspaceFlush>>,
 }
 
 impl Default for ControllerConfig {
@@ -211,6 +228,7 @@ impl Default for ControllerConfig {
             args_preview_chars: 600,
             cancel: CancelToken::new(),
             initial_tasks: Vec::new(),
+            workspace_flush: None,
         }
     }
 }

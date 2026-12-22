@@ -15,7 +15,7 @@ mod tests;
 
 pub use contract::{
     AgentModel, CancelToken, ControllerConfig, ControllerOutcome, EventSink, ModelReply,
-    SealingReason, TranscriptMessage,
+    SealingReason, TranscriptMessage, WorkspaceFlush,
 };
 pub use labels::describe_action;
 pub(crate) use tasks::parse_tasks;
@@ -184,6 +184,7 @@ pub fn run<M: AgentModel, S: EventSink>(
     for step in 1..=config.max_steps.max(1) {
         // A cancel between steps must stop before another model call is paid for.
         if config.cancel.is_cancelled() {
+            flush_workspace(config, "tool");
             return finish(sink, cancelled(transcript, step - 1));
         }
         sink.emit(AgentEvent::StepStarted {
@@ -372,7 +373,14 @@ pub fn run<M: AgentModel, S: EventSink>(
         for mut call in calls {
             // Cancellation between calls stops the batch without proposing more work.
             if config.cancel.is_cancelled() {
+                flush_workspace(config, "tool");
                 return finish(sink, cancelled(transcript, step));
+            }
+            // A read after a write must see the fresh graph: flush the batch's
+            // deferred scan before dispatching a non-mutating call. Mutations
+            // keep batching so one step costs one scan.
+            if !is_workspace_mutation(&call.name) {
+                flush_workspace(config, "tool");
             }
             // Browser-owned actions are validated here so a bad view or block id
             // becomes a repairable failure instead of a post-seal UI error.
@@ -712,6 +720,9 @@ pub fn run<M: AgentModel, S: EventSink>(
             };
             signatures.push(call_signature(&call, &outcome_label));
         }
+        // The batch is done: one scan covers every mutation it made, and the
+        // next model step reads a fresh graph.
+        flush_workspace(config, "tool");
     }
 
     let answer = last_text;
@@ -736,6 +747,18 @@ const MAX_PENDING_TASK_NUDGES: u32 = 2;
 
 /// Empty provider replies retried before the turn seals an error.
 const MAX_EMPTY_REPLY_RETRIES: u32 = 3;
+
+/// Flushes deferred workspace work when something is dirty.
+///
+/// A no-op without a gate keeps plain controller turns (tests, external
+/// harnesses) free of workspace knowledge.
+fn flush_workspace(config: &ControllerConfig, source: &str) {
+    if let Some(flush) = config.workspace_flush.as_deref() {
+        if flush.is_dirty() {
+            flush.flush(source);
+        }
+    }
+}
 
 /// Titles of the tasks that are not completed yet, in list order.
 fn open_task_titles(tasks: &[TaskItem]) -> Vec<String> {
@@ -811,5 +834,214 @@ fn cancelled(transcript: Vec<TranscriptMessage>, steps: usize) -> ControllerOutc
         reason: SealingReason::Cancelled,
         steps,
         transcript,
+    }
+}
+
+#[cfg(test)]
+mod workspace_flush_tests {
+    use super::*;
+    use crate::diagnostics::NoDiagnostics;
+    use crate::permission::AllowAll;
+    use crate::tools::{Tool, ToolResult, ToolSpec};
+    use serde_json::json;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default, Debug)]
+    struct CountingFlush {
+        dirty: AtomicBool,
+        flushes: AtomicUsize,
+        sources: Mutex<Vec<String>>,
+    }
+
+    impl CountingFlush {
+        fn mark(&self) {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+
+        fn flush_count(&self) -> usize {
+            self.flushes.load(Ordering::SeqCst)
+        }
+
+        fn sources(&self) -> Vec<String> {
+            self.sources
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    impl WorkspaceFlush for CountingFlush {
+        fn flush(&self, source: &str) {
+            if self.dirty.swap(false, Ordering::SeqCst) {
+                self.flushes.fetch_add(1, Ordering::SeqCst);
+                self.sources
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(source.to_owned());
+            }
+        }
+
+        fn is_dirty(&self) -> bool {
+            self.dirty.load(Ordering::SeqCst)
+        }
+    }
+
+    struct DirtyWrite {
+        flush: Arc<CountingFlush>,
+    }
+
+    impl Tool for DirtyWrite {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object(
+                "workspace.write_file",
+                "Write a file",
+                &[("path", "string", true)],
+            )
+        }
+
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            self.flush.mark();
+            let path = call
+                .args
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            ToolResult::done(format!("wrote {path}"), json!({ "path": path }))
+        }
+    }
+
+    struct ReadOnly;
+
+    impl Tool for ReadOnly {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object("read_file", "Read a file", &[("path", "string", true)])
+        }
+
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            let path = call
+                .args
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            ToolResult::done(format!("read {path}"), json!({ "path": path }))
+        }
+    }
+
+    struct Scripted(VecDeque<ModelReply>);
+
+    impl AgentModel for Scripted {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.0
+                .pop_front()
+                .ok_or_else(|| "no scripted reply".to_owned())
+        }
+    }
+
+    #[derive(Default)]
+    struct Silent;
+
+    impl EventSink for Silent {
+        fn emit(&mut self, _event: AgentEvent) {}
+    }
+
+    fn write_call(id: &str, path: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({ "path": path }),
+        }
+    }
+
+    fn config_with(gate: &Arc<CountingFlush>) -> ControllerConfig {
+        let flush: Arc<dyn WorkspaceFlush> = gate.clone();
+        ControllerConfig {
+            workspace_flush: Some(flush),
+            ..ControllerConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_multi_mutation_batch_flushes_the_workspace_once() {
+        let gate = Arc::new(CountingFlush::default());
+        let config = config_with(&gate);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(DirtyWrite {
+            flush: Arc::clone(&gate),
+        }));
+        let mut model = Scripted(VecDeque::from(vec![
+            ModelReply::ToolCalls {
+                text: String::new(),
+                calls: vec![
+                    write_call("call-1", "src/a.rs"),
+                    write_call("call-2", "src/b.rs"),
+                ],
+            },
+            ModelReply::Final("Done.".to_owned()),
+        ]));
+        let mut sink = Silent;
+        let _ = run(
+            "s1",
+            1,
+            "build",
+            "Write two files",
+            &mut model,
+            &registry,
+            &mut AllowAll,
+            &mut sink,
+            &mut NoDiagnostics,
+            &config,
+        );
+        assert_eq!(gate.flush_count(), 1);
+        assert_eq!(gate.sources(), vec!["tool".to_owned()]);
+        // A clean gate is never flushed again, even by the end-of-turn pass.
+        flush_workspace(&config, "agent");
+        assert_eq!(gate.flush_count(), 1);
+    }
+
+    #[test]
+    fn a_read_after_a_write_flushes_before_dispatch() {
+        let gate = Arc::new(CountingFlush::default());
+        let config = config_with(&gate);
+        let mut registry = ToolRegistry::new();
+        registry.register(Box::new(DirtyWrite {
+            flush: Arc::clone(&gate),
+        }));
+        registry.register(Box::new(ReadOnly));
+        let mut model = Scripted(VecDeque::from(vec![
+            ModelReply::ToolCalls {
+                text: String::new(),
+                calls: vec![
+                    write_call("call-1", "src/a.rs"),
+                    ToolCall {
+                        id: "call-2".to_owned(),
+                        name: "read_file".to_owned(),
+                        args: json!({ "path": "src/a.rs" }),
+                    },
+                ],
+            },
+            ModelReply::Final("Done.".to_owned()),
+        ]));
+        let mut sink = Silent;
+        let _ = run(
+            "s1",
+            1,
+            "build",
+            "Write then read",
+            &mut model,
+            &registry,
+            &mut AllowAll,
+            &mut sink,
+            &mut NoDiagnostics,
+            &config,
+        );
+        assert_eq!(gate.flush_count(), 1);
+        assert_eq!(gate.sources(), vec!["tool".to_owned()]);
     }
 }

@@ -31,10 +31,8 @@ pub(super) struct ChildHarness {
     pub(super) cancel: fnscope_agent::CancelToken,
     /// Same UI transport as the parent, so child frontend tools use the same runtime.
     pub(super) ui: Arc<dyn UiBridgeTransport>,
-    /// Coordinator so child mutations sync the graph too.
-    pub(super) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
-    /// Workspace scope id shared with the parent turn.
-    pub(super) project_scope_id: String,
+    /// Parent turn's single scan owner, shared so children never scan twice.
+    pub(super) workspace_sync: Option<Arc<crate::agent::workspace_sync::WorkspaceSync>>,
 }
 
 impl ExternalHarness for ChildHarness {
@@ -57,7 +55,7 @@ impl ExternalHarness for ChildHarness {
                 &request.description,
             )
             .map_err(|error| error.to_string())?;
-        let (outcome, wrote, _) = execute_scope_with_ui(
+        let (outcome, _wrote, _) = execute_scope_with_sync(
             &scope_id,
             self.parent_seq,
             mode,
@@ -76,12 +74,13 @@ impl ExternalHarness for ChildHarness {
             self.cancel.clone(),
             Vec::new(),
             Arc::clone(&self.ui),
+            self.workspace_sync.clone(),
         )
         .map_err(|error| error.to_string())?;
-        if wrote {
-            if let Some(rescan) = self.rescan.as_ref() {
-                let _ = rescan.rescan(&self.project_scope_id, "agent");
-            }
+        // The controller flushed each batch; this covers a mutation left by a
+        // cancelled or errored child and is a no-op when nothing is dirty.
+        if let Some(sync) = self.workspace_sync.as_ref() {
+            let _ = sync.flush("agent");
         }
         self.store
             .seal_agent_scope(

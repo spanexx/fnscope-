@@ -24,3 +24,4 @@ pub mod stream;
 pub mod tools;
 pub mod trace;
 pub mod ui_bridge;
+pub mod workspace_sync;

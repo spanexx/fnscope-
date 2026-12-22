@@ -241,6 +241,8 @@ pub(crate) async fn apply_change_blueprint(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let coordinator = Arc::clone(&state.rescan);
+    let project_scope_id = id.clone();
     let lookup = change_id.clone();
     let applied = tokio::task::spawn_blocking(move || -> Result<ChangeBlueprint, String> {
         let root_path = FsPath::new(&root);
@@ -301,7 +303,11 @@ pub(crate) async fn apply_change_blueprint(
                 })?;
             }
         }
-        crate::agent::tools::filesystem::rescan(root_path, &store)
+        // The coordinator owns every graph write, so a later agent flush sees
+        // this scan's fingerprint instead of repeating it.
+        coordinator
+            .rescan(&project_scope_id, "manual")
+            .map(|_| ())
             .map_err(|error| format!("patches written but rescan failed: {error}"))?;
         let applied = store
             .update_change_blueprint_status(root_path, &lookup, "applied")

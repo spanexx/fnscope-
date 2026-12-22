@@ -30,10 +30,12 @@ use crate::agent::tools::terminal::TerminalRunTool;
 use crate::agent::tools::trace::TraceSymbolTool;
 use crate::agent::tools::workspace::{GenerateTool, InvokeTool, ScanTool};
 use crate::agent::ui_bridge::{SseUiBridge, UiBridgeTransport};
+use crate::agent::workspace_sync::WorkspaceSync;
 use crate::assistant::{AssistantBackend, AssistantMessage, AssistantUsage, TurnUsage};
 use fnscope_agent::{
     controller, AgentEvent, ControllerConfig, DiscoverHandler, EventSink, ExternalHarness,
     SealingReason, TaskOutcome, TaskRequest, TaskTool, TodoWriteHandler, ToolHandler, ToolRegistry,
+    WorkspaceFlush,
 };
 use fnscope_store::Store;
 use std::path::{Path, PathBuf};
@@ -71,7 +73,7 @@ pub struct TurnInput {
     pub image: Option<String>,
     /// Stop flag shared with the registry, so a stop request ends this turn.
     pub cancel: fnscope_agent::CancelToken,
-    /// Coordinator that syncs external edits into the store before sealing.
+    /// Coordinator that syncs tool and external edits into the store.
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
     /// Workspace scope id the rescan and change ledger belong to.
     pub project_scope_id: String,
@@ -142,6 +144,18 @@ pub fn run_turn_with_ui(
 
     // The parent is the only scope that may delegate; children get no `task`
     // tool, so delegation depth is exactly one.
+    // One workspace gate per turn: the parent and every child share it, so a
+    // burst of tool mutations costs one scan instead of one per tool.
+    let workspace_sync = input
+        .rescan
+        .as_ref()
+        .filter(|_| !input.project_scope_id.is_empty())
+        .map(|rescan| {
+            Arc::new(WorkspaceSync::new(
+                Some(Arc::clone(rescan)),
+                input.project_scope_id.clone(),
+            ))
+        });
     let harness: Arc<dyn ExternalHarness> = Arc::new(ChildHarness {
         store: Arc::clone(&input.store),
         session_id: input.session_id.clone(),
@@ -155,10 +169,9 @@ pub fn run_turn_with_ui(
         next_child: AtomicUsize::new(0),
         cancel: input.cancel.clone(),
         ui: Arc::clone(&ui),
-        rescan: input.rescan.clone(),
-        project_scope_id: input.project_scope_id.clone(),
+        workspace_sync: workspace_sync.clone(),
     });
-    let (outcome, wrote, turn_usage) = execute_scope_with_ui(
+    let (outcome, wrote, turn_usage) = execute_scope_with_sync(
         &scope_id,
         input.assistant_seq,
         &input.mode,
@@ -177,6 +190,7 @@ pub fn run_turn_with_ui(
         input.cancel.clone(),
         initial_tasks,
         ui,
+        workspace_sync.clone(),
     )?;
 
     // The bridge executes every tool inside the turn; nothing is archived for a
@@ -186,13 +200,11 @@ pub fn run_turn_with_ui(
         _ => "interrupted",
     };
     let duration_ms = started.elapsed().as_millis() as i64;
-    // After a mutation, sync any file a tool changed without an invalidating path.
-    if wrote {
-        if let Some(rescan) = input.rescan.as_ref() {
-            if !input.project_scope_id.is_empty() {
-                let _ = rescan.rescan(&input.project_scope_id, "agent");
-            }
-        }
+    // The controller flushes at batch boundaries; this final pass covers a
+    // mutation that outlived its batch (cancel, model error) and is a no-op
+    // when nothing is dirty, so a DB-only turn never walks the tree.
+    if let Some(sync) = workspace_sync.as_ref() {
+        let _ = sync.flush("agent");
     }
     input.store.update_assistant_message(
         &input.session_id,
@@ -230,9 +242,11 @@ pub fn run_turn_with_ui(
     })
 }
 
-/// Everything one controller run needs, shared by the parent and its children.
-#[allow(clippy::too_many_arguments)]
 /// Runs one controller turn with an injected UI transport (tests or embedders).
+///
+/// Kept as the workspace-less entry point so existing embedders and tests do
+/// not need to know about the deferred scan gate.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn execute_scope_with_ui(
     scope_id: &str,
@@ -254,11 +268,60 @@ fn execute_scope_with_ui(
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool, TurnUsage)> {
+    execute_scope_with_sync(
+        scope_id,
+        assistant_seq,
+        mode,
+        access,
+        session_id,
+        question,
+        root,
+        terminal,
+        store,
+        backend,
+        system,
+        history,
+        context,
+        image,
+        harness,
+        cancel,
+        initial_tasks,
+        ui,
+        None,
+    )
+}
+
+/// Everything one controller run needs, shared by the parent and its children.
+///
+/// `workspace_sync` is the turn's single scan owner; `None` keeps the
+/// historical immediate-rescan behavior for tests, MCP and external harnesses.
+#[allow(clippy::too_many_arguments)]
+fn execute_scope_with_sync(
+    scope_id: &str,
+    assistant_seq: i64,
+    mode: &str,
+    access: &str,
+    session_id: &str,
+    question: &str,
+    root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
+    store: &Arc<Store>,
+    backend: Arc<dyn AssistantBackend>,
+    system: String,
+    history: Vec<AssistantMessage>,
+    context: String,
+    image: Option<String>,
+    harness: Option<Arc<dyn ExternalHarness>>,
+    cancel: fnscope_agent::CancelToken,
+    initial_tasks: Vec<fnscope_agent::TaskItem>,
+    ui: Arc<dyn UiBridgeTransport>,
+    workspace_sync: Option<Arc<WorkspaceSync>>,
+) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool, TurnUsage)> {
     let started = Instant::now();
     let annotation_turn =
         question.contains("@annotation") || context.contains("Annotation context (");
     let harness = harness.filter(|_| !annotation_turn);
-    let registry = build_registry(
+    let registry = build_registry_with_sync(
         scope_id,
         root,
         terminal,
@@ -269,6 +332,7 @@ fn execute_scope_with_ui(
         harness,
         ui,
         &cancel,
+        workspace_sync.clone(),
     );
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
@@ -321,6 +385,11 @@ fn execute_scope_with_ui(
         &ControllerConfig {
             cancel,
             initial_tasks,
+            // The controller flushes the same gate the tools mark, so a batch
+            // of mutations becomes one scan and reads see the fresh graph.
+            workspace_flush: workspace_sync
+                .as_ref()
+                .map(|sync| -> Arc<dyn WorkspaceFlush> { sync.clone() }),
             ..ControllerConfig::default()
         },
     );
@@ -376,6 +445,39 @@ pub(crate) fn build_registry(
     ui: Arc<dyn UiBridgeTransport>,
     cancel: &fnscope_agent::CancelToken,
 ) -> ToolRegistry {
+    build_registry_with_sync(
+        scope_id,
+        root,
+        terminal,
+        store,
+        mode,
+        tool_mode,
+        annotation_turn,
+        harness,
+        ui,
+        cancel,
+        None,
+    )
+}
+
+/// Builds the registry and hands the turn's workspace gate to tools that write.
+///
+/// `None` keeps the historical immediate rescan, which is what MCP, external
+/// harnesses and tests rely on.
+#[allow(clippy::too_many_arguments)]
+fn build_registry_with_sync(
+    scope_id: &str,
+    root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
+    store: &Arc<Store>,
+    mode: &str,
+    tool_mode: &str,
+    annotation_turn: bool,
+    harness: Option<Arc<dyn ExternalHarness>>,
+    ui: Arc<dyn UiBridgeTransport>,
+    cancel: &fnscope_agent::CancelToken,
+    workspace_sync: Option<Arc<WorkspaceSync>>,
+) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     // Catalog first so its richer JSON Schemas win over the terse specs carried
     // by the executable adapters. Annotation turns advertise only the guarded set.
@@ -396,25 +498,26 @@ pub(crate) fn build_registry(
     registry.register(Box::new(DeleteTempFileTool::new()));
     registry.register(Box::new(ListDirTool::new(root.to_path_buf())));
     if !annotation_turn {
-        registry.register(Box::new(WriteFileTool::new(
-            root.to_path_buf(),
-            Arc::clone(store),
-        )));
-        registry.register(Box::new(PatchFileTool::new(
-            root.to_path_buf(),
-            Arc::clone(store),
-        )));
+        registry.register(Box::new(
+            WriteFileTool::new(root.to_path_buf(), Arc::clone(store))
+                .with_workspace_sync(workspace_sync.clone()),
+        ));
+        registry.register(Box::new(
+            PatchFileTool::new(root.to_path_buf(), Arc::clone(store))
+                .with_workspace_sync(workspace_sync.clone()),
+        ));
         registry.register(Box::new(ScanTool::new(
             root.to_path_buf(),
             Arc::clone(store),
             cancel.clone(),
         )));
-        registry.register(Box::new(GenerateTool::new(
-            root.to_path_buf(),
-            Arc::clone(store),
-            cancel.clone(),
-        )));
-        registry.register(Box::new(InvokeTool::new(root.to_path_buf())));
+        registry.register(Box::new(
+            GenerateTool::new(root.to_path_buf(), Arc::clone(store), cancel.clone())
+                .with_workspace_sync(workspace_sync.clone()),
+        ));
+        registry.register(Box::new(
+            InvokeTool::new(root.to_path_buf()).with_workspace_sync(workspace_sync),
+        ));
         registry.register(Box::new(
             TerminalRunTool::new(root.to_path_buf(), Arc::clone(terminal)).with_scope(scope_id),
         ));

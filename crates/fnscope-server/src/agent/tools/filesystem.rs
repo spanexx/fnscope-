@@ -11,6 +11,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::agent::workspace_sync::WorkspaceSync;
+
 /// Most bytes read from one unpaged file.
 const MAX_READ_BYTES: u64 = 96 * 1024;
 /// Lines returned when `limit` is omitted.
@@ -444,6 +446,8 @@ impl Tool for ListDirTool {
 pub struct WriteFileTool {
     root: PathBuf,
     store: Arc<Store>,
+    /// When set, the turn owns the scan and this tool only records the change.
+    workspace_sync: Option<Arc<WorkspaceSync>>,
 }
 
 impl WriteFileTool {
@@ -452,7 +456,14 @@ impl WriteFileTool {
         Self {
             root: root.into(),
             store,
+            workspace_sync: None,
         }
+    }
+
+    /// Defers the post-write graph refresh to the turn's workspace gate.
+    pub(crate) fn with_workspace_sync(mut self, sync: Option<Arc<WorkspaceSync>>) -> Self {
+        self.workspace_sync = sync;
+        self
     }
 }
 
@@ -493,19 +504,31 @@ impl Tool for WriteFileTool {
             return ToolResult::failed(format!("could not write {path}: {error}"));
         }
         let change = diff_summary(&previous, content);
-        let functions = match rescan(&self.root, &self.store) {
-            Ok(count) => count,
-            Err(error) => {
-                return ToolResult::failed(format!("wrote {path}, but rescan failed: {error}"))
+        let (functions, rescanned) = match self.workspace_sync.as_ref() {
+            // The turn-level gate owns the scan now: record the path and let it
+            // flush once per batch instead of walking the tree per write.
+            Some(sync) => {
+                sync.note(std::iter::once(path.to_owned()));
+                (None, false)
             }
+            None => match rescan(&self.root, &self.store) {
+                Ok(count) => (Some(count), true),
+                Err(error) => {
+                    return ToolResult::failed(format!("wrote {path}, but rescan failed: {error}"))
+                }
+            },
+        };
+        let summary = match functions {
+            Some(count) => format!("wrote {path} and rescanned ({count} functions)"),
+            None => format!("wrote {path} (graph refresh deferred)"),
         };
         ToolResult::done(
-            format!("wrote {path} and rescanned ({functions} functions)"),
+            summary,
             json!({
                 "path": path,
                 "bytes": content.len(),
                 "functions": functions,
-                "rescan": true,
+                "rescan": rescanned,
                 "linesAdded": change.added,
                 "linesRemoved": change.removed,
                 "diff": change.preview,
@@ -518,6 +541,8 @@ impl Tool for WriteFileTool {
 pub struct PatchFileTool {
     root: PathBuf,
     store: Arc<Store>,
+    /// When set, the turn owns the scan and this tool only records the change.
+    workspace_sync: Option<Arc<WorkspaceSync>>,
 }
 
 impl PatchFileTool {
@@ -526,7 +551,14 @@ impl PatchFileTool {
         Self {
             root: root.into(),
             store,
+            workspace_sync: None,
         }
+    }
+
+    /// Defers the post-patch graph refresh to the turn's workspace gate.
+    pub(crate) fn with_workspace_sync(mut self, sync: Option<Arc<WorkspaceSync>>) -> Self {
+        self.workspace_sync = sync;
+        self
     }
 }
 
@@ -578,18 +610,31 @@ impl Tool for PatchFileTool {
         if let Err(error) = std::fs::write(&target, &next) {
             return ToolResult::failed(format!("could not write {path}: {error}"));
         }
-        let functions = match rescan(&self.root, &self.store) {
-            Ok(count) => count,
-            Err(error) => {
-                return ToolResult::failed(format!("patched {path}, but rescan failed: {error}"))
+        let (functions, rescanned) = match self.workspace_sync.as_ref() {
+            // Same batching rule as write_file: one turn-level scan per batch.
+            Some(sync) => {
+                sync.note(std::iter::once(path.to_owned()));
+                (None, false)
             }
+            None => match rescan(&self.root, &self.store) {
+                Ok(count) => (Some(count), true),
+                Err(error) => {
+                    return ToolResult::failed(format!(
+                        "patched {path}, but rescan failed: {error}"
+                    ))
+                }
+            },
+        };
+        let summary = match functions {
+            Some(count) => format!("patched {path} and rescanned ({count} functions)"),
+            None => format!("patched {path} (graph refresh deferred)"),
         };
         ToolResult::done(
-            format!("patched {path} and rescanned ({functions} functions)"),
+            summary,
             json!({
                 "path": path,
                 "functions": functions,
-                "rescan": true,
+                "rescan": rescanned,
                 "linesAdded": change.added,
                 "linesRemoved": change.removed,
                 "diff": change.preview,
@@ -970,6 +1015,42 @@ mod tests {
             args: json!({ "path": "src/notes.txt", "pattern": "a", "maxMatches": 1 }),
         });
         assert_eq!(limited.data["matches"].as_array().map(Vec::len), Some(1));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_write_with_a_workspace_gate_defers_the_rescan_to_the_turn() {
+        let root = temp_root();
+        let store = std::sync::Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let sync = std::sync::Arc::new(crate::agent::workspace_sync::WorkspaceSync::new(
+            None,
+            "project-test",
+        ));
+        let writer = WriteFileTool::new(root.clone(), std::sync::Arc::clone(&store))
+            .with_workspace_sync(Some(std::sync::Arc::clone(&sync)));
+        let result = writer.execute(&ToolCall {
+            id: "call-1".to_owned(),
+            name: "workspace.write_file".to_owned(),
+            args: json!({
+                "path": "src/greet.py",
+                "content": "def greet(name):\n    return name\n"
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["rescan"], false);
+        assert!(result.data["functions"].is_null());
+        assert!(sync.is_dirty());
+        // No graph was written: the turn owns the scan now.
+        let stored = store.load_graph(&root).expect("graph");
+        assert!(stored
+            .map(|graph| !graph
+                .functions
+                .iter()
+                .any(|function| function.name == "greet"))
+            .unwrap_or(true));
+        // One flush clears the batch even without a coordinator attached.
+        assert!(sync.flush("tool").is_none());
+        assert!(!sync.is_dirty());
         let _ = fs::remove_dir_all(root);
     }
 

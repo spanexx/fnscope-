@@ -16,7 +16,7 @@ pub mod tools;
 
 pub use controller::{
     run, AgentModel, CancelToken, ControllerConfig, ControllerOutcome, EventSink, ModelReply,
-    SealingReason, TranscriptMessage,
+    SealingReason, TranscriptMessage, WorkspaceFlush,
 };
 pub use delegation::{
     register_mcp_tools, ExternalHarness, McpClient, McpToolDescriptor, TaskOutcome, TaskRequest,
