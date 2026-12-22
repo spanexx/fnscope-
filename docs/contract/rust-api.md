@@ -3200,3 +3200,75 @@ process (startup-only, like `FNSCOPE_OPENCODE_MODEL`) and the view flags the ove
   fresh-engine-session warning on change, the CLI binary status, the env-override note,
   a mode badge in the assistant session metadata and `runtime.toolMode` in the export.
 
+### Code Mode (2026-12-22, additive)
+
+`toolMode` gains a fourth value, `"code"`; the saved default stays `"mcp"`, and a missing
+field still loads as `mcp`. `ai_settings::TOOL_MODES` is now
+`["mcp", "cli", "both", "code"]` and `guidance::ToolMode` gains `Code` (the enum block above
+is the pre-Code snapshot). OpenCode bindings stay keyed by engine id: `opencode` (mcp),
+`opencode-code` (code), `opencode-cli` (cli), `opencode-both` (both); switching back to MCP
+reuses the untouched MCP session. The `code` UI segment comes from the shared
+`TOOL_MODES` list in `ui/src/lib/toolMode.ts`.
+
+**`code.run`** is the only tool advertised to the model in Code Mode:
+
+```json
+{ "name": "code.run",
+  "description": "Run a JavaScript (or TypeScript) script against the fnscope SDK...",
+  "parameters": { "type": "object",
+    "properties": {
+      "code": { "type": "string" },
+      "language": { "type": "string", "enum": ["javascript", "typescript"] } },
+    "required": ["code"], "additionalProperties": false } }
+```
+
+`language` defaults to `javascript`. `code` is capped at 100,000 chars. The script gets:
+120 s wall clock (paused while a human permission prompt is open), 120 nested calls,
+8,000-char stdout and stderr tails, a 4 MiB pipe ceiling, and 16,000-char inline observation
+budget; the complete oversized result is spilled to
+`fnscope-spill/<scope>/code-<run>.json` with `truncated`, `fullChars`, `spillPath` and a
+hint. Exceeding a cap fails with a typed `code_limit` (or `cancelled`/`code`) reason and the
+call log so far.
+
+**SDK and bridge.** `code_sdk.mjs` is a proxy: `fnscope.<namespace>.<tool>(args)` becomes the
+canonical dotted registry name (for example `fnscope.blueprint.upsertSchema`), and the
+specials are `fnscope.call(name, args)`, `await fnscope.describe(name)`,
+`fnscope.list()` and `fnscope.log(value)`. Transport is newline-delimited JSON over stdio:
+the script writes `@CALL {"id","name","args"}` on stdout, the host answers
+`@RESP {"id","ok","data"|"error"}` on stdin, and the wrapper closes with
+`@RESULT {"ok","result"|"error"}`. Nested ids are `code-<run_id>-<seq>` (`run_id` is the
+process id, a nanosecond stamp and a counter). The host (`code_mode.rs::CodeRunHost`) owns
+the `ServerPermission` gate, the `ToolDispatcher` into the nested registry, a `code.call`
+trace per call, and the dirty-workspace flag. Plan mode denies mutating nested calls before
+dispatch (reads still run); limited access asks through the persisted `PermissionAsked`
+event keyed by the nested call id, and `POST .../permissions/{call_id}` answers
+`once`/`always`/`reject`. With no live UI the event is still persisted and the host waits up
+to 600 s, then rejects with a timeout; there is no literal `permission_unavailable` branch
+(drift D-67). At script end at most one `RescanCoordinator::rescan(project_scope_id, "code")`
+runs when a successful filesystem mutation (`workspace.write_file`, `patch_file`,
+`scanProject`, `invokeFn`, `applyFix`, `terminal.run`, or `generateCode` with
+`dryRun: false`) had no per-call rescan; DB-only blueprint/plan mutations never rescan.
+
+**Traces.** `code.start` (run, language, codeChars, mode, access), one `code.call` (tool, ok,
+summary, durationMs) per nested call, and `code.finish` (run, calls, elapsedMs, ok, rescanned).
+
+**MCP and CLI.** When `tool_mode == "code"`, the server's MCP endpoint returns exactly one
+entry from `mcp_bridge::list_tools`, `code.run`, and `tools/call` rejects any other name with
+`not_found`; `mcp`, `both` and `cli` keep their previous lists (59/59/0). The REST
+dispatcher `POST /api/scopes/{id}/agent/tools/call` accepts optional `mode`/`access` and hands
+them to nested Code Mode calls; the MCP JSON-RPC route carries no such fields, so it uses the
+scope row's mode and full access. The optional CLI is
+`fnscope code --script FILE | --json JSON|@FILE|- [--language javascript|typescript]
+[--scope ID] [--server URL] [--db FILE]`: it posts one `code.run` through the dispatcher and
+prints the summary, script result and nested call log.
+
+**Node requirements.** Code Mode runs Node from `FNSCOPE_NODE` (or `node`/`nodejs` on
+PATH) in a scratch directory `<temp>/fnscope-code/<run id>` with a clean environment and no
+project path. The permission flag is `--permission` on Node >= 24 and
+`--experimental-permission` below that (the host retries the other spelling only when Node
+rejected the flag before running anything). TypeScript needs Node 22+: Node 22 adds
+`--experimental-strip-types`, Node 23+ strips natively, and older Node is rejected with
+"TypeScript needs Node 22 or newer". Node's permission model bounds the filesystem and child
+processes, not sockets; the host-lane network residual is documented and the optional
+container lane adds `--network=none`.
+

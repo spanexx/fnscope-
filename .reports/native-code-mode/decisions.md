@@ -87,3 +87,60 @@ marked otherwise. Format: WHY / rejected alternative / source.
 - **WHY:** code mode must not inherit a bypass the direct routes have.
 - **Rejected:** a parallel code-only policy.
 - **Source:** `mcp_bridge.rs` `let mut gate = AllowAll`; `lib.rs` dispatcher route.
+
+## A-CM15 - Node's permission model is the runtime boundary (as implemented)
+
+- **Decision:** run the model script with Node's permission flag (`--permission` on Node >= 24,
+  `--experimental-permission` below), a scratch-only readable/writable root, a clean
+  environment and no project path. Retry the other flag spelling only when Node rejected the
+  flag before any script ran.
+- **WHY:** Node 22+ is already a hard runner requirement, and this gives a real filesystem
+  boundary without a new dependency. The script holds no authority; every effect returns to
+  `CodeRunHost`.
+- **Rejected:** evaluating model JS in the Rust process; requiring Docker for everyone;
+  adding Deno/Bun or an embedded engine in this pack.
+- **Source:** `crates/fnscope-server/src/agent/code_mode.rs` (`permission_flag`,
+  `run_script`, `ScratchDir`, `resolve_code_node`); GRILL A-CM6; implemented 2026-12-23.
+
+## A-CM16 - Host-lane network residual accepted; TypeScript requires Node 22+
+
+- **Decision:** document that Node's permission model covers the filesystem and child
+  processes, not sockets. The host lane gets no network isolation; the optional container
+  lane adds `--network=none`, and the script never receives a credential. TypeScript is
+  stripped, never type-checked: Node 22 uses `--experimental-strip-types`, Node 23+ strips
+  natively, and older Node is rejected.
+- **WHY:** honest limits beat a false sandbox claim; TypeScript support must not silently
+  depend on the host's Node major.
+- **Rejected:** claiming full network isolation on the host lane; requiring a new JS engine
+  for this pack.
+- **Source:** `code_mode.rs:9-15`, `:54-55`, `:322-335`; PRD-TRD Architecture Notes.
+
+## A-CM17 - Keep Code Mode opt-in after the A/B run
+
+- **Decision:** `toolMode` stays `mcp` by default. Code Mode remains experimental.
+- **WHY:** total tokens fell 79.0% and completion/accuracy held, but 13 steps missed the 3-6
+  target, reasoning rose 208.1% and wall time rose 65.9%. The evidence does not justify a
+  default change.
+- **Rejected:** making code the default now; discarding the mode because the step target
+  missed.
+- **Source:** `.reports/native-code-mode/verification.md`; PRD-TRD Non-Goals.
+
+## A-CM18 - Record the doc-vs-code gaps in D-67 instead of silently amending claims
+
+- **Decision:** log the permission-outcome mismatch, the stdio MCP legacy merge, the
+  policy-less MCP JSON-RPC route, the host-lane network residual and the codegen stub
+  fallback in `docs/drift.md` under one open entry owned by native-code-mode.
+- **WHY:** drift is a gate. The PRD promised `permission_unavailable` and one MCP tool, and
+  the implementation does not literally deliver either in every host.
+- **Rejected:** editing old drift rows; declaring the pack clean.
+- **Source:** `docs/drift.md` D-67; drift lines in `simulate.sh`.
+
+## A-CM19 - The post-implementation sim is canonical; the design sim is archived
+
+- **Decision:** `docs/features/native-code-mode/simulate.sh` is the current simulation and
+  prints `SIM_OK`; the pre-implementation design sim moved to
+  `docs/features/native-code-mode/archive/simulate-pre.sh` for history only.
+- **WHY:** one current script must own the contract; keeping two live sims invites drift.
+  The design sim stays in the archive because it records the locked intent.
+- **Rejected:** deleting the design sim; keeping both at the top level.
+- **Source:** feature-pipeline Phase 6; `IMPL-native-code-mode.md` Test Strategy.

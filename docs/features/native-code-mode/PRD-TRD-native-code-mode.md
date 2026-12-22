@@ -1,7 +1,7 @@
 # PRD-TRD: Native Code Mode
 
 **Slug:** native-code-mode
-**Status:** Draft (awaiting orchestrator approval)
+**Status:** Approved (operator approval + orchestrator), 2026-12-22
 **Date:** 2026-12-22
 **GRILL:** [GRILL-native-code-mode.txt](GRILL-native-code-mode.txt)
 **Contract:** `docs/contract/rust-api.md` (new section at implementation)
