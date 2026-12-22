@@ -44,4 +44,27 @@ One primary orchestrator; every child runs `opencode-go/subq-savant-1.4-free#max
 - One writer per file; workers return reports, the orchestrator edits the branch.
 - Every child gets an explicit model (SubQ #max, A-3).
 - Reviewer and critics are separate read-only sessions (A-6 explains the single-model deviation).
+
+## Iteration 1 - Scout 1 closure (2026-12-22)
+
+| ID | Job | Agent | Model | Owned files | Status |
+|---|---|---|---|---|---|
+| W7-A | Provider wire gaps: output-limit adaptation, max_completion_tokens, no temperature, all-path logging, retry logs, BackendUsage.finish_reason | general | `opencode-go/subq-savant-1.4-free#max` | `crates/fnscope-server/src/assistant.rs` | running |
+| W7-B | Length-cutoff no-blind-retry, `Callable now` after conversation, built-in `agent_traces` rows (`model.step`, `turn.start/finish`) | general | `opencode-go/subq-savant-1.4-free#max` | `controller/{mod,tests}.rs`, `agent/model.rs`, `agent/run/mod.rs` | running |
+
+Shared locks unchanged. Orchestrator integrates, runs cargo/UI/culture gates, then runs one clean
+hospitality verification with logs and `agent_traces` retained.
+
+## Iteration 2 - Scout 2 / Scout 3 planning (2026-12-22)
+
+| ID | Job | Agent | Model | Owned output | Status |
+|---|---|---|---|---|---|
+| SUBVIEW | Live openable subagent view in isolated worktree `feature-subagent-view-live` | general | SubQ #max | `ui/src/assistant/*`, `ui/scripts/test-lib.mjs` | running |
+| S2-VERIFY | Verify built-in vs OpenCode call sites, plan Scout 2 work packages | general | SubQ #max | `.reports/builtin-assistant-parity/scout2-verification.md` | running |
+| S3-AUDIT | Scout 3 call-site plan + 200k context/compaction read-only audit | general | SubQ #max | `.reports/builtin-assistant-parity/diag/scout-3-context-audit.md` | running |
+| S2-REVIEW | Read-only review of W7-FIX-B + native replay plan | explore | SubQ #max | report only | running |
+
+Next: commit/push Scout 1 (`feature/builtin-parity-provider-wire`, PR #77), then implement Scout 2
+in isolated worktree stacked on Scout 1, then Scout 3 stacked on Scout 2. One writer per shared
+file; controller/mod.rs is the main serial lock across S2 and S3.
 - A red gate stops the wave; nothing stacks on red.

@@ -1097,6 +1097,46 @@ fn empty_provider_replies_retry_three_times_then_seal_an_error() {
 }
 
 #[test]
+fn a_length_truncated_empty_reply_seals_without_a_retry() {
+    struct Truncated {
+        calls: usize,
+    }
+    impl AgentModel for Truncated {
+        fn complete(
+            &mut self,
+            _transcript: &[TranscriptMessage],
+            _capabilities: &[ToolSpec],
+            _advertised: &[ToolSpec],
+        ) -> Result<ModelReply, String> {
+            self.calls += 1;
+            Err("assistant returned an empty answer (stream finish_reason: length; completion_tokens 4096, reasoning_tokens 4000)".to_owned())
+        }
+    }
+    let mut model = Truncated { calls: 0 };
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s20",
+        20,
+        "build",
+        "Answer me",
+        &mut model,
+        &ToolRegistry::new(),
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(model.calls, 1, "a length cutoff must not be retried");
+    assert_eq!(outcome.reason, SealingReason::Error);
+    assert!(outcome.answer.contains("finish_reason: length"));
+    assert!(sink.events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ActionFailed { error, retryable, .. }
+            if error.contains("finish_reason: length") && !retryable
+    )));
+}
+
+#[test]
 fn a_cancelled_turn_seals_cancelled_without_an_invented_answer() {
     let registry = registry();
     let mut model = Scripted::new(vec![ModelReply::Final("never".to_owned())]);

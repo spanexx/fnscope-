@@ -6,6 +6,7 @@
 use crate::assistant::{AssistantBackend, AssistantMessage, BackendReply, TurnUsage};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Longest rendered transcript kept in the model prompt; oldest text is trimmed first.
 const MAX_TRANSCRIPT_CHARS: usize = 240_000;
@@ -29,6 +30,8 @@ pub struct FenceModel {
     last_image_signature: Option<String>,
     /// Model and token usage accumulated across this turn's backend calls.
     usage: Arc<Mutex<TurnUsage>>,
+    /// Optional per-step trace sink; `None` keeps tracing off.
+    tracer: Option<Arc<crate::agent::trace::Tracer>>,
 }
 
 impl FenceModel {
@@ -51,19 +54,75 @@ impl FenceModel {
             mode: "build".to_owned(),
             last_image_signature: None,
             usage,
+            tracer: None,
         }
     }
 
-    /// Adds the backend's latest model/token report to the turn total.
-    fn record_usage(&self) {
-        let Some(observed) = self.backend.last_usage() else {
+    /// Attaches a tracer so every model step records its usage and outcome.
+    pub fn with_tracer(mut self, tracer: Arc<crate::agent::trace::Tracer>) -> Self {
+        self.tracer = Some(tracer);
+        self
+    }
+
+    /// Records one model step: merges observed usage once and traces the outcome.
+    ///
+    /// The merge happens whether or not a tracer is attached, so tracing never
+    /// changes the turn's token totals. A failed call still leaves a trace row
+    /// with its error and duration even when the provider reported no usage.
+    fn record_step(&self, started: Instant, outcome: &str, error: Option<&str>) {
+        // A failed call can leave the previous step's usage in the backend slot;
+        // only merge on success so stale counts never double-count the turn.
+        let observed = if outcome == "ok" {
+            self.backend.last_usage()
+        } else {
+            None
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let finish_reason = observed
+            .as_ref()
+            .and_then(|usage| usage.finish_reason.clone());
+        let model = observed.as_ref().and_then(|usage| usage.model.clone());
+        let tokens = observed
+            .as_ref()
+            .map(|usage| usage.usage.clone())
+            .unwrap_or_default();
+        if let Some(observed) = observed {
+            let mut accumulated = self
+                .usage
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            accumulated.merge(observed);
+        }
+        let Some(tracer) = self.tracer.as_ref() else {
             return;
         };
-        let mut accumulated = self
-            .usage
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        accumulated.merge(observed);
+        let error_text = error.map(|error| error.chars().take(300).collect::<String>());
+        let error_suffix = error_text
+            .as_deref()
+            .map(|error| format!(" error={error}"))
+            .unwrap_or_default();
+        let message = format!(
+            "finish_reason={} completion_tokens={} reasoning_tokens={} duration_ms={duration_ms} outcome={outcome}{error_suffix}",
+            finish_reason.as_deref().unwrap_or("unknown"),
+            tokens.output_tokens + tokens.reasoning_tokens,
+            tokens.reasoning_tokens,
+        );
+        tracer.record(
+            "model.step",
+            message,
+            Some(serde_json::json!({
+                "outcome": outcome,
+                "model": model,
+                "finishReason": finish_reason,
+                "inputTokens": tokens.input_tokens,
+                "outputTokens": tokens.output_tokens,
+                "reasoningTokens": tokens.reasoning_tokens,
+                "cachedTokens": tokens.cached_tokens,
+                "totalTokens": tokens.total_tokens,
+                "durationMs": duration_ms,
+                "error": error_text,
+            })),
+        );
     }
 }
 
@@ -74,9 +133,10 @@ impl AgentModel for FenceModel {
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
     ) -> Result<ModelReply, String> {
+        let started = Instant::now();
         let images = self.take_transcript_images(transcript);
         let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools_with_images(
+        let result = self.backend.answer_with_tools_with_images(
             &self.system,
             &self.history,
             &prompt,
@@ -86,9 +146,12 @@ impl AgentModel for FenceModel {
                 .map(ToolSpec::to_openai)
                 .collect::<Vec<_>>(),
             &images,
-        )?;
-        self.record_usage();
-        self.interpret(raw)
+        );
+        match &result {
+            Ok(_) => self.record_step(started, "ok", None),
+            Err(error) => self.record_step(started, "error", Some(error)),
+        }
+        self.interpret(result?)
     }
 
     fn complete_streaming(
@@ -98,9 +161,10 @@ impl AgentModel for FenceModel {
         advertised: &[ToolSpec],
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ModelReply, String> {
+        let started = Instant::now();
         let images = self.take_transcript_images(transcript);
         let prompt = self.prompt(transcript, capabilities, advertised);
-        let raw = self.backend.answer_with_tools_streaming_with_images(
+        let result = self.backend.answer_with_tools_streaming_with_images(
             &self.system,
             &self.history,
             &prompt,
@@ -111,9 +175,12 @@ impl AgentModel for FenceModel {
                 .collect::<Vec<_>>(),
             &images,
             on_delta,
-        )?;
-        self.record_usage();
-        self.interpret(raw)
+        );
+        match &result {
+            Ok(_) => self.record_step(started, "ok", None),
+            Err(error) => self.record_step(started, "error", Some(error)),
+        }
+        self.interpret(result?)
     }
 
     fn set_mode(&mut self, mode: &str) {
@@ -158,6 +225,9 @@ impl FenceModel {
     }
 
     /// Renders the bounded prompt for one step; both complete paths share it.
+    ///
+    /// The `Callable now` line stays last so a `tools.discover` call only changes
+    /// the tail, never the cached conversation prefix.
     fn prompt(
         &self,
         transcript: &[TranscriptMessage],
@@ -210,11 +280,11 @@ impl FenceModel {
              callable list, call `tools.discover` with {{\"tools\":[\"name\"]}}. Use only the \
              native tool-calling interface; never emit a fenced action block. The final answer \
              must be only the answer; do not repeat the plan, numbered steps or internal notes in \
-             it. State results only from tool observations.\n\nCallable now: {}\n\n{}",
+             it. State results only from tool observations.\n\n{}\n\nCallable now: {}",
             clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS),
             directory,
-            active,
-            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
+            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS),
+            active
         )
     }
 
@@ -379,6 +449,7 @@ mod tests {
                         total_tokens: 15,
                         ..crate::assistant::AssistantUsage::default()
                     },
+                    finish_reason: None,
                 })
             }
         }
@@ -457,5 +528,139 @@ mod tests {
         assert_eq!(clipped.chars().count(), MAX_CONTEXT_CHARS);
         let small = clip_keep_head("short context", MAX_CONTEXT_CHARS);
         assert_eq!(small, "short context");
+    }
+
+    #[test]
+    fn prompt_puts_the_callable_line_after_the_conversation() {
+        struct UnusedBackend;
+        impl AssistantBackend for UnusedBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+        }
+        let model = FenceModel::new(
+            Arc::new(UnusedBackend),
+            "sys".to_owned(),
+            Vec::new(),
+            "CONTEXT-HEAD".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let transcript = vec![TranscriptMessage::user("conversation-marker")];
+        let capabilities = vec![ToolSpec::object("read_file", "Read a file", &[])];
+        let advertised = vec![ToolSpec::object("read_file", "Read a file", &[])];
+        let prompt = model.prompt(&transcript, &capabilities, &advertised);
+        let context = prompt.find("CONTEXT-HEAD").expect("context");
+        let conversation = prompt.find("conversation-marker").expect("conversation");
+        let callable = prompt.find("Callable now:").expect("callable line");
+        assert!(
+            context < conversation,
+            "context stays ahead of the conversation"
+        );
+        assert!(conversation < callable, "callable line is the tail");
+        assert!(prompt[callable..].contains("read_file"));
+    }
+
+    #[test]
+    fn fence_model_with_tracer_records_each_model_step() {
+        struct TraceBackend;
+        impl AssistantBackend for TraceBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+
+            fn answer_with_tools(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                _tools: &[serde_json::Value],
+            ) -> Result<BackendReply, String> {
+                Ok(BackendReply::Text {
+                    text: "ok".to_owned(),
+                    reasoning: None,
+                })
+            }
+
+            fn last_usage(&self) -> Option<crate::assistant::BackendUsage> {
+                Some(crate::assistant::BackendUsage {
+                    model: Some("model-trace".to_owned()),
+                    usage: crate::assistant::AssistantUsage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        reasoning_tokens: 2,
+                        cached_tokens: 3,
+                        total_tokens: 20,
+                    },
+                    finish_reason: Some("tool_calls".to_owned()),
+                })
+            }
+        }
+        use fnscope_store::Store;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "fnscope-model-trace-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        store
+            .open_agent_scope("s1", &session.id, 1, None, "build", "Execution Scope")
+            .expect("scope");
+        let tracer = Arc::new(crate::agent::trace::Tracer::new(
+            Arc::clone(&store),
+            session.id.clone(),
+            "s1",
+            None,
+        ));
+        let usage = Arc::new(Mutex::new(TurnUsage::default()));
+        let mut model = FenceModel::new(
+            Arc::new(TraceBackend),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::clone(&usage),
+        )
+        .with_tracer(Arc::clone(&tracer));
+        let transcript = vec![TranscriptMessage::user("hi")];
+        model.complete(&transcript, &[], &[]).expect("complete");
+        let rows = store
+            .list_agent_traces(&session.id, "s1", 0)
+            .expect("traces");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].stage, "model.step");
+        assert!(rows[0].message.contains("finish_reason=tool_calls"));
+        assert!(rows[0].message.contains("completion_tokens=7"));
+        assert!(rows[0].message.contains("outcome=ok"));
+        let data: serde_json::Value =
+            serde_json::from_str(rows[0].data_json.as_deref().expect("data")).expect("json");
+        assert_eq!(data["finishReason"], "tool_calls");
+        assert_eq!(data["inputTokens"], 10);
+        assert_eq!(data["outputTokens"], 5);
+        assert_eq!(data["reasoningTokens"], 2);
+        let total = usage.lock().expect("usage").clone();
+        assert_eq!(total.usage.input_tokens, 10);
+        assert_eq!(total.usage.output_tokens, 5);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
