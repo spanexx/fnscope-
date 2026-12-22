@@ -1176,6 +1176,13 @@ pub enum BackendReply {
     },
 }
 
+/// Exact error a backend without native message replay returns.
+///
+/// Callers compare against it to fall back to the flattened transcript path
+/// without hiding a real provider error.
+pub(crate) const NATIVE_MESSAGES_UNSUPPORTED: &str =
+    "native messages are unsupported by this backend";
+
 /// One model backend; tests inject a fake.
 pub trait AssistantBackend: Send + Sync {
     /// Answers one question with the fixed system prompt, prior turns and an
@@ -1225,6 +1232,28 @@ pub trait AssistantBackend: Send + Sync {
     ) -> Result<BackendReply, String> {
         let fallback = images.last().map(String::as_str).or(image);
         self.answer_with_tools(system, history, prompt, fallback, tools)
+    }
+
+    /// Answers one prepared OpenAI-style message list with native tools.
+    ///
+    /// The default backend has no native replay; returning the exact
+    /// unsupported error lets the caller keep the legacy transcript path.
+    fn answer_with_messages_with_tools(
+        &self,
+        _messages: Vec<serde_json::Value>,
+        _tools: &[serde_json::Value],
+    ) -> Result<BackendReply, String> {
+        Err(NATIVE_MESSAGES_UNSUPPORTED.to_owned())
+    }
+
+    /// Streaming variant of [`Self::answer_with_messages_with_tools`].
+    fn answer_with_messages_streaming(
+        &self,
+        _messages: Vec<serde_json::Value>,
+        _tools: &[serde_json::Value],
+        _on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        Err(NATIVE_MESSAGES_UNSUPPORTED.to_owned())
     }
 
     /// Streams provider reasoning/content fragments before returning the reply.
@@ -1462,6 +1491,47 @@ impl OpenAiAssistant {
         self.apply_output_limit(&mut body);
         body
     }
+
+    /// Sends one prepared message list through the non-streaming chat path.
+    ///
+    /// Both the legacy prompt builder and the native message replay share it,
+    /// so parsing, logging and usage recording can never drift apart.
+    fn answer_with_messages_body(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+    ) -> Result<BackendReply, String> {
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let body = self.chat_body(messages, tools);
+        let response = self.post_chat(&url, &body, None)?;
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|error| format!("could not read assistant response: {error}"))?;
+        self.record_body_usage(&text);
+        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let finish_reason = parsed
+            .as_ref()
+            .and_then(finish_reason_of)
+            .unwrap_or("")
+            .to_owned();
+        let observed = parsed.as_ref().and_then(usage_from_body);
+        match parse_chat_body(&text) {
+            Ok(reply) => {
+                log_reply_line(&finish_reason, observed.as_ref(), "ok");
+                Ok(reply)
+            }
+            Err(error) => {
+                let outcome = if error.contains("empty answer") {
+                    "empty"
+                } else {
+                    "error"
+                };
+                log_reply_line(&finish_reason, observed.as_ref(), outcome);
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Generates one stable id per process for session-aware gateways.
@@ -1646,36 +1716,15 @@ impl AssistantBackend for OpenAiAssistant {
         let mut all_images: Vec<&str> = image.into_iter().collect();
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
-        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-        let body = self.chat_body(messages, tools);
-        let response = self.post_chat(&url, &body, None)?;
-        let text = response
-            .into_body()
-            .read_to_string()
-            .map_err(|error| format!("could not read assistant response: {error}"))?;
-        self.record_body_usage(&text);
-        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
-        let finish_reason = parsed
-            .as_ref()
-            .and_then(finish_reason_of)
-            .unwrap_or("")
-            .to_owned();
-        let observed = parsed.as_ref().and_then(usage_from_body);
-        match parse_chat_body(&text) {
-            Ok(reply) => {
-                log_reply_line(&finish_reason, observed.as_ref(), "ok");
-                Ok(reply)
-            }
-            Err(error) => {
-                let outcome = if error.contains("empty answer") {
-                    "empty"
-                } else {
-                    "error"
-                };
-                log_reply_line(&finish_reason, observed.as_ref(), outcome);
-                Err(error)
-            }
-        }
+        self.answer_with_messages_body(messages, tools)
+    }
+
+    fn answer_with_messages_with_tools(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+    ) -> Result<BackendReply, String> {
+        self.answer_with_messages_body(messages, tools)
     }
 
     fn answer_with_tools_streaming(
@@ -1744,6 +1793,43 @@ impl AssistantBackend for OpenAiAssistant {
             }
             // Anything else is already visible to the user and must not be
             // re-sent as a second full request.
+            Err(error) => Err(error),
+        }
+    }
+
+    fn answer_with_messages_streaming(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
+        // Same guard as the legacy wrapper: only retry a stream that produced
+        // no output at all, so a rejected `stream` flag still answers once.
+        let deltas = std::cell::Cell::new(0usize);
+        let mut counted = |text: &str| {
+            if !text.is_empty() {
+                deltas.set(deltas.get() + 1);
+            }
+            on_delta(text);
+        };
+        match self.stream_with_messages(messages.clone(), tools, &mut counted) {
+            Ok(reply) => Ok(reply),
+            Err(error) if deltas.get() == 0 && !error.contains("empty answer") => {
+                eprintln!(
+                    "assistant stream failed before any output ({error}); retrying without streaming"
+                );
+                let reply = self.answer_with_messages_with_tools(messages, tools)?;
+                let text = match &reply {
+                    BackendReply::Text { text, reasoning } => reasoning.as_deref().unwrap_or(text),
+                    BackendReply::ToolCalls {
+                        text, reasoning, ..
+                    } => reasoning.as_deref().unwrap_or(text),
+                };
+                if !text.trim().is_empty() {
+                    on_delta(text);
+                }
+                Ok(reply)
+            }
             Err(error) => Err(error),
         }
     }
@@ -1891,6 +1977,19 @@ impl OpenAiAssistant {
         let mut all_images: Vec<&str> = image.into_iter().collect();
         all_images.extend(images.iter().map(String::as_str));
         let messages = build_messages_with_images(system, history, prompt, &all_images);
+        self.stream_with_messages(messages, tools, on_delta)
+    }
+
+    /// Streams one prepared message list through the SSE chat path.
+    ///
+    /// The legacy prompt builder and the native replay share it so stream
+    /// options, usage recording and logging stay identical on both paths.
+    fn stream_with_messages(
+        &self,
+        messages: Vec<serde_json::Value>,
+        tools: &[serde_json::Value],
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<BackendReply, String> {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut body = chat_stream_body(&self.model, messages, tools);
         self.apply_model_options(&mut body);
@@ -3289,5 +3388,34 @@ mod tests {
         let mut wrong = raw;
         wrong["selection"]["edgeIds"] = serde_json::json!("not-an-array");
         assert!(serde_json::from_value::<ScreenSnapshot>(wrong).is_err());
+    }
+
+    #[test]
+    fn a_backend_without_native_replay_reports_the_exact_unsupported_error() {
+        struct Plain;
+        impl AssistantBackend for Plain {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Ok("plain".to_owned())
+            }
+        }
+        let backend = Plain;
+        assert_eq!(
+            backend
+                .answer_with_messages_with_tools(Vec::new(), &[])
+                .expect_err("native messages are unsupported"),
+            NATIVE_MESSAGES_UNSUPPORTED
+        );
+        assert_eq!(
+            backend
+                .answer_with_messages_streaming(Vec::new(), &[], &mut |_| {})
+                .expect_err("native streaming is unsupported"),
+            NATIVE_MESSAGES_UNSUPPORTED
+        );
     }
 }

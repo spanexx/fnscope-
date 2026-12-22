@@ -348,9 +348,12 @@ pub fn run<M: AgentModel, S: EventSink>(
         {
             continue;
         }
-        if !text.trim().is_empty() {
-            transcript.push(TranscriptMessage::assistant(text.clone()));
-        }
+        // One assistant message per tool-call step, even with empty prose:
+        // native replay needs the call ids before their tool results.
+        transcript.push(TranscriptMessage::assistant_with_calls(
+            text.clone(),
+            calls.clone(),
+        ));
         if calls.is_empty() {
             sink.emit(AgentEvent::FinalReply {
                 content: text.clone(),
@@ -383,7 +386,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                         retryable: true,
                     });
                     signatures.push(call_signature(&call, "invalid"));
-                    transcript.push(TranscriptMessage::tool(message));
+                    transcript.push(TranscriptMessage::tool_for(&call, message));
                     continue;
                 }
             }
@@ -422,9 +425,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                             child_scope_id: None,
                             output: Some(output.clone()),
                         });
-                        transcript.push(TranscriptMessage::tool(format!(
-                            "todo_write: ok -> {summary} | data={output}"
-                        )));
+                        transcript.push(TranscriptMessage::tool_for(
+                            &call,
+                            format!("todo_write: ok -> {summary} | data={output}"),
+                        ));
                         if !tasks_complete_nudged
                             && !tasks.is_empty()
                             && tasks.iter().all(|task| task.status == "completed")
@@ -446,7 +450,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                             error: error.clone(),
                             retryable: true,
                         });
-                        transcript.push(TranscriptMessage::tool(format!("todo_write: {error}")));
+                        transcript.push(TranscriptMessage::tool_for(
+                            &call,
+                            format!("todo_write: {error}"),
+                        ));
                         signatures.push(call_signature(&call, "invalid"));
                     }
                 }
@@ -470,9 +477,10 @@ pub fn run<M: AgentModel, S: EventSink>(
                     child_scope_id: None,
                     output: Some(output.clone()),
                 });
-                transcript.push(TranscriptMessage::tool(format!(
-                    "tools.discover: ok -> {summary} | data={output}"
-                )));
+                transcript.push(TranscriptMessage::tool_for(
+                    &call,
+                    format!("tools.discover: ok -> {summary} | data={output}"),
+                ));
                 signatures.push(call_signature(&call, "ok"));
                 continue;
             }
@@ -489,7 +497,7 @@ pub fn run<M: AgentModel, S: EventSink>(
                     error: message.clone(),
                     retryable: true,
                 });
-                transcript.push(TranscriptMessage::tool(message));
+                transcript.push(TranscriptMessage::tool_for(&call, message));
                 signatures.push(call_signature(&call, "not-loaded"));
                 continue;
             }
@@ -638,7 +646,12 @@ pub fn run<M: AgentModel, S: EventSink>(
                                 message.push('\n');
                                 message.push_str(line);
                             }
-                            transcript.push(TranscriptMessage::tool(message));
+                            // A diagnostic is follow-up system context, not a
+                            // second tool result for the same call id.
+                            transcript.push(TranscriptMessage::system(format!(
+                                "Tool {} diagnostic: {message}",
+                                call.name
+                            )));
                         }
                     }
                 }
@@ -677,7 +690,8 @@ pub fn run<M: AgentModel, S: EventSink>(
                     retryable,
                 });
             }
-            transcript.push(TranscriptMessage::tool_with_content(
+            transcript.push(TranscriptMessage::tool_for_with_content(
+                &call,
                 observation.transcript(),
                 observation.content.clone(),
             ));
