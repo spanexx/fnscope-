@@ -11,6 +11,7 @@ pub enum ToolMode {
     Mcp,
     Cli,
     Both,
+    Code,
 }
 
 impl ToolMode {
@@ -19,16 +20,18 @@ impl ToolMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "cli" => Self::Cli,
             "both" => Self::Both,
+            "code" => Self::Code,
             _ => Self::Mcp,
         }
     }
 
-    /// Stable lowercase name (`mcp`, `cli`, `both`).
+    /// Stable lowercase name (`mcp`, `cli`, `both`, `code`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mcp => "mcp",
             Self::Cli => "cli",
             Self::Both => "both",
+            Self::Code => "code",
         }
     }
 }
@@ -125,12 +128,32 @@ apply: run `fnscope --help` before guessing a subcommand, pass structured JSON b
 screen/UI tools remain available through MCP."
 }
 
+/// Code Mode interface: one `code.run` tool and a script-level SDK.
+fn code_interface() -> &'static str {
+    "Code Mode tool interface:\n\
+- The only tool is `code.run`. Prefer ONE comprehensive script for the whole task or major \
+phase: chain every call with `await`, keep ids in variables and `return` only a concise \
+summary. Do not use one tiny script per tool call; dozens of `await` calls in one script are \
+cheap and keep the conversation short.\n\
+- Inside the script `fnscope` is bound: `await fnscope.<namespace>.<tool>(args)` calls a real \
+fnscope tool (for example `await fnscope.blueprint.upsertSchema({ schema })`), \
+`fnscope.call(name, args)` is the exact-name escape hatch, `await fnscope.describe(name)` returns \
+one compact schema and `fnscope.list()` lists available names. Use `describe` only when a \
+validation error leaves the argument shape unclear; never return raw schema dumps or whole lists.\n\
+- Keep intermediate payloads inside the script: summarize or filter them before returning. \
+No filesystem or network imports and no child processes; every effect goes through fnscope.\n\
+- Plan mode, access level, permissions and the UI bridge still apply to each nested call. A \
+denial or error rejects that call with `kind`, `message`, `summary` and sometimes `hint`; read it, \
+adjust, and never claim a call succeeded without its result."
+}
+
 /// Selects the transport section for one tool interface.
 fn tool_interface(tool_mode: ToolMode) -> &'static str {
     match tool_mode {
         ToolMode::Mcp => mcp_interface(),
         ToolMode::Cli => cli_interface(),
         ToolMode::Both => both_interface(),
+        ToolMode::Code => code_interface(),
     }
 }
 
@@ -319,17 +342,31 @@ mod tests {
         assert_eq!(ToolMode::from_setting("mcp"), ToolMode::Mcp);
         assert_eq!(ToolMode::from_setting("cli"), ToolMode::Cli);
         assert_eq!(ToolMode::from_setting("both"), ToolMode::Both);
+        assert_eq!(ToolMode::from_setting("code"), ToolMode::Code);
         assert_eq!(ToolMode::from_setting("  CLI "), ToolMode::Cli);
         assert_eq!(ToolMode::from_setting(""), ToolMode::Mcp);
         assert_eq!(ToolMode::from_setting("shell"), ToolMode::Mcp);
-        for mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both] {
+        for mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
             assert_eq!(ToolMode::from_setting(mode.as_str()), mode);
         }
     }
 
     #[test]
+    fn code_guidance_teaches_the_single_script_tool() {
+        let code = native_guidance_for("build", false, ToolMode::Code);
+        assert!(code.contains("code.run"));
+        assert!(code.contains("fnscope"));
+        assert!(code.contains("fnscope.describe"));
+        assert!(code.contains("fnscope.list"));
+        assert!(code.contains("No filesystem or network imports"));
+        assert!(code.contains("Mode: build"));
+        assert!(!code.contains("tools.discover"));
+        assert!(!code.contains("fnscope_"));
+    }
+
+    #[test]
     fn plan_mode_appends_the_plan_paragraph_in_every_tool_mode() {
-        for tool_mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both] {
+        for tool_mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
             let plan = native_guidance_for("plan", false, tool_mode);
             assert!(plan.contains("Mode: plan"), "{tool_mode:?}");
             assert!(!plan.contains("Mode: build"), "{tool_mode:?}");

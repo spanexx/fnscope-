@@ -39,6 +39,8 @@ GROUNDING (audit of this worktree)
 
 LOCKED DECISIONS
 
+All decisions below are recorded as [agent decision], each with WHY and SOURCE.
+
 [A-CM1] Add `code` as a fourth Tool Mode value (`mcp|cli|both|code`); the saved default stays
 `mcp`.
 WHY: code mode is unproven until the A/B run passes; legacy users must see zero change and

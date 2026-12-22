@@ -3512,6 +3512,9 @@ async fn answer_in_scope(
                 image: image.clone(),
                 mode: mode.to_owned(),
                 access: access.to_owned(),
+                // The same effective value the guidance and OpenCode runtime see,
+                // so a saved `code` selection reaches the built-in registry.
+                tool_mode: state.opencode.tool_mode(),
                 cancel: cancel.clone(),
                 rescan: Some(Arc::clone(&state.rescan)),
                 project_scope_id: scope.id.clone(),

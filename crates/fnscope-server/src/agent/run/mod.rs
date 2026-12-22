@@ -12,6 +12,7 @@ mod tests;
 use child::ChildHarness;
 use sink::StoreSink;
 
+use crate::agent::code_mode::{CodeContext, CodeEntryGate, CodeTool};
 use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
@@ -57,6 +58,8 @@ pub struct TurnInput {
     pub mode: String,
     /// `full` or `limited`, applied to the permission policy.
     pub access: String,
+    /// Effective tool interface: `mcp`, `cli`, `both` or `code`.
+    pub tool_mode: String,
     /// Model backend shared with the archived layers.
     pub backend: Arc<dyn AssistantBackend>,
     /// System prompt built from the archived session.
@@ -140,6 +143,14 @@ pub fn run_turn_with_ui(
         .and_then(|tasks| serde_json::from_value::<Vec<fnscope_agent::TaskItem>>(tasks).ok())
         .unwrap_or_default();
 
+    // Code Mode lends the host state its nested registry cannot rebuild from
+    // the registry alone; every other mode leaves it absent.
+    let code_context = (input.tool_mode == "code").then(|| CodeContext {
+        session_id: input.session_id.clone(),
+        access: input.access.clone(),
+        rescan: input.rescan.clone(),
+        project_scope_id: input.project_scope_id.clone(),
+    });
     // The parent is the only scope that may delegate; children get no `task`
     // tool, so delegation depth is exactly one.
     let harness: Arc<dyn ExternalHarness> = Arc::new(ChildHarness {
@@ -177,6 +188,8 @@ pub fn run_turn_with_ui(
         input.cancel.clone(),
         initial_tasks,
         ui,
+        &input.tool_mode,
+        code_context,
     )?;
 
     // The bridge executes every tool inside the turn; nothing is archived for a
@@ -253,25 +266,38 @@ fn execute_scope_with_ui(
     cancel: fnscope_agent::CancelToken,
     initial_tasks: Vec<fnscope_agent::TaskItem>,
     ui: Arc<dyn UiBridgeTransport>,
+    tool_mode: &str,
+    code_context: Option<CodeContext>,
 ) -> anyhow::Result<(fnscope_agent::ControllerOutcome, bool, TurnUsage)> {
     let started = Instant::now();
     let annotation_turn =
         question.contains("@annotation") || context.contains("Annotation context (");
     let harness = harness.filter(|_| !annotation_turn);
-    let registry = build_registry(
+    let registry = build_registry_with_code(
         scope_id,
         root,
         terminal,
         store,
         mode,
-        "mcp",
+        tool_mode,
         annotation_turn,
         harness,
         ui,
         &cancel,
+        code_context,
     );
+    // `code.run` has no effect of its own, so it must start even in plan mode;
+    // every other call, including flow steps re-entered through this gate,
+    // still evaluates the real plan/access policy.
     let mut gate =
         ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
+    let mut code_entry;
+    let gate: &mut dyn fnscope_agent::PermissionGate = if tool_mode == "code" {
+        code_entry = CodeEntryGate::new(&mut gate);
+        &mut code_entry
+    } else {
+        &mut gate
+    };
     let usage = Arc::new(Mutex::new(TurnUsage::default()));
     let tracer = Arc::new(crate::agent::trace::Tracer::new(
         Arc::clone(store),
@@ -282,7 +308,7 @@ fn execute_scope_with_ui(
     tracer.record(
         "turn.start",
         format!(
-            "runtime=builtin mode={mode} access={access} project={} question_chars={}",
+            "runtime=builtin mode={mode} access={access} tool_mode={tool_mode} project={} question_chars={}",
             root.display(),
             question.chars().count()
         ),
@@ -290,6 +316,7 @@ fn execute_scope_with_ui(
             "runtime": "builtin",
             "mode": mode,
             "access": access,
+            "toolMode": tool_mode,
             "source": "builtin",
             "assistantSeq": assistant_seq,
             "root": root.to_string_lossy(),
@@ -315,7 +342,7 @@ fn execute_scope_with_ui(
         question,
         &mut model,
         &registry,
-        &mut gate,
+        gate,
         &mut sink,
         &mut CommandDiagnostics::new(root.to_path_buf(), Arc::clone(store)),
         &ControllerConfig {
@@ -375,6 +402,39 @@ pub(crate) fn build_registry(
     harness: Option<Arc<dyn ExternalHarness>>,
     ui: Arc<dyn UiBridgeTransport>,
     cancel: &fnscope_agent::CancelToken,
+) -> ToolRegistry {
+    build_registry_with_code(
+        scope_id,
+        root,
+        terminal,
+        store,
+        mode,
+        tool_mode,
+        annotation_turn,
+        harness,
+        ui,
+        cancel,
+        None,
+    )
+}
+
+/// Builds a registry, optionally adding the Code Mode entry.
+///
+/// `code` is `None` for every nested registry, which is what makes `code.run`
+/// non-recursive. The outer Code Mode turn passes the host context it needs.
+#[allow(clippy::too_many_arguments)]
+fn build_registry_with_code(
+    scope_id: &str,
+    root: &Path,
+    terminal: &Arc<crate::terminal::SessionRegistry>,
+    store: &Arc<Store>,
+    mode: &str,
+    tool_mode: &str,
+    annotation_turn: bool,
+    harness: Option<Arc<dyn ExternalHarness>>,
+    ui: Arc<dyn UiBridgeTransport>,
+    cancel: &fnscope_agent::CancelToken,
+    code: Option<CodeContext>,
 ) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     // Catalog first so its richer JSON Schemas win over the terse specs carried
@@ -493,6 +553,20 @@ pub(crate) fn build_registry(
     }
     if let Some(harness) = harness.filter(|_| !annotation_turn) {
         registry.register(Box::new(TaskTool::new(harness)));
+    }
+    // Code Mode adds exactly one model-facing tool; its nested registry is
+    // built without this context, so a script cannot re-enter Code Mode.
+    if let Some(code) = code.filter(|_| tool_mode == "code" && !annotation_turn) {
+        registry.register(Box::new(CodeTool::new(
+            scope_id,
+            root.to_path_buf(),
+            Arc::clone(terminal),
+            Arc::clone(store),
+            mode,
+            Arc::clone(&ui),
+            cancel.clone(),
+            code,
+        )));
     }
     // Attach control-plane handlers after every spec exists; discovery must see
     // the one registry, never a second advertised catalog.

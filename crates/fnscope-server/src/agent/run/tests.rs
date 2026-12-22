@@ -114,6 +114,7 @@ fn a_turn_reads_then_archives_a_final_reply_and_seals_the_scope() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
         history: Vec::new(),
@@ -213,6 +214,7 @@ fn read_file_failure_is_an_observation_not_a_claim() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
         history: Vec::new(),
@@ -377,6 +379,7 @@ fn native_tool_calls_for_blueprint_are_validated_and_executed_without_a_fence() 
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        tool_mode: "mcp".to_owned(),
         backend: Arc::new(Native {
             calls: std::sync::atomic::AtomicUsize::new(0),
         }),
@@ -476,6 +479,7 @@ fn plan_mode_denies_a_server_mutation() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "plan".to_owned(),
         access: "full".to_owned(),
+        tool_mode: "mcp".to_owned(),
         backend,
         system: "system".to_owned(),
         history: Vec::new(),
@@ -760,6 +764,7 @@ fn a_task_call_spawns_a_nested_scope_and_returns_its_summary() {
         terminal: std::sync::Arc::new(crate::terminal::SessionRegistry::new()),
         mode: "build".to_owned(),
         access: "full".to_owned(),
+        tool_mode: "mcp".to_owned(),
         backend: Arc::new(Delegating {
             parent_calls: std::sync::atomic::AtomicUsize::new(0),
         }),
@@ -1061,6 +1066,75 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn code_mode_registers_code_run_only_with_a_code_context() {
+    let root = temp_root();
+    let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+    let terminal = Arc::new(crate::terminal::SessionRegistry::new());
+    let ui: Arc<dyn UiBridgeTransport> = Arc::new(MockBridge::new(Vec::<MockResponse>::new()));
+    let cancel = fnscope_agent::CancelToken::new();
+    let plain = build_registry(
+        "s2",
+        &root,
+        &terminal,
+        &store,
+        "build",
+        "code",
+        false,
+        None,
+        Arc::clone(&ui),
+        &cancel,
+    );
+    assert!(
+        !plain.contains("code.run"),
+        "a registry without Code context must never re-enter Code Mode"
+    );
+    let context = CodeContext {
+        session_id: "as_test".to_owned(),
+        access: "full".to_owned(),
+        rescan: None,
+        project_scope_id: String::new(),
+    };
+    let with_code = build_registry_with_code(
+        "s2",
+        &root,
+        &terminal,
+        &store,
+        "build",
+        "code",
+        false,
+        None,
+        ui,
+        &cancel,
+        Some(context.clone()),
+    );
+    let spec = with_code.spec("code.run").expect("code.run spec");
+    assert_eq!(spec.parameters["required"], json!(["code"]));
+    assert!(with_code.is_executable("code.run"));
+    assert!(
+        with_code.contains("blueprint.upsertSchema"),
+        "the script registry keeps every normal tool"
+    );
+    let legacy = build_registry_with_code(
+        "s2",
+        &root,
+        &terminal,
+        &store,
+        "build",
+        "mcp",
+        false,
+        None,
+        Arc::new(MockBridge::new(Vec::<MockResponse>::new())),
+        &cancel,
+        Some(context),
+    );
+    assert!(
+        !legacy.contains("code.run"),
+        "only the code tool mode registers code.run"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 struct AckBridge {
     commands: Mutex<Vec<UiCommand>>,
 }
@@ -1184,6 +1258,8 @@ fn ui_calls_are_bridged_acknowledged_and_observed_once_without_blocking_final() 
         fnscope_agent::CancelToken::new(),
         Vec::new(),
         bridge.clone(),
+        "mcp",
+        None,
     )
     .expect("turn");
 
@@ -1420,6 +1496,8 @@ fn mock_bridge_headless_turn_mixes_backend_and_frontend_tools_and_seals_final() 
         fnscope_agent::CancelToken::new(),
         Vec::new(),
         bridge.clone(),
+        "mcp",
+        None,
     )
     .expect("turn");
 

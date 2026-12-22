@@ -38,7 +38,14 @@ const CORE_TOOLS: [&str; 29] = [
 ];
 
 /// Resolves the always-available specs in directory order.
+///
+/// Code Mode is a closed world: when the registry carries `code.run`, that one
+/// tool is the whole model-facing surface and progressive discovery happens
+/// inside the script instead.
 pub(super) fn core_tools(registry: &ToolRegistry) -> Vec<ToolSpec> {
+    if let Some(spec) = registry.spec("code.run") {
+        return vec![spec.clone()];
+    }
     let core: Vec<ToolSpec> = CORE_TOOLS
         .iter()
         .filter_map(|name| registry.spec(name).cloned())
@@ -148,5 +155,22 @@ mod tests {
         );
         assert!(found.is_empty());
         assert_eq!(missing, vec!["no.such.tool".to_owned()]);
+    }
+
+    #[test]
+    fn code_run_is_the_only_core_tool_when_it_is_registered() {
+        let mut registry = registry_with(&["tools.discover", "todo_write", "code.run", "task"]);
+        registry.advertise("code.run");
+        let core = core_tools(&registry);
+        assert_eq!(core.len(), 1);
+        assert_eq!(core[0].name, "code.run");
+        // Legacy registries keep the historical directory behavior.
+        let legacy = registry_with(&["tools.discover", "todo_write", "task"]);
+        let names: Vec<String> = core_tools(&legacy)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert!(names.contains(&"tools.discover".to_owned()));
+        assert!(names.contains(&"task".to_owned()));
     }
 }
