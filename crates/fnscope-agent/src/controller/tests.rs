@@ -3,6 +3,7 @@
 use super::*;
 use crate::diagnostics::NoDiagnostics;
 use crate::permission::{AllowAll, Effect, PermissionReply};
+use crate::tool::DiscoverHandler;
 use crate::tools::{Tool, ToolResult, ToolSpec};
 use serde_json::json;
 use std::collections::VecDeque;
@@ -71,6 +72,21 @@ impl EventSink for Recorder {
     fn emit(&mut self, event: AgentEvent) {
         self.events.push(event);
     }
+}
+
+/// `(summary, output)` for every successful observation, in emission order.
+fn observations(sink: &Recorder) -> Vec<(String, String)> {
+    sink.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Observation {
+                summary,
+                output: Some(output),
+                ..
+            } => Some((summary.clone(), output.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn registry() -> ToolRegistry {
@@ -270,6 +286,178 @@ fn tools_discover_loads_a_schema_for_the_next_step() {
     assert!(model.transcripts[1].iter().any(|message| {
         message.role == "tool" && message.content.contains("workspace.write_file")
     }));
+}
+
+#[test]
+fn discover_reports_already_loaded_names_without_resending_schemas() {
+    struct Writer;
+    impl Tool for Writer {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object(
+                "workspace.write_file",
+                "Write a file",
+                &[("path", "string", true), ("content", "string", true)],
+            )
+        }
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            ToolResult::done("wrote", call.args.clone())
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register_spec(ToolSpec::object(
+        "tools.discover",
+        "Load schemas",
+        &[("tools", "array", true)],
+    ));
+    registry.register(Box::new(Writer));
+    let discover = |id: &str| ToolCall {
+        id: id.to_owned(),
+        name: "tools.discover".to_owned(),
+        args: json!({ "tools": ["workspace.write_file"] }),
+    };
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Load the writer.".to_owned(),
+            calls: vec![discover("call-1")],
+        },
+        ModelReply::ToolCalls {
+            text: "Load it again.".to_owned(),
+            calls: vec![discover("call-2")],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s2",
+        2,
+        "build",
+        "Write it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Done.");
+    let observed = observations(&sink);
+    assert_eq!(observed.len(), 2);
+    let second: Value = serde_json::from_str(&observed[1].1).expect("second payload");
+    assert_eq!(second["tools"], json!([]));
+    assert_eq!(second["alreadyLoaded"], json!(["workspace.write_file"]));
+    assert!(
+        observed[1]
+            .0
+            .contains("already loaded: workspace.write_file"),
+        "{}",
+        observed[1].0
+    );
+    assert!(observed[1].0.contains("call them directly"));
+    assert!(
+        !observed[1].1.contains("\"parameters\""),
+        "the schema must not be resent: {}",
+        observed[1].1
+    );
+    let last = &model.advertised[2];
+    assert_eq!(
+        last.iter()
+            .filter(|name| name.as_str() == "workspace.write_file")
+            .count(),
+        1,
+        "{last:?}"
+    );
+}
+
+#[test]
+fn discover_partitions_new_and_already_loaded_in_one_call() {
+    struct Writer;
+    impl Tool for Writer {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::object(
+                "workspace.write_file",
+                "Write a file",
+                &[("path", "string", true), ("content", "string", true)],
+            )
+        }
+        fn execute(&self, call: &ToolCall) -> ToolResult {
+            ToolResult::done("wrote", call.args.clone())
+        }
+    }
+    let mut registry = ToolRegistry::new();
+    registry.register_spec(ToolSpec::object(
+        "tools.discover",
+        "Load schemas",
+        &[("tools", "array", true)],
+    ));
+    registry.register(Box::new(Writer));
+    let specs = registry.specs();
+    assert!(registry.register_executor("tools.discover", Box::new(DiscoverHandler::new(specs)),));
+    let mut model = Scripted::new(vec![
+        ModelReply::ToolCalls {
+            text: "Load both.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-1".to_owned(),
+                name: "tools.discover".to_owned(),
+                args: json!({ "tools": ["workspace.write_file", "tools.discover"] }),
+            }],
+        },
+        ModelReply::ToolCalls {
+            text: "Load the writer again.".to_owned(),
+            calls: vec![ToolCall {
+                id: "call-2".to_owned(),
+                name: "tools.discover".to_owned(),
+                args: json!({ "tools": ["workspace.write_file"] }),
+            }],
+        },
+        ModelReply::Final("Done.".to_owned()),
+    ]);
+    let mut sink = Recorder::default();
+    let outcome = run(
+        "s2",
+        2,
+        "build",
+        "Write it",
+        &mut model,
+        &registry,
+        &mut AllowAll,
+        &mut sink,
+        &mut NoDiagnostics,
+        &ControllerConfig::default(),
+    );
+    assert_eq!(outcome.answer, "Done.");
+    let observed = observations(&sink);
+    assert_eq!(observed.len(), 2);
+    let first: Value = serde_json::from_str(&observed[0].1).expect("first payload");
+    assert_eq!(first["tools"].as_array().map(|tools| tools.len()), Some(1));
+    assert_eq!(first["tools"][0]["name"], "workspace.write_file");
+    assert_eq!(first["alreadyLoaded"], json!(["tools.discover"]));
+    assert!(
+        observed[0]
+            .0
+            .contains("loaded 1 new tool schema(s); already loaded: tools.discover"),
+        "{}",
+        observed[0].0
+    );
+    let second: Value = serde_json::from_str(&observed[1].1).expect("second payload");
+    assert_eq!(second["tools"], json!([]));
+    assert_eq!(second["alreadyLoaded"], json!(["workspace.write_file"]));
+    assert!(
+        observed[1]
+            .0
+            .contains("already loaded: workspace.write_file - call them directly"),
+        "{}",
+        observed[1].0
+    );
+    let last = &model.advertised[2];
+    for name in ["tools.discover", "workspace.write_file"] {
+        assert_eq!(
+            last.iter()
+                .filter(|advertised| advertised.as_str() == name)
+                .count(),
+            1,
+            "{name} must be advertised once: {last:?}"
+        );
+    }
 }
 
 #[test]

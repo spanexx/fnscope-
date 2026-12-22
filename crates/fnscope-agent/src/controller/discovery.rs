@@ -52,12 +52,17 @@ pub(super) fn core_tools(registry: &ToolRegistry) -> Vec<ToolSpec> {
     }
 }
 
-/// Loads requested schemas into the active turn and returns their descriptors.
+/// Loads requested schemas into the active turn and partitions them against
+/// what the model already has.
+///
+/// Returns the newly loaded schemas, the names that were already advertised
+/// (their schemas are deliberately not resent) and the names the registry does
+/// not know. Only new specs are appended to `advertised`.
 pub(super) fn discover_schemas(
     registry: &ToolRegistry,
     args: &Value,
     advertised: &mut Vec<ToolSpec>,
-) -> (Vec<Value>, Vec<String>) {
+) -> (Vec<Value>, Vec<String>, Vec<String>) {
     let mut names: Vec<String> = Vec::new();
     match args.get("tools") {
         Some(Value::Array(items)) => {
@@ -78,7 +83,7 @@ pub(super) fn discover_schemas(
         .iter()
         .map(|spec| spec.name.clone())
         .collect();
-    let mut found = Vec::new();
+    let mut entries = Vec::new();
     let mut missing = Vec::new();
     for name in names {
         let Some(canonical) = resolve_tool_name(&name, &known_names) else {
@@ -89,16 +94,66 @@ pub(super) fn discover_schemas(
             missing.push(name);
             continue;
         };
-        if !advertised.iter().any(|entry| entry.name == spec.name) {
-            advertised.push(spec.clone());
+        // Several host spellings can resolve to one tool; advertise it once.
+        if entries
+            .iter()
+            .any(|entry: &Value| entry["name"].as_str() == Some(spec.name.as_str()))
+        {
+            continue;
         }
-        found.push(json!({
+        entries.push(json!({
             "name": spec.name,
             "description": spec.description,
             "parameters": spec.parameters,
         }));
     }
-    (found, missing)
+    let (found, already_loaded) = partition_discovered(&entries, advertised);
+    for entry in &found {
+        if let Some(name) = entry.get("name").and_then(Value::as_str) {
+            if let Some(spec) = registry.spec(name) {
+                advertised.push(spec.clone());
+            }
+        }
+    }
+    (found, already_loaded, missing)
+}
+
+/// Splits discovered schema entries into not-yet-advertised ones and names the
+/// model already has. Read-only: the caller updates `advertised`.
+pub(super) fn partition_discovered(
+    entries: &[Value],
+    advertised: &[ToolSpec],
+) -> (Vec<Value>, Vec<String>) {
+    let mut fresh = Vec::new();
+    let mut already_loaded = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if advertised.iter().any(|spec| spec.name.as_str() == name) {
+            already_loaded.push(name.to_owned());
+        } else {
+            fresh.push(entry.clone());
+        }
+    }
+    (fresh, already_loaded)
+}
+
+/// One-line discovery summary that never repeats a schema the model already has.
+pub(super) fn discovery_summary(new_count: usize, already_loaded: &[String]) -> String {
+    if already_loaded.is_empty() {
+        return format!("loaded {new_count} new tool schema(s)");
+    }
+    if new_count == 0 {
+        return format!(
+            "already loaded: {} - call them directly",
+            already_loaded.join(", ")
+        );
+    }
+    format!(
+        "loaded {new_count} new tool schema(s); already loaded: {}",
+        already_loaded.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -117,7 +172,7 @@ mod tests {
     fn discover_resolves_canonical_and_mcp_prefixed_names() {
         let registry = registry_with(&["blueprint.upsertSchema", "blueprint.upsertDraft"]);
         let mut advertised = Vec::new();
-        let (found, missing) = discover_schemas(
+        let (found, already_loaded, missing) = discover_schemas(
             &registry,
             &json!({
                 "tools": [
@@ -134,19 +189,63 @@ mod tests {
             .collect();
         assert!(names.contains(&"blueprint.upsertSchema"), "{names:?}");
         assert!(names.contains(&"blueprint.upsertDraft"), "{names:?}");
+        assert_eq!(
+            names.len(),
+            2,
+            "aliases must not duplicate a schema: {names:?}"
+        );
+        assert!(already_loaded.is_empty(), "{already_loaded:?}");
         assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(advertised.len(), 2);
     }
 
     #[test]
     fn discover_still_reports_unknown_names() {
         let registry = registry_with(&["blueprint.upsertSchema"]);
         let mut advertised = Vec::new();
-        let (found, missing) = discover_schemas(
+        let (found, already_loaded, missing) = discover_schemas(
             &registry,
             &json!({ "tools": ["no.such.tool"] }),
             &mut advertised,
         );
         assert!(found.is_empty());
+        assert!(already_loaded.is_empty());
         assert_eq!(missing, vec!["no.such.tool".to_owned()]);
+    }
+
+    #[test]
+    fn discover_skips_schemas_that_are_already_advertised() {
+        let registry = registry_with(&["blueprint.upsertSchema"]);
+        let mut advertised = Vec::new();
+        let first = discover_schemas(
+            &registry,
+            &json!({ "tools": ["blueprint.upsertSchema"] }),
+            &mut advertised,
+        );
+        assert_eq!(first.0.len(), 1);
+        assert!(first.1.is_empty());
+        assert_eq!(advertised.len(), 1);
+
+        let second = discover_schemas(
+            &registry,
+            &json!({ "tools": ["blueprint.upsertSchema"] }),
+            &mut advertised,
+        );
+        assert!(second.0.is_empty(), "the schema must not be resent");
+        assert_eq!(second.1, vec!["blueprint.upsertSchema".to_owned()]);
+        assert_eq!(advertised.len(), 1, "the turn set must not grow twice");
+    }
+
+    #[test]
+    fn discovery_summary_names_already_loaded_tools_once() {
+        assert_eq!(
+            discovery_summary(0, &["a".to_owned(), "b".to_owned()]),
+            "already loaded: a, b - call them directly"
+        );
+        assert_eq!(
+            discovery_summary(1, &["b".to_owned()]),
+            "loaded 1 new tool schema(s); already loaded: b"
+        );
+        assert_eq!(discovery_summary(1, &[]), "loaded 1 new tool schema(s)");
     }
 }

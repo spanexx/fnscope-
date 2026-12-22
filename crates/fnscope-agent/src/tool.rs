@@ -765,7 +765,7 @@ impl ToolHandler for DiscoverHandler {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
             "tools.discover",
-            "Load the full JSON Schema for named tools into this turn before calling them.",
+            "Load the full JSON Schema for named tools into this turn before calling them. Batch every name you need in one call; already-loaded names are skipped.",
             &[("tools", "array", true)],
         )
     }

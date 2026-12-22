@@ -101,6 +101,18 @@ impl GenerateTool {
     }
 }
 
+/// Why codegen refused: the neutral language means nothing is configured yet.
+fn unsupported_language_message(language: &str) -> String {
+    let language = language.trim();
+    if language.is_empty() || language.eq_ignore_ascii_case("text") {
+        "no project language set; set it in project settings (nothing was written)".to_owned()
+    } else {
+        format!(
+            "codegen has no {language} template; set TypeScript, Python, Rust or Go in project settings (nothing was written)"
+        )
+    }
+}
+
 impl Tool for GenerateTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::object(
@@ -144,6 +156,12 @@ impl Tool for GenerateTool {
             Ok(plan) => plan,
             Err(error) => return ToolResult::failed(format!("could not plan generation: {error}")),
         };
+        // A language without a template only renders comments: the files would
+        // look generated but still need a full manual rewrite. Refuse before
+        // anything is written and name the setting that fixes it.
+        if !plan.files.is_empty() && !fnscope_core::codegen::language_is_supported(&plan.language) {
+            return ToolResult::failed(unsupported_language_message(&plan.language));
+        }
         let blocked = !plan.files.is_empty()
             && plan.created == 0
             && plan.updated == 0
@@ -647,6 +665,97 @@ mod tests {
     #[test]
     fn runtime_detection_never_claims_simulate() {
         assert!(!runtime_available(InvokeMode::Simulate));
+    }
+
+    fn registered_store(root: &Path, language: &str) -> Arc<Store> {
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        store
+            .create_project(
+                root,
+                &fnscope_model::ProjectBlueprint {
+                    name: "demo".to_owned(),
+                    language: language.to_owned(),
+                    framework: None,
+                    database: None,
+                    notes: None,
+                },
+            )
+            .expect("project");
+        store
+    }
+
+    fn signup_draft() -> fnscope_model::DraftFnRecord {
+        fnscope_model::DraftFnRecord {
+            id: "dfn_signup".to_owned(),
+            kind: "function".to_owned(),
+            name: "signup".to_owned(),
+            module: None,
+            description: None,
+            inputs: Vec::new(),
+            steps: vec![fnscope_model::DraftFnStep {
+                id: "step_1".to_owned(),
+                title: "Create the account".to_owned(),
+                ..Default::default()
+            }],
+            returns: String::new(),
+            errors: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn a_project_without_a_language_writes_no_comment_stubs() {
+        let root = temp_root("generate-no-language");
+        // `text` is the neutral language the planner uses when no blueprint
+        // language is set, so this is the no-language project case.
+        let store = registered_store(&root, "text");
+        store.upsert_draft(&root, &signup_draft()).expect("draft");
+        let tool = GenerateTool::new(
+            root.clone(),
+            Arc::clone(&store),
+            fnscope_agent::CancelToken::new(),
+        );
+        for args in [json!({}), json!({ "dryRun": false })] {
+            let result = tool.execute(&ToolCall {
+                id: "call-generate".to_owned(),
+                name: "workspace.generateCode".to_owned(),
+                args,
+            });
+            assert!(!result.ok, "{}", result.summary);
+            assert!(
+                result.summary.contains("no project language set"),
+                "{}",
+                result.summary
+            );
+        }
+        let written = files_under(&root);
+        assert!(
+            written
+                .iter()
+                .all(|path| path.extension().and_then(|ext| ext.to_str()) != Some("txt")),
+            "no comment-stub file may be written: {written:?}"
+        );
+        assert!(
+            !root.join("core").exists(),
+            "the draft directory must not be created"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -59,6 +59,14 @@ fn stack_for(language: &str) -> Stack {
     }
 }
 
+/// Whether codegen has a real template for this language.
+///
+/// Unknown languages fall back to comment-only stubs, which look generated but
+/// still need a full manual rewrite; callers that write files refuse instead.
+pub fn language_is_supported(language: &str) -> bool {
+    stack_for(language) != Stack::Other
+}
+
 /// File extension for the neutral fallback, derived from the freeform language.
 fn fallback_ext(language: &str) -> &'static str {
     match language.trim().to_ascii_lowercase().as_str() {
@@ -1187,6 +1195,24 @@ mod tests {
             returns: "User".to_owned(),
             errors: vec!["invalid email".to_owned()],
             edges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_the_four_template_stacks_are_reported_supported() {
+        for language in [
+            "TypeScript",
+            "ts",
+            "JavaScript",
+            "Python",
+            "Rust",
+            "Go",
+            "golang",
+        ] {
+            assert!(language_is_supported(language), "{language}");
+        }
+        for language in ["", "text", "Java", "Kotlin", "SQL"] {
+            assert!(!language_is_supported(language), "{language}");
         }
     }
 

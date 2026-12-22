@@ -27,7 +27,7 @@ use crate::flow::{run_flow, FlowRunArgs, FLOW_TOOL_NAME};
 use crate::permission::PermissionGate;
 use crate::tool::{DispatchObserver, ToolDispatcher, ToolObservation};
 use crate::tools::{ToolCall, ToolRegistry, ToolSpec};
-use discovery::{core_tools, discover_schemas};
+use discovery::{core_tools, discover_schemas, discovery_summary, partition_discovered};
 use guard::{alternating, call_signature, trailing_repeat};
 use labels::{
     describe_permission, invalidated_paths, is_workspace_mutation, permission_resources,
@@ -560,9 +560,15 @@ pub fn run<M: AgentModel, S: EventSink>(
                     label: "Loading tool schemas...".to_owned(),
                 });
                 let discover_started = Instant::now();
-                let (found, missing) = discover_schemas(registry, &call.args, &mut advertised);
-                let summary = format!("loaded {} tool schema(s)", found.len());
-                let output = json!({ "tools": found, "missing": missing }).to_string();
+                let (found, already_loaded, missing) =
+                    discover_schemas(registry, &call.args, &mut advertised);
+                let summary = discovery_summary(found.len(), &already_loaded);
+                let output = json!({
+                    "tools": found,
+                    "alreadyLoaded": already_loaded,
+                    "missing": missing,
+                })
+                .to_string();
                 sink.emit(AgentEvent::Observation {
                     call_id: call.id.clone(),
                     ok: true,
@@ -600,7 +606,7 @@ pub fn run<M: AgentModel, S: EventSink>(
             }
             let repeat = trailing_repeat(&signatures) + 1 >= config.repeat_threshold;
             let repeated = repeat || alternating(&signatures, config.alternating_threshold);
-            let observation = if repeated {
+            let mut observation = if repeated {
                 ToolObservation::failed(
                     &call,
                     "duplicate",
@@ -636,10 +642,34 @@ pub fn run<M: AgentModel, S: EventSink>(
                     }
                 }
                 if call.name == "tools.discover" {
-                    if let Some(found) = observation.data.get("tools").and_then(Value::as_array) {
+                    if let Some(entries) = observation
+                        .data
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .cloned()
+                    {
                         // Visibility is a turn filter over the one registry, not a
-                        // second execution catalog.
-                        let _ = found;
+                        // second execution catalog: only schemas not advertised
+                        // yet are echoed back and appended.
+                        let (fresh, already_loaded) = partition_discovered(&entries, &advertised);
+                        for entry in &fresh {
+                            if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                                if let Some(spec) = registry.spec(name) {
+                                    advertised.push(spec.clone());
+                                }
+                            }
+                        }
+                        let missing = observation
+                            .data
+                            .get("missing")
+                            .cloned()
+                            .unwrap_or_else(|| json!([]));
+                        observation.summary = discovery_summary(fresh.len(), &already_loaded);
+                        observation.data = json!({
+                            "tools": fresh,
+                            "alreadyLoaded": already_loaded,
+                            "missing": missing,
+                        });
                     }
                 }
                 sink.emit(AgentEvent::Observation {
@@ -655,19 +685,6 @@ pub fn run<M: AgentModel, S: EventSink>(
                         .map(str::to_owned),
                     output: (!observation.data.is_null()).then(|| observation.data.to_string()),
                 });
-                if call.name == "tools.discover" {
-                    if let Some(found) = observation.data.get("tools").and_then(Value::as_array) {
-                        for entry in found {
-                            if let Some(name) = entry.get("name").and_then(Value::as_str) {
-                                if !advertised.iter().any(|spec| spec.name == name) {
-                                    if let Some(spec) = registry.spec(name) {
-                                        advertised.push(spec.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 if is_workspace_mutation(&call.name) {
                     let paths = invalidated_paths(&call, &observation.data);
                     sink.emit(AgentEvent::WorkspaceInvalidated { paths });
