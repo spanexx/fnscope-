@@ -50,6 +50,7 @@ import { terminalChipData, type ActionChipStatus } from './actions';
 import {
   executionScopeEventMeta,
   executionScopes,
+  latestTasks,
   showsReplyBubble,
   type ExecutionScopeMeta,
 } from './scopes';
@@ -57,7 +58,6 @@ import {
   pendingPermissions,
   scopeEventSteps,
   scopeGroups,
-  scopeTasks,
   type ScopeEventStep,
 } from './agentEvents';
 import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
@@ -594,6 +594,7 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
   const scopes = useMemo(() => executionScopes(turns), [turns]);
+  const pinnedTasks = useMemo(() => latestTasks(turns), [turns]);
   /** Only non-main rows get a pill; the orchestrator is the default view. */
   const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
   const viewingSession = viewingSessionId
@@ -799,7 +800,6 @@ export default function AssistantPanel({
   const renderScope = (turn: Turn, meta: ExecutionScopeMeta) => {
     const actions = turn.actions ?? [];
     const sealed = meta.state === 'sealed';
-    const tasks = scopeTasks(turn.events, sealed);
     const groups = scopeGroups(turn.events, sealed);
     const stepsId = `scope-steps-${meta.id}`;
     const keyFor = (groupIndex: number) => `${turn.id}:${groups[groupIndex]?.id ?? groupIndex}`;
@@ -850,44 +850,6 @@ export default function AssistantPanel({
         aria-label={`Execution scope ${meta.id}: ${meta.title}`}
         className="mb-4 min-w-0"
       >
-        {tasks.length ? (
-          <div className="mb-2 space-y-1">
-            <p
-              className={`text-[11.5px] font-semibold uppercase tracking-[0.08em] ${
-                sealed && tasks.some((task) => task.status !== 'completed') ? 'text-warn' : 'text-faint'
-              }`}
-            >
-              Tasks {tasks.filter((task) => task.status === 'completed').length}/{tasks.length}
-              {tasks.find((task) => task.status === 'in_progress')
-                ? ` \u00b7 ${tasks.find((task) => task.status === 'in_progress')?.title}`
-                : sealed && tasks.some((task) => task.status !== 'completed')
-                  ? ' \u00b7 incomplete'
-                  : ''}
-            </p>
-            <ul className="space-y-0.5">
-              {tasks.map((task) => (
-                <li key={task.id} className="flex min-w-0 items-start gap-1.5 text-[12px] leading-[1.5]">
-                  {task.status === 'completed' ? (
-                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
-                  ) : task.status === 'in_progress' ? (
-                    <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
-                  ) : (
-                    <Square className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                  )}
-                  <span
-                    className={
-                      task.status === 'completed'
-                        ? 'min-w-0 break-words text-faint line-through'
-                        : 'min-w-0 break-words text-muted'
-                    }
-                  >
-                    {task.title}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
         <ul
           id={stepsId}
           className="space-y-1"
@@ -2125,6 +2087,54 @@ export default function AssistantPanel({
         ) : null}
 
         {renderWatcherStrip()}
+
+        {pinnedTasks.length ? (
+          <section
+            data-tasks-pinned
+            aria-label="Current tasks"
+            className="shrink-0 border-t border-line/70 bg-panel/95 px-3 py-1.5 backdrop-blur"
+          >
+            <p className="flex min-w-0 items-baseline gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">
+              <span className="shrink-0">
+                Tasks {pinnedTasks.filter((task) => task.status === 'completed').length}/
+                {pinnedTasks.length}
+              </span>
+              {pinnedTasks.find((task) => task.status === 'in_progress') ? (
+                <span className="min-w-0 truncate font-normal normal-case tracking-normal text-faint">
+                  {'\u00b7'} {pinnedTasks.find((task) => task.status === 'in_progress')?.title}
+                </span>
+              ) : null}
+            </p>
+            <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto overscroll-contain pr-0.5">
+              {pinnedTasks.map((task) => (
+                <li
+                  key={task.id}
+                  className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.45]"
+                >
+                  {task.status === 'completed' ? (
+                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                  ) : task.status === 'in_progress' ? (
+                    <Loader2
+                      className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Square className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
+                  )}
+                  <span
+                    className={
+                      task.status === 'completed'
+                        ? 'min-w-0 break-words text-faint line-through'
+                        : 'min-w-0 break-words text-muted'
+                    }
+                  >
+                    {task.title}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">
           {sessionIsReadOnly(viewingSession) ? (

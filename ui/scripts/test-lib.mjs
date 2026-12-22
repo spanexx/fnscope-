@@ -239,6 +239,7 @@ const {
   executionScopes,
   hasScopeWork,
   isScopeOpen,
+  latestTasks,
   toggleCollapsedScope,
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const {
@@ -1556,6 +1557,54 @@ test('the task list updates live and a corrected failure is not an issue', () =>
   const summary = scopeToolSummary(failedThenFixed);
   assert.equal(summary.used, 1);
   assert.equal(summary.categories, 'Blueprint');
+});
+
+test('the pinned task panel reads the latest task list across the conversation', () => {
+  const turns = [
+    {
+      id: 1,
+      role: 'assistant',
+      content: '',
+      status: 'complete',
+      events: [
+        {
+          seq: 1,
+          kind: 'TasksUpdated',
+          payload: { tasks: [{ id: 't1', title: 'Old', status: 'completed' }] },
+          createdAt: '',
+        },
+      ],
+    },
+    {
+      id: 3,
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      events: [
+        {
+          seq: 2,
+          kind: 'TasksUpdated',
+          payload: {
+            tasks: [
+              { id: 't1', title: 'Schemas', status: 'completed' },
+              { id: 't2', title: 'Drafts', status: 'in_progress' },
+            ],
+          },
+          createdAt: '',
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    latestTasks(turns).map((task) => [task.id, task.status]),
+    [
+      ['t1', 'completed'],
+      ['t2', 'in_progress'],
+    ]
+  );
+  const noTasks = { id: 4, role: 'assistant', content: 'hi', status: 'complete' };
+  assert.deepEqual(latestTasks([noTasks]), []);
+  assert.equal(latestTasks([...turns, noTasks]).length, 2);
 });
 
 test('message references append to the shared composer without losing the draft', () => {
