@@ -243,6 +243,7 @@ const {
 } = await bundle('src/assistant/scopes.ts', 'assistant-scopes');
 const {
   hasUnresolvedFailures,
+  mergeEventLists,
   pendingPermissions,
   scopeEventStep,
   scopeEventSteps,
@@ -1855,6 +1856,106 @@ test('an interrupted archived turn is sealed instead of spinning forever', () =>
   const live = deriveLiveStatus([turn], 1e12);
   assert.equal(live.sealed, true);
   assert.notEqual(live.label, 'Working');
+});
+
+test('empty settled thought rows are dropped from the thread', () => {
+  const steps = scopeEventSteps([
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    // No completion for step 1; a later phase moves on.
+    { seq: 2, kind: 'ThoughtStarted', payload: { step: 2 }, createdAt: '' },
+    { seq: 3, kind: 'ThoughtDelta', payload: { step: 2, text: 'real body' }, createdAt: '' },
+    {
+      seq: 4,
+      kind: 'ThoughtCompleted',
+      payload: { step: 2, durationMs: 5, summary: 'real body' },
+      createdAt: '',
+    },
+    // A completed step whose reasoning was empty carries no content to show.
+    { seq: 5, kind: 'ThoughtStarted', payload: { step: 3 }, createdAt: '' },
+    {
+      seq: 6,
+      kind: 'ThoughtCompleted',
+      payload: { step: 3, durationMs: 4, summary: '', fullText: '' },
+      createdAt: '',
+    },
+    { seq: 7, kind: 'ActionStarted', callId: 'c1', payload: { label: 'Read  a.ts' }, createdAt: '' },
+    { seq: 8, kind: 'Observation', callId: 'c1', payload: { ok: true, summary: 'read' }, createdAt: '' },
+  ]);
+  const thoughts = steps.filter((step) => step.label === 'Thought');
+  assert.deepEqual(thoughts.map((step) => step.summary), ['real body']);
+});
+
+test('live thought deltas stay at the active step instead of hoisting above step one', () => {
+  const persisted = [
+    { seq: 2, kind: 'StepStarted', payload: { step: 1 }, createdAt: '' },
+    { seq: 3, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    {
+      seq: 4,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 5, summary: 'first', fullText: 'first' },
+      createdAt: '',
+    },
+    { seq: 5, kind: 'InterimMessage', payload: { step: 1, content: 'first reply' }, createdAt: '' },
+    { seq: 6, kind: 'StepStarted', payload: { step: 2 }, createdAt: '' },
+    { seq: 7, kind: 'ThoughtStarted', payload: { step: 2 }, createdAt: '' },
+  ];
+  const deltas = [
+    { seq: 0, kind: 'ThoughtDelta', payload: { step: 2, text: 'streamed ' }, createdAt: '' },
+    { seq: 0, kind: 'ThoughtDelta', payload: { step: 2, text: 'body' }, createdAt: '' },
+  ];
+  const merged = mergeEventLists([...persisted, ...deltas], persisted);
+  assert.deepEqual(
+    merged.map((event) => event.kind),
+    [
+      'StepStarted',
+      'ThoughtStarted',
+      'ThoughtCompleted',
+      'InterimMessage',
+      'StepStarted',
+      'ThoughtStarted',
+      'ThoughtDelta',
+      'ThoughtDelta',
+    ]
+  );
+  const groups = scopeGroups(merged, false);
+  assert.equal(groups[0].steps[0].summary, 'first');
+  const active = groups[1].steps[0];
+  assert.equal(active.kind, 'ThoughtStarted');
+  assert.equal(active.state, 'working');
+  assert.equal(active.detail, 'streamed body');
+
+  const completed = [
+    ...persisted,
+    {
+      seq: 8,
+      kind: 'ThoughtCompleted',
+      payload: { step: 2, durationMs: 8, summary: 'second', fullText: 'streamed body' },
+      createdAt: '',
+    },
+  ];
+  const settled = mergeEventLists(merged, completed);
+  assert.equal(settled.filter((event) => event.kind === 'ThoughtDelta').length, 0);
+  const done = scopeGroups(settled, false);
+  assert.equal(done[1].steps.length, 1);
+  assert.equal(done[1].steps[0].kind, 'ThoughtCompleted');
+  assert.equal(done[1].steps[0].summary, 'second');
+});
+
+test('a duplicate ThoughtStarted frame never adds an empty thought row', () => {
+  const steps = scopeEventSteps([
+    { seq: 1, kind: 'ThoughtDelta', payload: { step: 1, text: 'streamed' }, createdAt: '' },
+    { seq: 2, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    {
+      seq: 3,
+      kind: 'ThoughtCompleted',
+      payload: { step: 1, durationMs: 5, summary: 'done', fullText: 'streamed' },
+      createdAt: '',
+    },
+  ]);
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].kind, 'ThoughtCompleted');
+  assert.equal(steps[0].summary, 'done');
+  assert.equal(steps[0].detail, 'streamed');
 });
 
 test('completed thoughts keep full reasoning beyond 12k and expose the short summary header', () => {

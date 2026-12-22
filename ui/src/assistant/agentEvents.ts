@@ -386,6 +386,11 @@ export function scopeEventSteps(
         };
         continue;
       }
+      if (event.kind === 'ThoughtStarted') {
+        // A delta or an earlier start already opened this row; duplicate start
+        // frames must not append a second, empty thought row.
+        continue;
+      }
       if (event.kind === 'ThoughtCompleted') {
         const completed = record(event.payload);
         const fullText = text(completed.fullText);
@@ -431,14 +436,58 @@ export function scopeEventSteps(
       ? { ...step, state: 'done' as const, callId: undefined }
       : step
   );
-  if (!sealed) return settled;
-  return settled.map((step) =>
+  // A thought row that never received its completion carries no summary and no
+  // body: it is pure visual noise (resumed turns restart step numbering), so it
+  // is dropped once it is settled. The newest working row is always kept.
+  const visible = settled.filter((step) => !isEmptyThought(step));
+  if (!sealed) return visible;
+  return visible.map((step) =>
     step.state === 'working'
       ? { ...step, state: 'done', callId: undefined }
       : step.callId
         ? { ...step, callId: undefined, state: step.state === 'approval' ? 'done' : step.state }
         : step
   );
+}
+
+/** True for a settled thought row with nothing to show. */
+function isEmptyThought(step: ScopeEventStep): boolean {
+  return (
+    (step.kind === 'ThoughtStarted' || step.kind === 'ThoughtCompleted') &&
+    step.state === 'done' &&
+    !step.summary &&
+    !step.detail
+  );
+}
+
+/**
+ * Overlays durable rows onto the live buffer without letting transient frames
+ * jump the queue. `ThoughtDelta` frames carry `seq: 0`, so sorting them by seq
+ * would hoist the active streamed thought above the first step; they stay at
+ * the live edge until their own durable `ThoughtCompleted` arrives.
+ */
+export function mergeEventLists(
+  current: readonly AgentEventView[],
+  persisted: readonly AgentEventView[]
+): AgentEventView[] {
+  const bySeq = new Map<number, AgentEventView>();
+  const transient: AgentEventView[] = [];
+  for (const event of current) {
+    if (event.seq > 0) bySeq.set(event.seq, event);
+    else if (event.kind === 'ThoughtDelta') transient.push(event);
+  }
+  for (const event of persisted) bySeq.set(event.seq, event);
+  const durable = [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+  const completed = new Set<number>();
+  for (const event of durable) {
+    if (event.kind === 'ThoughtCompleted') {
+      completed.add(Number(record(event.payload).step ?? 0));
+    }
+  }
+  const live = transient.filter(
+    (event) => !completed.has(Number(record(event.payload).step ?? 0))
+  );
+  return [...durable, ...live];
 }
 
 /** One work group inside a turn, split by the model's interim messages. */

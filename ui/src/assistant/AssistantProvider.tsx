@@ -82,7 +82,7 @@ import {
   viewContextLabel,
 } from '../lib/contextRefs';
 import { assistantNeighbours } from './context';
-import { scopeFocus } from './agentEvents';
+import { mergeEventLists, scopeFocus } from './agentEvents';
 import { replySnippet } from './composer';
 import { loadAgentAccess, saveAgentAccess, type AgentAccess } from './access';
 import type { AssistantMention } from './askContext';
@@ -195,17 +195,6 @@ async function fetchHydratedSession(
     };
   });
   return { sessionId: session.session.id, turns, nextId: hydrated.nextId };
-}
-
-/** Merges live and persisted event rows by seq without dropping either stream. */
-function mergeEventLists(
-  current: readonly AgentEventView[],
-  persisted: readonly AgentEventView[]
-): AgentEventView[] {
-  const bySeq = new Map<number, AgentEventView>();
-  for (const event of current) bySeq.set(event.seq, event);
-  for (const event of persisted) bySeq.set(event.seq, event);
-  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
 /**
