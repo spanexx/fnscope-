@@ -15,7 +15,7 @@ use sink::StoreSink;
 use crate::agent::diagnostics::CommandDiagnostics;
 use crate::agent::model::FenceModel;
 use crate::agent::permission::ServerPermission;
-use crate::agent::stream;
+use crate::agent::runtime::{sync_workspace, WorkspaceSyncHandle};
 use crate::agent::tools::app::frontend_tools;
 use crate::agent::tools::blueprint::{
     CheckBlueprintTool, DeleteDraftTool, DeleteSchemaTool, EdgeTool, GetDraftTool, GetSchemaTool,
@@ -204,7 +204,7 @@ pub fn run_turn_with_ui(
     // mutation that outlived its batch (cancel, model error) and is a no-op
     // when nothing is dirty, so a DB-only turn never walks the tree.
     if let Some(sync) = workspace_sync.as_ref() {
-        let _ = sync.flush("agent");
+        let _ = sync_workspace(&WorkspaceSyncHandle::batched(Arc::clone(sync)), "agent");
     }
     input.store.update_assistant_message(
         &input.session_id,

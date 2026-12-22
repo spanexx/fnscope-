@@ -80,7 +80,7 @@ impl ExternalHarness for ChildHarness {
         // The controller flushed each batch; this covers a mutation left by a
         // cancelled or errored child and is a no-op when nothing is dirty.
         if let Some(sync) = self.workspace_sync.as_ref() {
-            let _ = sync.flush("agent");
+            let _ = sync_workspace(&WorkspaceSyncHandle::batched(Arc::clone(sync)), "agent");
         }
         self.store
             .seal_agent_scope(

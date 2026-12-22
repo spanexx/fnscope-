@@ -49,6 +49,9 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
     });
 
     let deadline = Instant::now() + limits.timeout;
+    // Poll quickly at first so short commands are noticed immediately, then
+    // back off so a long build costs a handful of wakeups instead of thousands.
+    let mut poll_delay = Duration::from_millis(10);
     let status = loop {
         // A reader that hit its cap stops draining; kill the tree so a blocked writer
         // cannot keep the request open, then spill whatever both pipes produced.
@@ -85,7 +88,11 @@ pub(crate) fn execute_bounded(mut command: Command, limits: &RunLimits) -> Resul
                 limits.timeout.as_secs_f32()
             ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        // Never sleep past the deadline: the timeout branch above stays the
+        // authority even when the backoff has grown beyond the remaining budget.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(poll_delay.min(remaining));
+        poll_delay = (poll_delay * 2).min(Duration::from_millis(100));
     };
 
     // The child exited, but a descendant may still be writing. Give the reader threads the
@@ -443,5 +450,32 @@ mod tests {
         if let Some(parent) = Path::new(path).parent() {
             let _ = std::fs::remove_dir(parent);
         }
+    }
+
+    #[test]
+    fn timeout_bounds_the_wait_and_kills_the_tree() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 > NUL"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let limits = RunLimits {
+            timeout: Duration::from_millis(150),
+            max_output_bytes: 1024,
+            max_memory_bytes: 64 * 1024 * 1024,
+        };
+        let started = Instant::now();
+        let error = execute_bounded(command, &limits).expect_err("timeout should kill the process");
+        assert!(error.contains("did not finish within"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout did not bound the wait: {:?}",
+            started.elapsed()
+        );
     }
 }

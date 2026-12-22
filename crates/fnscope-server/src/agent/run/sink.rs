@@ -4,9 +4,11 @@
 //! is committed, so a reconnect or a second client never sees a gap.
 
 use super::*;
-
-/// Short backoff schedule for transient SQLite lock/busy errors.
-const STORE_RETRY_DELAYS_MS: [u64; 4] = [10, 25, 50, 100];
+#[cfg(test)]
+use crate::agent::runtime::with_transient_retry;
+use crate::agent::runtime::{persist_event, publish_transient_event};
+#[cfg(test)]
+use crate::agent::stream;
 
 /// Event sink that writes one scope's events to SQLite, then broadcasts them.
 pub(super) struct StoreSink {
@@ -26,64 +28,20 @@ impl EventSink for StoreSink {
     /// Streams word-by-word thinking to live subscribers without a SQLite row;
     /// only the completed thought is persisted when the step finishes.
     fn emit_live(&mut self, event: AgentEvent) {
-        if matches!(event, AgentEvent::ThoughtDelta { .. }) {
-            stream::publish_transient(&self.session_id, &self.scope_id, &event);
-            return;
+        if !publish_transient_event(&self.session_id, &self.scope_id, &event) {
+            self.emit(event);
         }
-        self.emit(event);
     }
 
     fn emit(&mut self, event: AgentEvent) {
         if matches!(event, AgentEvent::WorkspaceInvalidated { .. }) {
             self.wrote = true;
         }
-        let kind = event.kind();
-        let call_id = event.call_id().map(str::to_owned);
-        let payload = event.payload().to_string();
-        let store = Arc::clone(&self.store);
-        let session_id = self.session_id.clone();
-        let scope_id = self.scope_id.clone();
-        let result = with_transient_retry(|| {
-            store.append_agent_event(&session_id, &scope_id, kind, call_id.as_deref(), &payload)
-        });
-        match result {
-            Ok(stored) => stream::publish(&self.session_id, &stored),
-            Err(error) => {
-                // Record the first failure but keep trying later events: one busy
-                // write must not hide the rest of the turn from the transcript.
-                if self.error.is_none() {
-                    self.error = Some(error.to_string());
-                }
-            }
-        }
-    }
-}
-
-/// True for SQLite's transient lock/busy family, which a short retry can clear.
-fn is_transient_store_error(error: &anyhow::Error) -> bool {
-    let text = format!("{error:#}").to_lowercase();
-    text.contains("database is locked")
-        || text.contains("database table is locked")
-        || text.contains("sqlite_busy")
-        || text.contains("database is busy")
-        || text.contains("locked")
-}
-
-/// Retries transient lock errors with a tiny bounded backoff.
-fn with_transient_retry<T>(mut operation: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let mut attempt = 0usize;
-    loop {
-        match operation() {
-            Ok(value) => return Ok(value),
-            Err(error) => {
-                if attempt < STORE_RETRY_DELAYS_MS.len() && is_transient_store_error(&error) {
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        STORE_RETRY_DELAYS_MS[attempt],
-                    ));
-                    attempt += 1;
-                    continue;
-                }
-                return Err(error);
+        if let Err(error) = persist_event(&self.store, &self.session_id, &self.scope_id, &event) {
+            // Record the first failure but keep trying later events: one busy
+            // write must not hide the rest of the turn from the transcript.
+            if self.error.is_none() {
+                self.error = Some(error.to_string());
             }
         }
     }

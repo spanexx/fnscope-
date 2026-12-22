@@ -8,8 +8,12 @@
 use crate::agent::permission::{self, ServerPermission};
 use crate::agent::process::hide_console;
 use crate::agent::run::AgentTurnResult;
-use crate::agent::stream;
+use crate::agent::runtime::{self, EventEmitter as Emitter, WorkspaceSyncHandle};
 use crate::agent::trace::Tracer;
+use crate::agent::translate::{
+    self, invalidated_paths, observation_output, summarize_thought, tasks_from_tool_output,
+    todos_to_tasks, tokens_usage,
+};
 use crate::assistant::{AssistantUsage, TurnUsage};
 use crate::rescan::RescanCoordinator;
 use fnscope_agent::events::args_preview;
@@ -1500,106 +1504,6 @@ fn ensure_session(
     Ok(id)
 }
 
-/// Persists then broadcasts one controller-shaped event for this scope.
-struct Emitter {
-    store: Arc<Store>,
-    session_id: String,
-    scope_id: String,
-    tracer: Option<Arc<Tracer>>,
-    error: Option<String>,
-    wrote: bool,
-}
-
-impl Emitter {
-    #[cfg(test)]
-    fn new(store: Arc<Store>, session_id: String, scope_id: String) -> Self {
-        Self::with_tracer(store, session_id, scope_id, None)
-    }
-
-    fn with_tracer(
-        store: Arc<Store>,
-        session_id: String,
-        scope_id: String,
-        tracer: Option<Arc<Tracer>>,
-    ) -> Self {
-        Self {
-            store,
-            session_id,
-            scope_id,
-            tracer,
-            error: None,
-            wrote: false,
-        }
-    }
-
-    fn trace(&self, stage: &str, message: impl Into<String>, data: Option<Value>) {
-        if let Some(tracer) = self.tracer.as_deref() {
-            tracer.record(stage, message, data);
-        }
-    }
-
-    fn emit(&mut self, event: AgentEvent) {
-        if matches!(event, AgentEvent::WorkspaceInvalidated { .. }) {
-            self.wrote = true;
-        }
-        let kind = event.kind();
-        let call_id = event.call_id().map(str::to_owned);
-        let payload = event.payload().to_string();
-        match self.store.append_agent_event(
-            &self.session_id,
-            &self.scope_id,
-            kind,
-            call_id.as_deref(),
-            &payload,
-        ) {
-            Ok(stored) => {
-                self.trace(
-                    "event",
-                    format!("{} seq={}", stored.kind, stored.seq),
-                    Some(json!({
-                        "kind": stored.kind,
-                        "seq": stored.seq,
-                        "callId": stored.call_id,
-                    })),
-                );
-                stream::publish(&self.session_id, &stored)
-            }
-            Err(error) => {
-                self.trace(
-                    "event.persist_failed",
-                    format!("{kind}: {error}"),
-                    Some(json!({ "kind": kind, "callId": call_id })),
-                );
-                if self.error.is_none() {
-                    self.error = Some(error.to_string());
-                }
-            }
-        }
-    }
-}
-
-/// Builds a short one-line thought summary from raw reasoning markdown.
-fn summarize_thought(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .map(|line| {
-            line.trim_matches(|character: char| {
-                character.is_whitespace() || matches!(character, '#' | '*' | '-' | '>' | '`')
-            })
-        })
-        .find(|line| !line.is_empty())
-        .unwrap_or("Thinking");
-    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= 160 {
-        collapsed
-    } else {
-        let mut out: String = collapsed.chars().take(159).collect();
-        out.push('…');
-        out
-    }
-}
-
 /// Tool name without OpenCode's MCP server prefix (`fnscope_`).
 fn tool_suffix(tool: &str) -> &str {
     tool.strip_prefix("fnscope_").unwrap_or(tool)
@@ -1668,223 +1572,19 @@ fn parsed_tool_output(state: &Value) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-/// Human-friendly tool action label for the live row.
+/// Human-friendly tool action label; the shared translator does the wording.
 fn tool_action_label(tool: &str, input: &Value) -> String {
-    if matches!(tool, "bash" | "shell") {
-        let command = input
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !command.is_empty() {
-            let clipped = if command.chars().count() <= 120 {
-                command
-            } else {
-                format!("{}…", command.chars().take(119).collect::<String>())
-            };
-            return format!("Shell  {clipped}");
-        }
-    }
-    let canonical = canonical_tool_name(tool);
-    if canonical == "todo_write" {
-        return "Tasks  update".to_owned();
-    }
-    let call = fnscope_agent::ToolCall {
-        id: String::new(),
-        name: canonical,
-        args: input.clone(),
-    };
-    fnscope_agent::controller::describe_action(&call)
+    translate::tool_action_label(tool, &canonical_tool_name(tool), input)
 }
 
-/// Converts OpenCode todo items to fnscope task rows.
-fn todos_to_tasks(todos: &[Value]) -> Vec<TaskItem> {
-    todos
-        .iter()
-        .enumerate()
-        .filter_map(|(index, todo)| {
-            let title = todo
-                .get("content")
-                .or_else(|| todo.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|title| !title.is_empty())?
-                .to_owned();
-            let status = match todo.get("status").and_then(Value::as_str) {
-                Some("completed") => "completed",
-                Some("in_progress") => "in_progress",
-                _ => "pending",
-            }
-            .to_owned();
-            Some(TaskItem {
-                id: format!("todo-{}", index + 1),
-                title,
-                status,
-            })
-        })
-        .collect()
-}
-
-/// Reads the fnscope task list returned by a `todo_write` observation.
-fn tasks_from_tool_output(parsed: Option<&Value>) -> Option<Vec<TaskItem>> {
-    let tasks = parsed?.get("data")?.get("tasks")?.as_array()?;
-    let mapped: Vec<TaskItem> = tasks
-        .iter()
-        .filter_map(|task| {
-            let id = task.get("id")?.as_str()?.trim().to_owned();
-            let title = task.get("title")?.as_str()?.trim().to_owned();
-            if id.is_empty() || title.is_empty() {
-                return None;
-            }
-            let status = match task.get("status").and_then(Value::as_str) {
-                Some("completed") => "completed",
-                Some("in_progress") => "in_progress",
-                _ => "pending",
-            }
-            .to_owned();
-            Some(TaskItem { id, title, status })
-        })
-        .collect();
-    Some(mapped)
-}
-
-/// Summarizes a tool result for the scope's observation row.
+/// Summarizes a tool result; the shared translator does the wording.
 fn tool_summary(tool: &str, state: &Value, parsed: Option<&Value>) -> String {
-    if let Some(summary) = parsed
-        .and_then(|value| value.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|summary| !summary.is_empty())
-    {
-        return summary.to_owned();
-    }
-    if let Some(title) = state
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-    {
-        return title.to_owned();
-    }
-    let preview = state
-        .get("output")
-        .and_then(Value::as_str)
-        .and_then(|output| output.lines().map(str::trim).find(|line| !line.is_empty()))
-        .filter(|line| !line.is_empty());
-    match preview {
-        Some(line) if line.chars().count() <= 120 => line.to_owned(),
-        Some(line) => format!("{}…", line.chars().take(119).collect::<String>()),
-        None => format!("{} completed", canonical_tool_name(tool)),
-    }
+    translate::tool_summary(&canonical_tool_name(tool), state, parsed)
 }
 
-/// Structured output the UI can render: the tool's data payload, else its text.
-fn observation_output(parsed: Option<&Value>, state: &Value) -> Option<String> {
-    if let Some(parsed) = parsed {
-        if let Some(data) = parsed.get("data").filter(|data| !data.is_null()) {
-            return Some(data.to_string());
-        }
-        let text = parsed
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter(|item| item.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|item| item.get("text").and_then(Value::as_str))
-                    .filter(|text| !text.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            })
-            .unwrap_or_default();
-        if !text.trim().is_empty() {
-            return Some(text);
-        }
-        return None;
-    }
-    state
-        .get("output")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .filter(|output| !output.trim().is_empty())
-}
-
-/// Extracts a readable failure message from an OpenCode tool error payload.
+/// Extracts a readable failure message; the shared translator does the wording.
 fn tool_error_text(tool: &str, state: &Value) -> String {
-    let raw = match state.get("error") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    };
-    if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-        if let Some(message) = parsed
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|message| !message.is_empty())
-        {
-            return message.to_owned();
-        }
-        if let Some(summary) = parsed
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|summary| !summary.is_empty())
-        {
-            return summary.to_owned();
-        }
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        format!("{} failed", canonical_tool_name(tool))
-    } else if trimmed.chars().count() <= 600 {
-        trimmed.to_owned()
-    } else {
-        format!("{}…", trimmed.chars().take(599).collect::<String>())
-    }
-}
-
-/// Paths a mutating tool touched, for the UI's refresh event.
-fn invalidated_paths(input: &Value, data: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    if let Some(path) = data.get("path").and_then(Value::as_str) {
-        paths.push(path.to_owned());
-    }
-    if let Some(files) = data.get("files").and_then(Value::as_array) {
-        paths.extend(files.iter().filter_map(Value::as_str).map(str::to_owned));
-    }
-    if paths.is_empty() {
-        if let Some(path) = input.get("path").and_then(Value::as_str) {
-            paths.push(path.to_owned());
-        }
-    }
-    paths
-}
-
-/// Maps an OpenCode `tokens` object; cache reads are reported separately.
-fn tokens_usage(tokens: Option<&Value>) -> Option<AssistantUsage> {
-    let tokens = tokens?;
-    let number = |key: &str| tokens.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let input = number("input");
-    let output = number("output");
-    let reasoning = number("reasoning");
-    let cached = tokens
-        .pointer("/cache/read")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total = tokens
-        .get("total")
-        .and_then(Value::as_u64)
-        .unwrap_or(input + output + reasoning);
-    Some(AssistantUsage {
-        input_tokens: input,
-        output_tokens: output,
-        reasoning_tokens: reasoning,
-        cached_tokens: cached,
-        total_tokens: total,
-    })
+    translate::tool_error_text(&canonical_tool_name(tool), state)
 }
 
 /// Per-call bookkeeping so polling snapshots emit each event exactly once.
@@ -1932,9 +1632,9 @@ struct TurnState {
     usage_messages: HashMap<String, AssistantUsage>,
     /// Per-step-finish token totals, the fallback when message info has none.
     usage_steps: HashMap<String, AssistantUsage>,
-    /// Coordinator that syncs external edits before the UI reloads.
-    rescan: Option<Arc<RescanCoordinator>>,
-    /// Workspace scope id for the rescan.
+    /// Workspace handle that syncs external edits before the UI reloads.
+    sync: WorkspaceSyncHandle,
+    /// Workspace scope id for the rescan and sub-agent sessions.
     project_scope_id: String,
     /// OpenCode child session id -> fnscope child scope id.
     child_sessions: HashMap<String, String>,
@@ -1959,7 +1659,7 @@ impl TurnState {
             model: None,
             usage_messages: HashMap::new(),
             usage_steps: HashMap::new(),
-            rescan: None,
+            sync: WorkspaceSyncHandle::Disabled,
             project_scope_id: String::new(),
             child_sessions: HashMap::new(),
             child_rows: HashMap::new(),
@@ -1970,19 +1670,14 @@ impl TurnState {
 
     /// Attaches the live-sync coordinator; tests keep the plain constructor.
     fn with_rescan(mut self, rescan: Arc<RescanCoordinator>, project_scope_id: String) -> Self {
-        self.rescan = Some(rescan);
+        self.sync = WorkspaceSyncHandle::immediate(Some(rescan), project_scope_id.clone());
         self.project_scope_id = project_scope_id;
         self
     }
 
     /// Syncs external edits before an invalidation so the UI never reloads stale.
     fn sync_workspace(&self, source: &str) -> fnscope_store::GraphChangeSummary {
-        match self.rescan.as_ref() {
-            Some(rescan) => rescan
-                .rescan(&self.project_scope_id, source)
-                .unwrap_or_default(),
-            None => fnscope_store::GraphChangeSummary::default(),
-        }
+        runtime::sync_workspace(&self.sync, source)
     }
 
     /// Records the model and token snapshot carried by one message info object.
@@ -2765,7 +2460,11 @@ pub fn run_turn(
     };
     // A last check before sealing catches shell edits that emitted no tool path.
     if emitter.wrote {
-        let _ = input.rescan.rescan(&input.project_scope_id, "agent");
+        let sync = WorkspaceSyncHandle::immediate(
+            Some(Arc::clone(&input.rescan)),
+            input.project_scope_id.clone(),
+        );
+        let _ = runtime::sync_workspace(&sync, "agent");
     }
     input.store.update_assistant_message(
         &input.session_id,
@@ -3265,7 +2964,11 @@ fn handle_sse_event(
         // OpenCode's own edit signals arrive as file events; run them through the
         // coordinator so native edits sync even without a tool part.
         "file.edited" | "file.watcher.updated" => {
-            let _ = input.rescan.rescan(&input.project_scope_id, "agent");
+            let sync = WorkspaceSyncHandle::immediate(
+                Some(Arc::clone(&input.rescan)),
+                input.project_scope_id.clone(),
+            );
+            let _ = runtime::sync_workspace(&sync, "agent");
             let path = event
                 .pointer("/properties/file")
                 .or_else(|| event.pointer("/properties/path"))
