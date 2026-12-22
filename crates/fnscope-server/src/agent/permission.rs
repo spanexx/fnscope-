@@ -205,15 +205,21 @@ fn plan_safe_flow_step(step: &serde_json::Value) -> bool {
 impl PermissionGate for ServerPermission {
     fn check(&self, call: &ToolCall) -> Effect {
         // A destructive shell is refused before any remembered rule or policy.
-        if matches!(call.name.as_str(), "terminal.run" | "terminal.send")
-            && fnscope_agent::destructive_shell(
-                call.args
-                    .get("command")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(""),
-            )
-        {
-            return Effect::Deny;
+        // `terminal.run` carries the command; `terminal.send` types into a live shell.
+        if matches!(call.name.as_str(), "terminal.run" | "terminal.send") {
+            let field = if call.name == "terminal.send" {
+                "input"
+            } else {
+                "command"
+            };
+            let text = call
+                .args
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if fnscope_agent::destructive_shell(text) {
+                return Effect::Deny;
+            }
         }
         if self.mode == "plan" {
             return self.plan(call);

@@ -23,11 +23,13 @@ One primary orchestrator; every child runs `opencode-go/subq-savant-1.4-free#max
 | W2 | `feature/builtin-parity-thought-lifecycle` (`3c51501`, PR #71) | Orphaned thought spinners -> implicit settle invariant + explicit retry completion | committed; 190 UI tests, 31 agent tests, live invariant probe |
 | W3 | `feature/builtin-parity-usage-stream` (`126ac8a`, PR #73) | Stream usage frames + one disjoint-bucket convention | committed; 49 assistant tests, 190 UI tests, D-64 |
 | W4 | `feature/builtin-parity-provider-retry` (`e3ed637`, PR #74) | Provider retry/backoff + bounded empty-reply retries | committed; 32 agent, 50 assistant tests |
-| W5 | `feature/builtin-parity-permission-hardening` | Destructive-shell guard + plan-mode isolation (live invoke, flow steps, task delegation) | implementing; 4 agent / 9 server permission tests green |
-| W6 | queued | Native guidance parity for the built-in engine | queued |
-| W7 | queued | Cache-stable prompt prefix + real budget enforcement | queued |
-| W8 | queued | Tool-call robustness (`{}` coercion, alias dispatch, hints, discovery gating) + `upsertDraft` edge preservation | queued |
-| W9 | queued | Cancel-aware approvals | queued |
+| W5 | `feature/builtin-parity-permission-hardening` (`7d03aa1`, PR #75) | Destructive-shell guard + plan-mode isolation (live invoke, flow steps, task delegation) | done; 4 agent / 9 server permission tests |
+| W6 | `feature/builtin-parity-turn-state` (`baa7a81`, `76ecc32`, PR #76) | Critic closure: archived turn status seals scopes, shell-guard bypasses closed, usage buckets re-derived | done; 191 UI, 50 assistant, 32 controller, 9 server tests; stack-top live run completed the task |
+| W7 | queued | Native guidance parity for the built-in engine | queued |
+| W8 | queued | Cache-stable prompt prefix + real budget enforcement | queued |
+| W9 | queued | Tool-call robustness (`{}` coercion, alias dispatch, hints, discovery gating) + `upsertDraft` edge preservation | queued |
+| W10 | queued | Cancel-aware approvals + Stop busy state (critic P1-1) | queued |
+| W11 | queued | MCP bridge permission gating + remaining critic P2s | queued |
 
 ## Shared locks
 

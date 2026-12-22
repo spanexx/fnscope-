@@ -147,12 +147,58 @@ fn wildcard(pattern: &str, value: &str) -> bool {
 ///
 /// The command is split on shell separators and every segment is classified, so
 /// `rm -fr /`, `sh -c 'rm -rf /'` and `echo x && rm -rf /` are all caught, unlike
-/// the old prefix rule. This is a guard beside the permission gate and the
-/// sandbox, never a replacement for either.
+/// the old prefix rule. Command substitutions are inspected too. This is a
+/// guard beside the permission gate and the sandbox, never a replacement for
+/// either: interpreters and obfuscation can still hide a command.
 pub fn destructive_shell(command: &str) -> bool {
-    command
+    if command
         .split(|ch| matches!(ch, ';' | '|' | '&' | '\n'))
         .any(|segment| segment_destructive(segment.trim()))
+    {
+        return true;
+    }
+    // `$(...)` and backticks run a second command inside one segment.
+    command_substitutions(command)
+        .iter()
+        .any(|inner| destructive_shell(inner))
+}
+
+/// Extracts `$(...)` payloads (balanced, one level) and backtick payloads.
+fn command_substitutions(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '$' && chars.get(index + 1) == Some(&'(') {
+            let start = index + 2;
+            let mut depth = 1;
+            let mut end = start;
+            while end < chars.len() && depth > 0 {
+                match chars[end] {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            if depth == 0 {
+                found.push(chars[start..end - 1].iter().collect());
+            }
+            index = end;
+        } else if chars[index] == '`' {
+            let start = index + 1;
+            match chars[start..].iter().position(|ch| *ch == '`') {
+                Some(offset) => {
+                    found.push(chars[start..start + offset].iter().collect());
+                    index = start + offset + 1;
+                }
+                None => index += 1,
+            }
+        } else {
+            index += 1;
+        }
+    }
+    found
 }
 
 /// Classifies one command segment; an inline shell script recurses once.
@@ -174,7 +220,12 @@ fn segment_destructive(segment: &str) -> bool {
             .iter()
             .any(|arg| arg.starts_with("of=") || arg.starts_with("if=/dev/")),
         "rm" => rm_is_destructive(args),
-        "sh" | "bash" | "zsh" | "dash" => match args.iter().position(|arg| *arg == "-c") {
+        // These wrappers run the command that follows.
+        "env" | "xargs" | "eval" => segment_destructive(&args.join(" ")),
+        "sh" | "bash" | "zsh" | "dash" => match args
+            .iter()
+            .position(|arg| arg.starts_with('-') && arg.trim_start_matches('-').contains('c'))
+        {
             Some(index) => {
                 let payload = args[index + 1..].join(" ");
                 destructive_shell(payload.trim_matches(|ch| matches!(ch, '\'' | '"')))
@@ -186,7 +237,7 @@ fn segment_destructive(segment: &str) -> bool {
 }
 
 /// True when an `rm` invocation is recursive and targets something outside a
-/// relative project path (absolute, home, variable, parent or root glob).
+/// relative project path (absolute, home, variable, parent segment or root glob).
 fn rm_is_destructive(args: &[&str]) -> bool {
     let mut recursive = false;
     let mut targets: Vec<&str> = Vec::new();
@@ -208,7 +259,7 @@ fn rm_is_destructive(args: &[&str]) -> bool {
         target.starts_with('/')
             || target.starts_with('~')
             || target.starts_with('$')
-            || target.starts_with("..")
+            || target.contains("..")
             || target.contains('*')
             || target == "."
     })
@@ -304,6 +355,12 @@ mod tests {
         assert!(destructive_shell("sudo apt install x"));
         assert!(destructive_shell("dd if=/dev/zero of=/dev/sda"));
         assert!(destructive_shell("rm -rf *"));
+        // Obfuscation the first guard version missed.
+        assert!(destructive_shell("bash -lc 'rm -rf /'"));
+        assert!(destructive_shell("env FOO=1 rm -rf /"));
+        assert!(destructive_shell("echo $(rm -rf /)"));
+        assert!(destructive_shell("rm -rf sub/../../etc"));
+        assert!(destructive_shell("xargs rm -rf /"));
         // Normal cleanup stays allowed: relative target, no root glob.
         assert!(!destructive_shell("rm -rf node_modules"));
         assert!(!destructive_shell("git status"));

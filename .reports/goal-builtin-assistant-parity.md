@@ -142,7 +142,9 @@ Ranked highlights feeding the waves:
 | W2 | `feature/builtin-parity-thought-lifecycle` | done (`3c51501`, PR #71): thought-row lifecycle (A-7) | 190 UI tests, live invariant probe; screenshot on the top verification run |
 | W3 | `feature/builtin-parity-usage-stream` | done (`126ac8a`, PR #73): streamed usage frames + disjoint buckets | 49 assistant tests, 190 UI tests, D-64 resolved |
 | W4 | `feature/builtin-parity-provider-retry` | done (`e3ed637`, PR #74): provider backoff + empty-reply retries | 32 controller / 50 assistant tests |
-| W5 | `feature/builtin-parity-permission-hardening` | implementing: destructive-shell guard + plan-mode isolation | 4 agent / 9 server permission tests |
+| W5 | `feature/builtin-parity-permission-hardening` | done (`7d03aa1`, PR #75): destructive-shell guard + plan-mode isolation | 4 agent / 9 server permission tests |
+| W6 | `feature/builtin-parity-turn-state` | done (`baa7a81`, `76ecc32`, PR #76): critic closure (turn status, guard bypasses, bucket merge) | 191 UI / 50 assistant / 32 controller / 9 server tests; final live run completed |
+| W7 | next | queued: native guidance parity for the built-in engine | - |
 
 ## 7. Open risks / gaps
 

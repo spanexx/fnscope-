@@ -10,7 +10,7 @@ import {
   type ScopeEventStep,
   type ScopeTask,
 } from './agentEvents';
-import { executionScopeEventMeta } from './scopes';
+import { executionScopeEventMeta, isTurnTerminal } from './scopes';
 
 /** What the live ticker is reporting. */
 export type LivePhase = 'working' | 'approval' | 'complete' | 'issues';
@@ -84,7 +84,7 @@ export function deriveLiveStatus(turns: readonly Turn[], now: number): LiveStatu
 
     const events = turn.events;
     const scopeId = `s${seq}`;
-    const meta = executionScopeEventMeta(events, scopeId);
+    const meta = executionScopeEventMeta(events, scopeId, isTurnTerminal(turn.status));
     const sealed = meta.state === 'sealed';
     const tasks = scopeTasks(events, sealed);
     const steps = scopeEventSteps(events, sealed);

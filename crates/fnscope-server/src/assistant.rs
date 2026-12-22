@@ -1843,30 +1843,37 @@ fn openai_usage(value: &serde_json::Value) -> AssistantUsage {
 
 /// Merges one stream frame's usage into the accumulated value.
 ///
-/// Frames are cumulative snapshots, so each field takes the larger value: a
-/// frame that carries only one field must never erase an earlier count.
+/// Frames are cumulative snapshots, so the merge takes the maximum of the
+/// *raw* provider counters (reconstructed as input+cached and output+reasoning)
+/// and re-derives the disjoint buckets. Merging the derived buckets directly
+/// would let a later frame with more cached tokens inflate their sum above the
+/// provider total.
 fn merge_frame_usage(accumulated: &mut Option<BackendUsage>, observed: BackendUsage) {
     match accumulated {
         Some(current) => {
             if observed.model.is_some() {
                 current.model = observed.model;
             }
-            current.usage.input_tokens =
-                current.usage.input_tokens.max(observed.usage.input_tokens);
-            current.usage.output_tokens = current
-                .usage
-                .output_tokens
-                .max(observed.usage.output_tokens);
-            current.usage.reasoning_tokens = current
+            let prompt = (current.usage.input_tokens + current.usage.cached_tokens)
+                .max(observed.usage.input_tokens + observed.usage.cached_tokens);
+            let completion = (current.usage.output_tokens + current.usage.reasoning_tokens)
+                .max(observed.usage.output_tokens + observed.usage.reasoning_tokens);
+            let reasoning = current
                 .usage
                 .reasoning_tokens
                 .max(observed.usage.reasoning_tokens);
-            current.usage.cached_tokens = current
+            let cached = current
                 .usage
                 .cached_tokens
                 .max(observed.usage.cached_tokens);
-            current.usage.total_tokens =
-                current.usage.total_tokens.max(observed.usage.total_tokens);
+            let total = current.usage.total_tokens.max(observed.usage.total_tokens);
+            current.usage = AssistantUsage {
+                input_tokens: prompt.saturating_sub(cached),
+                output_tokens: completion.saturating_sub(reasoning),
+                reasoning_tokens: reasoning,
+                cached_tokens: cached,
+                total_tokens: total,
+            };
         }
         None => *accumulated = Some(observed),
     }
@@ -2430,6 +2437,41 @@ mod tests {
                 merged.usage.total_tokens
             ),
             (10, 5, 15)
+        );
+
+        // A later cumulative frame with more cached tokens must not inflate the
+        // bucket sum above the provider total (critic 1 P1).
+        let mut usage = None;
+        merge_frame_usage(
+            &mut usage,
+            BackendUsage {
+                model: None,
+                usage: AssistantUsage {
+                    input_tokens: 120,
+                    total_tokens: 120,
+                    ..Default::default()
+                },
+            },
+        );
+        merge_frame_usage(
+            &mut usage,
+            BackendUsage {
+                model: None,
+                usage: AssistantUsage {
+                    input_tokens: 20,
+                    cached_tokens: 100,
+                    total_tokens: 120,
+                    ..Default::default()
+                },
+            },
+        );
+        let merged = usage.expect("usage");
+        assert_eq!(merged.usage.input_tokens, 20);
+        assert_eq!(merged.usage.cached_tokens, 100);
+        assert_eq!(
+            merged.usage.input_tokens + merged.usage.cached_tokens,
+            120,
+            "buckets stay consistent with the provider prompt total"
         );
     }
 
