@@ -389,3 +389,7 @@ the promise.
 **D-64 -> Resolved 2026-12-21.** Verified by: `stream_request_asks_for_the_final_usage_frame`, `stream_usage_frames_merge_field_by_field`, `usage_only_final_frame_is_read` and `openai_usage_normalizes_inclusive_subsets_to_disjoint_buckets` in `crates/fnscope-server/src/assistant.rs`; `npm --prefix ui test` reply-meta expectations; contract §50/§54 rewritten to the disjoint-bucket convention.
 
     D-65 | 2026-12-21 | The AI settings model picker should save a model id that the configured endpoint accepts | The picker saved `opencode/subq-savant-1.4-free` while the configured OpenCode Go endpoint rejects provider-prefixed ids (HTTP 400); the bare `subq-savant-1.4-free` returns 200. The built-in engine sends the saved id verbatim | Open | built-in-assistant-parity
+
+    D-66 | 2026-12-22 | docs/contract/rust-api.md §30 said "The provider request uses `max_tokens: 4096`" | §50 and `crates/fnscope-server/src/assistant.rs` use the 32k default output ceiling, overridable by `FNSCOPE_MAX_OUTPUT_TOKENS`; §30 was stale after W7 | Resolved | built-in-assistant-parity
+
+**D-66 -> Resolved 2026-12-22.** Verified by: §30 now points to the §50 output ceiling and the env override; `parse_output_limit`/`max_answer_tokens()` in `crates/fnscope-server/src/assistant.rs` cover the override.

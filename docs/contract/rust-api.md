@@ -1725,7 +1725,8 @@ older servers. The scope id stays `s<assistantSeq>` and the event seq is per sco
 
 `AssistantRequest` gains `agentLoop` (default `false`). When true and the archive exists, the
 server opens `s<assistantSeq>`, runs a bounded ReAct loop (default 10 steps) and persists every
-step in `agent_events`. The provider request uses `max_tokens: 4096`.
+step in `agent_events`. The provider request uses the output ceiling in §50 (32k tokens by
+default, overridable with `FNSCOPE_MAX_OUTPUT_TOKENS`).
 
 P1 server tools are read-only and root-contained:
 

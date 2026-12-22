@@ -105,10 +105,35 @@ installer/config is inspected.
   `ThoughtCompleted` before the retry. Rejected: a CSS-only hide of the spinner (leaves the
   lifecycle wrong) and closing only at `ScopeSealed` (the exact bug observed).
   SOURCE: attached screenshots; `agentEvents.ts` reducer; `controller/mod.rs` retry path.
+- **A-8 / Live thought rows stay at their step: transient `ThoughtDelta` frames are not seq-sorted into the durable list, and duplicate `ThoughtStarted` frames no-op.**
+  WHY: `ThoughtDelta` carries `seq: 0`; the 1.5 s refresh `mergeEventLists` sorted all events by
+  seq and hoisted active deltas above step one, while a later persisted `ThoughtStarted` pushed a
+  second row with the same `thought-N` key. `4aa332c` keeps transient deltas at the live edge,
+  drops them once completed, and no-ops duplicate starts; settled empty thought rows are dropped.
+  Rejected: CSS hiding of hoisted rows (leaves wrong ordering and duplicate React keys), and the
+  earlier empty-row filter alone (does not remove the hoisted rows carrying streamed detail).
+  SOURCE: hotel-7 event replay (`sim-live.mjs`) and browser check; UI tests 195 green.
+- **A-9 / The latest task list is pinned above the composer, foldable to its summary line and dismissible to a tiny reopen chip.**
+  WHY: operator asked for a scrollable task panel sticking above the composer so progress is
+  visible without scrolling back; operator then required it to fold/close. `latestTasks(turns)`
+  reads the newest task list across the conversation; `b3e6554` pins it, `7a8e649` adds
+  fold/close/reopen controls.
+  Rejected: keeping tasks only inside the scrolling thread (original complaint) and a permanently
+  open panel (operator rejection).
+  SOURCE: operator attachments/instructions, browser probe of expanded/folded/closed states.
+- **A-10 / W7 follow-up trade-offs kept explicit: env override for the output ceiling, and W7 only fixes provider-wire + thought-row UX.**
+  WHY: the operator's gateway accepts 32k, but critic 1 correctly found a flat 32k can exceed a
+  different model's limit; `5f4bb78` exposes `FNSCOPE_MAX_OUTPUT_TOKENS` so the operator can bound
+  it now without touching contract/catalog. Rejected: widening this wave into model-catalog
+  output-limit discovery (contract/schema-adjacent; queued). Inherited P1s (shell wrappers,
+  terminal.send rule, MCP bridge AllowAll, Stop/cancel) and W7 P2s stay open in the critic
+  reports rather than being silently folded into this wave.
+  SOURCE: `.reports/builtin-assistant-parity/critic-w7-{harness,accounting,runtime-ux}.md`.
 
 ## 4b. Operator addenda
 
 - 2026-12-21: thought-spinner lifecycle bug (A-7) folded into the streaming/UI layer.
+- 2026-12-22: live thought-row stacking bug (A-8) and pinned task panel with fold/close (A-9).
 
 ## 5. Iteration 0 baseline
 
@@ -144,7 +169,7 @@ Ranked highlights feeding the waves:
 | W4 | `feature/builtin-parity-provider-retry` | done (`e3ed637`, PR #74): provider backoff + empty-reply retries | 32 controller / 50 assistant tests |
 | W5 | `feature/builtin-parity-permission-hardening` | done (`7d03aa1`, PR #75): destructive-shell guard + plan-mode isolation | 4 agent / 9 server permission tests |
 | W6 | `feature/builtin-parity-turn-state` | done (`baa7a81`, `76ecc32`, PR #76): critic closure (turn status, guard bypasses, bucket merge) | 191 UI / 50 assistant / 32 controller / 9 server tests; final live run completed |
-| W7 | next | queued: native guidance parity for the built-in engine | - |
+| W7 | `feature/builtin-parity-provider-wire` | done (`d9ba873`, `0de8a02`, `7afea49`, `5f4bb78`, `4aa332c`, `b3e6554`, `7a8e649`, PR #77): provider wire parity + live thought-row fix + pinned foldable task panel | 53 assistant tests / 195 UI tests; hotel-10: 14 steps, 44 calls, 229,350 total, 362.3 s, 0 empty retries; hotel-7 log 24 stream lines, 0 fallbacks |
 
 ## 7. Open risks / gaps
 
@@ -152,3 +177,11 @@ Ranked highlights feeding the waves:
 - The live hospitality comparison is one run per arm (baseline) so magnitudes are noise-prone.
 - The OpenCode reference checkout was cloned from the operator-supplied upstream URL at the latest
   main; the pinned v1.19.5 tag is checked for the loop mapping.
+- W7 critics: flat 32k output ceiling can exceed a non-operator model's limit (env override
+  `FNSCOPE_MAX_OUTPUT_TOKENS` added; catalog-limit clamp still open); variant-less temperature,
+  unvalidated `reasoning_effort`, coarse stream fallback/no global cap, and failed-stream usage
+  remain as recorded P2s. Inherited P1s (shell guard wrappers, `terminal.send` rule, MCP bridge
+  `AllowAll`, Stop/cancel behavior) remain queued for W10/W11.
+- W7 target misses at locked `thinking: max`: hotel-10 reasoning 24,522 (target ~9,500), median
+  thought 13.38 s (target ~7.2 s), wall 362.3 s (target <= 329 s); total tokens 229,350 beat
+  the <= 771,737 ceiling and empty-reply retries were 0. Lowering effort is the operator's call.
