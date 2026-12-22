@@ -1808,6 +1808,25 @@ test('thought deltas stream into one row and freeze when completed', () => {
   assert.equal(frozen[0].detail, 'We need to build.');
 });
 
+test('a later phase settles earlier thought rows even without their completion frame', () => {
+  const events = [
+    { seq: 1, kind: 'ThoughtStarted', payload: { step: 1 }, createdAt: '' },
+    { seq: 2, kind: 'ThoughtDelta', payload: { step: 1, text: 'orphan body' }, createdAt: '' },
+    // The completion frame is missing (retry/cancel/provider gap) and step 2 starts.
+    { seq: 3, kind: 'ThoughtStarted', payload: { step: 2 }, createdAt: '' },
+    { seq: 4, kind: 'ThoughtDelta', payload: { step: 2, text: 'second' }, createdAt: '' },
+    { seq: 5, kind: 'ActionProposed', callId: 'c1', payload: { tool: 'workspace.read_file' }, createdAt: '' },
+    { seq: 6, kind: 'ActionStarted', callId: 'c1', payload: { label: 'Read  a.ts' }, createdAt: '' },
+    { seq: 7, kind: 'Observation', callId: 'c1', payload: { ok: true, summary: 'read' }, createdAt: '' },
+  ];
+  const steps = scopeEventSteps(events);
+  const thoughts = steps.filter((step) => step.label === 'Thought');
+  assert.equal(thoughts.length, 2);
+  assert.deepEqual(thoughts.map((step) => step.state), ['done', 'done']);
+  // Only the newest row may stay active; after the tool ran none is.
+  assert.equal(steps.filter((step) => step.state === 'working').length, 0);
+});
+
 test('completed thoughts keep full reasoning beyond 12k and expose the short summary header', () => {
   const full = 'deep reasoning '.repeat(2_000);
   const events = [

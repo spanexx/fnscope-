@@ -1057,7 +1057,7 @@ fn an_empty_provider_reply_is_retried_once() {
     assert_eq!(model.calls, 1);
     assert!(sink.events.iter().any(|event| matches!(
         event,
-        AgentEvent::ThoughtSummary { summary } if summary.contains("empty reply")
+        AgentEvent::ThoughtCompleted { summary, .. } if summary.contains("empty reply")
     )));
 }
 
