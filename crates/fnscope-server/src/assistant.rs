@@ -1129,8 +1129,24 @@ pub(crate) fn build_messages_with_images(
 ///
 /// Reasoning tokens count against it on reasoning models, so a small cap can
 /// truncate a reply to an empty message (`finish_reason: length`). 32k matches
-/// the high tier OpenCode uses for these models.
+/// the high tier OpenCode uses for these models; `FNSCOPE_MAX_OUTPUT_TOKENS`
+/// lowers it for providers with smaller output limits.
 const MAX_ANSWER_TOKENS: u32 = 32_000;
+
+/// Parses an optional output-limit override, falling back to the 32k default.
+fn parse_output_limit(raw: Option<&str>) -> u32 {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MAX_ANSWER_TOKENS)
+}
+
+/// Effective output ceiling for this process.
+fn max_answer_tokens() -> u32 {
+    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        parse_output_limit(std::env::var("FNSCOPE_MAX_OUTPUT_TOKENS").ok().as_deref())
+    })
+}
 
 /// One native tool call returned by a provider.
 #[derive(Clone, Debug, PartialEq)]
@@ -1469,7 +1485,7 @@ impl AssistantBackend for OpenAiAssistant {
         let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "max_tokens": MAX_ANSWER_TOKENS,
+            "max_tokens": max_answer_tokens(),
         });
         self.apply_model_options(&mut body);
         let response = self.send_chat(&url, &body, None)?;
@@ -1526,7 +1542,7 @@ impl AssistantBackend for OpenAiAssistant {
         let mut body = serde_json::json!({
             "model": self.model,
             "messages": messages,
-            "max_tokens": MAX_ANSWER_TOKENS,
+            "max_tokens": max_answer_tokens(),
         });
         self.apply_model_options(&mut body);
         if !tools.is_empty() {
@@ -1726,7 +1742,7 @@ fn chat_stream_body(
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
-        "max_tokens": MAX_ANSWER_TOKENS,
+        "max_tokens": max_answer_tokens(),
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -2593,6 +2609,14 @@ mod tests {
         );
         assert_eq!(with_tools["stream_options"]["include_usage"], true);
         assert_eq!(with_tools["tools"][0]["type"], "function");
+    }
+
+    #[test]
+    fn output_limit_override_is_bounded_to_positive_values() {
+        assert_eq!(parse_output_limit(None), 32_000);
+        assert_eq!(parse_output_limit(Some("8000")), 8_000);
+        assert_eq!(parse_output_limit(Some("bad")), 32_000);
+        assert_eq!(parse_output_limit(Some("0")), 32_000);
     }
 
     #[test]
