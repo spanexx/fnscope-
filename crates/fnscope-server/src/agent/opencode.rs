@@ -959,27 +959,22 @@ fn free_port() -> anyhow::Result<u16> {
 /// The driver answers each ask through fnscope's own `ServerPermission` policy
 /// (`full`/`limited`/`plan`), so OpenCode never gets blanket `allow` for mutations.
 fn opencode_permission_config() -> Value {
-    json!({
-        "*": "allow",
-        "bash": "ask",
-        "edit": "ask",
-        "webfetch": "ask",
-        "task": "ask",
-        "fnscope_workspace_write_file": "ask",
-        "fnscope_workspace_patch_file": "ask",
-        "fnscope_workspace_generateCode": "ask",
-        "fnscope_workspace_scanProject": "ask",
-        "fnscope_terminal_run": "ask",
-        "fnscope_blueprint_upsertSchema": "ask",
-        "fnscope_blueprint_upsertDraft": "ask",
-        "fnscope_blueprint_upsertEdge": "ask",
-        "fnscope_blueprint_wireEdge": "ask",
-        "fnscope_blueprint_deleteSchema": "ask",
-        "fnscope_blueprint_deleteDraft": "ask",
-        "fnscope_goal_proposeEdit": "ask",
-        "fnscope_plan_upsert": "ask",
-        "fnscope_plan_delete": "ask"
-    })
+    let mut rules = serde_json::Map::new();
+    rules.insert("*".to_owned(), json!("allow"));
+    for native in ["bash", "edit", "webfetch", "task"] {
+        rules.insert(native.to_owned(), json!("ask"));
+    }
+    // One ask per mutating fnscope tool, derived from the catalog so a new
+    // mutating tool can never silently fall back to `*: allow`.
+    for spec in crate::agent::catalog::tools() {
+        if crate::agent::catalog::is_mutating(&spec.name) {
+            rules.insert(
+                format!("fnscope_{}", spec.name.replace('.', "_")),
+                json!("ask"),
+            );
+        }
+    }
+    Value::Object(rules)
 }
 
 /// Builds the generated per-scope OpenCode config JSON.
@@ -1646,7 +1641,11 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         "workspace_write_file"
         | "workspace_patch_file"
         | "workspace_scanProject"
+        | "workspace_applyFix"
         | "terminal_run"
+        | "terminal_send"
+        | "annotation_reply"
+        | "annotation_markInProgress"
         | "blueprint_upsertSchema"
         | "blueprint_upsertDraft"
         | "blueprint_upsertEdge"
@@ -1661,6 +1660,11 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         | "edit"
         | "patch" => true,
         "workspace_generateCode" => input.get("dryRun").and_then(Value::as_bool) != Some(true),
+        // Live invocation runs project code; a simulated one is read-only.
+        "workspace_invokeFn" => input.get("live").and_then(Value::as_bool) != Some(false),
+        // A flow executes arbitrary registered steps and a task delegates to a
+        // sub-agent with tool access, so both stay conservative.
+        "flow_run" | "task" => true,
         _ => false,
     }
 }
@@ -3874,6 +3878,53 @@ mod tests {
             "fnscope_workspace_searchFunctions",
             &empty
         ));
+        // These four can change project state even though they look read-only.
+        for name in [
+            "annotation.reply",
+            "annotation.markInProgress",
+            "terminal.send",
+            "workspace.applyFix",
+        ] {
+            assert!(tool_is_mutating(name, &empty), "{name} must be mutating");
+            let underscored = name.replace('.', "_");
+            assert!(
+                tool_is_mutating(&format!("fnscope_{underscored}"), &empty),
+                "fnscope_{underscored} must be mutating"
+            );
+        }
+        // A flow runs arbitrary steps and a task delegates to a sub-agent; a
+        // live invoke runs project code while a simulated one does not.
+        assert!(tool_is_mutating("flow.run", &empty));
+        assert!(tool_is_mutating("task", &empty));
+        assert!(tool_is_mutating("workspace.invokeFn", &empty));
+        assert!(!tool_is_mutating(
+            "workspace.invokeFn",
+            &json!({ "live": false })
+        ));
+    }
+
+    #[test]
+    fn every_mutating_catalog_tool_asks_in_the_opencode_permission_config() {
+        let config = opencode_permission_config();
+        for spec in crate::agent::catalog::tools() {
+            if !crate::agent::catalog::is_mutating(&spec.name) {
+                continue;
+            }
+            let key = format!("fnscope_{}", spec.name.replace('.', "_"));
+            assert_eq!(
+                config.get(&key).and_then(Value::as_str),
+                Some("ask"),
+                "{key} must ask, not fall back to `*: allow`"
+            );
+        }
+        // Native risky tools stay asked even under `*: allow`.
+        for native in ["bash", "edit", "webfetch", "task"] {
+            assert_eq!(
+                config.get(native).and_then(Value::as_str),
+                Some("ask"),
+                "{native}"
+            );
+        }
     }
 
     #[test]
