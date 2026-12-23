@@ -3,6 +3,40 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## v0.20.0 - native Code Mode, assistant parity and canvas tools
+
+### Added
+
+- Opt-in `code` tool mode (default stays `mcp`): one `code.run` tool, JavaScript in an
+  embedded QuickJS-NG engine with no host filesystem/network/process/module surface, a
+  256 MB memory cap, a 1 MB JS stack, a 120 s clock paused during approvals and 120 nested
+  calls; a registry-generated typed signature index with compact return hints in the tool
+  description; exactly one `GraphChanged` rescan per script with filesystem mutations.
+- A read-only built-in `fnscope-code` cookbook skill (code mode only) with the runtime
+  limits, exact return shapes and gotchas, and one copy-ready one-script-per-phase recipe;
+  Code Mode guidance points at it selectively.
+- A persistent `Tasks` sticker with a live dot that replaces the composer task bar, docks
+  to the Assistant panel's left edge or the viewport's right edge, and opens the live task
+  list; the last real task list survives the agent's final empty update.
+- Node canvas Select/Hand tools (`V`/`H`, `S` alias), Space-hold spring pan, middle-click
+  pan, Fit (`F`), `Esc`, `Ctrl/Cmd+0`, a tool pill and matching cursors, with shortcuts
+  ignored while typing.
+
+### Fixed
+
+- Assistant provider-wire options and diagnostics, streamed usage merging, retry and
+  empty-reply handling, thought/step settling, archived-turn sealing and destructive-shell
+  hardening.
+- Node view header action labels stay on one line instead of wrapping inside each button.
+
+### Docs
+
+- Feature packs for `assistant-tool-ux`, `node-view-tools` and `responsive-views`; the
+  responsive pack records that panel layouts use viewport breakpoints and need container
+  queries.
+
+https://github.com/spanexx/fnscope-/compare/v0.19.0...v0.20.0
+
 ## Unreleased — tool mode switch (MCP | CLI | Both)
 
 ### Added
