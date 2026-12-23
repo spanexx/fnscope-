@@ -2312,6 +2312,14 @@ fn mcp_context(
             tool_scope_id.clone(),
         ))
     });
+    // The MCP JSON-RPC route carries no turn policy. A live turn's scope row
+    // knows its mode; access is never persisted, so it defaults to full.
+    let mode = store
+        .get_agent_scope(&session_id, &tool_scope_id)
+        .ok()
+        .flatten()
+        .map(|scope| scope.mode)
+        .unwrap_or_else(|| "build".to_owned());
     Ok(agent::mcp_bridge::McpContext {
         scope_id: scope.id.clone(),
         tool_scope_id,
@@ -2320,6 +2328,10 @@ fn mcp_context(
         store,
         ui,
         tool_mode: state.opencode.tool_mode(),
+        session_id,
+        mode,
+        access: "full".to_owned(),
+        rescan: Some(Arc::clone(&state.rescan)),
     })
 }
 
@@ -2396,9 +2408,21 @@ async fn scoped_agent_tool_call(
             format!("tool {name} mutates the project and plan mode is read-only"),
         );
     }
-    let called =
-        tokio::task::spawn_blocking(move || agent::mcp_bridge::call_tool(&ctx, &name, arguments))
-            .await;
+    // `code.run` itself has no outer effect, so it is never rejected here; the
+    // same mode/access pair is handed to Code Mode so every nested call still
+    // obeys plan/limited policy inside the script.
+    let mode = request.mode;
+    let access = request.access;
+    let called = tokio::task::spawn_blocking(move || {
+        agent::mcp_bridge::call_tool_with_mode_access(
+            &ctx,
+            &name,
+            arguments,
+            mode.as_deref(),
+            access.as_deref(),
+        )
+    })
+    .await;
     match called {
         Ok(value) => {
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -3512,6 +3536,9 @@ async fn answer_in_scope(
                 image: image.clone(),
                 mode: mode.to_owned(),
                 access: access.to_owned(),
+                // The same effective value the guidance and OpenCode runtime see,
+                // so a saved `code` selection reaches the built-in registry.
+                tool_mode: state.opencode.tool_mode(),
                 cancel: cancel.clone(),
                 rescan: Some(Arc::clone(&state.rescan)),
                 project_scope_id: scope.id.clone(),
@@ -4195,28 +4222,34 @@ async fn scoped_agent_stream(
     };
     let filter = query.scope_id.map(|value| value.trim().to_owned());
     let receiver = agent::stream::subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
-        Ok(event) => {
-            // Frames are namespaced by assistant session: two projects reusing `s2`
-            // must never see each other's scopes or approvals.
-            if event.session_id != session_id {
-                return None;
-            }
-            if let Some(filter) = filter.as_deref() {
-                if event.scope_id != filter {
+    // The guard lives inside the stream closure: it counts only while the
+    // response is actually open, so approval prompts know a UI is attached.
+    let client = agent::stream::attach_sse_client();
+    let stream = BroadcastStream::new(receiver).filter_map(move |item| {
+        let _attached = &client;
+        match item {
+            Ok(event) => {
+                // Frames are namespaced by assistant session: two projects reusing `s2`
+                // must never see each other's scopes or approvals.
+                if event.session_id != session_id {
                     return None;
                 }
+                if let Some(filter) = filter.as_deref() {
+                    if event.scope_id != filter {
+                        return None;
+                    }
+                }
+                let data = serde_json::to_string(&event).ok()?;
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event("agent").data(data),
+                ))
             }
-            let data = serde_json::to_string(&event).ok()?;
-            Some(Ok::<Event, Infallible>(
-                Event::default().event("agent").data(data),
-            ))
+            Err(BroadcastStreamRecvError::Lagged(missed)) => Some(Ok::<Event, Infallible>(
+                Event::default()
+                    .event("gap")
+                    .data(json!({ "missed": missed }).to_string()),
+            )),
         }
-        Err(BroadcastStreamRecvError::Lagged(missed)) => Some(Ok::<Event, Infallible>(
-            Event::default()
-                .event("gap")
-                .data(json!({ "missed": missed }).to_string()),
-        )),
     });
     Sse::new(stream)
         .keep_alive(KeepAlive::default())

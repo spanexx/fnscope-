@@ -45,8 +45,8 @@ fn default_agent_runtime() -> String {
     DEFAULT_AGENT_RUNTIME.to_owned()
 }
 
-/// Tool interface presented to the assistant: MCP bridge, fnscope CLI, or both.
-pub const TOOL_MODES: [&str; 3] = ["mcp", "cli", "both"];
+/// Tool interface presented to the assistant: MCP bridge, fnscope CLI, both, or Code Mode.
+pub const TOOL_MODES: [&str; 4] = ["mcp", "cli", "both", "code"];
 /// MCP stays the default so existing workflows are unchanged until switched.
 pub const DEFAULT_TOOL_MODE: &str = "mcp";
 
@@ -110,7 +110,7 @@ pub struct SavedAiSettings {
     /// Assistant runtime preference: `auto`, `opencode` or `builtin`.
     #[serde(default = "default_agent_runtime")]
     pub agent_runtime: String,
-    /// Tool interface: `mcp` (default), `cli` or `both`.
+    /// Tool interface: `mcp` (default), `cli`, `both` or `code`.
     #[serde(default = "default_tool_mode")]
     pub tool_mode: String,
 }
@@ -153,7 +153,7 @@ pub struct AiSettings {
     pub compaction_mode: String,
     /// Saved runtime preference: `auto`, `opencode` or `builtin`.
     pub agent_runtime: String,
-    /// Effective tool interface: `mcp`, `cli` or `both`.
+    /// Effective tool interface: `mcp`, `cli`, `both` or `code`.
     pub tool_mode: String,
     /// Which layer supplied the values.
     pub source: AiSource,
@@ -239,7 +239,7 @@ pub struct AiSettingsView {
     pub agent_runtime: String,
     /// Saved preference: `auto`, `opencode` or `builtin`.
     pub agent_runtime_preference: String,
-    /// Effective tool interface: `mcp`, `cli` or `both`.
+    /// Effective tool interface: `mcp`, `cli`, `both` or `code`.
     pub tool_mode: String,
     /// True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved mode.
     pub tool_mode_env_override: bool,
@@ -296,7 +296,7 @@ pub struct AiSettingsUpdate {
     /// New assistant runtime preference; omitted preserves the saved value.
     #[serde(default)]
     pub agent_runtime: Option<String>,
-    /// New tool interface (`mcp`, `cli` or `both`); omitted preserves the saved value.
+    /// New tool interface (`mcp`, `cli`, `both` or `code`); omitted preserves the saved value.
     #[serde(default)]
     pub tool_mode: Option<String>,
 }
@@ -492,7 +492,7 @@ pub fn validate_update(update: &AiSettingsUpdate) -> Result<(), String> {
     }
     if let Some(tool_mode) = update.tool_mode.as_deref() {
         if !TOOL_MODES.contains(&tool_mode.trim().to_ascii_lowercase().as_str()) {
-            return Err("tool mode must be mcp, cli or both".to_owned());
+            return Err("tool mode must be mcp, cli, both or code".to_owned());
         }
     }
     if let Some(token_ceiling) = update.token_ceiling {
@@ -907,12 +907,16 @@ mod tests {
         let mut both = update("https://example.test/v1", "m", None);
         both.tool_mode = Some("both".to_owned());
         assert_eq!(save(&path, both).expect("save").tool_mode, "both");
+        let mut code = update("https://example.test/v1", "m", None);
+        code.tool_mode = Some("code".to_owned());
+        assert_eq!(save(&path, code).expect("save").tool_mode, "code");
+        assert_eq!(normalize_tool_mode(" CODE "), "code");
         // An omitted field preserves the saved mode instead of resetting it.
         assert_eq!(
             save(&path, update("https://example.test/v1", "m", None))
                 .expect("save")
                 .tool_mode,
-            "both"
+            "code"
         );
         let _ = fs::remove_file(&path);
     }

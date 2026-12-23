@@ -182,6 +182,21 @@ fn all_tools() -> Vec<ToolSpec> {
             "additionalProperties": true
         })
     };
+    // Mirrors `fnscope_model::SchemaRelation` so a relation is never a bare object.
+    let relation = || {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "kind": { "type": "string" },
+                "targetSchemaId": { "type": "string" },
+                "sourceField": { "type": "string" },
+                "label": { "type": "string" }
+            },
+            "required": ["kind", "targetSchemaId"],
+            "additionalProperties": true
+        })
+    };
     let draft_input = json!({
         "type": "object",
         "properties": {
@@ -338,7 +353,7 @@ fn all_tools() -> Vec<ToolSpec> {
                             "name": { "type": "string" },
                             "description": { "type": "string" },
                             "fields": { "type": "array", "items": field() },
-                            "relations": { "type": "array", "items": { "type": "object" } }
+                            "relations": { "type": "array", "items": relation() }
                         }),
                         &["name"],
                     )

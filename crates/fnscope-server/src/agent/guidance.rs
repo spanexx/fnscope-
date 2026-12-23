@@ -11,6 +11,7 @@ pub enum ToolMode {
     Mcp,
     Cli,
     Both,
+    Code,
 }
 
 impl ToolMode {
@@ -19,16 +20,18 @@ impl ToolMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "cli" => Self::Cli,
             "both" => Self::Both,
+            "code" => Self::Code,
             _ => Self::Mcp,
         }
     }
 
-    /// Stable lowercase name (`mcp`, `cli`, `both`).
+    /// Stable lowercase name (`mcp`, `cli`, `both`, `code`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mcp => "mcp",
             Self::Cli => "cli",
             Self::Both => "both",
+            Self::Code => "code",
         }
     }
 }
@@ -125,12 +128,39 @@ apply: run `fnscope --help` before guessing a subcommand, pass structured JSON b
 screen/UI tools remain available through MCP."
 }
 
+/// Code Mode interface: one `code.run` tool, a QuickJS sandbox and the SDK.
+fn code_interface() -> &'static str {
+    "Code Mode tool interface:\n\
+- The only tool is `code.run` and it executes JavaScript in a QuickJS sandbox. Write ONE \
+comprehensive script for the task or major phase: chain every call with `await`, keep ids in \
+variables and `return` only a concise JSON summary. Dozens of awaits in one script are cheap; \
+one tiny script per tool call is not.\n\
+- The `code.run` description carries the compact signature index. Read it before writing the \
+script instead of guessing a parameter shape.\n\
+- For multi-step workflows, gotchas, and exact return shapes (including `workspace.read_file`), \
+call `fnscope.skill.get({ skillId: 'fnscope-code' })` once first. Skip it for simple single-call \
+reads or Q&A.\n\
+- Inside the script `fnscope` is bound: `fnscope.<namespace>.<tool>(args)` resolves to the call's \
+`data`, `fnscope.call(name, args)` is the exact-name escape hatch, `await fnscope.describe(name)` \
+returns one compact schema and `await fnscope.list()` returns an array of `{name, mutating, \
+summary}`. Call `describe` only when a signature is unclear or validation fails; never return raw \
+schema dumps or whole lists.\n\
+- Wrap risky or optional calls in `try { ... } catch (err) { ... }` and read `err.kind`, \
+`err.hint` and `err.message` before adjusting.\n\
+- Keep intermediate payloads inside the script: summarize or filter them before returning. \
+No filesystem or network imports, no child processes and no module loading; every effect goes \
+through fnscope.\n\
+- Plan mode, access level, permissions and the UI bridge still apply to each nested call. Never \
+claim a call succeeded without its result."
+}
+
 /// Selects the transport section for one tool interface.
 fn tool_interface(tool_mode: ToolMode) -> &'static str {
     match tool_mode {
         ToolMode::Mcp => mcp_interface(),
         ToolMode::Cli => cli_interface(),
         ToolMode::Both => both_interface(),
+        ToolMode::Code => code_interface(),
     }
 }
 
@@ -319,17 +349,54 @@ mod tests {
         assert_eq!(ToolMode::from_setting("mcp"), ToolMode::Mcp);
         assert_eq!(ToolMode::from_setting("cli"), ToolMode::Cli);
         assert_eq!(ToolMode::from_setting("both"), ToolMode::Both);
+        assert_eq!(ToolMode::from_setting("code"), ToolMode::Code);
         assert_eq!(ToolMode::from_setting("  CLI "), ToolMode::Cli);
         assert_eq!(ToolMode::from_setting(""), ToolMode::Mcp);
         assert_eq!(ToolMode::from_setting("shell"), ToolMode::Mcp);
-        for mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both] {
+        for mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
             assert_eq!(ToolMode::from_setting(mode.as_str()), mode);
         }
     }
 
     #[test]
+    fn code_guidance_teaches_the_single_script_tool() {
+        let code = native_guidance_for("build", false, ToolMode::Code);
+        assert!(code.contains("code.run"));
+        assert!(code.contains("fnscope"));
+        assert!(code.contains("fnscope.describe"));
+        assert!(code.contains("fnscope.list"));
+        assert!(code.contains("No filesystem or network imports"));
+        assert!(code.contains("Mode: build"));
+        assert!(!code.contains("tools.discover"));
+        assert!(!code.contains("fnscope_"));
+        assert!(!code.contains("fnscope tool call"));
+        assert!(!code.contains("fnscope skill get"));
+        assert!(!code.contains("MCP"));
+        assert!(!code.contains("CLI"));
+        assert!(code.contains("signature index"));
+        assert!(code.contains("QuickJS"));
+        assert!(code.contains("{name, mutating, summary}"));
+        assert!(code.contains("catch (err)"));
+        assert!(code.contains("ONE comprehensive script"));
+        assert!(!code.contains("fnscope.blueprint.upsertSchema"));
+        // The QuickJS cookbook lives in the built-in skill, not inline in the prompt.
+        assert!(code.contains("`fnscope.skill.get({ skillId: 'fnscope-code' })` once first"));
+        assert!(code.contains("Skip it for simple single-call reads or Q&A"));
+        let code_skill =
+            fnscope_model::builtin_skill(fnscope_model::CODE_SKILL_ID).expect("code skill");
+        for line in [
+            "## Runtime and hard limits",
+            "## Exact return shapes and gotchas",
+        ] {
+            assert!(code_skill.instructions.contains(line), "{line}");
+            assert!(!code.contains(line), "guidance duplicated {line}");
+        }
+        assert!(!code.contains("one canonical recipe"));
+    }
+
+    #[test]
     fn plan_mode_appends_the_plan_paragraph_in_every_tool_mode() {
-        for tool_mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both] {
+        for tool_mode in [ToolMode::Mcp, ToolMode::Cli, ToolMode::Both, ToolMode::Code] {
             let plan = native_guidance_for("plan", false, tool_mode);
             assert!(plan.contains("Mode: plan"), "{tool_mode:?}");
             assert!(!plan.contains("Mode: build"), "{tool_mode:?}");

@@ -6,11 +6,12 @@
 import type { ToolMode } from './types';
 
 /** Selector order; MCP stays first because it is the default. */
-export const TOOL_MODES: ToolMode[] = ['mcp', 'cli', 'both'];
+export const TOOL_MODES: ToolMode[] = ['mcp', 'code', 'cli', 'both'];
 
 /** Short labels used by the segmented control and the mode badge. */
 export const TOOL_MODE_LABEL: Record<ToolMode, string> = {
   mcp: 'MCP',
+  code: 'Code',
   cli: 'CLI',
   both: 'Both',
 };
@@ -18,13 +19,14 @@ export const TOOL_MODE_LABEL: Record<ToolMode, string> = {
 /** One-line explanation per mode, shown under the selector. */
 export const TOOL_MODE_HELP: Record<ToolMode, string> = {
   mcp: "Uses fnscope's MCP tool bridge. Full UI and permission integration.",
+  code: 'Code Mode gives the model one small code runner plus a tiny fnscope SDK instead of a large tool menu. Best for multi-step Blueprint and file workflows; legacy MCP/CLI remain available.',
   cli: 'Unplugs MCP completely (zero MCP tool schemas) and instructs the assistant to use the fnscope CLI. Starts a fresh engine session.',
   both: 'Keeps MCP enabled and also exposes the CLI (experimental; MCP schemas still sent).',
 };
 
 /** Server values are open strings; anything unknown reads as the MCP default. */
 export function normalizeToolMode(value: unknown): ToolMode {
-  return value === 'cli' || value === 'both' ? value : 'mcp';
+  return value === 'code' || value === 'cli' || value === 'both' ? value : 'mcp';
 }
 
 /** Badge text for the assistant header; empty when no mode is loaded yet. */
@@ -53,13 +55,14 @@ export interface ToolModeStatusInput {
 }
 
 /**
- * Resolved-binary line for CLI/Both. MCP never needs the CLI, so it renders
- * nothing; a missing binary is an error the user must see before a turn.
+ * Resolved-binary line for CLI/Both. MCP and Code Mode never need the CLI, so
+ * they render nothing; a missing binary is an error the user must see before a turn.
  */
 export function toolModeBinaryStatus(
   settings: ToolModeStatusInput
 ): { tone: 'ok' | 'err'; text: string } | null {
-  if (normalizeToolMode(settings.toolMode) === 'mcp') return null;
+  const mode = normalizeToolMode(settings.toolMode);
+  if (mode === 'mcp' || mode === 'code') return null;
   if (settings.cliAvailable === true) {
     const binary = settings.cliBinary?.trim();
     return { tone: 'ok', text: `fnscope CLI: ${binary || 'on PATH'}` };

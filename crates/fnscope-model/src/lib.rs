@@ -1525,12 +1525,16 @@ pub const CLI_SKILL_ID: &str = "fnscope-cli";
 /// Built-in MCP workflow cookbook, promoted in MCP and Both tool modes.
 pub const MCP_SKILL_ID: &str = "fnscope-mcp";
 
+/// Built-in Code Mode cookbook, promoted only in Code tool mode.
+pub const CODE_SKILL_ID: &str = "fnscope-code";
+
 /// Cookbook bodies compiled into the binary; checked in as Markdown so they are
 /// reviewable like docs and served from memory on every platform.
 const CLI_SKILL_MARKDOWN: &str = include_str!("skills/fnscope-cli.md");
 const MCP_SKILL_MARKDOWN: &str = include_str!("skills/fnscope-mcp.md");
+const CODE_SKILL_MARKDOWN: &str = include_str!("skills/fnscope-code.md");
 
-/// The two tool-interface cookbooks, always present and never stored per project.
+/// The tool-interface cookbooks, always present and never stored per project.
 ///
 /// They are ordinary [`SkillRecord`]s with `builtin: true`, so `skill.list` and
 /// `skill.get` serve them with the same shape as the default planning skill.
@@ -1553,6 +1557,17 @@ pub fn tool_mode_skills() -> Vec<SkillRecord> {
             description: "Multi-step blueprint, annotation and paging workflow for MCP mode."
                 .to_owned(),
             instructions: MCP_SKILL_MARKDOWN.to_owned(),
+            builtin: true,
+            created_at: String::new(),
+            updated_at: String::new(),
+        },
+        SkillRecord {
+            id: CODE_SKILL_ID.to_owned(),
+            name: "fnscope Code Mode QuickJS Cookbook".to_owned(),
+            description:
+                "QuickJS limits, exact return shapes, gotchas and one-script recipe for Code Mode."
+                    .to_owned(),
+            instructions: CODE_SKILL_MARKDOWN.to_owned(),
             builtin: true,
             created_at: String::new(),
             updated_at: String::new(),
@@ -1581,7 +1596,7 @@ pub fn is_builtin_skill_id(id: &str) -> bool {
     id == DEFAULT_SKILL_ID || tool_mode_skills().iter().any(|skill| skill.id == id.trim())
 }
 
-/// True when the built-in cookbook belongs to one tool mode (`mcp`, `cli` or `both`).
+/// True when the built-in cookbook belongs to one tool mode (`mcp`, `cli`, `both` or `code`).
 ///
 /// The default planner has no mode and is always surfaced.
 pub fn builtin_skill_in_mode(id: &str, tool_mode: &str) -> bool {
@@ -1589,11 +1604,13 @@ pub fn builtin_skill_in_mode(id: &str, tool_mode: &str) -> bool {
     let mode = match tool_mode.trim().to_ascii_lowercase().as_str() {
         "cli" => "cli",
         "both" => "both",
+        "code" => "code",
         _ => "mcp",
     };
     match id.trim() {
-        CLI_SKILL_ID => mode != "mcp",
-        MCP_SKILL_ID => mode != "cli",
+        CLI_SKILL_ID => mode == "cli" || mode == "both",
+        MCP_SKILL_ID => mode == "mcp" || mode == "both",
+        CODE_SKILL_ID => mode == "code",
         _ => true,
     }
 }
@@ -3088,7 +3105,8 @@ mod tests {
     fn tool_mode_cookbooks_stay_within_their_inline_budgets() {
         let cli = builtin_skill(CLI_SKILL_ID).expect("cli cookbook");
         let mcp = builtin_skill(MCP_SKILL_ID).expect("mcp cookbook");
-        assert!(cli.builtin && mcp.builtin);
+        let code = builtin_skill(CODE_SKILL_ID).expect("code cookbook");
+        assert!(cli.builtin && mcp.builtin && code.builtin);
         assert!(
             cli.instructions.len() <= 4_500,
             "fnscope-cli is {} chars",
@@ -3099,40 +3117,132 @@ mod tests {
             "fnscope-mcp is {} chars",
             mcp.instructions.len()
         );
+        assert!(
+            code.instructions.len() <= 4_500,
+            "fnscope-code is {} chars",
+            code.instructions.len()
+        );
         // The CLI cookbook never teaches an MCP entry point.
         for forbidden in ["fnscope_", "tools.discover", "fnscope MCP server"] {
             assert!(!cli.instructions.contains(forbidden), "leaked {forbidden}");
+        }
+        // The Code cookbook teaches only the SDK, never another transport's commands.
+        for forbidden in [
+            "fnscope_",
+            "tools.discover",
+            "fnscope tool call",
+            "fnscope tool batch",
+            "fnscope skill get",
+            "MCP",
+            "CLI",
+        ] {
+            assert!(
+                !code.instructions.contains(forbidden),
+                "fnscope-code leaked {forbidden}"
+            );
+        }
+        // Verified limits, shapes and gotchas that cost live benchmark steps.
+        for needle in [
+            "JavaScript only",
+            "TypeScript is rejected",
+            "100,000-character source",
+            "120 s timeout",
+            "120\n  nested calls",
+            "256 MB memory including ArrayBuffers",
+            "1 MB JS stack",
+            "4 MB result/output",
+            "process",
+            "fetch",
+            "import('node:*')",
+            "permission_unavailable",
+            "do not\n  retry mutating calls in plan mode",
+            "Without a live UI",
+            "ui.*",
+            "app.*",
+            "workspace.read_file",
+            "{ path, lines, offset, limit, truncated, text, root }",
+            ".content",
+            "workspace.list_dir",
+            "Array.isArray",
+            "fnscope.list()",
+            "blueprint.upsertSchema",
+            "targetSchemaId",
+            "sch_...",
+            "duplicate field sourceField",
+            "both `field` and `sourceField`",
+            "blueprint.upsertDraft",
+            "command",
+            "query",
+            "handler",
+            "helper",
+            "edgeCount: 0",
+            "blueprint.wireEdge",
+            "one target form only",
+            "targetDraftId",
+            "targetKind`+`targetId",
+            "workspace.generateCode",
+            "skeleton `.txt`",
+            "workspace.write_file",
+            "./models.ts",
+            "import type",
+            "end-of-script rescan",
+            "Trust successful mutations",
+            "unless an error says state changed",
+            "const s = await fnscope.blueprint.upsertSchema",
+            "fnscope.plan.upsert",
+            "catch (err)",
+            "err.summary",
+            "fnscope.describe",
+            "fnscope.log",
+            "trigger 0 filesystem",
+            "GraphChanged",
+            "1-3 `code.run`",
+        ] {
+            assert!(
+                code.instructions.contains(needle),
+                "fnscope-code lacks {needle}"
+            );
         }
     }
 
     #[test]
     fn builtin_skills_resolve_by_slug_and_surface_per_mode() {
-        for id in [DEFAULT_SKILL_ID, CLI_SKILL_ID, MCP_SKILL_ID] {
+        for id in [DEFAULT_SKILL_ID, CLI_SKILL_ID, MCP_SKILL_ID, CODE_SKILL_ID] {
             assert!(is_builtin_skill_id(id), "{id}");
             assert_eq!(builtin_skill(id).expect("builtin").id, id);
         }
         assert_eq!(builtin_skill("  ").expect("default").id, DEFAULT_SKILL_ID);
         assert!(builtin_skill("fnscope-nope").is_none());
         assert!(!is_builtin_skill_id("skill_abc"));
-        assert_eq!(builtin_skills().len(), 3);
+        assert_eq!(builtin_skills().len(), 4);
 
         assert!(builtin_skill_in_mode(CLI_SKILL_ID, "cli"));
         assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "mcp"));
+        assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "code"));
         assert!(builtin_skill_in_mode(MCP_SKILL_ID, "mcp"));
         assert!(!builtin_skill_in_mode(MCP_SKILL_ID, "cli"));
+        assert!(!builtin_skill_in_mode(MCP_SKILL_ID, "code"));
         assert!(builtin_skill_in_mode(CLI_SKILL_ID, "both"));
         assert!(builtin_skill_in_mode(MCP_SKILL_ID, "both"));
+        assert!(!builtin_skill_in_mode(CODE_SKILL_ID, "both"));
+        assert!(builtin_skill_in_mode(CODE_SKILL_ID, "code"));
+        assert!(!builtin_skill_in_mode(CODE_SKILL_ID, "mcp"));
+        assert!(!builtin_skill_in_mode(CODE_SKILL_ID, "cli"));
         assert!(builtin_skill_in_mode(DEFAULT_SKILL_ID, "cli"));
         // An unknown saved value behaves like the MCP default.
         assert!(!builtin_skill_in_mode(CLI_SKILL_ID, "shell"));
+        assert!(builtin_skill_in_mode(MCP_SKILL_ID, "shell"));
+        assert!(!builtin_skill_in_mode(CODE_SKILL_ID, "shell"));
     }
 
     #[test]
     fn builtin_skill_folders_keep_their_own_slugs() {
         let cli = builtin_skill(CLI_SKILL_ID).expect("cli");
         let mcp = builtin_skill(MCP_SKILL_ID).expect("mcp");
+        let code = builtin_skill(CODE_SKILL_ID).expect("code");
         assert_eq!(skill_folder_slug(&default_skill()), DEFAULT_SKILL_ID);
         assert_eq!(skill_folder_slug(&cli), CLI_SKILL_ID);
         assert_eq!(skill_folder_slug(&mcp), MCP_SKILL_ID);
+        assert_eq!(skill_folder_slug(&code), CODE_SKILL_ID);
     }
 }

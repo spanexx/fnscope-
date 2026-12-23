@@ -3,6 +3,7 @@
 use fnscope_agent::AgentEvent as LiveAgentEvent;
 use fnscope_store::AgentEvent;
 use serde::Serialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use tokio::sync::broadcast;
 
@@ -59,6 +60,42 @@ fn bus() -> &'static broadcast::Sender<StreamEvent> {
     })
 }
 
+/// Count of live SSE responses attached to `/assistant/stream`.
+///
+/// The run sink subscribes directly to the bus and must not count: only an
+/// HTTP stream means a human can receive and answer an approval prompt.
+static SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps one SSE connection counted for as long as its response stream lives.
+///
+/// The guard is moved into the stream closure so dropping the response (client
+/// disconnect) decrements the count; dropping the handler's locals would not,
+/// because the response is returned before the connection ends.
+pub struct SseClientGuard;
+
+impl SseClientGuard {
+    fn attach() -> Self {
+        SSE_CLIENTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        SSE_CLIENTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Registers one attached SSE client until the returned guard is dropped.
+pub fn attach_sse_client() -> SseClientGuard {
+    SseClientGuard::attach()
+}
+
+/// True when at least one UI stream is attached to receive approval prompts.
+pub fn has_live_sse_client() -> bool {
+    SSE_CLIENTS.load(Ordering::SeqCst) > 0
+}
+
 /// Publishes one persisted event scoped to its assistant session. No subscribers is not an error.
 pub fn publish(session_id: &str, event: &AgentEvent) {
     let _ = bus().send(StreamEvent::from_event(session_id, event));
@@ -98,6 +135,17 @@ mod tests {
         assert_eq!(json["sessionId"], "as_test");
         assert_eq!(json["scopeId"], "s2");
         assert_eq!(json["callId"], "call-1");
+    }
+
+    #[test]
+    fn sse_client_guard_counts_attached_streams_until_dropped() {
+        let before = SSE_CLIENTS.load(Ordering::SeqCst);
+        {
+            let _first = attach_sse_client();
+            let _second = attach_sse_client();
+            assert_eq!(SSE_CLIENTS.load(Ordering::SeqCst), before + 2);
+        }
+        assert_eq!(SSE_CLIENTS.load(Ordering::SeqCst), before);
     }
 
     #[test]

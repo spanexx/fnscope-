@@ -12145,7 +12145,11 @@ mod tests {
         );
 
         // The mode cookbooks are read-only like the default planner.
-        for id in [fnscope_model::CLI_SKILL_ID, fnscope_model::MCP_SKILL_ID] {
+        for id in [
+            fnscope_model::CLI_SKILL_ID,
+            fnscope_model::MCP_SKILL_ID,
+            fnscope_model::CODE_SKILL_ID,
+        ] {
             assert!(store.update_skill(&root, id, "x", "", "y").is_err(), "{id}");
             assert!(store.delete_skill(&root, id).is_err(), "{id}");
             assert!(store.get_skill(&root, id).expect("get").is_some(), "{id}");

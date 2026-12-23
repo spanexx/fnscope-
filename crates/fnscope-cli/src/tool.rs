@@ -921,7 +921,7 @@ fn available_keys(value: &Value) -> String {
 }
 
 /// Server base URL: `--server`, `FNSCOPE_SERVER_URL`, then the loopback default.
-fn server_base_url(server: Option<String>) -> String {
+pub(crate) fn server_base_url(server: Option<String>) -> String {
     resolve_server_url(server, defaults().server_url.clone())
 }
 
@@ -934,7 +934,11 @@ fn resolve_server_url(flag: Option<String>, env: Option<String>) -> String {
 }
 
 /// Resolves one scope id: flag, `FNSCOPE_SCOPE`, then the running server's default.
-fn resolve_scope(scope: Option<String>, base_url: &str, db: Option<PathBuf>) -> Result<String> {
+pub(crate) fn resolve_scope(
+    scope: Option<String>,
+    base_url: &str,
+    db: Option<PathBuf>,
+) -> Result<String> {
     let scope = scope
         .or_else(|| defaults().scope.clone())
         .or_else(|| {
@@ -955,7 +959,7 @@ fn resolve_scope(scope: Option<String>, base_url: &str, db: Option<PathBuf>) -> 
 }
 
 /// Builds the dispatcher request body; mode and access come from the turn environment.
-fn call_payload(name: &str, arguments: Value, mode: &str, access: &str) -> Value {
+pub(crate) fn call_payload(name: &str, arguments: Value, mode: &str, access: &str) -> Value {
     json!({
         "name": name,
         "arguments": arguments,
@@ -994,7 +998,7 @@ fn arguments_with(
 }
 
 /// Pulls a readable message out of a server error body.
-fn server_error(body: &Value) -> String {
+pub(crate) fn server_error(body: &Value) -> String {
     body.get("error")
         .and_then(Value::as_str)
         .or_else(|| body.pointer("/error/message").and_then(Value::as_str))

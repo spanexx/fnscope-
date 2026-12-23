@@ -347,6 +347,33 @@ pub enum Commands {
         #[command(subcommand)]
         command: ToolCommands,
     },
+
+    /// Run one Code Mode script through the workspace server.
+    Code {
+        /// Script file to run; `-` reads stdin. Omit when --json carries the arguments.
+        #[arg(long, value_name = "FILE", conflicts_with = "json")]
+        script: Option<PathBuf>,
+
+        /// `code.run` arguments JSON, `@file`, or `-` for stdin.
+        #[arg(long, value_name = "JSON|@FILE|-")]
+        json: Option<String>,
+
+        /// Authoring language used with --script: javascript (QuickJS runs JavaScript only).
+        #[arg(long, value_name = "LANG", default_value = "javascript")]
+        language: String,
+
+        /// Project scope id; defaults to FNSCOPE_SCOPE or the server default.
+        #[arg(long, value_name = "ID")]
+        scope: Option<String>,
+
+        /// Workspace server base URL; defaults to FNSCOPE_SERVER_URL.
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
+
+        /// SQLite store path; defaults to the per-user data directory.
+        #[arg(long, value_name = "FILE")]
+        db: Option<PathBuf>,
+    },
 }
 
 /// Goal subcommands; import accepts JSON (`title`, `intent`, `constraints`) or plain text.

@@ -38,7 +38,7 @@ pub const OPENCODE_BIN_ENV: &str = "FNSCOPE_OPENCODE_BIN";
 pub const OPENCODE_MODEL_ENV: &str = "FNSCOPE_OPENCODE_MODEL";
 /// Optional agent name (`build`, `plan`, ...) passed to OpenCode prompts.
 pub const OPENCODE_AGENT_ENV: &str = "FNSCOPE_OPENCODE_AGENT";
-/// Optional override for the tool interface (`mcp`, `cli` or `both`).
+/// Optional override for the tool interface (`mcp`, `cli`, `both` or `code`).
 pub const OPENCODE_TOOL_MODE_ENV: &str = "FNSCOPE_OPENCODE_TOOL_MODE";
 /// Pinned OpenCode release provisioned by one-click install and bundled discovery.
 pub const OPENCODE_PINNED_VERSION: &str = "1.19.5";
@@ -73,7 +73,7 @@ pub struct OpencodeSettings {
     pub model: Option<(String, String)>,
     /// OpenCode agent name.
     pub agent: String,
-    /// Optional `FNSCOPE_OPENCODE_TOOL_MODE` override (`mcp`, `cli` or `both`).
+    /// Optional `FNSCOPE_OPENCODE_TOOL_MODE` override (`mcp`, `cli`, `both` or `code`).
     pub tool_mode: Option<String>,
 }
 
@@ -118,7 +118,7 @@ impl OpencodeSettings {
         let tool_mode = env::var(OPENCODE_TOOL_MODE_ENV)
             .ok()
             .map(|value| value.trim().to_ascii_lowercase())
-            .filter(|value| matches!(value.as_str(), "mcp" | "cli" | "both"));
+            .filter(|value| matches!(value.as_str(), "mcp" | "cli" | "both" | "code"));
         Self {
             env_override,
             opencode_bin,
@@ -609,7 +609,7 @@ impl OpencodeManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = normalize_preference(preference);
     }
 
-    /// Applies the saved tool mode (`mcp`, `cli` or `both`) for the next turn.
+    /// Applies the saved tool mode (`mcp`, `cli`, `both` or `code`) for the next turn.
     pub fn apply_tool_mode(&self, tool_mode: &str) {
         *self
             .tool_mode
@@ -985,7 +985,8 @@ fn opencode_permission_config() -> Value {
 /// Builds the generated per-scope OpenCode config JSON.
 ///
 /// CLI mode omits `mcp.fnscope` entirely so no fnscope tool schema is advertised
-/// and no MCP server starts; MCP and Both keep the bridge enabled.
+/// and no MCP server starts; MCP, Both and Code Mode keep the bridge enabled
+/// (Code Mode narrows what that endpoint advertises, not whether it exists).
 fn opencode_config_value(
     project_scope_id: &str,
     mcp_base_url: &str,
@@ -1111,7 +1112,7 @@ fn spawn_sidecar(
         .env("OPENCODE_CONFIG", &config_path)
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env_remove("OPENCODE_CONFIG_CONTENT");
-    if tool_mode != "mcp" {
+    if !matches!(tool_mode, "mcp" | "code") {
         // The CLI shell needs the same binary, database, project and turn policy as the UI.
         for (key, value) in sidecar_cli_env(
             tool_mode,
@@ -1269,7 +1270,8 @@ fn sidecar_cli_env(
     mcp_base_url: &str,
     store_path: Option<&Path>,
 ) -> Vec<(&'static str, String)> {
-    if tool_mode == "mcp" {
+    // Code Mode reaches the project through the MCP endpoint, exactly like MCP.
+    if matches!(tool_mode, "mcp" | "code") {
         return Vec::new();
     }
     let mut vars = vec![
@@ -1289,10 +1291,10 @@ fn sidecar_cli_env(
 
 /// Snapshot of the CLI-facing env so a turn-policy change respawns the sidecar.
 ///
-/// MCP-only turns do not set these variables, so their snapshot is empty and
-/// plan/build toggles never restart the MCP sidecar.
+/// MCP-only turns (including Code Mode) do not set these variables, so their
+/// snapshot is empty and plan/build toggles never restart the MCP sidecar.
 fn turn_env(tool_mode: &str, turn_mode: &str, access: &str, store_path: Option<&Path>) -> String {
-    if tool_mode == "mcp" {
+    if matches!(tool_mode, "mcp" | "code") {
         return String::new();
     }
     format!(
@@ -1427,6 +1429,9 @@ fn opencode_engine_id(tool_mode: &str) -> &'static str {
     match tool_mode {
         "cli" => "opencode-cli",
         "both" => "opencode-both",
+        // Code Mode advertises a different tool surface on the same URL, so it
+        // must not inherit the full MCP catalog's conversation history.
+        "code" => "opencode-code",
         _ => "opencode",
     }
 }
@@ -3317,7 +3322,8 @@ fn run_sidecar_turn(
     let started = Instant::now();
     let execution_scope = emitter.scope_id.clone();
     let tool_mode = manager.tool_mode();
-    if tool_mode != "mcp" && resolve_fnscope_binary().is_none() {
+    // Code Mode is MCP-shaped: it needs no fnscope CLI binary, only the server.
+    if !matches!(tool_mode.as_str(), "mcp" | "code") && resolve_fnscope_binary().is_none() {
         anyhow::bail!(
             "CLI tool mode needs the fnscope CLI, but no fnscope binary was found next to this executable or on PATH"
         );
@@ -3775,6 +3781,13 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
              `fnscope` CLI available. Use one transport consistently per task: project \
              state covers workspace files, blueprint schemas and drafts, graph search, \
              function invocation and code generation.\n",
+        ),
+        "code" => prompt.push_str(
+            "You are running inside fnscope with Code Mode active. The only fnscope tool \
+             available is `code.run`: write ONE JavaScript (or TypeScript) script that chains \
+             `await fnscope.<namespace>.<tool>(args)` calls and returns a concise summary. \
+             Use `await fnscope.describe(name)` before unfamiliar calls; the script has no \
+             filesystem or network imports.\n",
         ),
         _ => prompt.push_str(
             "You are running inside fnscope through the `fnscope` MCP server. \
@@ -4546,6 +4559,38 @@ mod tests {
         assert_eq!(opencode_engine_id("mcp"), "opencode");
         assert_eq!(opencode_engine_id("cli"), "opencode-cli");
         assert_eq!(opencode_engine_id("both"), "opencode-both");
+    }
+
+    #[test]
+    fn code_tool_mode_keeps_the_fnscope_mcp_url() {
+        let code = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "code");
+        assert_eq!(
+            code["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
+        );
+        assert_eq!(code["mcp"]["fnscope"]["enabled"], true);
+        // Code Mode is MCP-shaped for process scoping: no CLI env or policy snapshot.
+        assert_eq!(
+            turn_env(
+                "code",
+                "plan",
+                "limited",
+                Some(Path::new("/tmp/fnscope.sqlite"))
+            ),
+            ""
+        );
+        assert!(sidecar_cli_env(
+            "code",
+            "build",
+            "full",
+            "project-1",
+            "http://127.0.0.1:1234",
+            None
+        )
+        .is_empty());
+        // A distinct engine key keeps Code Mode history from overwriting MCP's.
+        assert_eq!(opencode_engine_id("code"), "opencode-code");
+        assert_eq!(opencode_engine_id("mcp"), "opencode");
     }
 
     #[test]

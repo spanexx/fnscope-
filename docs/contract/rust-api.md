@@ -2546,6 +2546,15 @@ Model types (`fnscope-model`) and constants:
   code-owned planning skill that always exists and is immutable to users, with a workflow for
   schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
   `plan.upsert`, then gradual code generation.
+- Built-in mode cookbooks are also read-only `SkillRecord`s with `builtin: true`:
+  `CLI_SKILL_ID = "fnscope-cli"`, `MCP_SKILL_ID = "fnscope-mcp"` and
+  `CODE_SKILL_ID = "fnscope-code"`, returned by `tool_mode_skills()` and `builtin_skills()`.
+  `builtin_skill_in_mode(id, mode)` always surfaces the default planner, surfaces
+  `fnscope-cli` in `cli|both`, `fnscope-mcp` in `mcp|both` and `fnscope-code` only in `code`;
+  `skill.list` applies that filter in the agent tool and `fnscope skill list`. The agent tool
+  `skill.get` serves any built-in by `skillId` (or the active/default skill when omitted) with
+  `{ skill, truncated }`, where `truncated` is true only when the serialized skill exceeds
+  the 24,000-char inline observation budget; `fnscope-code` is 4,463 chars and stays whole.
 - `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a stable id to
   its legacy folder name; `skill_folder_slug(&SkillRecord) -> String` maps a skill to its managed
   folder/frontmatter name (`builtin-default` for the builtin skill, the lowercased name for
@@ -3199,4 +3208,138 @@ process (startup-only, like `FNSCOPE_OPENCODE_MODEL`) and the view flags the ove
 - UI: AI Settings Tool mode selector (MCP default/CLI/Both) with helper copy, a
   fresh-engine-session warning on change, the CLI binary status, the env-override note,
   a mode badge in the assistant session metadata and `runtime.toolMode` in the export.
+
+### Code Mode (2026-12-22, additive; embedded QuickJS 2026-12-23)
+
+`toolMode` gains a fourth value, `"code"`; the saved default stays `"mcp"`, and a missing
+field still loads as `mcp`. `ai_settings::TOOL_MODES` is now
+`["mcp", "cli", "both", "code"]` and `guidance::ToolMode` gains `Code` (the enum block above
+is the pre-Code snapshot). OpenCode bindings stay keyed by engine id: `opencode` (mcp),
+`opencode-code` (code), `opencode-cli` (cli), `opencode-both` (both); switching back to MCP
+reuses the untouched MCP session. The `code` UI segment comes from the shared
+`TOOL_MODES` list in `ui/src/lib/toolMode.ts`.
+
+**`code.run`** is the only tool advertised to the model in Code Mode:
+
+```json
+{ "name": "code.run",
+  "description": "Code Mode (build, `code.run` only): ... <rules, skill pointer + generated signature index, at most 6,000 chars>",
+  "parameters": { "type": "object",
+    "properties": {
+      "code": { "type": "string" },
+      "language": { "type": "string", "enum": ["javascript"] } },
+    "required": ["code"], "additionalProperties": false } }
+```
+
+`language` is optional and defaults to `javascript`. `parse_code_args` rejects
+`typescript` and every other value before a runtime exists ("the embedded runtime executes
+JavaScript only"), and `fnscope code` rejects them too. `code` is capped at 100,000 chars.
+
+**Description = usage rules + signature index.** `code_run_spec(registry, mode)` renders
+`code_manifest::code_run_description`: a build or plan intro, cross-tool rules including a
+terse selective pointer (`fnscope.skill.get({skillId:'fnscope-code'})` once first for
+multi-step workflows, gotchas and return shapes such as `workspace.read_file`; skip for
+simple reads) and `signature_index(registry)`. The index is generated from
+`ToolSpec.parameters` for every executable tool - never hand-maintained - as
+namespace-sorted one-line TypeScript-style signatures with exact top-level required and
+optional keys and nested object shapes (maximum depth 2, up to 12 properties, arrays do not
+consume depth), short primitive names (`str`, `bool`, `num`, `obj`) with the header legend
+`// [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object`, `[mut]` for
+mutating tools and `[ui]` for frontend-origin tools. Plan mode's intro says `[mut]` calls are
+blocked. Each signature also carries a compact return hint where one is known:
+`return_hint(name)` appends `->{...}` shapes (for example
+`blueprint.upsertSchema ->{schemaId,name,status,fieldCount,relationCount}`,
+`workspace.generateCode` adds `dryRun defaults true; false writes`, and
+`workspace.read_file ->{path,text,truncated}`). The hints are manually curated beside the
+renderer because `ToolSpec` carries no output schema; `return_hints_name_the_wrapped_payloads`
+keeps them honest. On the 62-tool test registry (the catalog plus `code.run` and `task`) the
+index is 4,949 chars; the full description is 5,659 (build) or 5,664 (plan) chars - 341 and
+336 chars of headroom under the 6,000-char budget test. Applying the current manifest text to
+the captured live v6 catalog gives 5,426 (build) / 5,431 (plan) chars (4,716-char index, 708
+chars of preamble+rules); that is an exact reconstruction, not a new server render, and the
+fixture and the live catalog differ slightly.
+
+**Built-in `fnscope-code` skill.** The canonical QuickJS cookbook lives in
+`crates/fnscope-model/src/skills/fnscope-code.md` as a read-only built-in skill
+(`CODE_SKILL_ID`, 4,463 chars, `builtin: true`): JavaScript-only limits, exact return shapes
+and gotchas (`workspace.read_file` returns `{path,lines,offset,limit,truncated,text,root}`,
+`upsertSchema` relation ids and `sourceField` rule, `upsertDraft` kind and edge reset,
+`wireEdge` one-target rule, `generateCode` dry-run/stub fallback, trusted mutation echoes,
+0/1 rescan behavior), plus one
+copy-ready one-script-per-phase recipe chaining `upsertSchema` -> `upsertDraft` -> `wireEdge`
+-> `plan.upsert` with local ids, `FnscopeError` handling and a tiny JSON return. It carries
+no MCP-only (`fnscope_*`, `tools.discover`) or CLI-only (`fnscope tool call`) terms. The
+Code Mode guidance section points to it once for multi-step work and tells the model to skip
+it for simple single-call reads or Q&A; the inline recipe was removed from `code.run` to
+leave budget headroom.
+`blueprint.upsertSchema` renders its `relations` item shape (`id`, `kind`,
+`targetSchemaId`, `sourceField`, `label`) and `fields` (`name`, `fieldType`);
+`blueprint.upsertDraft` renders `steps`, `title`, `code`, `language`, `inputs` and `edges`;
+`blueprint.wireEdge` renders `targetSchemaId`, `targetDraftId`, `targetKind` and `targetId`.
+
+**SDK.** `code_sdk.mjs` is a plain non-module prelude defining
+`globalThis.__fnscopeCreateSdk` (no `import`/`export`/`process`). The wrapper calls it once:
+`fnscope.<namespace>.<tool>(args)` is a Proxy that returns the call's `data` directly and
+rejects with `FnscopeError` on failure (`.name = "FnscopeError"`, `.tool`, `.kind`,
+`.message`, `.summary`, `.hint`, `.data`, `.__fnscope`). `fnscope.call(name, args)` is the
+exact-name escape hatch; `await fnscope.describe(name)` returns one compact schema;
+`await fnscope.list()` returns `[{name, mutating, summary}]` (plan mode filters mutating
+tools) and `await fnscope.index` is a lazy alias for it. `fnscope.log(value)` and
+`console.*` route into the bounded host capture.
+
+**Runtime and bridge.** Code Mode executes JavaScript in an embedded QuickJS-NG engine from
+pinned `rquickjs = "0.15.0"` (`default-features = false`, `features = ["std"]`) and a
+direct `rquickjs-sys = "0.15.0"`; the loader feature is disabled, there is no module loader
+and no `futures`. Building needs a C compiler (`cc`). Node is no longer required for Code
+Mode (it remains for `workspace.invokeFn` through `runner/node.rs`). Each script runs on a
+dedicated `fnscope-code` worker thread with an 8 MB native stack; the QuickJS `Runtime`
+gets a 256 MB hard memory limit (JS heap plus ArrayBuffer), a 1 MB JS stack and an
+interrupt handler wired to the 120 s script clock (paused during approval waits) and the
+turn's `CancelToken`, so timeout or cancel aborts an infinite loop. The script sees only
+`__fnscope_call(name, argsJson)` and `__fnscope_log(text)` plus standard JavaScript: no
+filesystem, child process, network/socket, Node module/`require`/`import`, `fetch`,
+`WebSocket`, `EventSource`, `process` or `Buffer` (the host-global and module cases are
+covered by tests). The host callback calls `CodeRunHost` in the same process through the
+same `ServerPermission`, `ToolDispatcher`, registry, `code-<run_id>-<seq>` ids,
+`code.call` traces, call log and spill.
+
+**Limits.** 120 s clock (paused during approval), 120 nested calls, 100,000-char script,
+8,000-char stdout tail, 2,000 chars per log line, 4 MiB result ceiling, 16,000-char inline
+budget and a 600 s approval wait. A result over the inline budget returns `truncated`,
+`fullChars`, `spillPath` and a hint, with the complete JSON spilled to
+`fnscope-spill/<scope>/code-<run>.json` (or `code-<run>-result.json` above 4 MB) through
+`fnscope_agent::spill::write_file`. Exceeding a cap fails with a structured
+`code_limit`/`cancelled`/`code` reason and the call log so far.
+
+**Authority and permissions.** `CodeRunHost` owns the `ServerPermission` gate, the
+`ToolDispatcher` into the nested registry, the `code.call` trace per call and the rescan
+flag. Plan mode denies mutating nested calls before dispatch (reads and `[ui]` still run);
+limited access asks through the persisted `PermissionAsked` event keyed by the nested call
+id, answered `once`/`always`/`reject` through `POST .../permissions/{call_id}`, and the
+script clock pauses while the prompt is open. With no live SSE client the host fails closed
+with `permission_unavailable` instead of publishing an unanswerable prompt.
+
+**Rescan.** At script end, if any successful filesystem-mutating call ran
+(`workspace.write_file`, `patch_file`, `scanProject`, `invokeFn`, `applyFix`,
+`terminal.run`, or `generateCode` with `dryRun: false`), Code Mode calls
+`RescanCoordinator::rescan_code_batch(project_scope_id, "code")` once. It shares the legacy
+pipeline but forces exactly one `GraphChanged` announcement even when the tree is already
+current (nested tools rescan themselves), so two writes in one script publish one event;
+DB-only mutations publish none. Legacy `rescan` keeps its silent no-op.
+
+**Traces.** `code.start` (run, language, codeChars, mode, access), one `code.call` (tool,
+ok, summary, durationMs, callId) per nested call, and `code.finish` (run, calls, elapsedMs,
+ok, rescanned, spillPath).
+
+**MCP and CLI.** When `tool_mode == "code"`, the server's MCP endpoint returns exactly one
+entry from `mcp_bridge::list_tools`, `code.run`, built by `code_run_spec`, and `tools/call`
+rejects any other name with `not_found`; the `fnscope mcp` stdio front-end likewise exposes
+only `code.run` when the active server catalog is code-only. Legacy `mcp`, `both` and `cli`
+keep their previous lists. The REST dispatcher
+`POST /api/scopes/{id}/agent/tools/call` accepts optional `mode`/`access` and hands them to
+nested Code Mode calls; the MCP JSON-RPC route carries no such fields, so it uses the scope
+row's mode and full access (drift D-68). `fnscope code --script FILE | --json JSON|@FILE|-
+[--language javascript] [--scope ID] [--server URL] [--db FILE]` stays a thin HTTP client:
+it posts one `code.run` through the dispatcher and prints the summary, script result and
+nested call log; no JavaScript runs in the CLI process.
 

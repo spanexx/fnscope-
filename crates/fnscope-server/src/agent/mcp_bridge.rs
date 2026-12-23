@@ -4,12 +4,14 @@
 //! that bridge forwards the native catalog and calls to these two routes. Every
 //! call reuses the exact registry, schemas and dispatcher the built-in agent uses.
 
+use crate::agent::code_mode::{code_run_spec, CodeContext, CodeTool, CODE_TOOL_NAME};
 use crate::agent::run;
 use crate::agent::ui_bridge::{BridgeError, UiBridgeTransport, UiCommand, UiCommandResult};
 use async_trait::async_trait;
+use fnscope_agent::tool_names::resolve_tool_name;
 use fnscope_agent::{
-    AllowAll, CancelToken, NoopObserver, ToolCall, ToolContent, ToolDispatcher, ToolObservation,
-    ToolRegistry, ToolSpec,
+    AllowAll, CancelToken, NoopObserver, Tool, ToolCall, ToolContent, ToolDispatcher,
+    ToolObservation, ToolOrigin, ToolRegistry, ToolSpec,
 };
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -48,8 +50,16 @@ pub struct McpContext {
     pub store: Arc<Store>,
     /// Live UI transport (Tauri IPC or SSE) used by screen/UI tools.
     pub ui: Arc<dyn UiBridgeTransport>,
-    /// Effective tool interface (`mcp`, `cli` or `both`) of this server.
+    /// Effective tool interface (`mcp`, `cli`, `both` or `code`) of this server.
     pub tool_mode: String,
+    /// Assistant session that owns Code Mode permission rules and traces.
+    pub session_id: String,
+    /// Turn mode for calls that carry none (`build` for the stateless MCP route).
+    pub mode: String,
+    /// Access level for calls that carry none (`full` for the stateless MCP route).
+    pub access: String,
+    /// Coordinator that syncs Code Mode file mutations back into the graph.
+    pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
 
 impl McpContext {
@@ -81,7 +91,14 @@ fn tool_entry(spec: &ToolSpec) -> Value {
 }
 
 /// Lists every executable fnscope tool (backend and screen/UI) for this scope.
+///
+/// Code Mode narrows the surface to the one `code.run` entry; its spec is read
+/// from `code_mode` so the MCP host and the built-in loop can never drift.
 pub fn list_tools(ctx: &McpContext) -> Value {
+    if ctx.tool_mode == "code" {
+        let registry = ctx.registry();
+        return json!({ "tools": [tool_entry(&code_run_spec(&registry, &ctx.mode))] });
+    }
     let registry = ctx.registry();
     let tools: Vec<Value> = registry
         .specs()
@@ -125,6 +142,24 @@ fn observation_json(observation: &ToolObservation) -> Value {
 
 /// Executes one native tool call through the shared dispatcher.
 pub fn call_tool(ctx: &McpContext, name: &str, arguments: Value) -> Value {
+    call_tool_with_mode_access(ctx, name, arguments, None, None)
+}
+
+/// Executes one native call with an optional turn-policy override.
+///
+/// The stateless REST route carries the caller's mode/access, while the MCP
+/// JSON-RPC route carries none and keeps the context defaults. Legacy tool modes
+/// ignore the override exactly as they ignored the request policy before.
+pub fn call_tool_with_mode_access(
+    ctx: &McpContext,
+    name: &str,
+    arguments: Value,
+    mode: Option<&str>,
+    access: Option<&str>,
+) -> Value {
+    if ctx.tool_mode == "code" {
+        return call_code_tool(ctx, name, arguments, mode, access);
+    }
     let registry = ctx.registry();
     // Hosts may send `fnscope_<namespace>_<tool>` or a bare suffix; dispatch on the
     // canonical name while keeping the caller's spelling for the call id.
@@ -149,6 +184,80 @@ pub fn call_tool(ctx: &McpContext, name: &str, arguments: Value) -> Value {
             error.message.push_str(&note);
         }
     }
+    observation_json(&observation)
+}
+
+/// Runs the one executable Code Mode tool, or rejects any other name.
+///
+/// The script's nested calls are authorized inside `CodeTool` by the same
+/// `ServerPermission` policy, with `mode`/`access` taken from the request when
+/// the stateless route supplied them.
+fn call_code_tool(
+    ctx: &McpContext,
+    name: &str,
+    arguments: Value,
+    mode: Option<&str>,
+    access: Option<&str>,
+) -> Value {
+    let call_id = format!("mcp-{name}");
+    // The shared resolver keeps `code.run`, `code_run` and `fnscope_code_run`
+    // spelling rules identical to every other host-facing tool name.
+    let canonical = resolve_tool_name(name, &[CODE_TOOL_NAME.to_owned()]);
+    if canonical.as_deref() != Some(CODE_TOOL_NAME) {
+        let call = ToolCall {
+            id: call_id,
+            name: name.to_owned(),
+            args: arguments,
+        };
+        return observation_json(&ToolObservation::failed(
+            &call,
+            "not_found",
+            format!("tool {name} is not available in Code Mode"),
+        ));
+    }
+    // An empty override is "not supplied"; the context default is the policy the
+    // stateless MCP route has always used (build/full).
+    let mode = mode
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(ctx.mode.as_str());
+    // `ServerPermission` compares the mode exactly, so `PLAN` must not slip a
+    // mutating nested call past the read-only gate.
+    let mode = mode.to_ascii_lowercase();
+    let access = access
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(ctx.access.as_str())
+        .to_ascii_lowercase();
+    let call = ToolCall {
+        id: call_id,
+        name: CODE_TOOL_NAME.to_owned(),
+        args: arguments,
+    };
+    let tool = CodeTool::new(
+        &ctx.tool_scope_id,
+        ctx.root.clone(),
+        Arc::clone(&ctx.terminal),
+        Arc::clone(&ctx.store),
+        &mode,
+        Arc::clone(&ctx.ui),
+        CancelToken::new(),
+        CodeContext {
+            session_id: ctx.session_id.clone(),
+            access,
+            rescan: ctx.rescan.clone(),
+            project_scope_id: ctx.scope_id.clone(),
+        },
+    );
+    let started = std::time::Instant::now();
+    let result = tool.execute(&call);
+    let observation = ToolObservation::from_result_in_scope(
+        &call,
+        result,
+        started.elapsed(),
+        ToolOrigin::for_name(CODE_TOOL_NAME),
+        &ctx.tool_scope_id,
+    );
     observation_json(&observation)
 }
 
@@ -332,20 +441,28 @@ mod tests {
         path
     }
 
+    /// Builds a bridge context over a fresh store in `root`.
+    fn test_context(root: &std::path::Path, tool_mode: &str) -> McpContext {
+        McpContext {
+            scope_id: "default".to_owned(),
+            tool_scope_id: "default".to_owned(),
+            root: root.to_path_buf(),
+            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
+            store: Arc::new(Store::open(root.join("fnscope.db")).expect("store")),
+            ui: Arc::new(UnavailableUiBridge),
+            tool_mode: tool_mode.to_owned(),
+            session_id: String::new(),
+            mode: "build".to_owned(),
+            access: "full".to_owned(),
+            rescan: None,
+        }
+    }
+
     #[test]
     fn bridge_lists_backend_tools_and_executes_one_call() {
         let root = temp_dir("list");
         fs::write(root.join("hello.txt"), "hello").expect("fixture");
-        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
-        let ctx = McpContext {
-            scope_id: "default".to_owned(),
-            tool_scope_id: "default".to_owned(),
-            root: root.clone(),
-            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
-            store,
-            ui: Arc::new(UnavailableUiBridge),
-            tool_mode: "mcp".to_owned(),
-        };
+        let ctx = test_context(&root, "mcp");
         let listed = list_tools(&ctx);
         let names: Vec<&str> = listed["tools"]
             .as_array()
@@ -409,16 +526,7 @@ mod tests {
     #[test]
     fn tools_call_resolves_mcp_spellings_and_keeps_the_catalog() {
         let root = temp_dir("aliases");
-        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
-        let ctx = McpContext {
-            scope_id: "default".to_owned(),
-            tool_scope_id: "default".to_owned(),
-            root: root.clone(),
-            terminal: Arc::new(crate::terminal::SessionRegistry::new()),
-            store,
-            ui: Arc::new(UnavailableUiBridge),
-            tool_mode: "mcp".to_owned(),
-        };
+        let ctx = test_context(&root, "mcp");
         let catalog = ctx.registry().specs().len();
         // Empty arguments fail validation, which proves the alias reached the
         // canonical spec instead of failing as an unknown tool.
@@ -458,6 +566,10 @@ mod tests {
             store: Arc::clone(&store),
             ui: Arc::new(UnavailableUiBridge),
             tool_mode: "mcp".to_owned(),
+            session_id: session.id.clone(),
+            mode: "build".to_owned(),
+            access: "full".to_owned(),
+            rescan: None,
         };
         let init = handle_traced_json_rpc(
             &ctx,
@@ -551,16 +663,19 @@ mod tests {
     fn ui_switch_view_dispatches_through_the_live_bridge() {
         let root = temp_dir("ui-tool");
         fs::write(root.join("hello.txt"), "hello").expect("fixture");
-        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
         let bridge = Arc::new(RecordingUiBridge::default());
         let ctx = McpContext {
             scope_id: "project-test".to_owned(),
             tool_scope_id: "s7".to_owned(),
             root: root.clone(),
             terminal: Arc::new(crate::terminal::SessionRegistry::new()),
-            store,
+            store: Arc::new(Store::open(root.join("fnscope.db")).expect("store")),
             ui: Arc::clone(&bridge) as Arc<dyn UiBridgeTransport>,
             tool_mode: "mcp".to_owned(),
+            session_id: String::new(),
+            mode: "build".to_owned(),
+            access: "full".to_owned(),
+            rescan: None,
         };
         let result = call_tool(&ctx, "ui.switchView", json!({ "view": "map" }));
         assert_eq!(result["ok"], true);
@@ -572,6 +687,106 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert!(actions[0].contains("ui.switchView"));
         assert!(actions[0].contains("map"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_mode_lists_only_code_run() {
+        let root = temp_dir("code-list");
+        let ctx = test_context(&root, "code");
+        let listed = list_tools(&ctx);
+        let tools = listed["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], CODE_TOOL_NAME);
+        let spec = code_run_spec(&ctx.registry(), &ctx.mode);
+        assert_eq!(tools[0]["description"], spec.description);
+        assert_eq!(tools[0]["inputSchema"], spec.parameters);
+        let rpc = handle_json_rpc(
+            &ctx,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
+        .expect("list response");
+        assert_eq!(rpc["result"]["tools"], listed["tools"]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_mode_rejects_other_tool_calls() {
+        let root = temp_dir("code-reject");
+        let ctx = test_context(&root, "code");
+        let rejected = call_tool(&ctx, "workspace.list_dir", json!({ "path": "." }));
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(rejected["tool"], "workspace.list_dir");
+        assert_eq!(rejected["error"]["kind"], "not_found");
+        let summary = rejected["summary"].as_str().unwrap_or("");
+        assert!(summary.contains("not available in Code Mode"), "{summary}");
+        let rpc = handle_json_rpc(
+            &ctx,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "workspace.list_dir", "arguments": { "path": "." } }
+            }),
+        )
+        .expect("call response");
+        assert_eq!(rpc["result"]["isError"], true);
+        // The alias rule is the shared one: the one advertised tool resolves.
+        assert_eq!(
+            resolve_tool_name("fnscope_code_run", &[CODE_TOOL_NAME.to_owned()]).as_deref(),
+            Some(CODE_TOOL_NAME)
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn mcp_modes_keep_the_full_tool_catalog() {
+        let root = temp_dir("full-catalog");
+        for tool_mode in ["mcp", "both", "cli"] {
+            let ctx = test_context(&root, tool_mode);
+            let listed = list_tools(&ctx);
+            let names: Vec<&str> = listed["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect();
+            assert!(names.len() > 1, "{tool_mode}: {names:?}");
+            assert!(names.contains(&"workspace.list_dir"), "{tool_mode}");
+            assert!(
+                !names.contains(&CODE_TOOL_NAME),
+                "{tool_mode} must not advertise code.run"
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_mode_honors_the_request_mode_for_nested_calls() {
+        let root = temp_dir("code-plan");
+        fs::create_dir_all(root.join("src")).expect("src");
+        let ctx = test_context(&root, "code");
+        let result = call_tool_with_mode_access(
+            &ctx,
+            CODE_TOOL_NAME,
+            json!({
+                "code": "try {\n\
+                           await fnscope.workspace.write_file({ path: 'src/x.ts', content: 'x' });\n\
+                           return { ran: true };\n\
+                         } catch (error) {\n\
+                           return { kind: error.kind, message: error.message };\n\
+                         }"
+            }),
+            Some("plan"),
+            None,
+        );
+        assert_eq!(result["ok"], true, "{}", result["summary"]);
+        assert_eq!(
+            result["data"]["result"]["kind"], "permission",
+            "{}",
+            result["data"]
+        );
+        assert!(!root.join("src/x.ts").exists(), "plan mode never writes");
         let _ = fs::remove_dir_all(root);
     }
 }

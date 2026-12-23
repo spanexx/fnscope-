@@ -1,0 +1,161 @@
+Status: Locked
+Pack: native-code-mode
+Date: 2026-12-22
+Owner: orchestrator
+Route: feature-pipeline (worktree feature/native-code-mode, base main f42a60d)
+
+# GRILL - Native Code Mode
+
+GOAL CONTRACT
+Outcome: an opt-in Tool Mode `code` where the model sees ONE tiny `code.run` tool and writes
+a short JS/TS script against a `fnscope` SDK; every SDK call executes through the exact fnscope
+tool registry behind a host-side runtime that owns permissions, UI bridging, cancellation,
+tracing and rescan batching.
+Evidence: unit tests per layer, the full workspace/UI gates, and one hotel hospitality A/B run
+with the same fixture, prompt, model and thinking level.
+Scope: ai_settings, guidance, built-in controller/registry, MCP bridge, runner, CLI (optional),
+AI Settings UI and assistant trace UI.
+Authority: design decisions delegated; merge and stable remain human gates.
+
+GROUNDING (audit of this worktree)
+- The one native catalog is `crates/fnscope-server/src/agent/catalog.rs` (`all_tools`,
+  `tools_for_mode`, `tools_for_annotation_turn`); `crates/fnscope-agent/src/tool.rs` owns
+  `ToolSpec`, `ToolRegistry`, `ToolDispatcher`, `ToolObservation`, spill and `DispatchObserver`.
+- `crates/fnscope-server/src/agent/run/mod.rs::build_registry` registers the catalog, backend
+  handlers and frontend executors. `guidance.rs::runtime_rules(tool_mode)` injects the transport
+  section; the full schema menu and the capability directory are what the model reads today.
+- `crates/fnscope-server/src/agent/mcp_bridge.rs::call_tool` rebuilds the same registry but
+  dispatches with `AllowAll` and `NoopObserver`; `/api/scopes/{id}/agent/tools/call` in
+  `crates/fnscope-server/src/lib.rs` has the same shape.
+- `crates/fnscope-server/src/agent/opencode.rs::opencode_config_value` emits `mcp.fnscope`
+  unless the tool mode is `cli`; `crates/fnscope-server/src/ai_settings.rs` owns `toolMode`
+  (`mcp|cli|both`, default `mcp`).
+- `crates/fnscope-server/src/runner/{node.rs,sandbox.rs,exec.rs}` already run Node 22+ with a
+  clean env and optional Docker/Podman (`--network=none`, read-only project, writable scratch).
+- `crates/fnscope-server/src/rescan.rs::RescanCoordinator` is the rescan authority;
+  `run/mod.rs` rescans once after a turn.
+- The 59-tool MCP surface and the capability directory are the 20KB-class prompt overhead the
+  measurement below quantifies.
+
+LOCKED DECISIONS
+
+All decisions below are recorded as [agent decision], each with WHY and SOURCE.
+
+[A-CM1] Add `code` as a fourth Tool Mode value (`mcp|cli|both|code`); the saved default stays
+`mcp`.
+WHY: code mode is unproven until the A/B run passes; legacy users must see zero change and
+must be able to switch back to the exact MCP session.
+REJECTED: making code the default on merge (unmeasured, breaks existing sessions and
+OpenCode tool expectations).
+SOURCE: tool-mode-switch GRILL; ai_settings.rs `TOOL_MODES`; approved architecture summary.
+
+[A-CM2] In Code Mode the built-in engine advertises exactly one tool, `code.run`, and injects
+neither the 59 MCP tool schemas nor the built-in capability directory / `Callable now` section.
+WHY: the schema menu dominates step-1 input and invites one model step per tool; one tool makes
+the prompt stable, tiny and cache-friendly.
+REJECTED: keeping all 59 tools with shorter descriptions (same schema count, same selection
+cost); a two-tool `code.run` + `code.describe` split (describe belongs inside the script).
+SOURCE: approved architecture summary; baseline measurement (A-CM13).
+
+[A-CM3] The script SDK mirrors the canonical registry names (`fnscope.blueprint.upsertSchema`,
+`fnscope.workspace.invokeFn`, `fnscope.todo_write`): a dot path becomes a nested object. The
+manifest is generated from the catalog; `await fnscope.describe(name)` returns one exact schema
+on demand.
+WHY: there is no second hand-maintained list to drift, the names are already the contract, and
+progressive disclosure keeps the prompt small.
+REJECTED: a friendly hand-written facade (`fnscope.createSchema`) that drifts from the
+registry; preloading every schema into the runner (recreates the 20KB menu inside the sandbox).
+SOURCE: catalog.rs `tools()`; ToolRegistry specs; approved architecture summary.
+
+[A-CM4] Every SDK call executes through a host-side `ScopeToolRuntime` that owns mode/access/
+permission policy, the live UI bridge and scope, cancellation, the tracer, rescan batching and
+unique call ids.
+WHY: one execution path means a nested call is indistinguishable from a direct call; the
+script never holds authority.
+REJECTED: letting the runner call `/agent/tools/call` directly with a token (splits
+permissions, cancel and events across processes); embedding the registry inside JS.
+SOURCE: tool.rs `ToolDispatcher`; permission.rs `ServerPermission`; approved architecture
+summary.
+
+[A-CM5] Transport is a newline-delimited stdio JSON-RPC bridge between the script process and
+the host - never script-to-HTTP.
+WHY: no network and no token inside the sandbox; permission prompts, cancellation and events
+stay server-side; it works offline and under `--network=none`.
+REJECTED: loopback HTTP from the script (needs a bearer token in the sandbox and opens a
+network surface); generating one bespoke CLI invocation per call.
+SOURCE: approved architecture summary; sandbox.rs `--network=none` invariant.
+
+[A-CM6] Phase 1 JS runtime is Node 22+/24 with `--permission --allow-fs-read=<scratch/runner>`
+and `--allow-fs-write=<scratch>`, a clean env, no `child_process`, and no direct project access;
+the existing Docker/Podman sandbox is used when available. The host-lane residual network risk
+is documented, and an embedded QuickJS/Boa runtime is the future target.
+WHY: Node 22+ is already a hard requirement of the runner, the permission flags give a real
+filesystem boundary without a new dependency, and containers add network isolation where
+installed.
+REJECTED: evaluating model JS inside the Rust process (no isolation, panic/DoS risk);
+requiring Docker for everyone (not installed everywhere); adding Deno or Bun (new runtime
+dependency).
+SOURCE: runner/node.rs Node 22 preflight; runner/sandbox.rs; approved architecture summary.
+
+[A-CM7] Permission semantics: plan mode denies mutating nested calls; limited access asks
+through the live UI when one is available and fails closed when noninteractive; cancellation
+kills the whole script tree.
+WHY: code mode must never become a permission bypass, and a nested call must obey the same
+policy as a direct call.
+REJECTED: one approval for the whole script (one yes would cover unknown mutations);
+bypassing the gate because the script is "just code".
+SOURCE: permission.rs `ServerPermission`; catalog `tools_for_mode("plan")`.
+
+[A-CM8] Rescan batching: a mutating script batch coalesces into at most one workspace rescan at
+script end; DB-only mutations (schemas, drafts, edges, plans) trigger no rescan.
+WHY: a 47-call script must not pay 47 rescans; the graph only needs the final state.
+REJECTED: rescanning after every nested call (today's per-call cost); never rescanning (stale
+graph and UI).
+SOURCE: rescan.rs `RescanCoordinator`; run/mod.rs post-turn rescan.
+
+[A-CM9] Model history receives only the script's concise return value plus a compact call log
+(name, ok, summary); nested JSON observations never enter history, and oversized output is
+spilled to the existing spill folder.
+WHY: keeping intermediate payloads out of the context window is the entire point of code mode.
+REJECTED: appending every nested observation to the transcript (reproduces the MCP token
+cost); returning only `ok` with no log (unauditable).
+SOURCE: ToolObservation spill in tool.rs; approved measurement target.
+
+[A-CM10] One script is bounded by wall-clock time, maximum calls, memory and output size;
+exceeding a cap fails the script with a typed `code_limit` error and the call log so far.
+WHY: scripts are model-generated; an unbounded loop must not hang or OOM the server.
+REJECTED: relying only on the outer turn step limit (a single step can loop forever).
+SOURCE: runner RunLimits; sandbox memory caps.
+
+[A-CM11] Traces record `code.start`, one `code.call` per nested call and `code.finish`; the UI
+renders one code row that expands into the nested calls.
+WHY: the operator needs one action-sized row but full auditability; traces explain token and
+time outliers.
+REJECTED: 47 separate tool rows (noise); hiding nested calls (unauditable).
+SOURCE: trace.rs stages; assistant event rows.
+
+[A-CM12] In code mode the OpenCode MCP endpoint lists only `code.run`; the CLI may add
+`fnscope code`; `mcp`, `cli` and `both` behavior is unchanged.
+WHY: every host uses the same runtime, and legacy modes must not regress while the experiment
+runs.
+REJECTED: a separate code protocol per host; changing the MCP endpoint for all modes.
+SOURCE: mcp_bridge.rs `list_tools`; opencode_config_value; tool-mode-switch PRD.
+
+[A-CM13] Acceptance is measured with the same hotel hospitality prompt, the same model
+`opencode-go/subq-savant-1.4-free#max` and thinking max. Recorded MCP baseline: 18 steps / 47
+calls / 685,697 total tokens / 10,190 reasoning / 310.6s final (old MCP arm: 20 steps / 771,737;
+CLI arm: 35 steps / 1.235M). Code Mode target: 3-6 model steps, no 20KB tool menu, sharply lower
+total tokens, completion and accuracy intact, permissions enforced, exactly one rescan.
+WHY: a fixed prompt, model and thinking level is the only honest comparison.
+REJECTED: "feels faster" claims; comparing across models or thinking levels.
+SOURCE: orchestrator deep-research measurement; approved architecture summary.
+
+[A-CM14] `ScopeToolRuntime` is shared and hardened; the `/agent/tools/call` and MCP `AllowAll`
+gaps are fixed at least on the code path.
+WHY: code mode must not inherit a bypass that the direct routes already have.
+REJECTED: a parallel code-only policy (two policies drift).
+SOURCE: mcp_bridge.rs `let mut gate = AllowAll`; lib.rs dispatcher route.
+
+OPEN QUESTIONS
+None. Every decision above is locked; unresolved implementation details belong in
+IMPL-native-code-mode.md Risk Notes, not here.

@@ -2782,14 +2782,18 @@ test('the AI header pill collapses the old badges into one honest state', () => 
 });
 
 test('tool mode selector copy and CLI status stay honest per mode', () => {
-  assert.deepEqual(TOOL_MODES, ['mcp', 'cli', 'both']);
+  assert.deepEqual(TOOL_MODES, ['mcp', 'code', 'cli', 'both']);
   assert.deepEqual(
     TOOL_MODES.map((mode) => TOOL_MODE_LABEL[mode]),
-    ['MCP', 'CLI', 'Both']
+    ['MCP', 'Code', 'CLI', 'Both']
   );
   assert.equal(
     TOOL_MODE_HELP.mcp,
     "Uses fnscope's MCP tool bridge. Full UI and permission integration."
+  );
+  assert.equal(
+    TOOL_MODE_HELP.code,
+    'Code Mode gives the model one small code runner plus a tiny fnscope SDK instead of a large tool menu. Best for multi-step Blueprint and file workflows; legacy MCP/CLI remain available.'
   );
   assert.equal(
     TOOL_MODE_HELP.cli,
@@ -2800,19 +2804,24 @@ test('tool mode selector copy and CLI status stay honest per mode', () => {
     'Keeps MCP enabled and also exposes the CLI (experimental; MCP schemas still sent).'
   );
   assert.equal(normalizeToolMode(undefined), 'mcp');
+  assert.equal(normalizeToolMode('code'), 'code');
   assert.equal(normalizeToolMode('cli'), 'cli');
   assert.equal(normalizeToolMode('both'), 'both');
   assert.equal(normalizeToolMode('invalid'), 'mcp');
   assert.equal(toolModeBadge('mcp'), 'MCP');
+  assert.equal(toolModeBadge('code'), 'Code');
   assert.equal(toolModeBadge('cli'), 'CLI');
   assert.equal(toolModeBadge('both'), 'Both');
   assert.equal(toolModeBadge(undefined), '');
 
   assert.equal(toolModeSwitchWarning('mcp', 'mcp'), null);
+  assert.match(toolModeSwitchWarning('code', 'mcp'), /fresh engine session/);
   assert.match(toolModeSwitchWarning('cli', 'mcp'), /fresh engine session/);
   assert.match(toolModeSwitchWarning('both', 'mcp'), /archive stays intact/);
 
   assert.equal(toolModeBinaryStatus({ toolMode: 'mcp', cliAvailable: true }), null);
+  // Code Mode runs its own small runner, so a missing CLI binary is not an error.
+  assert.equal(toolModeBinaryStatus({ toolMode: 'code', cliAvailable: false }), null);
   assert.deepEqual(
     toolModeBinaryStatus({ toolMode: 'cli', cliAvailable: true, cliBinary: 'tools/fnscope' }),
     { tone: 'ok', text: 'fnscope CLI: tools/fnscope' }
@@ -2829,7 +2838,7 @@ test('tool mode selector copy and CLI status stay honest per mode', () => {
   assert.match(toolModeEnvOverrideNote(true), /FNSCOPE_OPENCODE_TOOL_MODE/);
 });
 
-test('AI settings default the tool mode to MCP and round-trip CLI and Both', async () => {
+test('AI settings default the tool mode to MCP and round-trip every mode', async () => {
   const original = globalThis.fetch;
   const requests = [];
   let reply = {};
@@ -2879,6 +2888,11 @@ test('AI settings default the tool mode to MCP and round-trip CLI and Both', asy
     assert.equal(both.toolMode, 'both');
     assert.equal(both.cliReason, 'fnscope not on PATH');
 
+    reply = { ...base, toolMode: 'code', cliAvailable: false };
+    const code = await fetchAiSettings();
+    assert.equal(code.toolMode, 'code');
+    assert.equal(code.cliAvailable, false);
+
     reply = { ...base, toolMode: 'nonsense' };
     assert.equal((await fetchAiSettings()).toolMode, 'mcp');
 
@@ -2896,6 +2910,18 @@ test('AI settings default the tool mode to MCP and round-trip CLI and Both', asy
     assert.equal(put.url, '/api/ai/settings');
     assert.equal(put.method, 'PUT');
     assert.equal(JSON.parse(put.body).toolMode, 'cli');
+
+    reply = { ...base, toolMode: 'code' };
+    const savedCode = await saveAiSettings({
+      baseUrl: base.baseUrl,
+      model: base.model,
+      enrichScans: false,
+      tokenCeiling: 200000,
+      compactionMode: 'deterministic',
+      toolMode: 'code',
+    });
+    assert.equal(savedCode.toolMode, 'code');
+    assert.equal(JSON.parse(requests.at(-1).body).toolMode, 'code');
   } finally {
     globalThis.fetch = original;
   }

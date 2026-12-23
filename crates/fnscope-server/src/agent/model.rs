@@ -148,7 +148,8 @@ impl AgentModel for FenceModel {
             if let Some(image) = self.image.as_deref() {
                 native_images.insert(0, image.to_owned());
             }
-            let messages = self.native_messages(transcript, capabilities, &native_images);
+            let messages =
+                self.native_messages(transcript, capabilities, advertised, &native_images);
             match self
                 .backend
                 .answer_with_messages_with_tools(messages, &tools)
@@ -198,7 +199,8 @@ impl AgentModel for FenceModel {
             if let Some(image) = self.image.as_deref() {
                 native_images.insert(0, image.to_owned());
             }
-            let messages = self.native_messages(transcript, capabilities, &native_images);
+            let messages =
+                self.native_messages(transcript, capabilities, advertised, &native_images);
             match self
                 .backend
                 .answer_with_messages_streaming(messages, &tools, &mut *on_delta)
@@ -275,13 +277,10 @@ impl FenceModel {
     /// Renders the context, rules, capability directory and fixed instructions.
     ///
     /// Kept separate so the native message path puts the same text in one
-    /// system message while the legacy prompt stays byte-identical.
-    fn static_instructions(&self, capabilities: &[ToolSpec]) -> String {
-        let directory = capabilities
-            .iter()
-            .map(|tool| format!("- {}: {}", tool.name, tool.description))
-            .collect::<Vec<_>>()
-            .join("\n");
+    /// system message while the legacy prompt stays byte-identical. Code Mode
+    /// is the one exception to the directory: the model sees only `code.run`,
+    /// so a 59-entry menu would be pure overhead.
+    fn static_instructions(&self, capabilities: &[ToolSpec], advertised: &[ToolSpec]) -> String {
         let rules = if self.mode == "plan" {
             "Mode: plan. Read, list, search, get, listSchemas, discover, todo_write and invoke are \
              allowed. File writes, code generation, blueprint mutations and terminal run/send are \
@@ -290,6 +289,36 @@ impl FenceModel {
             "Mode: build. File writes, code generation and blueprint mutations are allowed. \
              Destructive terminal commands and blueprint deletes require approval."
         };
+        // Code Mode keeps the context and rules but advertises one tool: the
+        // SDK and the code.run description, not a schema directory, are how the
+        // model discovers the rest.
+        if is_code_mode(advertised) {
+            return format!(
+                "{}\n\n{rules}\n\nCode Mode: this turn exposes only `code.run`. Its description \
+                 carries the compact signature index and points to the built-in `fnscope-code` \
+                 skill for the cookbook - read it before writing. Write ONE comprehensive \
+                 JavaScript script per task or phase: chain \
+                 calls with `await`, keep ids in local variables, and `return` one concise JSON \
+                 summary (key ids, counts, verified test result); never return raw schema dumps \
+                 or full lists. Inside the script `fnscope` is bound: \
+                 `fnscope.<namespace>.<tool>(args)` resolves to `data`, \
+                 `fnscope.call(name, args)`, `await fnscope.describe(name)` only when a \
+                 signature is unclear or validation fails, `await fnscope.list()` -> \
+                 `[{{name, mutating, summary}}]`, `await fnscope.index`, `fnscope.log(value)`. \
+                 Wrap risky or optional calls in `try {{ ... }} catch (err) {{ ... }}` and read \
+                 `err.kind`/`err.hint`/`err.message`. The sandbox is QuickJS: no filesystem, \
+                 network, process or import APIs; every effect goes through fnscope and obeys \
+                 the same plan/access permission rules. If a call fails mid-script, read the \
+                 call log, fix the failing call and continue the remaining steps in the next \
+                 script instead of redoing completed work.",
+                clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS)
+            );
+        }
+        let directory = capabilities
+            .iter()
+            .map(|tool| format!("- {}: {}", tool.name, tool.description))
+            .collect::<Vec<_>>()
+            .join("\n");
         format!(
             "{}\n\n{rules}\n\nCapability directory (call `tools.discover` with the names you need; \
              only the loaded tools are callable in this turn):\n{}\n\n\
@@ -326,24 +355,30 @@ impl FenceModel {
     /// Renders the bounded prompt for one step; both complete paths share it.
     ///
     /// The `Callable now` line stays last so a `tools.discover` call only changes
-    /// the tail, never the cached conversation prefix.
+    /// the tail, never the cached conversation prefix. Code Mode has one stable
+    /// tool, so it drops that line entirely.
     fn prompt(
         &self,
         transcript: &[TranscriptMessage],
         capabilities: &[ToolSpec],
         advertised: &[ToolSpec],
     ) -> String {
+        let conversation = render_transcript(transcript);
+        let instructions = self.static_instructions(capabilities, advertised);
+        if is_code_mode(advertised) {
+            return format!(
+                "{instructions}\n\n{}",
+                clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
+            );
+        }
         let active = advertised
             .iter()
             .map(|tool| tool.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let conversation = render_transcript(transcript);
         format!(
-            "{}\n\n{}\n\nCallable now: {}",
-            self.static_instructions(capabilities),
-            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS),
-            active
+            "{instructions}\n\n{}\n\nCallable now: {active}",
+            clip_keep_tail(&conversation, MAX_TRANSCRIPT_CHARS)
         )
     }
 
@@ -356,9 +391,10 @@ impl FenceModel {
         &self,
         transcript: &[TranscriptMessage],
         capabilities: &[ToolSpec],
+        advertised: &[ToolSpec],
         images: &[String],
     ) -> Vec<serde_json::Value> {
-        let instructions = self.static_instructions(capabilities);
+        let instructions = self.static_instructions(capabilities, advertised);
         let system = self.system.trim();
         let content = if system.is_empty() {
             instructions
@@ -485,6 +521,11 @@ impl FenceModel {
             }
         }
     }
+}
+
+/// True when this turn advertises the single Code Mode tool.
+fn is_code_mode(advertised: &[ToolSpec]) -> bool {
+    advertised.len() == 1 && advertised[0].name == "code.run"
 }
 
 fn render_transcript(transcript: &[TranscriptMessage]) -> String {
@@ -754,6 +795,74 @@ mod tests {
     }
 
     #[test]
+    fn code_mode_prompt_keeps_context_and_drops_the_capability_directory() {
+        let model = FenceModel::new(
+            Arc::new(NativeUnused),
+            "sys".to_owned(),
+            Vec::new(),
+            "CONTEXT-HEAD".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let transcript = vec![TranscriptMessage::user("conversation-marker")];
+        let capabilities = vec![
+            ToolSpec::object("workspace.read_file", "Read a file", &[]),
+            ToolSpec::object("blueprint.upsertSchema", "Upsert a schema", &[]),
+        ];
+        let code = vec![ToolSpec::object(
+            "code.run",
+            "Run a script",
+            &[("code", "string", true)],
+        )];
+        let prompt = model.prompt(&transcript, &capabilities, &code);
+        assert!(prompt.contains("CONTEXT-HEAD"));
+        assert!(prompt.contains("conversation-marker"));
+        assert!(prompt.contains("code.run"));
+        assert!(prompt.contains("fnscope"));
+        assert!(!prompt.contains("Capability directory"));
+        assert!(!prompt.contains("Callable now:"));
+        assert!(!prompt.contains("- workspace.read_file:"));
+        let native = model.native_messages(&transcript, &capabilities, &code, &[]);
+        let system = native[0]["content"].as_str().expect("system text");
+        assert!(system.contains("code.run"));
+        assert!(!system.contains("Capability directory"));
+        // Legacy turns keep both sections byte-for-byte.
+        let legacy = model.prompt(&transcript, &capabilities, &capabilities);
+        assert!(legacy.contains("Capability directory"));
+        assert!(legacy.contains("Callable now:"));
+        assert!(legacy.contains("- workspace.read_file: Read a file"));
+    }
+
+    #[test]
+    fn code_mode_instructions_stay_small_and_reference_the_scale() {
+        let model = FenceModel::new(
+            Arc::new(NativeUnused),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let code = vec![ToolSpec::object(
+            "code.run",
+            "Run a script",
+            &[("code", "string", true)],
+        )];
+        let instructions = model.static_instructions(&[], &code);
+        assert!(
+            instructions.chars().count() < 2_500,
+            "code mode instructions are {} chars",
+            instructions.chars().count()
+        );
+        assert!(!instructions.contains("Capability directory"));
+        assert!(!instructions.contains("Callable now:"));
+        assert!(instructions.contains("signature index"));
+        assert!(instructions.contains("QuickJS"));
+        assert!(instructions.contains("[{name, mutating, summary}]"));
+        assert!(instructions.contains("ONE comprehensive JavaScript script"));
+    }
+
+    #[test]
     fn fence_model_with_tracer_records_each_model_step() {
         struct TraceBackend;
         impl AssistantBackend for TraceBackend {
@@ -889,7 +998,8 @@ mod tests {
             TranscriptMessage::tool_for(&call, "read_file: ok -> read a"),
         ];
         let capabilities = vec![ToolSpec::object("read_file", "Read a file", &[])];
-        let messages = native_model().native_messages(&transcript, &capabilities, &[]);
+        let messages =
+            native_model().native_messages(&transcript, &capabilities, &capabilities, &[]);
         assert_eq!(messages[0]["role"], "system");
         let system = messages[0]["content"].as_str().expect("system text");
         assert!(system.starts_with("sys\n\n"), "{system}");
@@ -930,7 +1040,7 @@ mod tests {
             args: serde_json::json!({}),
         };
         let transcript = vec![TranscriptMessage::assistant_with_calls("", vec![call])];
-        let messages = native_model().native_messages(&transcript, &[], &[]);
+        let messages = native_model().native_messages(&transcript, &[], &[], &[]);
         assert_eq!(messages[1]["role"], "assistant");
         assert_eq!(messages[1]["content"], serde_json::Value::Null);
     }
@@ -942,7 +1052,7 @@ mod tests {
             TranscriptMessage::tool("ui.captureViewport: ok -> captured"),
         ];
         let images = vec!["data:image/jpeg;base64,AAAA".to_owned()];
-        let messages = native_model().native_messages(&transcript, &[], &images);
+        let messages = native_model().native_messages(&transcript, &[], &[], &images);
         assert_eq!(messages[2]["role"], "user");
         assert_eq!(
             messages[2]["content"],

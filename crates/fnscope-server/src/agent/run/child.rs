@@ -76,6 +76,8 @@ impl ExternalHarness for ChildHarness {
             self.cancel.clone(),
             Vec::new(),
             Arc::clone(&self.ui),
+            "mcp",
+            None,
         )
         .map_err(|error| error.to_string())?;
         if wrote {

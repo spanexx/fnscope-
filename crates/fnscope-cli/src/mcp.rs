@@ -130,6 +130,13 @@ fn call_tool(
     name: &str,
     arguments: Value,
 ) -> Result<Value> {
+    // In Code Mode the server exposes only `code.run`; reject a legacy name
+    // here instead of running a local/HTTP tool behind the code gate.
+    if let (Some(server), Some(scope_id)) = (remote, scope) {
+        if let Some(error) = code_mode_tool_rejection(name, code_mode_only(server, scope_id)) {
+            anyhow::bail!("{error}");
+        }
+    }
     match name {
         "create_project" => match remote {
             Some(server) => remote_create_project(store, server.port, arguments),
@@ -898,6 +905,9 @@ fn rpc_error(id: Option<&Value>, code: i64, message: &str) -> String {
 }
 
 /// Returns the legacy tool list plus the native catalog for an active scope.
+///
+/// When the active server runs Code Mode its catalog is exactly one `code.run`,
+/// so it replaces the legacy list instead of being merged into it.
 fn tools_list(scope: Option<&str>, remote: Option<&ActiveServer>) -> Value {
     let mut value = json!({
         "tools": [
@@ -1085,28 +1095,13 @@ fn tools_list(scope: Option<&str>, remote: Option<&ActiveServer>) -> Value {
         ]
     });
     if let (Some(scope_id), Some(server)) = (scope, remote) {
-        match active_server::get_json(
-            server.port,
-            &format!("/api/scopes/{}/agent/tools", percent_encode(scope_id)),
-        ) {
-            Ok(native) => {
+        match native_tools(server, scope_id) {
+            Ok(native_tools) => {
                 if let Some(tools) = value
                     .get_mut("tools")
                     .and_then(|tools| tools.as_array_mut())
                 {
-                    // Native names are unique against the legacy names; keep order
-                    // deterministic so OpenCode's tool list is stable across turns.
-                    let mut native_tools = native
-                        .get("tools")
-                        .and_then(|tools| tools.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    native_tools.sort_by(|left, right| {
-                        left.get("name")
-                            .and_then(|name| name.as_str())
-                            .cmp(&right.get("name").and_then(|name| name.as_str()))
-                    });
-                    tools.extend(native_tools);
+                    merge_native_tools(tools, native_tools);
                 }
             }
             Err(error) => {
@@ -1115,6 +1110,64 @@ fn tools_list(scope: Option<&str>, remote: Option<&ActiveServer>) -> Value {
         }
     }
     value
+}
+
+/// Fetches the active server's native tool catalog for one scope.
+fn native_tools(server: &ActiveServer, scope_id: &str) -> Result<Vec<Value>> {
+    let value = active_server::get_json(
+        server.port,
+        &format!("/api/scopes/{}/agent/tools", percent_encode(scope_id)),
+    )?;
+    Ok(value
+        .get("tools")
+        .and_then(|tools| tools.as_array())
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// True when the catalog is exactly Code Mode's single `code.run`.
+fn code_mode_only_tools(tools: &[Value]) -> bool {
+    tools.len() == 1 && tools[0].get("name").and_then(Value::as_str) == Some("code.run")
+}
+
+/// True when the active server runs Code Mode for this scope.
+///
+/// An unreachable catalog keeps the legacy path: the actual tool call reports
+/// the transport error, so a probe failure must not change behavior.
+fn code_mode_only(server: &ActiveServer, scope_id: &str) -> bool {
+    match native_tools(server, scope_id) {
+        Ok(tools) => code_mode_only_tools(&tools),
+        Err(_) => false,
+    }
+}
+
+/// The error for a tool name the Code Mode server does not expose.
+fn code_mode_tool_rejection(name: &str, code_only: bool) -> Option<String> {
+    if code_only && name != "code.run" {
+        Some(format!(
+            "unknown tool: {name} (Code Mode exposes only code.run)"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Merges one native catalog into the legacy tool list, or replaces it in Code Mode.
+fn merge_native_tools(tools: &mut Vec<Value>, mut native_tools: Vec<Value>) {
+    if code_mode_only_tools(&native_tools) {
+        // Code Mode advertises one tool; merging legacy names would expose
+        // tools the server no longer accepts.
+        *tools = native_tools;
+        return;
+    }
+    // Native names are unique against the legacy names; keep order
+    // deterministic so OpenCode's tool list is stable across turns.
+    native_tools.sort_by(|left, right| {
+        left.get("name")
+            .and_then(|name| name.as_str())
+            .cmp(&right.get("name").and_then(|name| name.as_str()))
+    });
+    tools.extend(native_tools);
 }
 
 /// Percent-encodes a path for use in a URL query string.
@@ -1257,6 +1310,58 @@ mod tests {
                 "generate_code"
             ]
         );
+    }
+
+    #[test]
+    fn code_mode_catalog_replaces_legacy_tools_and_rejects_legacy_names() {
+        let code_only = vec![json!({ "name": "code.run", "description": "Run a script." })];
+        assert!(code_mode_only_tools(&code_only));
+        assert!(!code_mode_only_tools(&[
+            json!({ "name": "code.run" }),
+            json!({ "name": "workspace.read_file" })
+        ]));
+        assert!(!code_mode_only_tools(&[]));
+
+        // Code Mode: the host sees only code.run, never the legacy local list.
+        let mut listed = json!({ "tools": [
+            { "name": "create_project" },
+            { "name": "list_projects" }
+        ] });
+        merge_native_tools(
+            listed["tools"].as_array_mut().expect("tools"),
+            code_only.clone(),
+        );
+        assert_eq!(
+            listed["tools"],
+            json!([{ "name": "code.run", "description": "Run a script." }])
+        );
+
+        // Legacy mcp/cli/both: the native catalog is still merged and sorted.
+        let mut merged = json!({ "tools": [{ "name": "create_project" }] });
+        merge_native_tools(
+            merged["tools"].as_array_mut().expect("tools"),
+            vec![
+                json!({ "name": "workspace.read_file" }),
+                json!({ "name": "code.run" }),
+            ],
+        );
+        let names: Vec<&str> = merged["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["create_project", "code.run", "workspace.read_file"]
+        );
+
+        assert_eq!(
+            code_mode_tool_rejection("create_project", true),
+            Some("unknown tool: create_project (Code Mode exposes only code.run)".to_owned())
+        );
+        assert_eq!(code_mode_tool_rejection("code.run", true), None);
+        assert_eq!(code_mode_tool_rejection("create_project", false), None);
     }
 
     #[test]
