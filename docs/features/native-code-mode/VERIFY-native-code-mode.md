@@ -46,7 +46,7 @@ The orchestrator ran every gate and owns the commit. These are the final-tree re
   **708 chars** of preamble and rules. This is an exact reconstruction, not a new server
   render; the fixture and the live catalog differ slightly and both are recorded.
 - **`fnscope-code` skill:** the canonical chaining recipe moved from `code.run` into a
-  read-only built-in skill (`crates/fnscope-model/src/skills/fnscope-code.md`, **4,454
+  read-only built-in skill (`crates/fnscope-model/src/skills/fnscope-code.md`, **4,463
   chars**, surfaced only in code mode) that covers QuickJS limits, exact return shapes and
   gotchas, and one copy-ready one-script-per-phase workflow. The Code Mode guidance points
   to it once for multi-step work and says to skip it for simple single-call reads or Q&A.
@@ -111,6 +111,23 @@ The orchestrator ran every gate and owns the commit. These are the final-tree re
 | Completion / accuracy | final, live test | final, live test | final | intact | intact |
 
 The step deltas against MCP v5 are 17 vs 18 on this run; the old Node v3 table had 13 vs 18.
+
+## Follow-up A/B (2026-12-23): `fnscope-code` arm and MCP/OpenCode rerun
+
+Same fixed prompt, model and thinking, driven through the browser UI.
+
+| Arm | Steps | Scripts/actions | Total | Reasoning | Wall ms |
+|---|---:|---:|---:|---:|---:|
+| MCP v5 (retained) | 18 | 47 actions | 685,697 | 10,190 | 310,599 |
+| MCP v6 (rerun) | 19 | 28 actions | 573,660 | 7,692 | 183,002 |
+| Code v6 (before skill) | 17 | 16 scripts | 168,217 | 28,931 | 448,094 |
+| Code v8 (with `fnscope-code` + read_file hint) | 9 | 8 scripts | 136,586 | 48,291 | 546,702 |
+
+All four sealed a final answer; Code v8 and MCP v6 both passed a live test. Code v8 vs v6:
+steps -47.1%, total -18.8%, reasoning +66.9%, wall +22.0%. MCP v6 vs v5: total -16.3%, wall
+-41.1%. Code v8 vs MCP v6: total -76.2%, wall +198.7%. Detailed caveats (D-69 scope-id
+abort before the MCP rerun, 22 nested wireEdge retries in Code v8) are in
+`.reports/native-code-mode/verification.md`.
 
 ## Retained A/B evidence (prior Node runtime)
 

@@ -43,7 +43,7 @@ The orchestrator ran the gates below; the docs workers did not run them.
   catalog gives **5,426 chars (build)** / **5,431 (plan)** = **4,716-char index** + **708
   chars** of preamble/rules. Exact reconstruction from the captured description, not a new
   server render. Fixture and live differ slightly; both are recorded.
-- **`fnscope-code` skill:** read-only built-in `SkillRecord` (`CODE_SKILL_ID`, 4,454 chars,
+- **`fnscope-code` skill:** read-only built-in `SkillRecord` (`CODE_SKILL_ID`, 4,463 chars,
   `builtin: true`, code mode only) with QuickJS limits, exact return shapes/gotchas and one
   copy-ready one-script-per-phase recipe; `skill.get` returns `{skill, truncated}` and the
   skill is whole (`truncated: false`). The recipe moved here out of `code.run`.
@@ -90,6 +90,36 @@ The orchestrator ran the gates below; the docs workers did not run them.
   wall -13.0% (515,346 -> 448,094 ms).
 - vs MCP v5 (685,697 total / 310,599 ms / 10,190 reasoning / 18 steps): total -75.5%,
   steps -5.6%, reasoning +184%, wall +44.3%.
+
+## Follow-up A/B (2026-12-23): `fnscope-code` skill arm and MCP/OpenCode rerun
+
+Same fixed hotel prompt (1,897 chars), model `subq-savant-1.4-free`, thinking max, driven
+through the fnscope UI in the browser, one project per arm.
+
+| Arm | Steps | Scripts/actions | Nested calls | Input | Cached | Output | Reasoning | Total | Wall ms | Rescan |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| MCP v5 (retained 2026-12-22) | 18 | 47 actions | 47 | 54,581 | 610,304 | 10,622 | 10,190 | 685,697 | 310,599 | per tool |
+| MCP v6 (OpenCode + MCP, rerun) | 19 | 28 actions | 28 | 63,299 | 494,080 | 8,589 | 7,692 | 573,660 | 183,002 | per tool |
+| Code v6 (QuickJS, before skill) | 17 | 16 scripts | 53 | 13,015 | 116,992 | 9,279 | 28,931 | 168,217 | 448,094 | 1 |
+| Code v8 (QuickJS + `fnscope-code` + read_file hint) | 9 | 8 scripts | 75 (22 failed) | 13,524 | 66,432 | 8,339 | 48,291 | 136,586 | 546,702 | 1 |
+
+- MCP v6 vs v5: total -16.3%, wall -41.1%, reasoning -24.5%, cached -19.0%, steps +1.
+- Code v8 vs v6: steps -47.1%, total -18.8%, cached -43.2%, output -10.1%; reasoning +66.9%,
+  wall +22.0%.
+- Code v8 vs MCP v6: total -76.2%, steps -52.6%; reasoning +527.8%, wall +198.7%.
+- Completion: all four sealed a final answer. Code v8 and MCP v6 both passed a live test
+  (MCP: `npx tsx src/hotel.live.test.ts`; Code: `workspace.invokeFn` live node). The 3-6 step
+  target is missed by every arm.
+- Code v8 detail: the first script loaded the `fnscope-code` cookbook (`skill.get`); 3
+  `workspace.read_file` calls succeeded; 22 nested `blueprint.wireEdge` failures
+  (`targetId must not be empty`) were retried inside scripts and did not fail a top-level
+  script; files `src/booking.ts`, `src/models.ts`, `src/hotelController.ts`.
+- MCP v6 detail: tools were `skill.get`, `blueprint.*`, `generateCode` x2, `bash` x2,
+  `read_file`, `write_file` x4, `app.navigate`, `todo_write` x3; the final reply notes codegen
+  scaffold stubs (D-67) and money-field audit warnings.
+- Caveats: the MCP arm's first attempt was aborted (D-69 scope-id bug) and the project was
+  reset before the rerun; the code-mode arms ran on separate roots; no approval waits
+  occurred (full access).
 
 ## Retained A/B evidence (prior Node runtime)
 

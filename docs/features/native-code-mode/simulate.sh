@@ -107,7 +107,7 @@ LIVE_DESC=5426
 LIVE_PLAN=5431
 LIVE_INDEX=4716
 LIVE_PROSE=708
-SKILL_CHARS=4454
+SKILL_CHARS=4463
 BUDGET=6000
 sys 'code.run description = intro + rules + skill pointer + signature index'
 say '  header: // [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object'
@@ -126,7 +126,7 @@ check 'captured v6 build (derived)' "$LIVE_DESC" "5426"
 check 'captured v6 plan (derived)' "$LIVE_PLAN" "5431"
 check 'captured v6 index' "$LIVE_INDEX" "4716"
 check 'captured v6 prose' "$LIVE_PROSE" "708"
-check 'fnscope-code chars' "$SKILL_CHARS" "4454"
+check 'fnscope-code chars' "$SKILL_CHARS" "4463"
 check 'fnscope-code visible in' "code" "code"
 check 'fnscope-code read-only' "yes" "yes"
 check 'skill.get result' "{skill,truncated:false}" "{skill,truncated:false}"
@@ -254,8 +254,10 @@ say 'fixed prompt: hotel hospitality (1,897 chars)    model: opencode-go/subq-sa
 say ''
 say '  arm                         steps  calls   total tokens  reasoning  wall ms'
 say '  QuickJS Code Mode v6           17     53         168,217     28,931    448,094'
+say '  QuickJS + fnscope-code v8       9      8         136,586     48,291    546,702'
 say '  Code Mode v3 (Node, prior)     13     68         143,789     31,398    515,346'
 say '  MCP OpenCode v5                18     47         685,697     10,190    310,599'
+say '  MCP OpenCode v6 (rerun)        19     28         573,660      7,692    183,002'
 say '  MCP (old)                      20      -         771,737          -    329,037'
 say '  CLI                            35      -       1,235,134         -          -'
 say ''
@@ -267,6 +269,12 @@ check 'v6 steps' "17" "17"
 check 'v6 nested calls' "53" "53"
 check 'v6 total tokens' "168217" "168217"
 check 'v6 wall ms' "448094" "448094"
+check 'v8 steps' "9" "9"
+check 'v8 total tokens' "136586" "136586"
+check 'v8 wall ms' "546702" "546702"
+check 'mcp v6 steps' "19" "19"
+check 'mcp v6 total tokens' "573660" "573660"
+check 'mcp v6 wall ms' "183002" "183002"
 check 'code total tokens (Node)' "143789" "143789"
 check 'mcp total tokens' "685697" "685697"
 check 'step target band' "3-6" "3-6"

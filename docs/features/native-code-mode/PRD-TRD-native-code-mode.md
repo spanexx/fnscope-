@@ -87,7 +87,7 @@ real code and may diverge only where this document is updated.
 # 3 index: signature index 4,949 chars; description 5,659 build / 5,664 plan (<=6,000);
 #   captured v6 catalog + current manifest (derived): 5,426 / 5,431 (4,716 index + 708 prose);
 #   return hints ->{...}, read_file ->{path,text,truncated}, "dryRun defaults true; false writes";
-#   skill pointer to fnscope-code (4,454 chars) for multi-step work; recipe lives in the skill;
+#   skill pointer to fnscope-code (4,463 chars) for multi-step work; recipe lives in the skill;
 #   nested upsertSchema/upsertDraft/wireEdge fields visible; describe on demand
 # 4 sandbox: process/fetch/WebSocket/EventSource/require/Buffer undefined; node imports
 #   rejected; 256MB memory cap, 1MB JS stack, 8MB worker stack; timeout/cancel interrupt
@@ -101,7 +101,7 @@ real code and may diverge only where this document is updated.
 # 10 MCP: tools/list length 1 in code mode (server and code-only stdio); legacy unchanged
 # 11 prompt: <2,500 chars; no capability directory / Callable now; legacy byte-identical
 # 12 fallback: mcp session id unchanged; the full catalog returns
-# 13 A/B: QuickJS v6 = 17 steps / 168,217 total / 448,094 ms / 1 rescan; retained Node v3 = 13 / 143,789 / 515,346 ms; MCP v5 = 18 / 685,697 / 310,599 ms
+# 13 A/B: QuickJS v6 = 17 steps / 168,217 total / 448,094 ms / 1 rescan; QuickJS+fnscope-code v8 = 9 / 136,586 / 546,702 ms; retained Node v3 = 13 / 143,789 / 515,346 ms; MCP v5 = 18 / 685,697 / 310,599 ms; MCP rerun v6 = 19 / 573,660 / 183,002 ms
 ```
 
 ## Technical Design
@@ -180,7 +180,7 @@ on the 62-tool test registry; 5,659 build / 5,664 plan chars for the whole descr
 6,000; applying the current manifest to the captured v6 catalog gives 5,426 build / 5,431
 plan, a derived figure with a 4,716-char index and 708 chars of preamble+rules).
 `workspace.read_file` carries the return hint `->{path,text,truncated}`. The canonical recipe
-lives in the read-only built-in `fnscope-code` skill (4,454 chars), not inline in `code.run`;
+lives in the read-only built-in `fnscope-code` skill (4,463 chars), not inline in `code.run`;
 the skill covers QuickJS limits, exact return shapes and gotchas, and one copy-ready
 one-script-per-phase workflow.
 

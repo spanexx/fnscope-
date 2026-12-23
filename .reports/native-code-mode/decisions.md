@@ -237,7 +237,7 @@ marked otherwise. Format: WHY / rejected alternative / source.
 ## A-CM25 - Move the Code Mode cookbook into a read-only `fnscope-code` skill
 
 - **Decision:** add `CODE_SKILL_ID = "fnscope-code"` to the built-in skills
-  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,454 chars, `builtin: true`), surfaced
+  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,463 chars, `builtin: true`), surfaced
   by `skill.list` only in code mode and served by `skill.get` like the other built-ins.
   `builtin_skill_in_mode` now treats `code` as a real mode (`fnscope-cli` in `cli|both`,
   `fnscope-mcp` in `mcp|both`, `fnscope-code` only in `code`), and `GoalTool::with_tool_mode`

@@ -18,8 +18,7 @@ blueprint, write files, then verify or live-test.
 
 ## Exact return shapes and gotchas
 - `workspace.read_file` returns `{ path, lines, offset, limit, truncated, text, root }`, not
-  a raw string and not `.content`. Read `.text`, check `.truncated`, and page with `offset`
-  and `limit` when truncated.
+  a raw string and not `.content`. Read `.text` and check `.truncated`.
 - `workspace.list_dir` returns `{ path, entries }` (directory names end in `/`) and
   `await fnscope.list()` returns `[{ name, mutating, summary }]` (plan mode omits mutating
   tools). Check `Array.isArray(...)` before `.map(...)` on those arrays.
@@ -29,6 +28,8 @@ blueprint, write files, then verify or live-test.
 - `blueprint.upsertDraft` requires `name` and `kind` (for example `command`, `query`,
   `handler` or `helper`). Updating a draft replaces its rows: omitted `edges` are deleted
   (`edgeCount: 0`). Resend existing `edges` or re-wire edges after updating.
+- `blueprint.wireEdge`: one target form only - `targetSchemaId`, `targetDraftId`, or
+  `targetKind`+`targetId`. `targetKind` with `targetSchemaId` fails: empty `targetId`.
 - `workspace.generateCode` defaults `dryRun: true`; a dry-run plan stays authoritative
   unless the blueprint changed. Use `dryRun: false` only when ready to write. If it plans
   or emits skeleton `.txt` notes instead of runnable source, do not loop retrying it; write
@@ -74,5 +75,3 @@ try {
 - Filesystem-mutating calls (`workspace.write_file`, `workspace.patch_file`,
   `workspace.generateCode` with `dryRun: false`, `workspace.invokeFn`, `terminal.run` and
   similar) coalesce into exactly 1 final `GraphChanged` rescan at script exit.
-- Finish typical work in 1-3 `code.run` calls: build/plan, optional file write/repair, then
-  live verification.

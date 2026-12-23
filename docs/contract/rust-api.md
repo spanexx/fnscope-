@@ -2554,7 +2554,7 @@ Model types (`fnscope-model`) and constants:
   `skill.list` applies that filter in the agent tool and `fnscope skill list`. The agent tool
   `skill.get` serves any built-in by `skillId` (or the active/default skill when omitted) with
   `{ skill, truncated }`, where `truncated` is true only when the serialized skill exceeds
-  the 24,000-char inline observation budget; `fnscope-code` is 4,454 chars and stays whole.
+  the 24,000-char inline observation budget; `fnscope-code` is 4,463 chars and stays whole.
 - `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a stable id to
   its legacy folder name; `skill_folder_slug(&SkillRecord) -> String` maps a skill to its managed
   folder/frontmatter name (`builtin-default` for the builtin skill, the lowercased name for
@@ -3261,10 +3261,11 @@ fixture and the live catalog differ slightly.
 
 **Built-in `fnscope-code` skill.** The canonical QuickJS cookbook lives in
 `crates/fnscope-model/src/skills/fnscope-code.md` as a read-only built-in skill
-(`CODE_SKILL_ID`, 4,454 chars, `builtin: true`): JavaScript-only limits, exact return shapes
+(`CODE_SKILL_ID`, 4,463 chars, `builtin: true`): JavaScript-only limits, exact return shapes
 and gotchas (`workspace.read_file` returns `{path,lines,offset,limit,truncated,text,root}`,
 `upsertSchema` relation ids and `sourceField` rule, `upsertDraft` kind and edge reset,
-`generateCode` dry-run/stub fallback, trusted mutation echoes, 0/1 rescan behavior), plus one
+`wireEdge` one-target rule, `generateCode` dry-run/stub fallback, trusted mutation echoes,
+0/1 rescan behavior), plus one
 copy-ready one-script-per-phase recipe chaining `upsertSchema` -> `upsertDraft` -> `wireEdge`
 -> `plan.upsert` with local ids, `FnscopeError` handling and a tiny JSON return. It carries
 no MCP-only (`fnscope_*`, `tools.discover`) or CLI-only (`fnscope tool call`) terms. The

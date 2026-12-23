@@ -156,7 +156,7 @@ for `workspace.invokeFn` in `runner/node.rs`).
   `str=string bool=boolean num=number obj=object`.
 - The `code.run` description carries cross-tool rules, a selective pointer to the built-in
   `fnscope-code` skill and the index; the canonical chaining recipe moved into that skill
-  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,454 chars, read-only, surfaced only in
+  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,463 chars, read-only, surfaced only in
   code mode) together with QuickJS limits, exact return shapes and gotchas.
   `workspace.read_file` now carries the return hint `->{path,text,truncated}`.
 - `rescan_code_batch` forces one `GraphChanged` per script even when the tree is already
