@@ -290,21 +290,26 @@ impl FenceModel {
              Destructive terminal commands and blueprint deletes require approval."
         };
         // Code Mode keeps the context and rules but advertises one tool: the
-        // SDK, not a schema directory, is how the model discovers the rest.
+        // SDK and the code.run description, not a schema directory, are how the
+        // model discovers the rest.
         if is_code_mode(advertised) {
             return format!(
-                "{}\n\n{rules}\n\nCode Mode: this turn exposes only `code.run`. Prefer ONE comprehensive script for a \
-                 multi-step request: chain every create/wire/generate/test call with `await`, keep \
-                 intermediate ids and data in variables, and `return` only a small summary object \
-                 (key ids, counts, test result). One script can hold dozens of await calls; do not \
-                 split a workflow into one tiny script per tool call. Inside the script `fnscope` \
-                 is bound: `await fnscope.<namespace>.<tool>(args)`, `fnscope.call(name, args)`, \
-                 `await fnscope.describe(name)` and `fnscope.list()`. Probe `describe` only when a \
-                 validation error leaves the shape unclear, and never return raw schema dumps or \
-                 full lists; filter to what you need. No filesystem or network imports; every \
-                 effect goes through fnscope and obeys the same plan/access permission rules. If a \
-                 call fails mid-script, read the call log, fix the failing call, and continue the \
-                 remaining steps in the next script instead of redoing completed work.",
+                "{}\n\n{rules}\n\nCode Mode: this turn exposes only `code.run`. Its description \
+                 carries the compact signature index and one canonical recipe - read it before \
+                 writing. Write ONE comprehensive JavaScript script per task or phase: chain \
+                 calls with `await`, keep ids in local variables, and `return` one concise JSON \
+                 summary (key ids, counts, verified test result); never return raw schema dumps \
+                 or full lists. Inside the script `fnscope` is bound: \
+                 `fnscope.<namespace>.<tool>(args)` resolves to `data`, \
+                 `fnscope.call(name, args)`, `await fnscope.describe(name)` only when a \
+                 signature is unclear or validation fails, `await fnscope.list()` -> \
+                 `[{{name, mutating, summary}}]`, `await fnscope.index`, `fnscope.log(value)`. \
+                 Wrap risky or optional calls in `try {{ ... }} catch (err) {{ ... }}` and read \
+                 `err.kind`/`err.hint`/`err.message`. The sandbox is QuickJS: no filesystem, \
+                 network, process or import APIs; every effect goes through fnscope and obeys \
+                 the same plan/access permission rules. If a call fails mid-script, read the \
+                 call log, fix the failing call and continue the remaining steps in the next \
+                 script instead of redoing completed work.",
                 clip_keep_head(self.context.trim(), MAX_CONTEXT_CHARS)
             );
         }
@@ -825,6 +830,35 @@ mod tests {
         assert!(legacy.contains("Capability directory"));
         assert!(legacy.contains("Callable now:"));
         assert!(legacy.contains("- workspace.read_file: Read a file"));
+    }
+
+    #[test]
+    fn code_mode_instructions_stay_small_and_reference_the_scale() {
+        let model = FenceModel::new(
+            Arc::new(NativeUnused),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let code = vec![ToolSpec::object(
+            "code.run",
+            "Run a script",
+            &[("code", "string", true)],
+        )];
+        let instructions = model.static_instructions(&[], &code);
+        assert!(
+            instructions.chars().count() < 2_500,
+            "code mode instructions are {} chars",
+            instructions.chars().count()
+        );
+        assert!(!instructions.contains("Capability directory"));
+        assert!(!instructions.contains("Callable now:"));
+        assert!(instructions.contains("signature index"));
+        assert!(instructions.contains("QuickJS"));
+        assert!(instructions.contains("[{name, mutating, summary}]"));
+        assert!(instructions.contains("ONE comprehensive JavaScript script"));
     }
 
     #[test]

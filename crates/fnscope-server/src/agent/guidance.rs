@@ -128,23 +128,27 @@ apply: run `fnscope --help` before guessing a subcommand, pass structured JSON b
 screen/UI tools remain available through MCP."
 }
 
-/// Code Mode interface: one `code.run` tool and a script-level SDK.
+/// Code Mode interface: one `code.run` tool, a QuickJS sandbox and the SDK.
 fn code_interface() -> &'static str {
     "Code Mode tool interface:\n\
-- The only tool is `code.run`. Prefer ONE comprehensive script for the whole task or major \
-phase: chain every call with `await`, keep ids in variables and `return` only a concise \
-summary. Do not use one tiny script per tool call; dozens of `await` calls in one script are \
-cheap and keep the conversation short.\n\
-- Inside the script `fnscope` is bound: `await fnscope.<namespace>.<tool>(args)` calls a real \
-fnscope tool (for example `await fnscope.blueprint.upsertSchema({ schema })`), \
-`fnscope.call(name, args)` is the exact-name escape hatch, `await fnscope.describe(name)` returns \
-one compact schema and `fnscope.list()` lists available names. Use `describe` only when a \
-validation error leaves the argument shape unclear; never return raw schema dumps or whole lists.\n\
+- The only tool is `code.run` and it executes JavaScript in a QuickJS sandbox. Write ONE \
+comprehensive script for the task or major phase: chain every call with `await`, keep ids in \
+variables and `return` only a concise JSON summary. Dozens of awaits in one script are cheap; \
+one tiny script per tool call is not.\n\
+- The `code.run` description carries the compact signature index and one canonical recipe. Read \
+it before writing the script instead of guessing a parameter shape.\n\
+- Inside the script `fnscope` is bound: `fnscope.<namespace>.<tool>(args)` resolves to the call's \
+`data`, `fnscope.call(name, args)` is the exact-name escape hatch, `await fnscope.describe(name)` \
+returns one compact schema and `await fnscope.list()` returns an array of `{name, mutating, \
+summary}`. Call `describe` only when a signature is unclear or validation fails; never return raw \
+schema dumps or whole lists.\n\
+- Wrap risky or optional calls in `try { ... } catch (err) { ... }` and read `err.kind`, \
+`err.hint` and `err.message` before adjusting.\n\
 - Keep intermediate payloads inside the script: summarize or filter them before returning. \
-No filesystem or network imports and no child processes; every effect goes through fnscope.\n\
-- Plan mode, access level, permissions and the UI bridge still apply to each nested call. A \
-denial or error rejects that call with `kind`, `message`, `summary` and sometimes `hint`; read it, \
-adjust, and never claim a call succeeded without its result."
+No filesystem or network imports, no child processes and no module loading; every effect goes \
+through fnscope.\n\
+- Plan mode, access level, permissions and the UI bridge still apply to each nested call. Never \
+claim a call succeeded without its result."
 }
 
 /// Selects the transport section for one tool interface.
@@ -362,6 +366,13 @@ mod tests {
         assert!(code.contains("Mode: build"));
         assert!(!code.contains("tools.discover"));
         assert!(!code.contains("fnscope_"));
+        // The scale and recipe live in the code.run description, not here.
+        assert!(code.contains("signature index"));
+        assert!(code.contains("QuickJS"));
+        assert!(code.contains("{name, mutating, summary}"));
+        assert!(code.contains("catch (err)"));
+        assert!(code.contains("ONE comprehensive script"));
+        assert!(!code.contains("fnscope.blueprint.upsertSchema"));
     }
 
     #[test]

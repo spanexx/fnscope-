@@ -6,6 +6,7 @@
 
 pub mod ab;
 pub mod catalog;
+pub(crate) mod code_manifest;
 pub mod code_mode;
 pub mod curated;
 pub mod diagnostics;

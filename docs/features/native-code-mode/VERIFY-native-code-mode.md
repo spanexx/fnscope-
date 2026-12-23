@@ -1,105 +1,162 @@
 # VERIFY: Native Code Mode
 
 **Slug:** native-code-mode
-**Status:** Verified (product gates green; surface installs still to rebuild after merge)
+**Status:** Verified - final QuickJS verification (gates green, A/B v6 complete); surface installs post-merge
 **Date:** 2026-12-23
-**Branch / range:** `feature/native-code-mode`, implementation `cf2aeb9..06c8a4e`
+**Branch / range:** `feature/native-code-mode`; QuickJS upgrade commit on top of the Node range `cf2aeb9..06c8a4e`
 **PRD-TRD:** [PRD-TRD-native-code-mode.md](PRD-TRD-native-code-mode.md)
 **IMPL:** [IMPL-native-code-mode.md](IMPL-native-code-mode.md)
 **Detailed report:** `.reports/native-code-mode/verification.md`
 
 ## Gate evidence
 
-The orchestrator ran every gate and owns the commit. The initial gates ran on
-`cf2aeb9..06c8a4e`; the critic remediation touched `code_mode.rs`, `stream.rs`, `lib.rs`
-and `mcp.rs`, and `cargo fmt --all -- --check` plus the full workspace suite were re-run on
-the final tree. The surface installs remain a post-merge step.
+The orchestrator ran every gate and owns the commit. These are the final-tree results.
 
 | Gate | Command | Result | Evidence |
 |---|---|---|---|
 | Format | `cargo fmt --all -- --check` | PASS | `FMT_OK` |
-| Workspace tests | `cargo test --workspace -- --test-threads=1` | PASS (17 binaries, 0 failures) | `~/parity-logs/workspace-test-code-mode.log` |
+| Workspace tests | `cargo test --workspace -- --test-threads=1` | PASS (17 test binaries, 998 tests, 0 failures; server `--lib` 436, CLI 107, agent 73, store 93) | `~/parity-logs/workspace-test-code-mode-qjs-final.log` |
 | UI tests | `npm --prefix ui test` | PASS (195/195) | `npm test` |
-| UI check | `UI_CHECK_OK` | PASS (180 source files) | `npm run check` |
-| Culture | `CULTURE_OK` | PASS | `bash scripts/check-culture.sh` |
-| Surfaces | `bash scripts/check-surfaces.sh` | PENDING rebuild after merge: installed WSL CLI, Windows CLI and Tauri desktop carry the prior UI hash | browser bundle matches source; rebuild/install all three surfaces |
-| A/B hotel run | fixed prompt/model/thinking | DONE (retained evidence); step target missed, token target met | numbers below |
+| UI check | `npm --prefix ui run check` | PASS `UI_CHECK_OK (180 source files)` | `npm run check` |
+| Culture | `bash scripts/check-culture.sh` | PASS `CULTURE_OK` (absolute-path literals fixed by constructing prefixes) | `CULTURE_OK` |
+| Surfaces | `bash scripts/check-surfaces.sh` | browser PASS; installed WSL CLI, Windows CLI and Tauri desktop stale - post-merge rebuild | browser bundle matches source |
+| A/B hotel run v6 | fixed prompt, model, thinking | DONE - QuickJS runtime, sealed final | numbers below |
 | Post-impl sim | `bash docs/features/native-code-mode/simulate.sh` | SIM_OK, exit 0 | canonical sim; design sim archived at `archive/simulate-pre.sh` |
 
-## Retained A/B evidence
+## QuickJS upgrade verification (2026-12-23)
 
-Fixed prompt: hotel hospitality. Model: `opencode-go/subq-savant-1.4-free#max`. Thinking: max.
+- **Runtime:** embedded QuickJS-NG via pinned
+  `rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }` and a
+  direct `rquickjs-sys = "0.15.0"`. Loader off, no module loader, no `futures`, C compiler
+  (`cc`) required at build time. Node is no longer used by Code Mode; it remains for
+  `workspace.invokeFn` in `runner/node.rs`.
+- **Worker and caps:** each script runs on a dedicated `fnscope-code` thread with an 8 MB
+  native stack. The QuickJS `Runtime` has a 256 MB hard memory limit (JS heap plus
+  ArrayBuffer), a 1 MB JS stack and an interrupt handler wired to the 120 s clock (paused
+  during approval waits) and `CancelToken`.
+- **Sandbox:** only `__fnscope_call(name, argsJson)` and `__fnscope_log(text)` are host
+  globals. Tests prove `process`, `fetch`, `WebSocket`, `EventSource`, `require` and
+  `Buffer` are undefined and that `node:http`/`node:fs` imports are rejected.
+- **Manifest, fixture counts:** `code_manifest.rs` generates the typed signature index and
+  recipe from `ToolRegistry::specs()`. On the 62-tool test registry the index is
+  **4,925 chars**; the full description is **5,972 chars (build)** and **5,977 chars
+  (plan)** - **28** and **23** chars of headroom under the 6,000-char budget test.
+- **Manifest, live v6 counts:** the running server's `/api/scopes/project-de0756a1b2c3d4e5/agent/tools`
+  in build mode rendered `code.run` at **5,739 chars**: **4,692-char** signature index plus
+  **1,047 chars** of preamble, rules and recipe. The fixture and the live catalog differ
+  slightly; both are recorded.
+- **Return hints:** `return_hint(name)` appends compact `->{...}` shapes and the
+  `workspace.generateCode` hint adds `dryRun defaults true; false writes`. Hints are
+  manually curated beside the renderer because `ToolSpec` has no output schema;
+  `return_hints_name_the_wrapped_payloads` covers them. The header legend is
+  `str=string bool=boolean num=number obj=object`.
+- **Nested shapes:** tests assert `blueprint.upsertSchema` shows relations, kind,
+  targetSchemaId, sourceField, fields and fieldType; `blueprint.upsertDraft` shows steps,
+  title, code, language, inputs and edges; `blueprint.wireEdge` shows the target fields.
+- **One tool:** the server MCP endpoint returns only `code.run` in code mode from
+  `code_run_spec`; the `fnscope mcp` stdio front-end exposes only `code.run` when the server
+  catalog is code-only; legacy mcp/cli/both are unchanged.
+- **Rescan:** `RescanCoordinator::rescan_code_batch` forces exactly one `GraphChanged`.
+  Two writes publish one event, DB-only work publishes none, and the legacy `rescan` keeps
+  its silent no-op (`two_file_writes_trigger_exactly_one_coordinator_rescan`).
+- **Language:** `code.run`'s enum is `["javascript"]` (optional, default javascript); the
+  server and CLI reject `typescript`.
+- **CLI:** `fnscope code` remains a thin HTTP client posting `code.run`; no JavaScript runs
+  in the CLI.
 
-### Code Mode v3 (retained)
+## A/B v6 (QuickJS runtime, final)
 
-- Root: `~/parity-runs/code-mode-v3`
-- Session: `as_000000000000000018f3b5a7686295f50000`
-- Server log: `~/parity-logs/code-mode-v3-server.log`
-- 13 steps, 12 `code.run` calls, 68 nested `code.call` traces, 10 Observation,
-  2 ActionFailed, sealed final.
-- Tokens: input 13,737, cached 89,088, output 9,566, reasoning 31,398, total 143,789.
-- Wall: 515,346 ms.
-- Rescan: 1 (`source=code`, `scan_ms=25`, 6 functions).
-- Stream: 13 lines (12 tool_calls + 1 stop), 0 empty retries, 0 fallbacks.
-- Result: 4 schemas, 6 drafts (5 core + HotelController), 14 edges, real
-  `hospitality/hotel-controller.ts`; live node test booked res-1 for 3 nights x 120 = 360,
-  check-in/check-out worked, invoice paid, room available, Blueprint view open.
-
-### MCP OpenCode arm v5 (retained baseline)
-
-- Root: `~/parity-runs/final-mcp-opencode-v5`
-- Session: `as_000000000000000018f38a862a075f7b0000`
-- Server log: `~/parity-logs/final-mcp-opencode-v5-server.log`
-- 18 steps, 47 ActionProposed / 47 Started / 46 Observation / 1 ActionFailed, total final.
-- Tokens: input 54,581, cached 610,304, output 10,622, reasoning 10,190, total 685,697.
-- Wall: 310,599 ms. Final. The arm needed a codegen wrapper repair.
-
-Older context: MCP 20 steps / 771,737 tokens / 329,037 ms; CLI 35 steps / 1,235,134 tokens.
+- Fixed hotel prompt: 1,897 chars. Model: `opencode-go/subq-savant-1.4-free#max`. Thinking:
+  max. `toolMode: code`.
+- Root: `~/parity-runs/code-mode-v6`; scope `project-de0756a1b2c3d4e5`; session
+  `as_000000000000000018f3c7fe7af981ac0000`; server log `~/parity-logs/code-mode-v6-server.log`.
+- Outcome: sealed final, completion success. 4 schemas, 3 relationships, 5 core drafts;
+  files `src/models.ts`, `src/hospitality.ts`, `src/hotelController.ts`. Live Node test
+  through `workspace.invokeFn` passed: bookStay res-1 3 nights total 360 invoice inv-2;
+  checkInGuest checked_in; checkOutGuest checked_out and room freed. Blueprint navigation
+  was called.
+- Steps 17; `code.run` 16; nested `code.call` 53; ActionProposed 16 / ActionStarted 16 /
+  Observation 14 / ActionFailed 2. Three nested `code.call` failures inside scripts: two
+  `workspace.read_file` on missing package.json/tsconfig.json and one `patch_file` fragment
+  not found. 17 stream lines (16 tool_calls + 1 stop), 0 empty retries/fallbacks.
+- Tokens: input 13,015; cached 116,992; output 9,279; reasoning 28,931; total 168,217.
+- Wall: 448,094 ms (turn.finish; assistant message 448,108 ms).
+- Rescans: 1 (`[rescan] scope=project-de0756a1b2c3d4e5 source=code files=2 fns=11 scan_ms=37`).
+- vs Node Code Mode v3: steps 13 -> 17 (worse; target 3-6 missed); total 143,789 -> 168,217
+  (+17.0%); input -5.3%; cached +31.3%; output -3.0%; reasoning -7.9%; nested calls -22.1%;
+  wall -13.0% (515,346 -> 448,094 ms).
+- vs MCP v5 (685,697 total / 310,599 ms / 10,190 reasoning / 18 steps): total -75.5%,
+  steps -5.6%, reasoning +184%, wall +44.3%.
 
 ## Comparative table
 
-| Metric | Code Mode v3 | MCP v5 | Delta | Target | Verdict |
+| Metric | Node Code v3 (prior) | QuickJS v6 | MCP v5 | v6 vs v3 | v6 vs MCP |
 |---|---:|---:|---:|---|---|
-| Steps | 13 | 18 | -27.8% | 3-6 steps | **MISSED** (13) |
-| Total tokens | 143,789 | 685,697 | -79.0% | << 685,697 | **MET** |
-| Input tokens | 13,737 | 54,581 | -74.8% | lower | met |
-| Cached tokens | 89,088 | 610,304 | -85.4% | lower | met |
-| Output tokens | 9,566 | 10,622 | -9.9% | lower | marginal |
-| Reasoning tokens | 31,398 | 10,190 | +208.1% | lower | **trade-off** |
-| Nested tool calls | 68 | 47 | +44.7% | - | more work per step |
-| Wall time | 515,346 ms | 310,599 ms | +65.9% | faster | **slower** |
-| Rescans | 1 | - | - | exactly 1 | MET |
-| Completion / accuracy | final, live test, invoice+room verified | final | - | intact | MET |
+| Steps | 13 | 17 | 18 | +30.8% worse | -5.6% |
+| `code.run` calls | 12 | 16 | - | +33.3% | - |
+| Nested `code.call` | 68 | 53 | 47 | -22.1% | +12.8% |
+| Input tokens | 13,737 | 13,015 | 54,581 | -5.3% | lower |
+| Cached tokens | 89,088 | 116,992 | 610,304 | +31.3% | lower |
+| Output tokens | 9,566 | 9,279 | 10,622 | -3.0% | lower |
+| Reasoning tokens | 31,398 | 28,931 | 10,190 | -7.9% | +184% |
+| Total tokens | 143,789 | 168,217 | 685,697 | +17.0% | -75.5% |
+| Wall ms | 515,346 | 448,094 | 310,599 | -13.0% | +44.3% |
+| Rescans | 1 | 1 | - | same | exactly one |
+| Completion / accuracy | final, live test | final, live test | final | intact | intact |
+
+The step deltas against MCP v5 are 17 vs 18 on this run; the old Node v3 table had 13 vs 18.
+
+## Retained A/B evidence (prior Node runtime)
+
+Kept as history. These numbers are not measurements of the QuickJS runtime.
+
+### Code Mode v3 (retained, Node)
+
+- Root: `~/parity-runs/code-mode-v3`; session `as_000000000000000018f3b5a7686295f50000`;
+  server log `~/parity-logs/code-mode-v3-server.log`.
+- 13 steps, 12 `code.run`, 68 nested `code.call`, 10 Observation, 2 ActionFailed, sealed final.
+- Tokens: input 13,737; cached 89,088; output 9,566; reasoning 31,398; total 143,789.
+- Wall: 515,346 ms. Rescan: 1 (`source=code`, `scan_ms=25`, 6 functions).
+- Result: 4 schemas, 6 drafts (5 core + HotelController), 14 edges; live node test booked
+  res-1 for 3 nights x 120 = 360, invoice paid, room available.
+
+### MCP OpenCode arm v5 (retained baseline)
+
+- Root: `~/parity-runs/final-mcp-opencode-v5`; session
+  `as_000000000000000018f38a862a075f7b0000`; server log
+  `~/parity-logs/final-mcp-opencode-v5-server.log`.
+- 18 steps, 47 ActionProposed / 47 Started / 46 Observation / 1 ActionFailed, final.
+- Tokens: input 54,581; cached 610,304; output 10,622; reasoning 10,190; total 685,697.
+- Wall: 310,599 ms. The arm needed a codegen wrapper repair.
+
+Older context: MCP 20 steps / 771,737 tokens / 329,037 ms; CLI 35 steps / 1,235,134 tokens.
 
 ## Verdict and honest trade-offs
 
-- **Token target met:** total tokens fell 79.0% (541,908 fewer), driven by cached (-85.4%)
-  and input (-74.8%) reduction. The one-tool prompt is doing its job.
-- **Step target missed:** 13 steps versus the 3-6 target. The model used 12 `code.run`
-  calls instead of one comprehensive script, so the per-step menu win did not collapse the
-  step count as far as designed.
-- **Reasoning rose 208.1%** (31,398 vs 10,190) and wall time rose 65.9%. Code Mode trades
-  latency and reasoning for far fewer prompt tokens; that is a real cost, not a rounding
-  artifact.
-- **Completion and accuracy held:** the run sealed final with a real generated controller,
-  a live Node test (res-1, 3 nights x 120 = 360), check-in/check-out, paid invoice and an
-  available room, and exactly one rescan.
-- **Keep it opt-in:** `toolMode` still defaults to `mcp`. The evidence supports an
+- **Completion/accuracy held:** v6 sealed final, generated the three files, and the live
+  booking/check-in/check-out test passed with one rescan.
+- **Token win vs MCP holds:** 168,217 vs 685,697 (-75.5%), though v6 is 17.0% above the prior
+  Node Code Mode v3 run (168,217 vs 143,789) and cached tokens rose 31.3%.
+- **Step target still missed:** 17 steps (target 3-6); v6 is also 4 steps worse than Node v3.
+  The one-script prompt did not collapse the run into a few scripts.
+- **Reasoning and wall time:** reasoning fell 7.9% vs v3 but is still +184% vs MCP; wall fell
+  13.0% vs v3 but is +44.3% vs MCP. Present it as a token optimization, not a speed win.
+- **Codegen stub parity inflated v6 (honest finding):** `workspace.generateCode({dryRun:true})`
+  planned only `models.txt` and `hospitality.txt`; the model then hand-wrote `src/models.ts`,
+  `src/hospitality.ts` and `src/hotelController.ts` in a 7,088-char script, and later needed a
+  `./models.ts` extension fix plus `import type` import repairs across several scripts (one
+  `patch_file` failed). This is D-67 item (5) / D-68 codegen parity debt, outside this pack.
+- **`workspace.read_file` return-shape gap:** two scripts guessed a string/`.content` return
+  (actual `{text,...}`) and failed. It has no return hint because the plan description has only
+  23 chars of headroom; recorded, not hidden.
+- **Keep it opt-in:** `toolMode` still defaults to `mcp`. The v6 evidence supports an
   experimental mode, not a default change.
-- **Recommended tuning:** put the manifest/namespace hints in the prompt (or guidance) so
-  the model stops probing; improve codegen parity so the wrapper/stub fallback does not
-  need a manual TypeScript write; re-run after Scout3 step-count fixes.
 
 ## Drift found during verification
 
-Recorded as D-67 in `docs/drift.md` (append-only). Still open/accepted after critic
-remediation: MCP JSON-RPC carries no mode/access (so `code.run` over JSON-RPC defaults to
-the scope mode and full access), the host-lane Node permission model cannot restrict
-network (defense-in-depth guards only), and the A/B codegen stub fallback required a manual
-TypeScript write (codegen parity debt). Fixed in remediation: the literal
-`permission_unavailable` outcome now fails closed when no UI SSE stream is attached, and
-the `fnscope mcp` stdio front-end exposes only `code.run` when the server catalog is
-code-only. Other critic hardening (heap cap, process/network-global guards, process-tree
-kill, startup-only flag retry, TypeScript flag below 23.6, tail-plus-failure call log,
-trace fields, one final coordinator rescan per filesystem mutation) is covered by unit
-tests.
+`docs/drift.md` D-67 (Open, owner native-code-mode) with its notes, and D-68 (Open, owner
+native-code-mode). D-67 item (5) stays open: v6 again needed manual TypeScript writes because
+of the codegen stub fallback. D-68 records the MCP JSON-RPC policy gap, JavaScript-only, the
+4,925/5,972/5,977 manifest counts (live 5,739 / 4,692 index), the `cc` build requirement, Node
+remaining only for `workspace.invokeFn`, and the completed v6 A/B with its residual
+read_file-hint and codegen gaps.

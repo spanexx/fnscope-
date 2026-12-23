@@ -4,7 +4,8 @@
 //! catalog inside the server. This command is the thin CLI face of that tool: it
 //! reads a script (or the full arguments object), posts it to the same
 //! dispatcher route `fnscope tool call` uses, and prints the returned value plus
-//! the nested call log.
+//! the nested call log. The script runs in the server's Code Mode runner, never
+//! in the CLI process.
 
 use std::{
     io::Read,
@@ -84,11 +85,14 @@ fn code_arguments(
     if text.trim().is_empty() {
         anyhow::bail!("the script is empty");
     }
-    // The runner accepts only these two spellings; normalize the friendly short forms.
+    // Code Mode executes JavaScript only; normalize the friendly short forms and
+    // reject TypeScript here, before a script is posted to the server runner.
     let language = match language.trim().to_ascii_lowercase().as_str() {
         "" | "javascript" | "js" => "javascript",
-        "typescript" | "ts" => "typescript",
-        other => anyhow::bail!("language must be javascript or typescript, got `{other}`"),
+        "typescript" | "ts" => anyhow::bail!(
+            "Code Mode executes JavaScript only; TypeScript is not supported (got `{language}`)"
+        ),
+        other => anyhow::bail!("language must be javascript, got `{other}`"),
     };
     Ok(json!({ "code": text, "language": language }))
 }
@@ -151,10 +155,10 @@ mod tests {
     fn arguments_come_from_a_script_or_an_explicit_json_object() {
         let mut stdin = Cursor::new(b"return 1;".to_vec());
         let from_script =
-            code_arguments(Some(Path::new("-")), None, "ts", &mut stdin).expect("script");
+            code_arguments(Some(Path::new("-")), None, "js", &mut stdin).expect("script");
         assert_eq!(
             from_script,
-            json!({ "code": "return 1;", "language": "typescript" })
+            json!({ "code": "return 1;", "language": "javascript" })
         );
 
         let mut stdin = Cursor::new(Vec::<u8>::new());
@@ -170,6 +174,29 @@ mod tests {
         let mut stdin = Cursor::new(Vec::<u8>::new());
         let error = code_arguments(None, None, "javascript", &mut stdin).expect_err("missing");
         assert!(error.to_string().contains("--script"));
+    }
+
+    #[test]
+    fn typescript_is_rejected_because_code_mode_runs_javascript_only() {
+        for language in ["ts", "typescript", "TS", " TypeScript "] {
+            let mut stdin = Cursor::new(b"return 1;".to_vec());
+            let error = code_arguments(Some(Path::new("-")), None, language, &mut stdin)
+                .expect_err(language);
+            assert!(
+                error.to_string().contains("JavaScript only"),
+                "{language}: {error}"
+            );
+        }
+        for language in ["", "js", "JavaScript", " javascript "] {
+            let mut stdin = Cursor::new(b"return 1;".to_vec());
+            let args =
+                code_arguments(Some(Path::new("-")), None, language, &mut stdin).expect(language);
+            assert_eq!(args["language"], "javascript", "{language}");
+        }
+        let mut stdin = Cursor::new(b"return 1;".to_vec());
+        let error = code_arguments(Some(Path::new("-")), None, "python", &mut stdin)
+            .expect_err("unsupported");
+        assert!(error.to_string().contains("language must be javascript"));
     }
 
     #[test]
@@ -219,7 +246,7 @@ mod tests {
             "--script",
             "run.mjs",
             "--language",
-            "typescript",
+            "javascript",
             "--scope",
             "project-demo",
             "--server",
@@ -237,7 +264,7 @@ mod tests {
             } => {
                 assert_eq!(script.as_deref(), Some(Path::new("run.mjs")));
                 assert!(json.is_none());
-                assert_eq!(language, "typescript");
+                assert_eq!(language, "javascript");
                 assert_eq!(scope.as_deref(), Some("project-demo"));
                 assert_eq!(server.as_deref(), Some("http://127.0.0.1:4311"));
             }

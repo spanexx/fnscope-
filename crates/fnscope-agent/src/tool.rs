@@ -796,10 +796,8 @@ struct BlueprintRelationInput {
     id: Option<String>,
     kind: String,
     target_schema_id: String,
-    #[serde(default)]
+    #[serde(default, alias = "field")]
     source_field: Option<String>,
-    #[serde(default)]
-    field: Option<String>,
     #[serde(default)]
     label: Option<String>,
 }

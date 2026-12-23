@@ -1,8 +1,9 @@
 # PRD-TRD: Native Code Mode
 
 **Slug:** native-code-mode
-**Status:** Approved (operator approval + orchestrator), 2026-12-22
-**Date:** 2026-12-22
+**Status:** Approved (operator approval + orchestrator), 2026-12-22; implementation upgraded to an
+embedded QuickJS runtime on 2026-12-23 (see Implementation Update below and IMPL)
+**Date:** 2026-12-22 (QuickJS upgrade noted 2026-12-23)
 **GRILL:** [GRILL-native-code-mode.txt](GRILL-native-code-mode.txt)
 **Contract:** `docs/contract/rust-api.md` (new section at implementation)
 
@@ -17,7 +18,7 @@ Most of that traffic is not thinking: it is the model reading one nested JSON re
 the next single call, and repeating. A five-entity blueprint costs dozens of round trips.
 
 Code Mode changes the unit of work to one short program. The model gets only `code.run` and
-writes JS/TS against a `fnscope` SDK; the host executes every call through the same registry,
+writes JavaScript against a `fnscope` SDK; the host executes every call through the same registry,
 permissions, UI bridge, tracer and rescan coordinator, and returns only the script's return
 value plus a call log. Intermediate JSON stays in the host.
 
@@ -51,8 +52,8 @@ fails only that call; with no live UI it fails closed as `permission_unavailable
 ### 6. Cancel kills the script tree
 **Given** a running script
 **When** the operator cancels
-**Then** the Node process tree is killed, the scope seals `cancelled`, and the partial call log
-survives in the trace.
+**Then** the QuickJS interrupt aborts the script, the scope seals `cancelled`, and the partial
+call log survives in the trace.
 ### 7. Rescan coalescing
 **Given** a script that writes source and edits the blueprint
 **When** it finishes
@@ -83,15 +84,23 @@ real code and may diverge only where this document is updated.
 ```bash
 # 1 settings: tool_mode=code round-trips; mcp/cli/both unchanged; default mcp
 # 2 hotel: one visible tool; 10 calls logged; model sees value+log only; rescans=1
-# 3 describe: one schema named blueprint.upsertDraft; zero directory blocks
-# 4 plan: FNSCOPE_TURN_MODE=plan -> ok:false kind=permission; store unchanged
-# 5 limited: prompt code:<scope>:<n>; once ok; reject error; no UI -> permission_unavailable
-# 6 cancel: sealed cancelled; node tree gone; finished code.call entries kept
-# 7 rescan: source batch=1; blueprint-only batch=0
-# 8 caps: infinite loop -> code_limit at 200 calls; 1MB stdout -> truncated+spillPath
-# 9 trace: code.start, code.call x N, code.finish; UI row expands to N calls
-# 10 MCP: tools/list length 1 (code), 59 (mcp/both), 0 (cli)
-# 11 fallback: mcp session id unchanged; 59 schemas again
+# 3 index: signature index 4,925 chars; description 5,972 build / 5,977 plan (<=6,000);
+#   live v6 server: 5,739 chars (4,692 index + 1,047 preamble/rules/recipe);
+#   return hints ->{...} and "dryRun defaults true; false writes";
+#   nested upsertSchema/upsertDraft/wireEdge fields visible; describe on demand
+# 4 sandbox: process/fetch/WebSocket/EventSource/require/Buffer undefined; node imports
+#   rejected; 256MB memory cap, 1MB JS stack, 8MB worker stack; timeout/cancel interrupt
+# 5 language: enum javascript only; TypeScript rejected by server and CLI; CLI embeds no JS
+# 6 permissions: plan kind=permission, store unchanged; limited prompt keyed by nested id,
+#   once/always/reject, 600s cap, clock paused; no SSE -> permission_unavailable
+# 7 rescan: two writes -> exactly 1 GraphChanged; DB-only -> 0; legacy no-op -> 0
+# 8 caps: 120 calls -> code_limit; 100k script; 8k stdout tail; 2k log line; 4MB result;
+#   16k inline -> truncated+fullChars+spillPath
+# 9 trace: code.start, code.call x N (callId), code.finish; expandable UI row not delivered
+# 10 MCP: tools/list length 1 in code mode (server and code-only stdio); legacy unchanged
+# 11 prompt: <2,500 chars; no capability directory / Callable now; legacy byte-identical
+# 12 fallback: mcp session id unchanged; the full catalog returns
+# 13 A/B: QuickJS v6 = 17 steps / 168,217 total / 448,094 ms / 1 rescan; retained Node v3 = 13 / 143,789 / 515,346 ms; MCP v5 = 18 / 685,697 / 310,599 ms
 ```
 
 ## Technical Design
@@ -100,11 +109,12 @@ real code and may diverge only where this document is updated.
 Settings (`ai_settings.rs`): `TOOL_MODES` gains `"code"`; `tool_mode` keeps its `"mcp"` serde
 default, so old files and legacy sessions are unchanged.
 
-Code mode (`crates/fnscope-agent/src/code.rs`, pure):
+Code mode (`crates/fnscope-server/src/agent/code_mode.rs`, with the manifest in
+`code_manifest.rs`):
 
 ```rust
-/// One model-authored script.
-pub struct CodeRunArgs { pub script: String, pub language: Option<CodeLanguage> } // Js | Ts
+/// One model-authored script (shipped as the private `CodeArgs`).
+pub struct CodeRunArgs { pub code: String, pub language: Option<String> } // javascript only
 /// One nested registry call, as the model sees it.
 pub struct CodeCall { pub call_id: String, pub tool: String, pub ok: bool,
                       pub summary: String, pub duration_ms: u64 }
@@ -112,14 +122,17 @@ pub struct CodeCall { pub call_id: String, pub tool: String, pub ok: bool,
 pub struct CodeRunResult { pub ok: bool, pub value: Value, pub calls: Vec<CodeCall>,
                            pub stdout: String, pub error: Option<ToolError>,
                            pub duration_ms: u64 }
-/// Hard bounds for one script.
+/// Hard bounds for one script (constants in `code_mode.rs`).
 pub struct CodeLimits { pub timeout_ms: u64, pub max_calls: usize,
                         pub max_output_chars: usize, pub max_memory_mb: u64 }
-/// Name-only index generated from the catalog.
-pub struct CodeManifest { pub tools: Vec<CodeTool> } // name + one-line description
+/// Signature index rendered on demand; there is no hand-maintained list.
+pub struct CodeManifest { pub index: String } // code_manifest::signature_index(registry)
 ```
 
-The host authority (`crates/fnscope-server/src/agent/code/runtime.rs`):
+The shipped pure types are `CodeArgs` and `ScriptOutcome` inside `code_mode.rs`; there is no
+`crates/fnscope-agent/src/code.rs` (IMPL records the deviation).
+
+The host authority (design sketch; shipped as `CodeRunHost` in `code_mode.rs`):
 
 ```rust
 /// The one authority for a script's nested calls.
@@ -137,22 +150,36 @@ pub struct ScopeToolRuntime {
 }
 ```
 
-`CodeSync` tracks `source_touched`/`db_touched`; at script end it calls
-`RescanCoordinator::rescan(&project_scope_id, "code")` at most once when source changed, never
-for DB-only work. It is a minimal helper, not a claim that WorkspaceSync exists.
+The shipped host is `CodeRunHost` in `code_mode.rs` (registry, `ServerPermission` gate,
+store, session/scope id, cancel token, tracer, run id, mode, call counter, call log,
+`needs_rescan`, hard-stop reason, bounded stdout); there is no separate `ScopeToolRuntime` or
+`CodeSync` type. At script end a successful filesystem mutation sets `needs_rescan`, and the
+tool calls `RescanCoordinator::rescan_code_batch(&project_scope_id, "code")` exactly once.
+That shares the legacy pipeline but forces one `GraphChanged` announcement even when the tree
+is already current, so a script with two writes publishes one event and DB-only work
+publishes none. Legacy `rescan` keeps its silent no-op (drift D-68 records the limits).
+
 ### API Contracts
 
 **`code.run`** is the only advertised tool in code mode:
 
 ```json
 { "name": "code.run",
-  "description": "Run one JS/TS script against the fnscope SDK. Use await fnscope.describe(name) before unfamiliar calls. return a small result; nested tool data stays in the host.",
+  "description": "Code Mode (build, `code.run` only): ... <generated signature index + recipe>",
   "parameters": { "type": "object",
-    "properties": { "script": {"type":"string"}, "language": {"type":"string","enum":["js","ts"]} },
-    "required": ["script"], "additionalProperties": false } }
+    "properties": { "code": {"type":"string"}, "language": {"type":"string","enum":["javascript"]} },
+    "required": ["code"], "additionalProperties": false } }
 ```
 
-**SDK:** each registry name is a nested method, generated from the manifest:
+`language` is optional (default `javascript`); `typescript` is rejected by both the server and
+the CLI because the embedded runtime executes JavaScript only. The description is generated
+from the live registry: a short intro, cross-tool rules, one canonical recipe and a typed
+signature index (4,925 chars on the 62-tool test registry; 5,972 build / 5,977 plan chars for
+the whole description, budget 6,000; the live v6 server rendered 5,739 chars with a 4,692-char
+index and 1,047 chars of preamble+rules+recipe).
+
+**SDK:** `code_sdk.mjs` is a plain prelude defining `globalThis.__fnscopeCreateSdk`; the
+wrapper binds `fnscope` once:
 
 ```js
 const r = await fnscope.blueprint.upsertSchema({ schema: { name: 'Room', fields: [...] } });
@@ -163,92 +190,142 @@ const test = await fnscope.workspace.invokeFn({ fnId: d.fnId, args: { room: '101
 return { schemaId: r.schemaId, draftId: d.fnId, verified: test.ok };
 ```
 
-Helpers: `fnscope.describe(name)` (exact `ToolSpec`), `fnscope.list()` (manifest names),
-`fnscope.log(value)` (bounded stdout); `fnscope.return` is plain `return`.
+The Proxy returns each call's `data` directly; failures throw `FnscopeError` with `.tool`,
+`.kind`, `.message`, `.summary`, `.hint`, `.data` and `.__fnscope`. Helpers:
+`fnscope.call(name, args)`, `await fnscope.describe(name)` (compact schema),
+`await fnscope.list()` -> `[{name, mutating, summary}]` (plan mode filters mutating tools),
+`await fnscope.index` (lazy alias for `list()`), `fnscope.log(value)` and routed `console.*`.
+`return` is the script's own return.
 
-**Bridge (newline-delimited JSON-RPC over stdio):** script→host `tool.call {name,args}`,
-`tool.describe {name}`, `tool.list {}`, `log {text}`; host→script correlated responses plus a
-`cancel` notification. The host returns `{ok, summary, data}` bounded by `CodeLimits`, never a
-raw observation.
+**Bridge (in-process QuickJS):** the script sees only `__fnscope_call(name, argsJson)` and
+`__fnscope_log(text)` as host globals; the call returns `{ok, data}` or
+`{ok: false, error}` synchronously and the SDK turns it into a settled promise. There is no
+stdio protocol, child process or module loader. The host returns bounded data, never a raw
+observation.
 
-**MCP:** when `tool_mode == "code"`, `mcp_bridge::list_tools` returns only `code.run` and
-`tools/call` rejects other names; legacy modes keep the full list.
-**CLI (optional):** `fnscope code --script FILE | --json -` posts one `code.run` through the
-existing `/agent/tools/call` dispatcher and prints value + log.
-**Trace stages:** `code.start` (bytes, limits), `code.call` (tool, id, ok, ms), `code.finish`
-(ok, calls, duration, rescans, spill path).
+**MCP:** when `tool_mode == "code"`, `mcp_bridge::list_tools` returns only `code.run` (the
+same registry-driven spec) and `tools/call` rejects other names; the `fnscope mcp` stdio
+front-end exposes only `code.run` when the server catalog is code-only. Legacy modes keep
+the full list.
+**CLI (optional):** `fnscope code --script FILE | --json - [--language javascript]` stays a
+thin HTTP client: it posts one `code.run` through the existing `/agent/tools/call`
+dispatcher and prints value + log; it embeds no JavaScript.
+**Trace stages:** `code.start` (run, language, codeChars, mode, access), `code.call` (tool,
+callId, ok, summary, durationMs), `code.finish` (run, calls, elapsedMs, ok, rescanned,
+spillPath).
+
 ### Dependencies
 
-- **Node.js 22+** (MIT) - already required by `runner/node.rs`; no new runtime.
-- **Docker/Podman** (Apache-2.0) - optional existing `FNSCOPE_SANDBOX` lane; adds
-  `--network=none` when present.
-- **No new Rust crate planned.** If a JS engine is later adopted: QuickJS (MIT) or Boa
-  (MIT/Apache-2.0), recorded as future work. `opensrc` runs before any dependency is added.
+- **rquickjs 0.15.0 + rquickjs-sys 0.15.0** (MIT) - embedded QuickJS-NG engine. `rquickjs`
+  uses `default-features = false, features = ["std"]`; a direct `rquickjs-sys` pin keeps the
+  engine at 0.15.0 or newer (RUSTSEC-2026-0709 is avoided at 0.15.0). The QuickJS C sources
+  are compiled at build time, so every build lane needs a C compiler (`cc`).
+- **Node.js 22+** (MIT) - no longer used by Code Mode; `runner/node.rs` still runs
+  `workspace.invokeFn`.
+- **Docker/Podman** (Apache-2.0) - optional existing `FNSCOPE_SANDBOX` lane for
+  process-spawning runners; Code Mode spawns no process and does not need it.
+- `opensrc` was run before the engine dependency was added; the decision is A-CM21 in
+  `.reports/native-code-mode/decisions.md`.
 ### Architecture Notes
 
 One module, one job:
 
 ```
-crates/fnscope-agent/src/code.rs           protocol types, manifest, caps (pure, tested)
-crates/fnscope-server/src/agent/code/
-  mod.rs                                  CodeRunTool (ToolHandler), wiring
-  runtime.rs                              ScopeToolRuntime + CodeSync
-  bridge.rs                               stdio JSON-RPC host side
-  sdk.js                                  thin SDK injected into the script
-crates/fnscope-server/src/runner/code.rs   Node spawn: permission flags, clean env, scratch
-crates/fnscope-server/src/agent/catalog.rs code_run_spec(); code mode advertises only it
-crates/fnscope-server/src/agent/run/mod.rs build_registry branch for code mode
-crates/fnscope-server/src/agent/guidance.rs code-mode prompt section
-crates/fnscope-server/src/ai_settings.rs   "code" in TOOL_MODES
-crates/fnscope-server/src/agent/opencode.rs ToolMode::Code + opencode-code session
-crates/fnscope-cli/src/main.rs             optional `fnscope code`
-ui/src/ai/AiSettingsDialog.tsx             Code segment + helper copy
-ui/src/assistant/                         one code row, expandable calls
+crates/fnscope-server/src/agent/code_mode.rs   CodeTool, CodeRunHost, QuickJS worker,
+                                                bridge globals, caps, code_run_spec
+crates/fnscope-server/src/agent/code_manifest.rs signature index + recipe + 6KB budget
+crates/fnscope-server/src/agent/code_sdk.mjs   proxy SDK prelude (FnscopeError, list, index)
+crates/fnscope-server/src/rescan.rs             rescan_code_batch: forced one GraphChanged
+crates/fnscope-server/src/agent/catalog.rs     registry specs (nested shapes enriched)
+crates/fnscope-server/src/agent/run/mod.rs     build_registry branch for code mode
+crates/fnscope-server/src/agent/model.rs       code-mode prompt de-dup (<2,500 chars)
+crates/fnscope-server/src/agent/guidance.rs    code-mode prompt section
+crates/fnscope-server/src/ai_settings.rs       "code" in TOOL_MODES
+crates/fnscope-server/src/agent/opencode.rs    ToolMode::Code + opencode-code session
+crates/fnscope-server/src/agent/mcp_bridge.rs  one-tool code-mode tools/list
+crates/fnscope-cli/src/code.rs                 `fnscope code` HTTP client
+crates/fnscope-cli/src/cli.rs                  --language help (javascript only)
+ui/src/ai/AiSettingsDialog.tsx                 Code segment + helper copy
+ui/src/lib/toolMode.ts                        shared TOOL_MODES list
+ui/src/assistant/                             expandable code row (not delivered yet)
 ```
 
 Data flow:
 
 ```
-model --code.run(script)--> CodeRunTool
-   runner/code.rs spawns node --permission --allow-fs-read=<scratch/runner>
-                             --allow-fs-write=<scratch> (clean env)
-   sdk.js --stdio JSON-RPC--> bridge.rs --> ScopeToolRuntime
-       |- ServerPermission (plan / limited / ask)
-       |- ToolDispatcher --> ToolRegistry (exact catalog handler)
-       |- UiBridgeTransport (live screen/UI)
-       |- Tracer (code.start / code.call / code.finish)
-       |- CodeSync (0..1 rescan)
-       `- unique code-<scope>-<n> ids
+model --code.run(code)--> CodeTool
+   dedicated `fnscope-code` thread (8 MB native stack)
+     QuickJS Runtime: 256 MB memory cap, 1 MB JS stack,
+                      120 s interrupt clock + CancelToken
+     wrapper + code_sdk.mjs prelude
+       __fnscope_call(name, argsJson) --> CodeRunHost
+           |- ServerPermission (plan / limited / ask; SSE-liveness fail-closed)
+           |- ToolDispatcher --> ToolRegistry (exact catalog handler)
+           |- UiBridgeTransport (live screen/UI)
+           |- Tracer (code.start / code.call / code.finish)
+           |- rescan_code_batch (exactly one GraphChanged)
+           `- unique code-<run_id>-<seq> ids
    --> CodeRunResult (value + call log + bounded stdout) --> one model observation
 ```
 
-Security: the script gets no project path, provider key, fnscope token or inherited env. On the
-host lane Node may still open sockets, so the residual network risk is documented and
-mitigated by the optional `--network=none` container and by never placing credentials in the
-script. Filesystem access is limited by Node's permission flags to the scratch script; the
-project is reachable only through the host runtime.
+Security: the script gets no project path, provider key, fnscope token or inherited
+environment, and the embedded engine exposes no filesystem, child-process, network/socket,
+module loader, `fetch`, `WebSocket`, `EventSource`, `process` or `Buffer` global (tested). The
+256 MB memory cap and the interrupt handler bound a hostile loop; the project is reachable
+only through `CodeRunHost`. The C toolchain needed to compile QuickJS is a build-lane
+requirement, not a runtime surface.
 
-Permissions: a bridge call blocks on `ScopeToolRuntime`, which asks `ServerPermission`. Plan
-pre-denies mutating names before dispatch; limited access uses the existing pending-reply map
-keyed by the nested call id, so `POST .../permissions/{call_id}` works unchanged; no live UI
-means `permission_unavailable`. Cancel fires the token, notifies the bridge and kills the tree
-through the existing bounded-exec path.
+Permissions: each bridge call runs in `CodeRunHost`, which asks the same `ServerPermission`
+a direct call uses. Plan pre-denies mutating names before dispatch; limited access uses the
+existing pending-reply map keyed by the nested call id, so
+`POST .../permissions/{call_id}` works unchanged; with no attached SSE client the host fails
+closed with `permission_unavailable`. The script clock pauses while a prompt is open and the
+wait is capped at 600 s. Cancel fires the token, which the QuickJS interrupt handler observes
+and aborts the script; finished `code.call` entries stay in the trace.
+
+## Implementation Update (2026-12-23): Embedded QuickJS
+
+The approved design ran model JavaScript as a Node child process over a stdio bridge. The
+implementation was upgraded in place after review:
+
+| Original design | Implemented upgrade |
+|---|---|
+| Node 22+ child with permission flags | QuickJS-NG embedded via `rquickjs 0.15.0` + `rquickjs-sys 0.15.0` (C compiler at build time) |
+| stdio JSON-RPC (`@CALL`/`@RESP`/`@RESULT`) | in-process `__fnscope_call`/`__fnscope_log` bridge; SDK prelude in `code_sdk.mjs` |
+| JS or TS (strip types) | JavaScript only; `typescript` rejected |
+| wrapper guards as defense in depth | engine has no host globals; 256 MB memory cap, 1 MB stack, interrupt on 120 s/CancelToken |
+| name-only manifest | registry-generated typed signature index + recipe (<=6 KB) |
+| `CodeSync` 0..1 rescan | `rescan_code_batch` forces exactly one `GraphChanged` per script |
+
+Node remains required only for `workspace.invokeFn` (`runner/node.rs`). The QuickJS A/B v6 run
+is complete: 17 steps, 16 `code.run`, 53 nested calls, 168,217 total tokens, 28,931 reasoning,
+448,094 ms, 1 rescan, sealed final with a live test. The retained Code Mode v3 numbers are from
+the prior Node runtime and stay labelled as such.
+Decision records: A-CM21..A-CM24 in `.reports/native-code-mode/decisions.md`; limits in
+D-68.
 
 ## Non-Goals
 
-- Making Code Mode the default before the A/B run passes.
+- Making Code Mode the default before the A/B rerun passes.
 - Replacing or altering `mcp`, `cli` or `both`.
 - Giving the script project filesystem access or any credential.
-- Evaluating model JS inside the Rust process.
-- Adding a container runtime or JS engine in this pack.
+- ~~Evaluating model JS inside the Rust process.~~ Superseded 2026-12-23: the embedded
+  QuickJS runtime executes the model's JavaScript inside the server process, but the script
+  holds no host authority.
+- ~~Adding a container runtime or JS engine in this pack.~~ Superseded 2026-12-23: QuickJS is
+  now the Code Mode runtime; no container runtime was added.
+- Executing TypeScript in Code Mode (JavaScript only).
+- Putting a JS engine in the CLI (it stays an HTTP client).
+- Giving the script a module loader or any host global beyond the two bridge functions.
 - Changing catalog semantics, schemas or handler behavior.
 - Removing the capability directory for legacy modes.
 
 ## Out of Scope (Future)
 
-- Embedded QuickJS/Boa runtime (drops the Node dependency).
+- Delivered 2026-12-23: embedded QuickJS runtime via `rquickjs 0.15.0`; Node remains only for
+  `workspace.invokeFn`.
 - Persistent REPL state across turns; WASM isolation.
-- TypeScript type-checking inside the runner (only stripping).
+- TypeScript execution (the embedded runtime is JavaScript-only).
 - Parallel or background `code.run` scripts.
 - Per-call approval UI nested inside a code row.
 - A code SDK for hosts other than fnscope.
@@ -258,8 +335,10 @@ through the existing bounded-exec path.
 - GRILL-native-code-mode.txt - locked decisions
 - docs/features/tool-mode-switch/ - the MCP/CLI/Both mode this extends
 - docs/features/fnscope-agent/ - the ReAct loop and unified tool contract
-- docs/contract/rust-api.md - tool registry and assistant contract
-- crates/fnscope-server/src/agent/{catalog.rs,mcp_bridge.rs,run/mod.rs}
-- crates/fnscope-agent/src/tool.rs
-- crates/fnscope-server/src/runner/{node.rs,sandbox.rs,exec.rs}
-- docs/drift.md - project-wide drift
+- docs/contract/rust-api.md - tool registry and assistant contract (§55 Code Mode)
+- crates/fnscope-server/src/agent/{code_mode.rs,code_manifest.rs,code_sdk.mjs}
+- crates/fnscope-server/src/agent/{catalog.rs,mcp_bridge.rs,model.rs,guidance.rs,run/mod.rs}
+- crates/fnscope-server/src/{rescan.rs,runner/node.rs}
+- crates/fnscope-cli/src/{code.rs,cli.rs}
+- .reports/native-code-mode/{decisions.md,verification.md}
+- docs/drift.md - project-wide drift (D-67, D-68)

@@ -164,3 +164,69 @@ marked otherwise. Format: WHY / rejected alternative / source.
 - **Source:** `.reports/native-code-mode/critic-review.md`, `docs/drift.md` D-67 note,
   `crates/fnscope-server/src/agent/{code_mode.rs,stream.rs}`, `crates/fnscope-server/src/lib.rs`,
   `crates/fnscope-cli/src/mcp.rs`; implemented 2026-12-23.
+
+## A-CM21 - Embedded QuickJS replaces the Node child process for Code Mode
+
+- **Decision:** run model scripts in QuickJS-NG embedded through `rquickjs = 0.15.0`
+  (`default-features = false`, `features = ["std"]`) plus a direct `rquickjs-sys = 0.15.0`
+  pin. The engine runs on a dedicated `fnscope-code` thread with a 256 MB memory cap, a
+  1 MB JS stack and an interrupt handler for the 120 s clock and `CancelToken`. Only
+  `__fnscope_call` and `__fnscope_log` are host globals.
+- **WHY:** it removes the child process, the stdio bridge and the host filesystem/network
+  surface the script could reach, gives hard memory/stack/time bounds, and drops Node as a
+  Code Mode runtime requirement. `workspace.invokeFn` still uses `runner/node.rs`.
+- **Rejected:** keeping the Node permission-flag runner with wrapper guards; relying on the
+  optional container for isolation; Boa (pure Rust but a heavier embed for this use);
+  evaluating model JS in the host context without an engine boundary.
+- **Source:** `crates/fnscope-server/Cargo.toml`,
+  `crates/fnscope-server/src/agent/code_mode.rs`, A-CM15/A-CM16 (superseded),
+  `docs/contract/rust-api.md` §55.
+
+## A-CM22 - Registry-generated signature index plus one recipe, under 6 KB
+
+- **Decision:** `code_manifest::code_run_description(registry, mode)` renders a short intro,
+  cross-tool rules, one canonical chaining recipe and a typed signature index generated
+  from `ToolRegistry::specs()` for executable tools. `MAX_DEPTH = 2`, `MAX_PROPS = 12`,
+  arrays do not consume depth, `[mut]`/`[ui]` markers, plan intro blocks `[mut]`. Each
+  signature also gets a compact return hint from `return_hint(name)` (`->{...}` shapes, and
+  `dryRun defaults true; false writes` for `workspace.generateCode`), manually curated
+  beside the renderer because `ToolSpec` has no output schema; the header legend is
+  `str=string bool=boolean num=number obj=object`.
+- **WHY:** the model must not guess argument shapes, and a hand-written list would drift on
+  the first schema change. Measured on the 62-tool test registry: index 4,925 chars,
+  description 5,972 build / 5,977 plan against the 6,000-char budget test (28/23 chars of
+  headroom). The live v6 server rendered 5,739 chars (4,692-char index, 1,047 chars of
+  preamble/rules/recipe).
+- **Rejected:** the name-only manifest from the design; sending every full JSON Schema
+  (multi-kilobyte each); a hand-maintained cheat sheet; omitting nested shapes entirely.
+- **Source:** `crates/fnscope-server/src/agent/code_manifest.rs`,
+  `crates/fnscope-server/src/agent/catalog.rs` (SchemaRelation-shaped relations),
+  `docs/contract/rust-api.md` §55.
+
+## A-CM23 - JavaScript only; the CLI stays a thin HTTP client
+
+- **Decision:** `code.run`'s `language` enum is `["javascript"]` with an optional default;
+  `parse_code_args` and `fnscope code` reject `typescript`; `fnscope code` posts one
+  `code.run` to the server dispatcher and embeds no JavaScript.
+- **WHY:** QuickJS executes JavaScript; shipping TypeScript would need a transpiler and
+  would hide type errors. A second embedded runtime in the CLI would duplicate the authority
+  and the sandbox for no gain.
+- **Rejected:** stripping TypeScript in the native runtime; embedding QuickJS in the CLI;
+  silently ignoring the language field.
+- **Source:** `code_mode.rs::parse_code_args`, `crates/fnscope-cli/src/{code.rs,cli.rs}`,
+  test `typescript_is_rejected_because_code_mode_runs_javascript_only`.
+
+## A-CM24 - Force exactly one GraphChanged per Code Mode batch
+
+- **Decision:** add `RescanCoordinator::rescan_code_batch(scope, source)`, which shares the
+  pipeline with `rescan` but passes `announce = true`; Code Mode calls it once after any
+  successful filesystem-mutating call. Legacy `rescan` keeps the silent no-op.
+- **WHY:** nested tools (for example `workspace.write_file`) already rescan internally, so
+  the final coordinator pass saw `unchanged: true` and published nothing. Subscribers still
+  need exactly one `GraphChanged` for the script batch; two writes must not publish two or
+  zero events.
+- **Rejected:** per-call rescan; publishing nothing on a no-op; changing the legacy
+  `rescan` semantics for every caller (watcher, tests).
+- **Source:** `crates/fnscope-server/src/rescan.rs`,
+  `crates/fnscope-server/src/agent/code_mode.rs` (`requires_final_rescan`,
+  `two_file_writes_trigger_exactly_one_coordinator_rescan`).

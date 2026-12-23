@@ -23,21 +23,32 @@ orchestrator runs every gate and owns commits.
 | CM-REC | Reconcile sims | CM-VERIFY | ✅ Done | canonical `docs/features/native-code-mode/simulate.sh`; design sim archived | `bash simulate.sh` -> SIM_OK |
 | CM-CRITIC | Independent critic review | Savant critic | ✅ Done (8 P1, 13 P2; no P0 on default MCP) | `.reports/native-code-mode/critic-review.md` | Read-only audit of `cf2aeb9..06c8a4e` |
 | CM-FIX | Critic remediation | CM-FIX + orchestrator | ✅ Done | `code_mode.rs`, `stream.rs`, `lib.rs`, `mcp.rs` | P1.1/1.2/1.4/1.5/1.6/1.7/1.8 fixed; network isolation remains accepted residual |
+| CM-QJS | Embedded QuickJS replaces the Node runner | CM-QJS | ✅ Done | `crates/fnscope-server/Cargo.toml`, `code_mode.rs` | No host globals, no module imports, timeout/cancel/memory tests; Node no longer used by Code Mode |
+| CM-MANIFEST | Registry-generated signature index + recipe | CM-MANIFEST | ✅ Done | `code_manifest.rs`, `catalog.rs` | 6 KB budget test; fixture index 4,925 chars; description 5,972/5,977 (28/23 headroom); live 5,739 / index 4,692 |
+| CM-FIX-RESCAN | Forced one `GraphChanged` per script | CM-FIX-RESCAN | ✅ Done | `rescan.rs`, `code_mode.rs` | Two writes -> one event; DB-only -> zero; legacy rescan silent |
+| CM-QJS-DOCS | Contract/PRD/IMPL/VERIFY/sim/docs for the upgrade | CM-DOCS-QJS | ✅ Done | `docs/contract/rust-api.md` §55, feature pack, D-68, decisions A-CM21..24 | Final counts and A/B v6 filled; `simulate.sh` -> SIM_OK; `CULTURE_OK` |
+| CM-AB-QJS | A/B hotel rerun on QuickJS | Orchestrator | ✅ Done | VERIFY v6 table | 17 steps (target 3-6 missed), 168,217 tokens, 448,094 ms, 1 rescan, sealed final, live test; codegen stub parity and read_file hint gaps recorded |
 | CM-PR | Human review gate | Orchestrator → Victor | ⏳ Open — awaiting human review | PR https://github.com/spanexx/fnscope-/pull/78 | Victor approves; do not auto-merge |
 | CM-MERGE | Merge via PR | Orchestrator | ⏳ Blocked on CM-PR | squashed PR | PR-only merge |
 | CM-STABLE | Stable bless | Orchestrator → Victor | ⏳ Release only | tag notes | Explicit Victor bless |
 
 ## Gate evidence (orchestrator fills)
 
+Final tree (QuickJS upgrade):
+
 | Gate | Command | Result |
 |---|---|---|
 | Format | `cargo fmt --all -- --check` | PASS (`FMT_OK`) |
-| Workspace tests | `cargo test --workspace -- --test-threads=1` | PASS (17 binaries, 0 failures) |
+| Workspace tests | `cargo test --workspace -- --test-threads=1` | PASS (17 test binaries, 998 tests, 0 failures; server `--lib` 436, CLI 107, agent 73, store 93; `~/parity-logs/workspace-test-code-mode-qjs-final.log`) |
 | UI tests | `npm --prefix ui test` | PASS (195/195) |
-| UI check | `UI_CHECK_OK` | PASS (180 source files) |
-| Culture | `CULTURE_OK` | PASS |
-| Surfaces | `bash scripts/check-surfaces.sh` | browser PASS; installed WSL/Windows/Tauri binaries stale — rebuild after merge |
-| Sim | `bash docs/features/native-code-mode/simulate.sh` | SIM_OK (CM-VERIFY, rechecked) |
+| UI check | `npm --prefix ui run check` | PASS `UI_CHECK_OK (180 source files)` |
+| Culture | `bash scripts/check-culture.sh` | PASS `CULTURE_OK` (absolute-path literals fixed by constructing prefixes) |
+| Surfaces | `bash scripts/check-surfaces.sh` | browser PASS; installed WSL/Windows/Tauri binaries stale - post-merge rebuild |
+| A/B hotel run v6 | fixed prompt/model/thinking | DONE: 17 steps, 168,217 tokens, 448,094 ms, 1 rescan, sealed final, live test |
+| Sim | `bash docs/features/native-code-mode/simulate.sh` | SIM_OK |
+
+The prior Node-range gates (`cf2aeb9..06c8a4e`) and the detailed evidence live in
+`VERIFY-native-code-mode.md` and `verification.md`.
 
 ## Queue notes
 

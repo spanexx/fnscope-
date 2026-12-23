@@ -133,6 +133,29 @@ impl RescanCoordinator {
         scope_id: &str,
         source: &str,
     ) -> Result<GraphChangeSummary, String> {
+        self.rescan_scope(scope_id, source, false)
+    }
+
+    /// Code Mode's one final pass: the same pipeline, but always one announcement.
+    ///
+    /// Nested tools rescan the tree themselves before this call, so the graph is
+    /// usually already current and the summary is a no-op; the script still owes
+    /// its subscribers exactly one `GraphChanged` for the whole batch.
+    pub(crate) fn rescan_code_batch(
+        &self,
+        scope_id: &str,
+        source: &str,
+    ) -> Result<GraphChangeSummary, String> {
+        self.rescan_scope(scope_id, source, true)
+    }
+
+    /// Shared pipeline; `announce` forces exactly one publish even on a no-op.
+    fn rescan_scope(
+        &self,
+        scope_id: &str,
+        source: &str,
+        announce: bool,
+    ) -> Result<GraphChangeSummary, String> {
         let Some(store) = self.store.as_ref() else {
             return Err("the system store is unavailable".to_owned());
         };
@@ -148,6 +171,11 @@ impl RescanCoordinator {
         let fingerprint = scan_fingerprint(&root)?;
         if guard.last_fingerprint.as_deref() == Some(fingerprint.as_str()) {
             if let Some(previous) = guard.last_summary.clone() {
+                // A Code Mode batch still announces its one event for a tree
+                // another nested tool already committed.
+                if announce {
+                    self.publish(&scope.id, &previous, source);
+                }
                 return Ok(previous);
             }
         }
@@ -210,7 +238,7 @@ impl RescanCoordinator {
             summary.moved,
             summary.formatted
         );
-        if !summary.unchanged {
+        if !summary.unchanged || announce {
             self.publish(&scope.id, &summary, source);
         }
         guard.last_fingerprint = Some(fingerprint);

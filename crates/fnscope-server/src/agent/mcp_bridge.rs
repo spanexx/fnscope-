@@ -96,7 +96,8 @@ fn tool_entry(spec: &ToolSpec) -> Value {
 /// from `code_mode` so the MCP host and the built-in loop can never drift.
 pub fn list_tools(ctx: &McpContext) -> Value {
     if ctx.tool_mode == "code" {
-        return json!({ "tools": [tool_entry(&code_run_spec())] });
+        let registry = ctx.registry();
+        return json!({ "tools": [tool_entry(&code_run_spec(&registry, &ctx.mode))] });
     }
     let registry = ctx.registry();
     let tools: Vec<Value> = registry
@@ -697,7 +698,7 @@ mod tests {
         let tools = listed["tools"].as_array().expect("tools");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], CODE_TOOL_NAME);
-        let spec = code_run_spec();
+        let spec = code_run_spec(&ctx.registry(), &ctx.mode);
         assert_eq!(tools[0]["description"], spec.description);
         assert_eq!(tools[0]["inputSchema"], spec.parameters);
         let rpc = handle_json_rpc(
@@ -762,11 +763,6 @@ mod tests {
 
     #[test]
     fn code_mode_honors_the_request_mode_for_nested_calls() {
-        let node = crate::runner::node::resolve_node();
-        if crate::runner::node::node_major_version(&node).is_none() {
-            eprintln!("SKIP code mode bridge test: no Node in this lane");
-            return;
-        }
         let root = temp_dir("code-plan");
         fs::create_dir_all(root.join("src")).expect("src");
         let ctx = test_context(&root, "code");
@@ -784,12 +780,7 @@ mod tests {
             Some("plan"),
             None,
         );
-        if result["ok"] != true {
-            // A lane without a usable Node permission flag is an environment gap.
-            eprintln!("SKIP code mode bridge test: {}", result["summary"]);
-            let _ = fs::remove_dir_all(root);
-            return;
-        }
+        assert_eq!(result["ok"], true, "{}", result["summary"]);
         assert_eq!(
             result["data"]["result"]["kind"], "permission",
             "{}",

@@ -358,7 +358,7 @@ pub enum Commands {
         #[arg(long, value_name = "JSON|@FILE|-")]
         json: Option<String>,
 
-        /// Authoring language used with --script: javascript or typescript.
+        /// Authoring language used with --script: javascript (QuickJS runs JavaScript only).
         #[arg(long, value_name = "LANG", default_value = "javascript")]
         language: String,
 
