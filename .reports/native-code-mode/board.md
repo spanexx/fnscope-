@@ -24,10 +24,11 @@ orchestrator runs every gate and owns commits.
 | CM-CRITIC | Independent critic review | Savant critic | ✅ Done (8 P1, 13 P2; no P0 on default MCP) | `.reports/native-code-mode/critic-review.md` | Read-only audit of `cf2aeb9..06c8a4e` |
 | CM-FIX | Critic remediation | CM-FIX + orchestrator | ✅ Done | `code_mode.rs`, `stream.rs`, `lib.rs`, `mcp.rs` | P1.1/1.2/1.4/1.5/1.6/1.7/1.8 fixed; network isolation remains accepted residual |
 | CM-QJS | Embedded QuickJS replaces the Node runner | CM-QJS | ✅ Done | `crates/fnscope-server/Cargo.toml`, `code_mode.rs` | No host globals, no module imports, timeout/cancel/memory tests; Node no longer used by Code Mode |
-| CM-MANIFEST | Registry-generated signature index + recipe | CM-MANIFEST | ✅ Done | `code_manifest.rs`, `catalog.rs` | 6 KB budget test; fixture index 4,925 chars; description 5,972/5,977 (28/23 headroom); live 5,739 / index 4,692 |
+| CM-MANIFEST | Registry-generated signature index + return hints | CM-MANIFEST | ✅ Done | `code_manifest.rs`, `catalog.rs` | 6 KB budget test; fixture index 4,949 chars; description 5,659/5,664 (341/336 headroom); derived live 5,426/5,431 |
+| CM-SKILL | Built-in `fnscope-code` skill + selective pointer + read_file hint | CM-MANIFEST | ✅ Done | `fnscope-model/src/skills/fnscope-code.md`, `guidance.rs`, `code_manifest.rs` | 4,454 chars, read-only, code-mode only; no MCP/CLI terms; `skill.get` whole (`truncated: false`) |
 | CM-FIX-RESCAN | Forced one `GraphChanged` per script | CM-FIX-RESCAN | ✅ Done | `rescan.rs`, `code_mode.rs` | Two writes -> one event; DB-only -> zero; legacy rescan silent |
 | CM-QJS-DOCS | Contract/PRD/IMPL/VERIFY/sim/docs for the upgrade | CM-DOCS-QJS | ✅ Done | `docs/contract/rust-api.md` §55, feature pack, D-68, decisions A-CM21..24 | Final counts and A/B v6 filled; `simulate.sh` -> SIM_OK; `CULTURE_OK` |
-| CM-AB-QJS | A/B hotel rerun on QuickJS | Orchestrator | ✅ Done | VERIFY v6 table | 17 steps (target 3-6 missed), 168,217 tokens, 448,094 ms, 1 rescan, sealed final, live test; codegen stub parity and read_file hint gaps recorded |
+| CM-AB-QJS | A/B hotel rerun on QuickJS | Orchestrator | ✅ Done | VERIFY v6 table | 17 steps (target 3-6 missed), 168,217 tokens, 448,094 ms, 1 rescan, sealed final, live test; codegen stub parity stays open, read_file hint now added |
 | CM-PR | Human review gate | Orchestrator → Victor | ⏳ Open — awaiting human review | PR https://github.com/spanexx/fnscope-/pull/78 | Victor approves; do not auto-merge |
 | CM-MERGE | Merge via PR | Orchestrator | ⏳ Blocked on CM-PR | squashed PR | PR-only merge |
 | CM-STABLE | Stable bless | Orchestrator → Victor | ⏳ Release only | tag notes | Explicit Victor bless |

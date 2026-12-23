@@ -295,8 +295,9 @@ impl FenceModel {
         if is_code_mode(advertised) {
             return format!(
                 "{}\n\n{rules}\n\nCode Mode: this turn exposes only `code.run`. Its description \
-                 carries the compact signature index and one canonical recipe - read it before \
-                 writing. Write ONE comprehensive JavaScript script per task or phase: chain \
+                 carries the compact signature index and points to the built-in `fnscope-code` \
+                 skill for the cookbook - read it before writing. Write ONE comprehensive \
+                 JavaScript script per task or phase: chain \
                  calls with `await`, keep ids in local variables, and `return` one concise JSON \
                  summary (key ids, counts, verified test result); never return raw schema dumps \
                  or full lists. Inside the script `fnscope` is bound: \

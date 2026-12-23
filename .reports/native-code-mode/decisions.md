@@ -202,6 +202,9 @@ marked otherwise. Format: WHY / rejected alternative / source.
 - **Source:** `crates/fnscope-server/src/agent/code_manifest.rs`,
   `crates/fnscope-server/src/agent/catalog.rs` (SchemaRelation-shaped relations),
   `docs/contract/rust-api.md` §55.
+- **Superseded (counts and recipe only, 2026-12-23):** A-CM25 moved the recipe into the
+  built-in `fnscope-code` skill and added the `workspace.read_file` hint; current counts are
+  fixture 4,949 / 5,659 / 5,664 and derived live 5,426 / 5,431.
 
 ## A-CM23 - JavaScript only; the CLI stays a thin HTTP client
 
@@ -230,3 +233,26 @@ marked otherwise. Format: WHY / rejected alternative / source.
 - **Source:** `crates/fnscope-server/src/rescan.rs`,
   `crates/fnscope-server/src/agent/code_mode.rs` (`requires_final_rescan`,
   `two_file_writes_trigger_exactly_one_coordinator_rescan`).
+
+## A-CM25 - Move the Code Mode cookbook into a read-only `fnscope-code` skill
+
+- **Decision:** add `CODE_SKILL_ID = "fnscope-code"` to the built-in skills
+  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,454 chars, `builtin: true`), surfaced
+  by `skill.list` only in code mode and served by `skill.get` like the other built-ins.
+  `builtin_skill_in_mode` now treats `code` as a real mode (`fnscope-cli` in `cli|both`,
+  `fnscope-mcp` in `mcp|both`, `fnscope-code` only in `code`), and `GoalTool::with_tool_mode`
+  keeps `"code"` instead of normalizing it to `mcp`. The canonical recipe moved out of
+  `code.run` into the skill, `CALL_RULES` gained a terse pointer to it, and
+  `workspace.read_file` gained the `->{path,text,truncated}` return hint. `skill.get` now
+  returns `{skill, truncated}`.
+- **WHY:** the v6 A/B showed repeated read_file return-shape failures and a 16-script run;
+  a single opt-in cookbook can carry the limits, exact shapes, gotchas and recipe without
+  bloating every prompt. Moving the recipe out keeps the description at 5,659/5,664 chars
+  (341/336 headroom) instead of 23 chars, so the read_file hint fits. The pointer is
+  selective (multi-step work only), so a trivial read costs nothing.
+- **Rejected:** inlining all gotchas in `code.run` (budget) or in `guidance.rs` (repeats
+  every turn); forcing the skill load on every turn; leaving `fnscope-code` visible in MCP
+  or CLI mode (it teaches the Code SDK only).
+- **Source:** `crates/fnscope-model/src/{lib.rs,skills/fnscope-code.md}`,
+  `crates/fnscope-server/src/agent/{code_manifest.rs,guidance.rs,tools/goal.rs}`,
+  `docs/contract/rust-api.md` §46/§55, A-CM22 (recipe part superseded).

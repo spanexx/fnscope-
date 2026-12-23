@@ -135,8 +135,11 @@ fn code_interface() -> &'static str {
 comprehensive script for the task or major phase: chain every call with `await`, keep ids in \
 variables and `return` only a concise JSON summary. Dozens of awaits in one script are cheap; \
 one tiny script per tool call is not.\n\
-- The `code.run` description carries the compact signature index and one canonical recipe. Read \
-it before writing the script instead of guessing a parameter shape.\n\
+- The `code.run` description carries the compact signature index. Read it before writing the \
+script instead of guessing a parameter shape.\n\
+- For multi-step workflows, gotchas, and exact return shapes (including `workspace.read_file`), \
+call `fnscope.skill.get({ skillId: 'fnscope-code' })` once first. Skip it for simple single-call \
+reads or Q&A.\n\
 - Inside the script `fnscope` is bound: `fnscope.<namespace>.<tool>(args)` resolves to the call's \
 `data`, `fnscope.call(name, args)` is the exact-name escape hatch, `await fnscope.describe(name)` \
 returns one compact schema and `await fnscope.list()` returns an array of `{name, mutating, \
@@ -366,13 +369,29 @@ mod tests {
         assert!(code.contains("Mode: build"));
         assert!(!code.contains("tools.discover"));
         assert!(!code.contains("fnscope_"));
-        // The scale and recipe live in the code.run description, not here.
+        assert!(!code.contains("fnscope tool call"));
+        assert!(!code.contains("fnscope skill get"));
+        assert!(!code.contains("MCP"));
+        assert!(!code.contains("CLI"));
         assert!(code.contains("signature index"));
         assert!(code.contains("QuickJS"));
         assert!(code.contains("{name, mutating, summary}"));
         assert!(code.contains("catch (err)"));
         assert!(code.contains("ONE comprehensive script"));
         assert!(!code.contains("fnscope.blueprint.upsertSchema"));
+        // The QuickJS cookbook lives in the built-in skill, not inline in the prompt.
+        assert!(code.contains("`fnscope.skill.get({ skillId: 'fnscope-code' })` once first"));
+        assert!(code.contains("Skip it for simple single-call reads or Q&A"));
+        let code_skill =
+            fnscope_model::builtin_skill(fnscope_model::CODE_SKILL_ID).expect("code skill");
+        for line in [
+            "## Runtime and hard limits",
+            "## Exact return shapes and gotchas",
+        ] {
+            assert!(code_skill.instructions.contains(line), "{line}");
+            assert!(!code.contains(line), "guidance duplicated {line}");
+        }
+        assert!(!code.contains("one canonical recipe"));
     }
 
     #[test]

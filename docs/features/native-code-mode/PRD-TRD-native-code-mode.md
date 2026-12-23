@@ -84,9 +84,10 @@ real code and may diverge only where this document is updated.
 ```bash
 # 1 settings: tool_mode=code round-trips; mcp/cli/both unchanged; default mcp
 # 2 hotel: one visible tool; 10 calls logged; model sees value+log only; rescans=1
-# 3 index: signature index 4,925 chars; description 5,972 build / 5,977 plan (<=6,000);
-#   live v6 server: 5,739 chars (4,692 index + 1,047 preamble/rules/recipe);
-#   return hints ->{...} and "dryRun defaults true; false writes";
+# 3 index: signature index 4,949 chars; description 5,659 build / 5,664 plan (<=6,000);
+#   captured v6 catalog + current manifest (derived): 5,426 / 5,431 (4,716 index + 708 prose);
+#   return hints ->{...}, read_file ->{path,text,truncated}, "dryRun defaults true; false writes";
+#   skill pointer to fnscope-code (4,454 chars) for multi-step work; recipe lives in the skill;
 #   nested upsertSchema/upsertDraft/wireEdge fields visible; describe on demand
 # 4 sandbox: process/fetch/WebSocket/EventSource/require/Buffer undefined; node imports
 #   rejected; 256MB memory cap, 1MB JS stack, 8MB worker stack; timeout/cancel interrupt
@@ -165,7 +166,7 @@ publishes none. Legacy `rescan` keeps its silent no-op (drift D-68 records the l
 
 ```json
 { "name": "code.run",
-  "description": "Code Mode (build, `code.run` only): ... <generated signature index + recipe>",
+  "description": "Code Mode (build, `code.run` only): ... <rules, skill pointer + generated signature index>",
   "parameters": { "type": "object",
     "properties": { "code": {"type":"string"}, "language": {"type":"string","enum":["javascript"]} },
     "required": ["code"], "additionalProperties": false } }
@@ -173,10 +174,15 @@ publishes none. Legacy `rescan` keeps its silent no-op (drift D-68 records the l
 
 `language` is optional (default `javascript`); `typescript` is rejected by both the server and
 the CLI because the embedded runtime executes JavaScript only. The description is generated
-from the live registry: a short intro, cross-tool rules, one canonical recipe and a typed
-signature index (4,925 chars on the 62-tool test registry; 5,972 build / 5,977 plan chars for
-the whole description, budget 6,000; the live v6 server rendered 5,739 chars with a 4,692-char
-index and 1,047 chars of preamble+rules+recipe).
+from the live registry: a short intro, cross-tool rules (including a selective pointer to the
+built-in `fnscope-code` skill), compact return hints and a typed signature index (4,949 chars
+on the 62-tool test registry; 5,659 build / 5,664 plan chars for the whole description, budget
+6,000; applying the current manifest to the captured v6 catalog gives 5,426 build / 5,431
+plan, a derived figure with a 4,716-char index and 708 chars of preamble+rules).
+`workspace.read_file` carries the return hint `->{path,text,truncated}`. The canonical recipe
+lives in the read-only built-in `fnscope-code` skill (4,454 chars), not inline in `code.run`;
+the skill covers QuickJS limits, exact return shapes and gotchas, and one copy-ready
+one-script-per-phase workflow.
 
 **SDK:** `code_sdk.mjs` is a plain prelude defining `globalThis.__fnscopeCreateSdk`; the
 wrapper binds `fnscope` once:
@@ -233,7 +239,8 @@ One module, one job:
 ```
 crates/fnscope-server/src/agent/code_mode.rs   CodeTool, CodeRunHost, QuickJS worker,
                                                 bridge globals, caps, code_run_spec
-crates/fnscope-server/src/agent/code_manifest.rs signature index + recipe + 6KB budget
+crates/fnscope-server/src/agent/code_manifest.rs signature index + return hints + 6KB budget
+crates/fnscope-model/src/skills/fnscope-code.md built-in read-only Code Mode cookbook
 crates/fnscope-server/src/agent/code_sdk.mjs   proxy SDK prelude (FnscopeError, list, index)
 crates/fnscope-server/src/rescan.rs             rescan_code_batch: forced one GraphChanged
 crates/fnscope-server/src/agent/catalog.rs     registry specs (nested shapes enriched)
@@ -294,7 +301,7 @@ implementation was upgraded in place after review:
 | stdio JSON-RPC (`@CALL`/`@RESP`/`@RESULT`) | in-process `__fnscope_call`/`__fnscope_log` bridge; SDK prelude in `code_sdk.mjs` |
 | JS or TS (strip types) | JavaScript only; `typescript` rejected |
 | wrapper guards as defense in depth | engine has no host globals; 256 MB memory cap, 1 MB stack, interrupt on 120 s/CancelToken |
-| name-only manifest | registry-generated typed signature index + recipe (<=6 KB) |
+| name-only manifest | registry-generated typed signature index + return hints (<=6 KB); cookbook in the built-in `fnscope-code` skill |
 | `CodeSync` 0..1 rescan | `rescan_code_batch` forces exactly one `GraphChanged` per script |
 
 Node remains required only for `workspace.invokeFn` (`runner/node.rs`). The QuickJS A/B v6 run

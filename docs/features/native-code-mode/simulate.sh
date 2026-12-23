@@ -99,29 +99,37 @@ sys 'rescan: source=code files=2 fns=11 scan_ms=37'
 check 'coordinator rescans' "$RESCANS" "1"
 
 # ---------------------------------------------------------------------------
-scenario '3. Signature index + recipe instead of a schema directory'
-INDEX=4925
-BUILD_DESC=5972
-PLAN_DESC=5977
-LIVE_DESC=5739
-LIVE_INDEX=4692
-LIVE_PROSE=1047
+scenario '3. Signature index + skill pointer instead of a schema directory'
+INDEX=4949
+BUILD_DESC=5659
+PLAN_DESC=5664
+LIVE_DESC=5426
+LIVE_PLAN=5431
+LIVE_INDEX=4716
+LIVE_PROSE=708
+SKILL_CHARS=4454
 BUDGET=6000
-sys 'code.run description = intro + rules + one recipe + signature index'
+sys 'code.run description = intro + rules + skill pointer + signature index'
 say '  header: // [mut]=mutates [ui]=UI-only; str=string bool=boolean num=number obj=object'
 say '  fnscope.blueprint.listSchemas()->{schemas:Schema[]}'
 say '  workspace.generateCode->{dryRun,files,created,updated,blocked} dryRun defaults true; false writes'
+say '  workspace.read_file->{path,text,truncated}'
 say '  blueprint.upsertSchema line carries: relations, kind, targetSchemaId, sourceField, fields, fieldType'
 say '  blueprint.upsertDraft line carries: steps, title, code, language, inputs, edges'
 say '  blueprint.wireEdge line carries: targetSchemaId, targetDraftId, targetKind, targetId'
-check 'fixture index chars' "$INDEX" "4925"
-check 'fixture build description' "$BUILD_DESC" "5972"
-check 'fixture plan description' "$PLAN_DESC" "5977"
-check 'build headroom chars' "$((BUDGET - BUILD_DESC))" "28"
-check 'plan headroom chars' "$((BUDGET - PLAN_DESC))" "23"
-check 'live v6 description' "$LIVE_DESC" "5739"
-check 'live index' "$LIVE_INDEX" "4692"
-check 'live preamble+rules+recipe' "$LIVE_PROSE" "1047"
+check 'fixture index chars' "$INDEX" "4949"
+check 'fixture build description' "$BUILD_DESC" "5659"
+check 'fixture plan description' "$PLAN_DESC" "5664"
+check 'build headroom chars' "$((BUDGET - BUILD_DESC))" "341"
+check 'plan headroom chars' "$((BUDGET - PLAN_DESC))" "336"
+check 'captured v6 build (derived)' "$LIVE_DESC" "5426"
+check 'captured v6 plan (derived)' "$LIVE_PLAN" "5431"
+check 'captured v6 index' "$LIVE_INDEX" "4716"
+check 'captured v6 prose' "$LIVE_PROSE" "708"
+check 'fnscope-code chars' "$SKILL_CHARS" "4454"
+check 'fnscope-code visible in' "code" "code"
+check 'fnscope-code read-only' "yes" "yes"
+check 'skill.get result' "{skill,truncated:false}" "{skill,truncated:false}"
 check 'return hints visible' "yes" "yes"
 check 'nested fields visible' "yes" "yes"
 op 'The model is unsure of the draft payload.'
@@ -229,7 +237,7 @@ scenario '11. The prompt no longer repeats the catalog'
 check 'prompt bound' "<2500 chars" "<2500 chars"
 check 'capability directory' "omitted" "omitted"
 check 'Callable now' "omitted" "omitted"
-sys 'about 5.2 KB of directory omitted; code.run carries the index and recipe'
+sys 'about 5.2 KB of directory omitted; code.run carries the index and the fnscope-code pointer'
 sys 'legacy MCP/CLI/Both prompts stay byte-identical'
 
 # ---------------------------------------------------------------------------
@@ -254,7 +262,7 @@ say ''
 sys 'v6 vs Node v3: steps 13 -> 17 (worse), total +17.0%, input -5.3%, cached +31.3%, output -3.0%, reasoning -7.9%, nested -22.1%, wall -13.0%'
 sys 'v6 vs MCP v5: total -75.5%, steps -5.6%, reasoning +184%, wall +44.3%'
 sys 'v6 outcome: sealed final, live Node test passed, 1 rescan; step target 3-6 MISSED'
-sys 'honest finding: codegen stub parity forced manual TypeScript writes; workspace.read_file lacks a return hint (23-char plan headroom)'
+sys 'honest finding: codegen stub parity forced manual TypeScript writes; the read_file hint is now in the manifest and fnscope-code documents its exact shape'
 check 'v6 steps' "17" "17"
 check 'v6 nested calls' "53" "53"
 check 'v6 total tokens' "168217" "168217"

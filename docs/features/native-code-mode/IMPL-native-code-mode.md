@@ -41,7 +41,7 @@ A-CM21 in the decision register.
 - `crates/fnscope-server/src/agent/code_mode.rs` - `CodeTool`, `CodeRunHost`, the QuickJS
   worker/bridge and `code_run_spec()` (as shipped; the planned `code/{mod,runtime,bridge}.rs`
   split did not survive).
-- `crates/fnscope-server/src/agent/code_manifest.rs` - generated signature index + recipe.
+- `crates/fnscope-server/src/agent/code_manifest.rs` - generated signature index + return hints.
 - `crates/fnscope-server/src/agent/code_sdk.mjs` - proxy SDK prelude.
 - `crates/fnscope-server/src/rescan.rs` - `rescan_code_batch` (forced one `GraphChanged`).
 
@@ -146,13 +146,19 @@ for `workspace.invokeFn` in `runner/node.rs`).
   globals. `sandbox_exposes_no_host_globals` proves `process`, `fetch`, `WebSocket`,
   `EventSource`, `require` and `Buffer` are undefined; `node_module_imports_are_rejected`
   proves `node:http`/`node:fs` cannot load.
-- `code_manifest.rs` generates the typed signature index and recipe from
+- `code_manifest.rs` generates the typed signature index from
   `ToolRegistry::specs()` (namespace-sorted, exact top-level keys, nested depth 2, 12 props,
   `[mut]`/`[ui]` markers, return hints `->{...}` from `return_hint(name)`). On the 62-tool
-  test registry the index is 4,925 chars; the full description is 5,972 (build) / 5,977
-  (plan) chars against the 6,000-char budget (28 and 23 chars of headroom). The live v6
-  server rendered 5,739 chars (4,692-char index, 1,047 preamble+rules+recipe). The legend is
+  test registry the index is 4,949 chars; the full description is 5,659 (build) / 5,664
+  (plan) chars against the 6,000-char budget (341 and 336 chars of headroom). Applying the
+  current manifest to the captured v6 catalog gives 5,426 build / 5,431 plan (derived, not a
+  new server render: 4,716-char index, 708 chars of preamble+rules). The legend is
   `str=string bool=boolean num=number obj=object`.
+- The `code.run` description carries cross-tool rules, a selective pointer to the built-in
+  `fnscope-code` skill and the index; the canonical chaining recipe moved into that skill
+  (`crates/fnscope-model/src/skills/fnscope-code.md`, 4,454 chars, read-only, surfaced only in
+  code mode) together with QuickJS limits, exact return shapes and gotchas.
+  `workspace.read_file` now carries the return hint `->{path,text,truncated}`.
 - `rescan_code_batch` forces one `GraphChanged` per script even when the tree is already
   current; two writes publish one event and DB-only work publishes none.
 - `language` is `javascript` only: `parse_code_args`, the CLI and its help reject
@@ -247,9 +253,10 @@ human gates; the QuickJS A/B rerun lands before any default change.
 
 - Permission bypass via nested calls is the top risk; the host gate is the only authority.
 - The engine runs on a joined worker thread, so the host lock can never wait on the script.
-- The signature index is registry-driven with only 28 (build) / 23 (plan) chars of headroom;
+- The signature index is registry-driven with 341 (build) / 336 (plan) chars of headroom;
   adding external MCP tools to the registry can overflow the 6 KB budget and force
-  prose/type trimming. `workspace.read_file` already has no return hint for that reason.
+  prose/type trimming. The recipe now lives in the `fnscope-code` skill so the description
+  keeps that headroom, and `workspace.read_file` has its `->{path,text,truncated}` hint.
 - The A/B numbers depend on the provider/model staying fixed; record the exact model string.
   The QuickJS v6 run is recorded; it does not beat the Node step count.
 - The pinned engine version is a supply-chain surface: keep `rquickjs`/`rquickjs-sys` on a

@@ -37,11 +37,16 @@ The orchestrator ran the gates below; the docs workers did not run them.
   (`tool`, `kind`, `message`, `summary`, `hint`, `data`, `__fnscope`); `list()` returns
   `[{name, mutating, summary}]` (plan filters mutating), `index` is a lazy alias, and
   `log`/`console` go to the bounded capture.
-- **Manifest fixture counts (62-tool test registry):** index **4,925 chars**; description
-  **5,972 (build) / 5,977 (plan)**; headroom **28 / 23** under the 6,000-char budget test.
-- **Manifest live v6 counts:** `/api/scopes/project-de0756a1b2c3d4e5/agent/tools` in build
-  mode rendered `code.run` at **5,739 chars** = **4,692-char index** + **1,047 chars** of
-  preamble/rules/recipe. Fixture and live differ slightly; both are recorded.
+- **Manifest fixture counts (62-tool test registry):** index **4,949 chars**; description
+  **5,659 (build) / 5,664 (plan)**; headroom **341 / 336** under the 6,000-char budget test.
+- **Manifest live catalog (derived):** applying the current manifest text to the captured v6
+  catalog gives **5,426 chars (build)** / **5,431 (plan)** = **4,716-char index** + **708
+  chars** of preamble/rules. Exact reconstruction from the captured description, not a new
+  server render. Fixture and live differ slightly; both are recorded.
+- **`fnscope-code` skill:** read-only built-in `SkillRecord` (`CODE_SKILL_ID`, 4,454 chars,
+  `builtin: true`, code mode only) with QuickJS limits, exact return shapes/gotchas and one
+  copy-ready one-script-per-phase recipe; `skill.get` returns `{skill, truncated}` and the
+  skill is whole (`truncated: false`). The recipe moved here out of `code.run`.
 - **Return hints:** `return_hint(name)` appends compact `->{...}` hints and
   `workspace.generateCode` adds `dryRun defaults true; false writes`. Hints are manually
   curated beside the renderer because `ToolSpec` has no output schema;
@@ -152,15 +157,17 @@ Kept as history; not measurements of the QuickJS runtime.
   `./models.ts` extension fix and `import type` import repairs across several scripts (and
   one `patch_file` failed). This is D-67 item (5) / D-68 codegen parity debt, outside this
   pack.
-- **`workspace.read_file` return-shape gap.** Two scripts guessed a string/`.content` return
-  (actual `{text,...}`) and failed. It has no return hint because the plan description has
-  only 23 chars of headroom. Recorded as a residual.
+- **`workspace.read_file` return-shape gap (addressed).** Two scripts guessed a
+  string/`.content` return (actual `{text,...}`) and failed. A follow-up added the
+  `->{path,text,truncated}` return hint and documented the shape in the `fnscope-code`
+  skill; the recipe moved into the skill to keep the budget headroom.
 
 ## Drift recorded
 
 `docs/drift.md` D-67 (Open, owner native-code-mode) plus notes, and D-68 (Open, owner
 native-code-mode). D-67 item (5) stays open: v6 again needed manual TypeScript writes because
 of the codegen stub fallback. D-68 records the MCP JSON-RPC policy gap, JavaScript-only, the
-4,925/5,972/5,977 fixture counts (live 5,739 / 4,692 index), the `cc` build requirement, Node
-remaining only for `workspace.invokeFn`, and the completed v6 A/B with the read_file-hint and
-codegen gaps.
+manifest counts (fixture 4,949/5,659/5,664; derived live 5,426/5,431 with a 4,716 index,
+superseding 4,925/5,972/5,977 and 5,739/4,692), the `cc` build requirement, Node remaining
+only for `workspace.invokeFn`, and the completed v6 A/B. A D-68 note closes the read_file-hint
+item; codegen stub parity stays open.

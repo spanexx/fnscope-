@@ -32,33 +32,19 @@ const PLAN_INTRO: &str = "Code Mode (plan, `code.run` only): `[mut]` blocked; re
 /// Cross-tool scripting rules; schemas live in the index, not in this text.
 const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint and message.\n\
 - Index = argument truth; `fnscope.describe('ns.tool')` only if unclear or validation fails.\n\
+- Multi-step workflows, gotchas and return shapes (including `workspace.read_file`): `await fnscope.skill.get({skillId:'fnscope-code'})` once first; skip simple reads.\n\
 - QuickJS: no filesystem, network, process or import APIs.\n\
 - SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating,summary}]`; `fnscope.index`.";
 
-/// One canonical chaining recipe: a whole phase in one script, ids in locals,
-/// a guarded call and one small summary. Kept short so it never crowds out the
-/// signature index it demonstrates.
-pub(crate) const RECIPE: &str = r#"// one script per phase; ids in locals
-const s = await fnscope.blueprint.upsertSchema({schema:{name:'User'}});
-const d = await fnscope.blueprint.upsertDraft({draft:{name:'loadUser',kind:'function'}});
-try {
-  await fnscope.blueprint.wireEdge({fnId:d.fnId,kind:'reads',targetSchemaId:s.schemaId});
-  const ok = await fnscope.workspace.invokeFn({fnId:d.fnId,live:true});
-  return {schemaId:s.schemaId,fnId:d.fnId,verified:Boolean(ok)};
-} catch (err) { return {tool:err.tool,kind:err.kind,hint:err.hint}; }"#;
-
-/// Renders the complete `code.run` description: terse usage rules, one canonical
-/// chaining recipe, and the auto-generated compact typed signature index.
+/// Renders the complete `code.run` description: terse usage rules plus the
+/// auto-generated compact typed signature index.
 pub(crate) fn code_run_description(registry: &ToolRegistry, mode: &str) -> String {
     let intro = if mode.trim().eq_ignore_ascii_case("plan") {
         PLAN_INTRO
     } else {
         BUILD_INTRO
     };
-    format!(
-        "{intro}\n\n{CALL_RULES}\n\n{RECIPE}\n\n{}",
-        signature_index(registry)
-    )
+    format!("{intro}\n\n{CALL_RULES}\n\n{}", signature_index(registry))
 }
 
 /// One line per executable tool, grouped by namespace and sorted by name.
@@ -125,6 +111,7 @@ fn return_hint(name: &str) -> Option<&'static str> {
         "workspace.generateCode" => {
             Some("->{dryRun,files,created,updated,blocked} dryRun defaults true; false writes")
         }
+        "workspace.read_file" => Some("->{path,text,truncated}"),
         "workspace.list_dir" => Some("->{entries:str[]}"),
         "workspace.checkBlueprint" => Some("->{findings:Finding[],checked}"),
         "plan.upsert" => Some("->{planId,title,patchCount}"),
@@ -578,10 +565,13 @@ mod tests {
         assert!(build.contains("(build"));
         // `blocked` may appear as a return field; only the plan-mode denial is absent.
         assert!(!build.contains("`[mut]` blocked"));
+        assert!(build.contains("fnscope.skill.get({skillId:'fnscope-code'})"));
+        assert!(!build.contains("one script per phase"));
         assert!(line_for(&build, "blueprint.upsertSchema").ends_with("[mut]"));
         assert!(line_for(&build, "workspace.write_file").ends_with("[mut]"));
         assert!(line_for(&build, "ui.switchView").ends_with("[ui]"));
         assert!(line_for(&build, "app.navigate").ends_with("[ui]"));
+        assert!(line_for(&build, "workspace.read_file").ends_with("->{path,text,truncated}"));
         assert!(!line_for(&build, "workspace.read_file").contains('['));
 
         // Frontend origin is marked even without a ui./app. prefix.
@@ -708,7 +698,7 @@ mod tests {
     fn return_hints_name_the_wrapped_payloads() {
         let registry = test_registry();
         let index = signature_index(&registry);
-        let cases: [(&str, &[&str]); 10] = [
+        let cases: [(&str, &[&str]); 11] = [
             ("blueprint.listSchemas", &["->{schemas:Schema[]}"]),
             ("blueprint.listDrafts", &["->{drafts:Draft[]}"]),
             ("blueprint.getSchema", &["->{schemaId,schema:Schema}"]),
@@ -732,6 +722,7 @@ mod tests {
                     "dryRun defaults true",
                 ],
             ),
+            ("workspace.read_file", &["->{path,text,truncated}"]),
             ("workspace.list_dir", &["->{entries:str[]}"]),
             ("plan.upsert", &["->{planId,title,patchCount}"]),
         ];

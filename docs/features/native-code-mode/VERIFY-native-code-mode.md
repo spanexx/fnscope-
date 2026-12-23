@@ -37,17 +37,23 @@ The orchestrator ran every gate and owns the commit. These are the final-tree re
 - **Sandbox:** only `__fnscope_call(name, argsJson)` and `__fnscope_log(text)` are host
   globals. Tests prove `process`, `fetch`, `WebSocket`, `EventSource`, `require` and
   `Buffer` are undefined and that `node:http`/`node:fs` imports are rejected.
-- **Manifest, fixture counts:** `code_manifest.rs` generates the typed signature index and
-  recipe from `ToolRegistry::specs()`. On the 62-tool test registry the index is
-  **4,925 chars**; the full description is **5,972 chars (build)** and **5,977 chars
-  (plan)** - **28** and **23** chars of headroom under the 6,000-char budget test.
-- **Manifest, live v6 counts:** the running server's `/api/scopes/project-de0756a1b2c3d4e5/agent/tools`
-  in build mode rendered `code.run` at **5,739 chars**: **4,692-char** signature index plus
-  **1,047 chars** of preamble, rules and recipe. The fixture and the live catalog differ
-  slightly; both are recorded.
+- **Manifest, fixture counts:** `code_manifest.rs` generates the typed signature index from
+  `ToolRegistry::specs()`. On the 62-tool test registry the index is **4,949 chars**; the
+  full description is **5,659 chars (build)** and **5,664 chars (plan)** - **341** and
+  **336** chars of headroom under the 6,000-char budget test.
+- **Manifest, live catalog:** applying the current manifest text to the captured v6 catalog
+  gives **5,426 chars (build)** / **5,431 (plan)**: a **4,716-char** signature index plus
+  **708 chars** of preamble and rules. This is an exact reconstruction, not a new server
+  render; the fixture and the live catalog differ slightly and both are recorded.
+- **`fnscope-code` skill:** the canonical chaining recipe moved from `code.run` into a
+  read-only built-in skill (`crates/fnscope-model/src/skills/fnscope-code.md`, **4,454
+  chars**, surfaced only in code mode) that covers QuickJS limits, exact return shapes and
+  gotchas, and one copy-ready one-script-per-phase workflow. The Code Mode guidance points
+  to it once for multi-step work and says to skip it for simple single-call reads or Q&A.
 - **Return hints:** `return_hint(name)` appends compact `->{...}` shapes and the
-  `workspace.generateCode` hint adds `dryRun defaults true; false writes`. Hints are
-  manually curated beside the renderer because `ToolSpec` has no output schema;
+  `workspace.generateCode` hint adds `dryRun defaults true; false writes`;
+  `workspace.read_file` now carries `->{path,text,truncated}`. Hints are manually curated
+  beside the renderer because `ToolSpec` has no output schema;
   `return_hints_name_the_wrapped_payloads` covers them. The header legend is
   `str=string bool=boolean num=number obj=object`.
 - **Nested shapes:** tests assert `blueprint.upsertSchema` shows relations, kind,
@@ -146,9 +152,10 @@ Older context: MCP 20 steps / 771,737 tokens / 329,037 ms; CLI 35 steps / 1,235,
   `src/hospitality.ts` and `src/hotelController.ts` in a 7,088-char script, and later needed a
   `./models.ts` extension fix plus `import type` import repairs across several scripts (one
   `patch_file` failed). This is D-67 item (5) / D-68 codegen parity debt, outside this pack.
-- **`workspace.read_file` return-shape gap:** two scripts guessed a string/`.content` return
-  (actual `{text,...}`) and failed. It has no return hint because the plan description has only
-  23 chars of headroom; recorded, not hidden.
+- **`workspace.read_file` return-shape gap (addressed):** two scripts in v6 guessed a
+  string/`.content` return (actual `{text,...}`) and failed. A follow-up added the
+  `->{path,text,truncated}` return hint and documented the shape in the `fnscope-code`
+  skill; the recipe moved into that skill to keep the 6 KB budget comfortable.
 - **Keep it opt-in:** `toolMode` still defaults to `mcp`. The v6 evidence supports an
   experimental mode, not a default change.
 
@@ -157,6 +164,7 @@ Older context: MCP 20 steps / 771,737 tokens / 329,037 ms; CLI 35 steps / 1,235,
 `docs/drift.md` D-67 (Open, owner native-code-mode) with its notes, and D-68 (Open, owner
 native-code-mode). D-67 item (5) stays open: v6 again needed manual TypeScript writes because
 of the codegen stub fallback. D-68 records the MCP JSON-RPC policy gap, JavaScript-only, the
-4,925/5,972/5,977 manifest counts (live 5,739 / 4,692 index), the `cc` build requirement, Node
-remaining only for `workspace.invokeFn`, and the completed v6 A/B with its residual
-read_file-hint and codegen gaps.
+manifest counts (fixture 4,949 / 5,659 / 5,664; derived live 5,426 / 5,431 with a 4,716 index;
+superseding the earlier 4,925/5,972/5,977 and 5,739 / 4,692 figures), the `cc` build
+requirement, Node remaining only for `workspace.invokeFn`, and the completed v6 A/B. Its
+read_file-hint note is now closed by the added hint; codegen stub parity stays open.

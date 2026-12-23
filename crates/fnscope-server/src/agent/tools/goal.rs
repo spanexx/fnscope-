@@ -16,8 +16,8 @@ pub struct GoalTool {
     name: &'static str,
     root: PathBuf,
     store: Arc<Store>,
-    /// Effective tool interface (`mcp`, `cli` or `both`), used to surface the
-    /// matching built-in cookbook in `skill.list`.
+    /// Effective tool interface (`mcp`, `cli`, `both` or `code`), used to surface
+    /// the matching built-in cookbook in `skill.list`.
     tool_mode: String,
 }
 
@@ -37,6 +37,7 @@ impl GoalTool {
         self.tool_mode = match tool_mode.trim().to_ascii_lowercase().as_str() {
             "cli" => "cli".to_owned(),
             "both" => "both".to_owned(),
+            "code" => "code".to_owned(),
             _ => "mcp".to_owned(),
         };
         self
@@ -633,7 +634,14 @@ impl Tool for GoalTool {
                 };
                 match self.store.get_skill(root, &skill_id) {
                     Ok(Some(skill)) => {
-                        ToolResult::done(format!("skill {}", skill.name), json!({ "skill": skill }))
+                        let summary = format!("skill {}", skill.name);
+                        // Report whether this exact payload exceeds the inline observation
+                        // budget; `fnscope-code` fits whole and is never spilled.
+                        let mut data = json!({ "skill": skill, "truncated": false });
+                        let truncated = data.to_string().chars().count()
+                            > fnscope_agent::tool::MAX_OBSERVATION_CHARS;
+                        data["truncated"] = json!(truncated);
+                        ToolResult::done(summary, data)
                     }
                     Ok(None) => ToolResult::failed(format!("unknown skill: {skill_id}")),
                     Err(error) => ToolResult::failed(format!("could not read skill: {error}")),
@@ -944,14 +952,22 @@ mod tests {
         assert!(mcp.contains(&DEFAULT_SKILL_ID.to_owned()));
         assert!(mcp.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
         assert!(!mcp.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
+        assert!(!mcp.contains(&fnscope_model::CODE_SKILL_ID.to_owned()));
         let cli = ids("cli");
         assert!(cli.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
         assert!(!cli.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
+        assert!(!cli.contains(&fnscope_model::CODE_SKILL_ID.to_owned()));
         let both = ids("both");
         assert!(both.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
         assert!(both.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
+        assert!(!both.contains(&fnscope_model::CODE_SKILL_ID.to_owned()));
+        let code = ids("code");
+        assert!(code.contains(&DEFAULT_SKILL_ID.to_owned()));
+        assert!(code.contains(&fnscope_model::CODE_SKILL_ID.to_owned()));
+        assert!(!code.contains(&fnscope_model::CLI_SKILL_ID.to_owned()));
+        assert!(!code.contains(&fnscope_model::MCP_SKILL_ID.to_owned()));
 
-        // skill.get serves the cookbook in every mode.
+        // skill.get serves the cookbook in every mode; fnscope-code is whole, not spilled.
         for mode in ["mcp", "cli", "both"] {
             let read = GoalTool::new("skill.get", &root, Arc::clone(&store))
                 .with_tool_mode(mode)
@@ -962,7 +978,28 @@ mod tests {
             assert!(read.ok, "{}", read.summary);
             assert_eq!(read.data["skill"]["id"], fnscope_model::CLI_SKILL_ID);
             assert_eq!(read.data["skill"]["builtin"], true);
+            assert_eq!(read.data["truncated"], false);
         }
+        let read_code = GoalTool::new("skill.get", &root, Arc::clone(&store))
+            .with_tool_mode("code")
+            .execute(&call(
+                "skill.get",
+                json!({ "skillId": fnscope_model::CODE_SKILL_ID }),
+            ));
+        assert!(read_code.ok, "{}", read_code.summary);
+        assert_eq!(read_code.data["skill"]["id"], fnscope_model::CODE_SKILL_ID);
+        assert_eq!(read_code.data["skill"]["builtin"], true);
+        assert_eq!(read_code.data["truncated"], false);
+        let instructions = read_code.data["skill"]["instructions"]
+            .as_str()
+            .expect("instructions");
+        assert!(instructions.chars().count() <= 4_500);
+        assert!(instructions.contains("workspace.read_file"));
+        // The skill API parameter is skillId; an unknown id fails cleanly.
+        let missing = GoalTool::new("skill.get", &root, Arc::clone(&store))
+            .with_tool_mode("code")
+            .execute(&call("skill.get", json!({ "skillId": "fnscope-nope" })));
+        assert!(!missing.ok);
     }
 
     #[test]

@@ -2546,6 +2546,15 @@ Model types (`fnscope-model`) and constants:
   code-owned planning skill that always exists and is immutable to users, with a workflow for
   schema-by-schema, function-by-function, draft-by-draft planning, saving patches with
   `plan.upsert`, then gradual code generation.
+- Built-in mode cookbooks are also read-only `SkillRecord`s with `builtin: true`:
+  `CLI_SKILL_ID = "fnscope-cli"`, `MCP_SKILL_ID = "fnscope-mcp"` and
+  `CODE_SKILL_ID = "fnscope-code"`, returned by `tool_mode_skills()` and `builtin_skills()`.
+  `builtin_skill_in_mode(id, mode)` always surfaces the default planner, surfaces
+  `fnscope-cli` in `cli|both`, `fnscope-mcp` in `mcp|both` and `fnscope-code` only in `code`;
+  `skill.list` applies that filter in the agent tool and `fnscope skill list`. The agent tool
+  `skill.get` serves any built-in by `skillId` (or the active/default skill when omitted) with
+  `{ skill, truncated }`, where `truncated` is true only when the serialized skill exceeds
+  the 24,000-char inline observation budget; `fnscope-code` is 4,454 chars and stays whole.
 - `GOAL_FILE_PATH = ".agents/goals/GOAL.md"`; `skill_slug(&str) -> String` maps a stable id to
   its legacy folder name; `skill_folder_slug(&SkillRecord) -> String` maps a skill to its managed
   folder/frontmatter name (`builtin-default` for the builtin skill, the lowercased name for
@@ -3214,7 +3223,7 @@ reuses the untouched MCP session. The `code` UI segment comes from the shared
 
 ```json
 { "name": "code.run",
-  "description": "Code Mode (build, `code.run` only): ... <generated signature index + recipe, at most 6,000 chars>",
+  "description": "Code Mode (build, `code.run` only): ... <rules, skill pointer + generated signature index, at most 6,000 chars>",
   "parameters": { "type": "object",
     "properties": {
       "code": { "type": "string" },
@@ -3226,9 +3235,11 @@ reuses the untouched MCP session. The `code` UI segment comes from the shared
 `typescript` and every other value before a runtime exists ("the embedded runtime executes
 JavaScript only"), and `fnscope code` rejects them too. `code` is capped at 100,000 chars.
 
-**Description = signature index + recipe.** `code_run_spec(registry, mode)` renders
-`code_manifest::code_run_description`: a build or plan intro, cross-tool rules, one
-canonical chaining recipe and `signature_index(registry)`. The index is generated from
+**Description = usage rules + signature index.** `code_run_spec(registry, mode)` renders
+`code_manifest::code_run_description`: a build or plan intro, cross-tool rules including a
+terse selective pointer (`fnscope.skill.get({skillId:'fnscope-code'})` once first for
+multi-step workflows, gotchas and return shapes such as `workspace.read_file`; skip for
+simple reads) and `signature_index(registry)`. The index is generated from
 `ToolSpec.parameters` for every executable tool - never hand-maintained - as
 namespace-sorted one-line TypeScript-style signatures with exact top-level required and
 optional keys and nested object shapes (maximum depth 2, up to 12 properties, arrays do not
@@ -3237,15 +3248,29 @@ consume depth), short primitive names (`str`, `bool`, `num`, `obj`) with the hea
 mutating tools and `[ui]` for frontend-origin tools. Plan mode's intro says `[mut]` calls are
 blocked. Each signature also carries a compact return hint where one is known:
 `return_hint(name)` appends `->{...}` shapes (for example
-`blueprint.upsertSchema ->{schemaId,name,status,fieldCount,relationCount}`) and the
-`workspace.generateCode` hint adds `dryRun defaults true; false writes`. The hints are
-manually curated beside the renderer because `ToolSpec` carries no output schema;
-`return_hints_name_the_wrapped_payloads` keeps them honest. On the 62-tool test registry
-(the catalog plus `code.run` and `task`) the index is 4,925 chars; the full description is
-5,972 (build) or 5,977 (plan) chars - 28 and 23 chars of headroom under the 6,000-char
-budget test. The live v6 server rendered `code.run` in build mode at 5,739 chars (4,692-char
-index, 1,047 chars of preamble+rules+recipe), so the fixture and the live catalog differ
-slightly.
+`blueprint.upsertSchema ->{schemaId,name,status,fieldCount,relationCount}`,
+`workspace.generateCode` adds `dryRun defaults true; false writes`, and
+`workspace.read_file ->{path,text,truncated}`). The hints are manually curated beside the
+renderer because `ToolSpec` carries no output schema; `return_hints_name_the_wrapped_payloads`
+keeps them honest. On the 62-tool test registry (the catalog plus `code.run` and `task`) the
+index is 4,949 chars; the full description is 5,659 (build) or 5,664 (plan) chars - 341 and
+336 chars of headroom under the 6,000-char budget test. Applying the current manifest text to
+the captured live v6 catalog gives 5,426 (build) / 5,431 (plan) chars (4,716-char index, 708
+chars of preamble+rules); that is an exact reconstruction, not a new server render, and the
+fixture and the live catalog differ slightly.
+
+**Built-in `fnscope-code` skill.** The canonical QuickJS cookbook lives in
+`crates/fnscope-model/src/skills/fnscope-code.md` as a read-only built-in skill
+(`CODE_SKILL_ID`, 4,454 chars, `builtin: true`): JavaScript-only limits, exact return shapes
+and gotchas (`workspace.read_file` returns `{path,lines,offset,limit,truncated,text,root}`,
+`upsertSchema` relation ids and `sourceField` rule, `upsertDraft` kind and edge reset,
+`generateCode` dry-run/stub fallback, trusted mutation echoes, 0/1 rescan behavior), plus one
+copy-ready one-script-per-phase recipe chaining `upsertSchema` -> `upsertDraft` -> `wireEdge`
+-> `plan.upsert` with local ids, `FnscopeError` handling and a tiny JSON return. It carries
+no MCP-only (`fnscope_*`, `tools.discover`) or CLI-only (`fnscope tool call`) terms. The
+Code Mode guidance section points to it once for multi-step work and tells the model to skip
+it for simple single-call reads or Q&A; the inline recipe was removed from `code.run` to
+leave budget headroom.
 `blueprint.upsertSchema` renders its `relations` item shape (`id`, `kind`,
 `targetSchemaId`, `sourceField`, `label`) and `fields` (`name`, `fieldType`);
 `blueprint.upsertDraft` renders `steps`, `title`, `code`, `language`, `inputs` and `edges`;
