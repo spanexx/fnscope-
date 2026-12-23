@@ -417,21 +417,32 @@ export function globalStepId(fnId: string, stepId: string): string {
 /** What a pointer-down on the canvas viewport should begin. */
 export type CanvasGesture = 'pan' | 'marquee' | 'none';
 
+/** Active canvas tool; Space is a temporary hand on top of either. */
+export type CanvasTool = 'select' | 'hand';
+
 /** The pointer-down decision for the Node canvas, kept pure for regression tests. */
 export function canvasGestureFor(options: {
   /** The native DOM target is a descendant of the viewport, not a portal. */
   insideCanvas: boolean;
-  /** The target is a card, popover, control or other interactive canvas child. */
+  /** The target is a card or other interactive canvas child. */
   interactive: boolean;
+  /** The target is a control (popover, toolbar, zoom) that owns its click. */
+  controls?: boolean;
   button: number;
   /** Space is held, which turns a left drag into a pan. */
   space: boolean;
+  /** Persistent hand tool: a left drag pans even over cards. */
+  tool?: CanvasTool;
 }): CanvasGesture {
   // React portals keep the React tree for bubbling, so a dialog appended to
   // document.body still reaches this handler. Its native target is outside the
   // viewport; capturing the pointer here would swallow the dialog's click.
-  if (!options.insideCanvas || options.interactive) return 'none';
-  if (options.button === 1 || (options.button === 0 && options.space)) return 'pan';
+  if (!options.insideCanvas || options.controls) return 'none';
+  // The hand tool and Space pan anywhere on the canvas, cards included; a
+  // middle-click drag pans regardless of the tool.
+  const hand = options.tool === 'hand' || options.space;
+  if (options.button === 1 || (options.button === 0 && hand)) return 'pan';
+  if (options.interactive) return 'none';
   if (options.button === 0) return 'marquee';
   return 'none';
 }

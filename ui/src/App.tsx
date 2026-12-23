@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
+import TasksStickerDock from './assistant/TasksStickerDock';
 import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
@@ -3236,6 +3237,7 @@ function WorkspaceApp() {
       ) : null}
       </>
       </AnnotationsProvider>
+      {scope ? <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} /> : null}
       </AssistantProvider>
     </AssistantActionsProvider>
   );

@@ -1,0 +1,52 @@
+Assistant tool UX - GRILL (locked)
+
+Status: Locked
+Date: 2026-12-23
+Source: operator prompt (2026-12-23) with 7 design mockups; the mockups are not
+readable in this session, so the written spec is the contract.
+Slug: assistant-tool-ux
+
+Goal: two UI/UX upgrades to the Assistant panel.
+1. Themed, structured tool outputs instead of raw JSON by default.
+2. The composer task bar removed; a persistent alive "Tasks" sticker on the left
+   edge of the Assistant panel (right viewport edge when the panel is closed).
+
+Questions asked and locked answers
+
+Q: Where does the sticker live when the Assistant panel is closed?
+A: Docked flush to the right edge of the viewport, collapsed (sparkle, label and
+    live dot only), and clicking it opens the task popover directly.
+WHY: the operator must be able to check agent progress without reopening the
+    drawer.
+SOURCE: operator prompt, section 2 "Behavior when the Assistant panel is
+    closed".
+
+Q: Why did the old task bar disappear after about one second?
+A: The agent ends a turn with an empty TasksUpdated list; scopeTasks() returned
+    that empty list, so latestTasks() found nothing in a single-turn session and
+    the bar unmounted.
+WHY: verified in agent_events (the final empty update) and in
+    .reports/native-code-mode traces.
+SOURCE: operator bug report; ui/src/assistant/agentEvents.ts and scopes.ts.
+
+Q: Where is the sticker mounted so it survives the drawer closing?
+A: In App.tsx inside AssistantProvider via TasksStickerDock, not inside
+    AssistantPanel (the panel is only mounted open).
+WHY: first attempt mounted it in the panel and it never appeared while closed.
+SOURCE: wave 2 verification in the parity worktree.
+
+Q: What is the default rendering for tool outputs?
+A: Structured cards per tool type (code.run, Read, Blueprint mutations, Tasks
+    update, skill.get, list/empty). Raw JSON stays only behind an optional debug
+    toggle.
+WHY: operator requirement, section 1.
+SOURCE: operator prompt.
+
+Q: Which theme assets are reused?
+A: The existing tokens in ui/src/input.css (--bg, --surface, --panel, --raised,
+    --line, --ink, --muted, --accent, --ok, --warn, --err), Badge and CodeBlock.
+
+Open items
+- Code Mode sessions emit no outer TasksUpdated events (todo_write stays nested
+  in code.run), so the sticker has no data in Code Mode yet; MCP runs work.
+  Follow-up: derive tasks from the nested call log for Code Mode.
