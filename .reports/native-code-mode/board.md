@@ -23,7 +23,7 @@ orchestrator runs every gate and owns commits.
 | CM-REC | Reconcile sims | CM-VERIFY | ✅ Done | canonical `docs/features/native-code-mode/simulate.sh`; design sim archived | `bash simulate.sh` -> SIM_OK |
 | CM-CRITIC | Independent critic review | Savant critic | ✅ Done (8 P1, 13 P2; no P0 on default MCP) | `.reports/native-code-mode/critic-review.md` | Read-only audit of `cf2aeb9..06c8a4e` |
 | CM-FIX | Critic remediation | CM-FIX + orchestrator | ✅ Done | `code_mode.rs`, `stream.rs`, `lib.rs`, `mcp.rs` | P1.1/1.2/1.4/1.5/1.6/1.7/1.8 fixed; network isolation remains accepted residual |
-| CM-PR | Human review gate | Orchestrator → Victor | ⏳ Pending | PR URL + agent-notify event | Victor approves |
+| CM-PR | Human review gate | Orchestrator → Victor | ⏳ Open — awaiting human review | PR https://github.com/spanexx/fnscope-/pull/78 | Victor approves; do not auto-merge |
 | CM-MERGE | Merge via PR | Orchestrator | ⏳ Blocked on CM-PR | squashed PR | PR-only merge |
 | CM-STABLE | Stable bless | Orchestrator → Victor | ⏳ Release only | tag notes | Explicit Victor bless |
 
