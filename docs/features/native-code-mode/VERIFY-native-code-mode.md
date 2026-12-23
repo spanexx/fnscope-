@@ -122,12 +122,14 @@ Same fixed prompt, model and thinking, driven through the browser UI.
 | MCP v6 (rerun) | 19 | 28 actions | 573,660 | 7,692 | 183,002 |
 | Code v6 (before skill) | 17 | 16 scripts | 168,217 | 28,931 | 448,094 |
 | Code v8 (with `fnscope-code` + read_file hint) | 9 | 8 scripts | 136,586 | 48,291 | 546,702 |
+| Code v9 (with the `wireEdge` rule) | 8 | 7 scripts | 82,654 | 21,367 | 302,159 |
 
-All four sealed a final answer; Code v8 and MCP v6 both passed a live test. Code v8 vs v6:
+All five sealed a final answer; Code v8/v9 and MCP v6 passed a live test. Code v8 vs v6:
 steps -47.1%, total -18.8%, reasoning +66.9%, wall +22.0%. MCP v6 vs v5: total -16.3%, wall
--41.1%. Code v8 vs MCP v6: total -76.2%, wall +198.7%. Detailed caveats (D-69 scope-id
-abort before the MCP rerun, 22 nested wireEdge retries in Code v8) are in
-`.reports/native-code-mode/verification.md`.
+-41.1%. Code v8 vs MCP v6: total -76.2%, wall +198.7%. After adding the `wireEdge` rule, Code
+v9 hit 8 steps / 33 nested calls (0 failed) / 82,654 total / 302,159 ms: vs v8, total -39.5%,
+reasoning -55.7%, wall -44.7%, nested failures 22 -> 0. Detailed caveats (D-69 scope-id
+abort before the MCP rerun) are in `.reports/native-code-mode/verification.md`.
 
 ## Retained A/B evidence (prior Node runtime)
 

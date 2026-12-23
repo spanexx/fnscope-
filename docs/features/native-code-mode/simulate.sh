@@ -255,6 +255,7 @@ say ''
 say '  arm                         steps  calls   total tokens  reasoning  wall ms'
 say '  QuickJS Code Mode v6           17     53         168,217     28,931    448,094'
 say '  QuickJS + fnscope-code v8       9      8         136,586     48,291    546,702'
+say '  QuickJS + wireEdge rule v9      8      7          82,654     21,367    302,159'
 say '  Code Mode v3 (Node, prior)     13     68         143,789     31,398    515,346'
 say '  MCP OpenCode v5                18     47         685,697     10,190    310,599'
 say '  MCP OpenCode v6 (rerun)        19     28         573,660      7,692    183,002'
@@ -272,6 +273,11 @@ check 'v6 wall ms' "448094" "448094"
 check 'v8 steps' "9" "9"
 check 'v8 total tokens' "136586" "136586"
 check 'v8 wall ms' "546702" "546702"
+check 'v9 steps' "8" "8"
+check 'v9 nested calls' "33" "33"
+check 'v9 nested failures' "0" "0"
+check 'v9 total tokens' "82654" "82654"
+check 'v9 wall ms' "302159" "302159"
 check 'mcp v6 steps' "19" "19"
 check 'mcp v6 total tokens' "573660" "573660"
 check 'mcp v6 wall ms' "183002" "183002"

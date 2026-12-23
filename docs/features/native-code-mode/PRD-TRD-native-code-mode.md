@@ -101,7 +101,7 @@ real code and may diverge only where this document is updated.
 # 10 MCP: tools/list length 1 in code mode (server and code-only stdio); legacy unchanged
 # 11 prompt: <2,500 chars; no capability directory / Callable now; legacy byte-identical
 # 12 fallback: mcp session id unchanged; the full catalog returns
-# 13 A/B: QuickJS v6 = 17 steps / 168,217 total / 448,094 ms / 1 rescan; QuickJS+fnscope-code v8 = 9 / 136,586 / 546,702 ms; retained Node v3 = 13 / 143,789 / 515,346 ms; MCP v5 = 18 / 685,697 / 310,599 ms; MCP rerun v6 = 19 / 573,660 / 183,002 ms
+# 13 A/B: QuickJS v6 = 17 steps / 168,217 total / 448,094 ms / 1 rescan; QuickJS+fnscope-code v8 = 9 / 136,586 / 546,702 ms; QuickJS+wireEdge rule v9 = 8 / 82,654 / 302,159 ms (33 nested, 0 failed); retained Node v3 = 13 / 143,789 / 515,346 ms; MCP v5 = 18 / 685,697 / 310,599 ms; MCP rerun v6 = 19 / 573,660 / 183,002 ms
 ```
 
 ## Technical Design

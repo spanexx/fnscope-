@@ -102,14 +102,22 @@ through the fnscope UI in the browser, one project per arm.
 | MCP v6 (OpenCode + MCP, rerun) | 19 | 28 actions | 28 | 63,299 | 494,080 | 8,589 | 7,692 | 573,660 | 183,002 | per tool |
 | Code v6 (QuickJS, before skill) | 17 | 16 scripts | 53 | 13,015 | 116,992 | 9,279 | 28,931 | 168,217 | 448,094 | 1 |
 | Code v8 (QuickJS + `fnscope-code` + read_file hint) | 9 | 8 scripts | 75 (22 failed) | 13,524 | 66,432 | 8,339 | 48,291 | 136,586 | 546,702 | 1 |
+| Code v9 (QuickJS + `fnscope-code` + wireEdge rule) | 8 | 7 scripts | 33 (0 failed) | 11,181 | 45,184 | 4,922 | 21,367 | 82,654 | 302,159 | 1 |
 
 - MCP v6 vs v5: total -16.3%, wall -41.1%, reasoning -24.5%, cached -19.0%, steps +1.
 - Code v8 vs v6: steps -47.1%, total -18.8%, cached -43.2%, output -10.1%; reasoning +66.9%,
   wall +22.0%.
+- Code v9 vs v8: steps -11.1%, total -39.5%, reasoning -55.7%, wall -44.7%; nested failures
+  22 -> 0 (12 `wireEdge` calls, all ok).
+- Code v9 vs v6: steps -52.9%, total -50.9%, reasoning -26.1%, wall -32.6%.
 - Code v8 vs MCP v6: total -76.2%, steps -52.6%; reasoning +527.8%, wall +198.7%.
-- Completion: all four sealed a final answer. Code v8 and MCP v6 both passed a live test
-  (MCP: `npx tsx src/hotel.live.test.ts`; Code: `workspace.invokeFn` live node). The 3-6 step
-  target is missed by every arm.
+- Code v9 vs MCP v6: total -85.6%, steps -57.9%; reasoning +177.8%, wall +65.1%.
+- Completion: all five sealed a final answer. Code v8/v9 and MCP v6 passed a live test
+  (MCP: `npx tsx src/hotel.live.test.ts`; Code v9: `terminal.run` npm/tsx test). The 3-6 step
+  target is still missed (8 is the closest), by every arm.
+- Code v9 detail: `skill.get` once, 33 nested calls with 0 failures (12 `blueprint.wireEdge`,
+  4 `upsertSchema`, 5 `upsertDraft`, 1 `generateCode` planning 6 files, 3 `write_file`, 2
+  `read_file`, 4 `terminal.run`), files `src/hotel.ts` and `src/hotel.test.ts`, 1 rescan.
 - Code v8 detail: the first script loaded the `fnscope-code` cookbook (`skill.get`); 3
   `workspace.read_file` calls succeeded; 22 nested `blueprint.wireEdge` failures
   (`targetId must not be empty`) were retried inside scripts and did not fail a top-level
