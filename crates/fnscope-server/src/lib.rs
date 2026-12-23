@@ -4222,28 +4222,34 @@ async fn scoped_agent_stream(
     };
     let filter = query.scope_id.map(|value| value.trim().to_owned());
     let receiver = agent::stream::subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
-        Ok(event) => {
-            // Frames are namespaced by assistant session: two projects reusing `s2`
-            // must never see each other's scopes or approvals.
-            if event.session_id != session_id {
-                return None;
-            }
-            if let Some(filter) = filter.as_deref() {
-                if event.scope_id != filter {
+    // The guard lives inside the stream closure: it counts only while the
+    // response is actually open, so approval prompts know a UI is attached.
+    let client = agent::stream::attach_sse_client();
+    let stream = BroadcastStream::new(receiver).filter_map(move |item| {
+        let _attached = &client;
+        match item {
+            Ok(event) => {
+                // Frames are namespaced by assistant session: two projects reusing `s2`
+                // must never see each other's scopes or approvals.
+                if event.session_id != session_id {
                     return None;
                 }
+                if let Some(filter) = filter.as_deref() {
+                    if event.scope_id != filter {
+                        return None;
+                    }
+                }
+                let data = serde_json::to_string(&event).ok()?;
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event("agent").data(data),
+                ))
             }
-            let data = serde_json::to_string(&event).ok()?;
-            Some(Ok::<Event, Infallible>(
-                Event::default().event("agent").data(data),
-            ))
+            Err(BroadcastStreamRecvError::Lagged(missed)) => Some(Ok::<Event, Infallible>(
+                Event::default()
+                    .event("gap")
+                    .data(json!({ "missed": missed }).to_string()),
+            )),
         }
-        Err(BroadcastStreamRecvError::Lagged(missed)) => Some(Ok::<Event, Infallible>(
-            Event::default()
-                .event("gap")
-                .data(json!({ "missed": missed }).to_string()),
-        )),
     });
     Sse::new(stream)
         .keep_alive(KeepAlive::default())

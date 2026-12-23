@@ -10,9 +10,10 @@
 
 ## Gate evidence
 
-The orchestrator runs every gate and owns the commit. This worker (CM-VERIFY) did not run
-cargo, builds or a server (job constraint), so the product gates below are explicit
-placeholders, not claims.
+The orchestrator ran every gate and owns the commit. The initial gates ran on
+`cf2aeb9..06c8a4e`; the critic remediation touched `code_mode.rs`, `stream.rs`, `lib.rs`
+and `mcp.rs`, and `cargo fmt --all -- --check` plus the full workspace suite were re-run on
+the final tree. The surface installs remain a post-merge step.
 
 | Gate | Command | Result | Evidence |
 |---|---|---|---|
@@ -91,9 +92,14 @@ Older context: MCP 20 steps / 771,737 tokens / 329,037 ms; CLI 35 steps / 1,235,
 
 ## Drift found during verification
 
-Recorded as D-67 in `docs/drift.md` (append-only): MCP JSON-RPC carries no mode/access
-(so `code.run` over JSON-RPC defaults to the scope mode and full access), the `fnscope mcp`
-stdio front-end still merges legacy tools with `code.run`, the host-lane Node permission
-model cannot restrict network, the literal `permission_unavailable` outcome from PRD-TRD §5
-is not implemented (the host waits and times out instead), and the A/B codegen stub
-fallback required a manual TypeScript write.
+Recorded as D-67 in `docs/drift.md` (append-only). Still open/accepted after critic
+remediation: MCP JSON-RPC carries no mode/access (so `code.run` over JSON-RPC defaults to
+the scope mode and full access), the host-lane Node permission model cannot restrict
+network (defense-in-depth guards only), and the A/B codegen stub fallback required a manual
+TypeScript write (codegen parity debt). Fixed in remediation: the literal
+`permission_unavailable` outcome now fails closed when no UI SSE stream is attached, and
+the `fnscope mcp` stdio front-end exposes only `code.run` when the server catalog is
+code-only. Other critic hardening (heap cap, process/network-global guards, process-tree
+kill, startup-only flag retry, TypeScript flag below 23.6, tail-plus-failure call log,
+trace fields, one final coordinator rescan per filesystem mutation) is covered by unit
+tests.

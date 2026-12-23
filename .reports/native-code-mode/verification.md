@@ -82,10 +82,32 @@ The orchestrator has run the gates below; CM-VERIFY did not run them itself.
 - Next tuning: manifest/namespace hints in the prompt, codegen parity (wrapper/stub repair),
   and the Scout3 step-count fixes before re-measuring.
 
+## Critic remediation (2026-12-23)
+
+The independent critic report (`.reports/native-code-mode/critic-review.md`) found no P0 on
+the default MCP path, 8 P1s on the opt-in Code Mode path and 13 P2s. CM-FIX landed local
+fixes; CM-CRITIC-FIX closed the remaining P1.7. Verified by unit tests:
+
+- Heap cap `--max-old-space-size=256`, startup-only permission-flag retry, TypeScript
+  strip-types flag only below Node 23.6.
+- Wrapper prelude neutralizes `process.kill/exit/binding/dlopen` and `fetch`/`WebSocket`/
+  `EventSource`, shadows `process` for user code (defense in depth; not a hard sandbox).
+- Unix process-group kill and Windows `taskkill /T` on cancel/timeout.
+- Fail-closed `permission_unavailable` when limited access needs approval and no UI SSE
+  stream is attached (`stream::has_live_sse_client`).
+- One final coordinator rescan per successful filesystem mutation; calls that rely on
+  per-call `data.rescan` still converge once. `rescanned` flips only on `Ok`.
+- Call log keeps the newest tail plus every failure; traces carry `callId`/`spillPath`.
+- `fnscope mcp` stdio exposes only `code.run` and rejects legacy names when the server
+  catalog is code-only; legacy mcp/cli/both surfaces remain unchanged.
+- Residuals kept open in D-67: host-lane network is not isolated (Node permission model
+  does not gate sockets; container lane is future work), MCP JSON-RPC carries no
+  mode/access fields, and codegen stub parity remains outside this pack.
+
 ## Drift recorded
 
-`docs/drift.md` D-67 (Open, owner native-code-mode): no literal `permission_unavailable`
-branch; the `fnscope mcp` stdio front-end still merges legacy tools with `code.run`; the MCP
-JSON-RPC route has no mode/access fields so it defaults to the scope mode and full access;
-Node's host-lane permission model does not restrict network; the A/B codegen stub fallback
-required a manual TypeScript write.
+`docs/drift.md` D-67 (Open, owner native-code-mode) and its remediation note: the literal
+`permission_unavailable` outcome and the stdio one-tool MCP gap are fixed (see above);
+remaining open/accepted residuals are the policy-less MCP JSON-RPC route (defaults to the
+scope mode and full access), the host-lane Node network limit, and the A/B codegen stub
+fallback that required a manual TypeScript write.

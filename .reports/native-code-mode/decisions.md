@@ -144,3 +144,23 @@ marked otherwise. Format: WHY / rejected alternative / source.
   The design sim stays in the archive because it records the locked intent.
 - **Rejected:** deleting the design sim; keeping both at the top level.
 - **Source:** feature-pipeline Phase 6; `IMPL-native-code-mode.md` Test Strategy.
+
+## A-CM20 - Critic remediation: local P1 fixes plus explicit residuals
+
+- **Decision:** after the independent critic review (8 P1, 13 P2), fix the local defects:
+  V8 heap cap, wrapper prelude neutralizing `process.kill/exit/binding/dlopen` and network
+  globals (defense in depth), Unix process-group / Windows tree kill, startup-only
+  permission-flag retry, TypeScript strip-types flag only below Node 23.6, failure-only
+  `rescanned`, tail-plus-failures call log, `callId`/`spillPath` trace fields, one final
+  coordinator rescan per successful filesystem mutation, one-tool stdio MCP in Code Mode,
+  and fail-closed `permission_unavailable` when no UI SSE stream is attached. Keep the
+  Node host lane explicitly non-sandboxed and the MCP JSON-RPC policy gap as accepted
+  residuals.
+- **WHY:** each local fix costs little and closes a concrete gap between the locked pack
+  and code; a fake isolation claim or a long unanswerable prompt wait is worse than an
+  honest documented limit.
+- **Rejected:** claiming network/process isolation from Node permissions alone; blocking
+  the PR on a new container sandbox; letting limited-access prompts hang 600 s with no UI.
+- **Source:** `.reports/native-code-mode/critic-review.md`, `docs/drift.md` D-67 note,
+  `crates/fnscope-server/src/agent/{code_mode.rs,stream.rs}`, `crates/fnscope-server/src/lib.rs`,
+  `crates/fnscope-cli/src/mcp.rs`; implemented 2026-12-23.

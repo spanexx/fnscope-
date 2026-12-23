@@ -17,10 +17,12 @@ orchestrator runs every gate and owns commits.
 | CM-P2T | Phase 2 tests | CM-P2 | ✅ Done | `#[cfg(test)]` in `code_mode.rs`, `mcp_bridge.rs`, `run/tests.rs` | Headless bridge tests with MockBridge |
 | CM-P3 | Phase 3 - prompt/controller/settings | CM-P3 | ✅ Done | `guidance.rs`, `ai_settings.rs`, `run/mod.rs`, `model.rs`, `discovery.rs`, UI settings | One advertised tool; default mcp |
 | CM-P4 | Phase 4 - OpenCode MCP / CLI / UI | CM-P4 | ✅ Done | `mcp_bridge.rs`, `opencode.rs`, `fnscope-cli/src/code.rs`, `ui/src/lib/toolMode.ts` | Server tools/list = 1 in code mode |
-| CM-P5 | Phase 5 - verification | CM-VERIFY | ✅ Docs complete; gates pending | `VERIFY-native-code-mode.md`, `.reports/native-code-mode/verification.md` | Orchestrator fills fmt/workspace/UI/culture/surfaces |
+| CM-P5 | Phase 5 - verification | CM-VERIFY | ✅ Done | `VERIFY-native-code-mode.md`, `.reports/native-code-mode/verification.md` | Gates green; surface installs rebuild after merge |
 | CM-AB | A/B hotel run | Orchestrator | ✅ Done (evidence retained) | Code Mode v3 + MCP v5 tables | Steps 13 (target 3-6 missed); tokens -79.0%; accuracy intact; 1 rescan |
-| CM-DRIFT | Drift check | CM-VERIFY | ✅ Done | `docs/drift.md` D-67 | Every gap logged, none silently fixed |
+| CM-DRIFT | Drift check | CM-VERIFY | ✅ Done | `docs/drift.md` D-67 (+ remediation note) | Every gap logged, none silently fixed |
 | CM-REC | Reconcile sims | CM-VERIFY | ✅ Done | canonical `docs/features/native-code-mode/simulate.sh`; design sim archived | `bash simulate.sh` -> SIM_OK |
+| CM-CRITIC | Independent critic review | Savant critic | ✅ Done (8 P1, 13 P2; no P0 on default MCP) | `.reports/native-code-mode/critic-review.md` | Read-only audit of `cf2aeb9..06c8a4e` |
+| CM-FIX | Critic remediation | CM-FIX + orchestrator | ✅ Done | `code_mode.rs`, `stream.rs`, `lib.rs`, `mcp.rs` | P1.1/1.2/1.4/1.5/1.6/1.7/1.8 fixed; network isolation remains accepted residual |
 | CM-PR | Human review gate | Orchestrator → Victor | ⏳ Pending | PR URL + agent-notify event | Victor approves |
 | CM-MERGE | Merge via PR | Orchestrator | ⏳ Blocked on CM-PR | squashed PR | PR-only merge |
 | CM-STABLE | Stable bless | Orchestrator → Victor | ⏳ Release only | tag notes | Explicit Victor bless |

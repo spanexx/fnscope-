@@ -13,6 +13,8 @@
 //! permission model covers the filesystem and child processes, not sockets.
 //! The script receives no credential, so it can only reach what an unauthenticated
 //! local process could; a container lane adds `--network=none` when available.
+//! The wrapper prelude also strips signals, `process.exit` and the fetch globals
+//! before user code, but that is defense in depth, not a boundary.
 
 use crate::agent::permission::{self, ServerPermission};
 use crate::agent::stream;
@@ -27,8 +29,10 @@ use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,7 +55,11 @@ const STDOUT_TAIL_CHARS: usize = 8_000;
 const STDERR_TAIL_CHARS: usize = 8_000;
 /// Hard byte ceiling per pipe, so one unterminated line cannot grow without bound.
 const MAX_PIPE_BYTES: u64 = 4 * 1024 * 1024;
-/// Node 22 still gates TypeScript stripping behind a flag; 23+ enables it.
+/// V8 heap ceiling for the script process: a runaway script must not be able to
+/// take the server's memory with it.
+const CODE_MAX_OLD_SPACE_MB: u32 = 256;
+/// Node 22 and 23.0-23.5 still gate TypeScript stripping behind a flag; 23.6+
+/// enables it by default.
 const STRIP_TYPES: &[&str] = &["--experimental-strip-types"];
 
 /// The embedded SDK written beside every script.
@@ -152,8 +160,7 @@ impl CodeTool {
         let script_path = scratch.join(script_name);
         let windows_node = is_windows_executable(node);
         let mut command = Command::new(node);
-        command.arg(permission_flag);
-        for arg in extra_node_args {
+        for arg in node_runtime_args(permission_flag, extra_node_args) {
             command.arg(arg);
         }
         command.arg(format!(
@@ -166,6 +173,11 @@ impl CodeTool {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Its own process group lets one signal reach every descendant on cancel.
+        #[cfg(unix)]
+        {
+            command.process_group(0);
+        }
         // The child inherits no provider key, token or fnscope configuration.
         crate::runner::apply_clean_env(&mut command, scratch);
         let mut child = match command.spawn() {
@@ -177,7 +189,7 @@ impl CodeTool {
         let (Some(child_stdin), Some(child_stdout), Some(child_stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            let _ = child.kill();
+            let _ = terminate_script_process(&mut child);
             return ScriptOutcome::startup_failure(
                 "node did not expose its stdio pipes".to_owned(),
             );
@@ -281,8 +293,7 @@ impl CodeTool {
         }
         // A script that returned a value may still hold timers or an open stdin,
         // so the host always reaps it instead of trusting it to exit.
-        let _ = child.kill();
-        let status = child.wait().ok();
+        let status = terminate_script_process(&mut child);
         drop(response_sender);
         let _ = response_writer.join();
         drop(receiver);
@@ -320,12 +331,14 @@ impl Tool for CodeTool {
             Err(error) => return ToolResult::failed(format!("{CODE_TOOL_NAME}: {error}")),
         };
         let node = resolve_code_node();
-        let major = crate::runner::node::node_major_version(&node);
+        // One probe answers both the permission-flag spelling and whether
+        // TypeScript stripping still needs its flag.
+        let version = node_version(&node);
+        let major = version.map(|(major, _)| major);
         let (script_name, type_args): (&str, &[&str]) = match args.language.as_str() {
-            "typescript" => match major {
-                Some(major) if major >= 23 => ("script.ts", &[]),
-                Some(22) => ("script.ts", STRIP_TYPES),
-                _ => {
+            "typescript" => match typescript_args(version) {
+                Some(args) => ("script.ts", args),
+                None => {
                     return ToolResult::failed(format!(
                         "{CODE_TOOL_NAME}: TypeScript needs Node 22 or newer; use language \"javascript\""
                     ))
@@ -409,8 +422,11 @@ impl Tool for CodeTool {
         let mut rescanned = false;
         if outcome.needs_rescan {
             if let Some(rescan) = self.context.rescan.as_ref() {
-                if !self.context.project_scope_id.is_empty() {
-                    let _ = rescan.rescan(&self.context.project_scope_id, "code");
+                if !self.context.project_scope_id.is_empty()
+                    && rescan
+                        .rescan(&self.context.project_scope_id, "code")
+                        .is_ok()
+                {
                     rescanned = true;
                 }
             }
@@ -472,6 +488,7 @@ impl Tool for CodeTool {
                 Some(format!("code failed: {detail}"))
             }
         };
+        let data = bounded_code_data(data, &self.scope_id, &run_id);
         tracer.record(
             "code.finish",
             format!(
@@ -484,9 +501,9 @@ impl Tool for CodeTool {
                 "elapsedMs": elapsed_ms,
                 "ok": failure.is_none(),
                 "rescanned": rescanned,
+                "spillPath": data.get("spillPath").cloned().unwrap_or(Value::Null),
             })),
         );
-        let data = bounded_code_data(data, &self.scope_id, &run_id);
         match failure {
             None => ToolResult::done(
                 one_line(
@@ -584,6 +601,54 @@ fn parse_code_args(args: &Value) -> Result<CodeArgs, String> {
     })
 }
 
+/// Host-lane hardening inserted before user code.
+///
+/// Defense in depth only: Node's permission model does not gate process
+/// signals or sockets, so this removes the easy escapes (signals, exit,
+/// builtin loaders, fetch globals) and shadows `process` for the script. It is
+/// not a sandbox boundary; a container lane with `--network=none` remains the
+/// real isolation step.
+const WRAPPER_GUARD: &str = r#"
+const __fnscopeHostProcess = globalThis.process;
+
+for (const __fnscopeName of ['kill', '_kill', 'exit', 'reallyExit', 'binding', 'dlopen']) {
+  try {
+    if (__fnscopeHostProcess && typeof __fnscopeHostProcess[__fnscopeName] === 'function') {
+      Object.defineProperty(__fnscopeHostProcess, __fnscopeName, {
+        value: () => { throw new Error('process.' + __fnscopeName + ' is disabled in Code Mode'); },
+        writable: false,
+        configurable: false,
+      });
+    }
+  } catch (_) {}
+}
+for (const __fnscopeName of ['fetch', 'WebSocket', 'EventSource']) {
+  try {
+    if (__fnscopeName in globalThis) {
+      Object.defineProperty(globalThis, __fnscopeName, {
+        value: () => { throw new Error(__fnscopeName + ' is disabled in Code Mode'); },
+        writable: false,
+        configurable: false,
+      });
+    }
+  } catch (_) {}
+}
+
+// Lexical shadow for user code: no signals, no exit, no env leakage.
+const process = Object.freeze({
+  platform: __fnscopeHostProcess.platform,
+  arch: __fnscopeHostProcess.arch,
+  version: __fnscopeHostProcess.version,
+  versions: Object.freeze({ ...__fnscopeHostProcess.versions }),
+  argv: Object.freeze([]),
+  env: Object.freeze({}),
+  pid: 0,
+  ppid: 0,
+  exit: () => { throw new Error('process.exit is disabled in Code Mode'); },
+  kill: () => { throw new Error('process.kill is disabled in Code Mode'); },
+});
+"#;
+
 /// Generates the ESM wrapper: the user's code lives inside one async arrow so
 /// both `await` and `return` behave like a script, and one `@RESULT` line closes
 /// the protocol even when the script throws.
@@ -592,7 +657,7 @@ fn wrapper_script(code: &str) -> String {
         r#"import {{ createSdk }} from './code_sdk.mjs';
 
 const fnscope = createSdk();
-
+{WRAPPER_GUARD}
 function __fnscopeDescribeError(error) {{
   const payload = {{
     name: error && error.name ? String(error.name) : 'Error',
@@ -626,7 +691,7 @@ try {{
 }} catch (error) {{
   __fnscopeText = JSON.stringify({{ ok: false, error: {{ message: 'the script result is not JSON-serializable: ' + String(error) }} }});
 }}
-process.stdout.write('\n@RESULT ' + __fnscopeText + '\n');
+__fnscopeHostProcess.stdout.write('\n@RESULT ' + __fnscopeText + '\n');
 "#
     )
 }
@@ -678,7 +743,7 @@ struct CodeRunHost<'a> {
     seq: usize,
     /// Compact call log returned to the model.
     calls: Vec<Value>,
-    /// True once a successful file mutation lacked its own rescan.
+    /// True when a successful file mutation needs one final coordinator rescan.
     needs_rescan: bool,
 }
 
@@ -750,6 +815,17 @@ impl CodeRunHost<'_> {
             }
             Effect::Allow => {}
             Effect::Ask => {
+                // No attached UI can answer an approval prompt: fail closed at
+                // once instead of publishing an unanswerable prompt and waiting
+                // out the 600s timeout (the PRD's permission_unavailable path).
+                if !stream::has_live_sse_client() {
+                    let observation = ToolObservation::failed(
+                        &call,
+                        "permission_unavailable",
+                        "limited-access approval requires an attached UI stream",
+                    );
+                    return Ok(self.record(&id, &call, observation));
+                }
                 if !emit_permission_asked(self.store, self.session_id, self.scope_id, &call) {
                     let observation = ToolObservation::failed(
                         &call,
@@ -759,6 +835,8 @@ impl CodeRunHost<'_> {
                     return Ok(self.record(&id, &call, observation));
                 }
                 self.clock.pause();
+                // A listener was attached, but it may close mid-prompt; the
+                // wait stays bounded by PERMISSION_TIMEOUT and cancel.
                 let reply = permission::wait_until(
                     self.session_id,
                     self.scope_id,
@@ -841,16 +919,18 @@ impl CodeRunHost<'_> {
                 observation.tool, observation.ok, observation.duration_ms
             ),
             Some(json!({
+                "callId": call.id,
                 "tool": observation.tool.clone(),
                 "ok": observation.ok,
                 "summary": one_line(&observation.summary, 200),
                 "durationMs": observation.duration_ms,
             })),
         );
-        if observation.ok
-            && is_fs_mutation(&observation.tool, &call.args)
-            && observation.data.get("rescan").and_then(Value::as_bool) != Some(true)
-        {
+        // Even when the tool rescanned itself, only the coordinator publishes
+        // GraphChanged; one final coordinator pass per script makes the UI
+        // converge once. Per-call internal rescans still cost time - suppressing
+        // them needs a store-level flag, which is a documented limitation.
+        if requires_final_rescan(observation.ok, &observation.tool, &call.args) {
             self.needs_rescan = true;
         }
         self.calls.push(entry);
@@ -1059,6 +1139,14 @@ fn is_fs_mutation(tool: &str, args: &Value) -> bool {
     }
 }
 
+/// True when this call obliges the host to run one final coordinator rescan.
+///
+/// Independent of any per-call `data.rescan`: the coordinator is what publishes
+/// `GraphChanged`, so the script always ends with exactly one coordinator pass.
+fn requires_final_rescan(ok: bool, tool: &str, args: &Value) -> bool {
+    ok && is_fs_mutation(tool, args)
+}
+
 /// Persists one permission event and broadcasts it, mirroring the controller's
 /// failure-tolerant behavior: a busy store must not abort the script.
 fn emit_permission_asked(store: &Store, session_id: &str, scope_id: &str, call: &ToolCall) -> bool {
@@ -1145,7 +1233,7 @@ fn bounded_code_data(data: Value, scope_id: &str, run_id: &str) -> Value {
     let calls: Vec<Value> = data
         .get("calls")
         .and_then(Value::as_array)
-        .map(|calls| calls.iter().take(40).cloned().collect())
+        .map(|calls| compact_calls(calls, 40))
         .unwrap_or_default();
     let mut compact = json!({
         "truncated": true,
@@ -1164,6 +1252,24 @@ fn bounded_code_data(data: Value, scope_id: &str, run_id: &str) -> Value {
     compact["hint"] =
         json!("Full code result saved to spillPath; read it with workspace.read_file if needed.");
     compact
+}
+
+/// Keeps the newest calls plus every failure outside that tail.
+///
+/// The failing tail is what the next step needs, so a first-N cut is wrong; an
+/// old failure is also kept because it explains an id the script still holds.
+fn compact_calls(calls: &[Value], keep: usize) -> Vec<Value> {
+    if calls.len() <= keep {
+        return calls.to_vec();
+    }
+    let tail_start = calls.len() - keep;
+    let mut kept: Vec<Value> = calls[..tail_start]
+        .iter()
+        .filter(|call| call.get("ok").and_then(Value::as_bool) == Some(false))
+        .cloned()
+        .collect();
+    kept.extend(calls[tail_start..].iter().cloned());
+    kept
 }
 
 /// Typed kind for a host-stopped script, so the outer observation is readable.
@@ -1343,16 +1449,36 @@ impl ScriptOutcome {
 
     /// True when Node rejected the permission flag before running any script.
     ///
-    /// A retry is safe only in this exact state: no nested call happened, so no
-    /// effect could be duplicated by running the script a second time.
+    /// A retry is safe only in this exact state: Node exits with code 9 on an
+    /// invalid CLI option, before the script is read, so no effect could be
+    /// duplicated by running the script a second time. A script that merely
+    /// printed similar text has a normal exit code and is never retried.
     fn flag_rejected(&self) -> bool {
-        self.result.is_none()
-            && self.nested_calls == 0
-            && self.stdout.is_empty()
-            && (self.stderr.contains("bad option")
-                || self.stderr.contains("unknown option")
-                || self.stderr.contains("not allowed in NODE_OPTIONS"))
+        is_startup_flag_rejection(
+            self.result.is_none(),
+            self.nested_calls,
+            self.stdout.is_empty(),
+            self.status.as_ref().and_then(ExitStatus::code),
+            &self.stderr,
+        )
     }
+}
+
+/// Pure form of [`ScriptOutcome::flag_rejected`], testable without a child.
+fn is_startup_flag_rejection(
+    result_missing: bool,
+    nested_calls: usize,
+    stdout_empty: bool,
+    exit_code: Option<i32>,
+    stderr: &str,
+) -> bool {
+    result_missing
+        && nested_calls == 0
+        && stdout_empty
+        && exit_code == Some(9)
+        && (stderr.contains("bad option")
+            || stderr.contains("unknown option")
+            || stderr.contains("not allowed in NODE_OPTIONS"))
 }
 
 /// Script clock that stops while a human permission prompt is open.
@@ -1453,6 +1579,76 @@ fn permission_flag(major: Option<u32>) -> &'static str {
         Some(major) if major >= 24 => "--permission",
         _ => "--experimental-permission",
     }
+}
+
+/// Runtime arguments shared by every attempt: the heap cap first, then the
+/// permission flag spelling and any language-specific flags.
+fn node_runtime_args(permission_flag: &str, extra_node_args: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        format!("--max-old-space-size={CODE_MAX_OLD_SPACE_MB}"),
+        permission_flag.to_owned(),
+    ];
+    args.extend(extra_node_args.iter().map(|arg| (*arg).to_owned()));
+    args
+}
+
+/// Type-stripping arguments for the installed Node version.
+///
+/// Node enables TypeScript stripping by default in 23.6; 22.x and 23.0-23.5
+/// still need the experimental flag. `None` means TypeScript cannot run at all.
+fn typescript_args(version: Option<(u32, u32)>) -> Option<&'static [&'static str]> {
+    match version {
+        Some((major, minor)) if major > 23 || (major == 23 && minor >= 6) => Some(&[]),
+        Some((22, _)) | Some((23, _)) => Some(STRIP_TYPES),
+        _ => None,
+    }
+}
+
+/// Major and minor version reported by a Node executable.
+fn node_version(node: &OsStr) -> Option<(u32, u32)> {
+    let output = Command::new(node)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// Kills the script and the processes it spawned, then reaps the direct child.
+///
+/// On Unix the child leads its own process group (set at spawn), so one signal
+/// reaches grandchildren; on Windows `taskkill /T` walks the tree. If neither
+/// helper works the direct child is still killed.
+fn terminate_script_process(child: &mut Child) -> Option<ExitStatus> {
+    let pid = child.id();
+    #[cfg(unix)]
+    {
+        // SAFETY: plain syscall wrapper; a negative pid targets the group we
+        // created at spawn, and the child is reaped below.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    child.wait().ok()
 }
 
 /// Picks a Node binary whose permission model can read a scratch script.
@@ -1680,7 +1876,7 @@ mod tests {
     }
 
     #[test]
-    fn mutation_classification_skips_db_only_tools() {
+    fn mutation_classification_skips_db_only_tools_and_drives_final_rescan() {
         assert!(is_fs_mutation("workspace.write_file", &json!({})));
         assert!(is_fs_mutation(
             "terminal.run",
@@ -1703,6 +1899,23 @@ mod tests {
         ] {
             assert!(!is_fs_mutation(db_only, &json!({})), "{db_only}");
         }
+        // One final coordinator rescan follows every successful fs mutation,
+        // even when the tool already rescanned internally.
+        assert!(requires_final_rescan(
+            true,
+            "workspace.write_file",
+            &json!({})
+        ));
+        assert!(!requires_final_rescan(
+            false,
+            "workspace.write_file",
+            &json!({})
+        ));
+        assert!(!requires_final_rescan(
+            true,
+            "blueprint.upsertSchema",
+            &json!({})
+        ));
     }
 
     #[test]
@@ -1713,6 +1926,107 @@ mod tests {
         assert!(wrapper.contains("@RESULT"));
         assert!(wrapper.contains("await (async () =>"));
         assert!(wrapper.contains("createSdk"));
+    }
+
+    #[test]
+    fn wrapper_guards_process_and_network_globals_before_user_code() {
+        let wrapper = wrapper_script("return 1;");
+        // The guard is inserted before the user's code.
+        let guard_at = wrapper
+            .find("const process = Object.freeze")
+            .expect("guard");
+        let code_at = wrapper.find("return 1;").expect("user code");
+        assert!(guard_at < code_at, "the guard runs before user code");
+        for needle in [
+            "['kill', '_kill', 'exit', 'reallyExit', 'binding', 'dlopen']",
+            "['fetch', 'WebSocket', 'EventSource']",
+            "process.kill is disabled in Code Mode",
+            "process.exit is disabled in Code Mode",
+            "const __fnscopeHostProcess = globalThis.process;",
+            // The protocol line must use the captured host process, not the shadow.
+            "__fnscopeHostProcess.stdout.write",
+        ] {
+            assert!(wrapper.contains(needle), "missing guard: {needle}");
+        }
+    }
+
+    #[test]
+    fn runtime_args_carry_the_heap_cap_before_the_permission_flag() {
+        let args = node_runtime_args("--permission", STRIP_TYPES);
+        assert_eq!(args[0], "--max-old-space-size=256");
+        assert_eq!(args[1], "--permission");
+        assert_eq!(args[2], "--experimental-strip-types");
+        assert_eq!(
+            node_runtime_args("--experimental-permission", &[]),
+            vec![
+                "--max-old-space-size=256".to_owned(),
+                "--experimental-permission".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn typescript_flag_is_only_added_before_node_23_6() {
+        assert_eq!(typescript_args(Some((22, 0))), Some(STRIP_TYPES));
+        assert_eq!(typescript_args(Some((23, 5))), Some(STRIP_TYPES));
+        assert_eq!(typescript_args(Some((23, 6))), Some(&[][..]));
+        assert_eq!(typescript_args(Some((24, 0))), Some(&[][..]));
+        assert_eq!(typescript_args(None), None);
+    }
+
+    #[test]
+    fn a_permission_flag_retry_needs_a_startup_rejection_only() {
+        assert!(is_startup_flag_rejection(
+            true,
+            0,
+            true,
+            Some(9),
+            "node: bad option: --permission"
+        ));
+        // A script that ran and printed similar text has another exit code.
+        assert!(!is_startup_flag_rejection(
+            true,
+            0,
+            true,
+            Some(1),
+            "node: bad option: --permission"
+        ));
+        // Any output or nested call proves the script started.
+        assert!(!is_startup_flag_rejection(
+            true,
+            0,
+            false,
+            Some(9),
+            "node: bad option: --permission"
+        ));
+        assert!(!is_startup_flag_rejection(
+            true,
+            1,
+            true,
+            Some(9),
+            "node: bad option: --permission"
+        ));
+        assert!(!is_startup_flag_rejection(
+            false,
+            0,
+            true,
+            Some(9),
+            "node: bad option: --permission"
+        ));
+    }
+
+    #[test]
+    fn the_compact_call_log_keeps_the_newest_tail_and_every_failure() {
+        let call = |index: usize, ok: bool| json!({ "index": index, "ok": ok });
+        let calls: Vec<Value> = (0..100).map(|index| call(index, index != 3)).collect();
+        let kept = compact_calls(&calls, 10);
+        // One old failure plus the newest ten entries.
+        assert_eq!(kept.len(), 11);
+        assert_eq!(kept[0]["index"], json!(3));
+        assert_eq!(kept[1]["index"], json!(90));
+        assert_eq!(kept[10]["index"], json!(99));
+        // A short log is returned unchanged.
+        assert_eq!(compact_calls(&calls[..5], 10).len(), 5);
     }
 
     #[test]
@@ -1758,6 +2072,11 @@ mod tests {
 
     /// Builds one Code Tool over a fresh temp workspace and session scope.
     fn code_tool(mode: &str) -> (CodeTool, PathBuf) {
+        code_tool_with_access(mode, "full")
+    }
+
+    /// Builds one Code Tool with an explicit access level for policy tests.
+    fn code_tool_with_access(mode: &str, access: &str) -> (CodeTool, PathBuf) {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -1783,12 +2102,35 @@ mod tests {
             CancelToken::new(),
             CodeContext {
                 session_id: session.id,
-                access: "full".to_owned(),
+                access: access.to_owned(),
                 rescan: None,
                 project_scope_id: String::new(),
             },
         );
         (tool, root)
+    }
+
+    #[test]
+    fn limited_access_without_a_live_ui_fails_closed_as_permission_unavailable() {
+        if !node_available() {
+            eprintln!("SKIP code mode test: no Node in this lane");
+            return;
+        }
+        let (tool, root) = code_tool_with_access("build", "limited");
+        let result = tool.execute(&ToolCall {
+            id: "call-code".to_owned(),
+            name: "code.run".to_owned(),
+            args: json!({
+                "code": "try { await fnscope.terminal.run({ command: 'echo should-not-run' }); \
+                         return { ran: true }; } \
+                         catch (error) { return { kind: error.kind, message: error.message }; }",
+                "language": "javascript"
+            }),
+        });
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(result.data["result"]["kind"], "permission_unavailable");
+        assert_eq!(result.data["calls"][0]["error"], "permission_unavailable");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
