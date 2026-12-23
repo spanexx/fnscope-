@@ -5,13 +5,14 @@
 //! call reuses the exact registry, schemas and dispatcher the built-in agent uses.
 
 use crate::agent::code_mode::{code_run_spec, CodeContext, CodeTool, CODE_TOOL_NAME};
+use crate::agent::permission::ServerPermission;
 use crate::agent::run;
 use crate::agent::ui_bridge::{BridgeError, UiBridgeTransport, UiCommand, UiCommandResult};
 use async_trait::async_trait;
 use fnscope_agent::tool_names::resolve_tool_name;
 use fnscope_agent::{
-    AllowAll, CancelToken, NoopObserver, Tool, ToolCall, ToolContent, ToolDispatcher,
-    ToolObservation, ToolOrigin, ToolRegistry, ToolSpec,
+    CancelToken, NoopObserver, Tool, ToolCall, ToolContent, ToolDispatcher, ToolObservation,
+    ToolOrigin, ToolRegistry, ToolSpec,
 };
 use fnscope_store::Store;
 use serde_json::{json, Value};
@@ -170,7 +171,17 @@ pub fn call_tool_with_mode_access(
         name: dispatch_name.clone(),
         args: arguments,
     };
-    let mut gate = AllowAll;
+    // The same policy a direct call uses, not a blanket allow: plan denies
+    // mutations, limited asks, full allows standard mutations.
+    let gate_mode = mode.unwrap_or(ctx.mode.as_str());
+    let gate_access = access.unwrap_or(ctx.access.as_str());
+    let mut gate = ServerPermission::for_session(
+        &ctx.tool_scope_id,
+        gate_mode,
+        gate_access,
+        Arc::clone(&ctx.store),
+        &ctx.session_id,
+    );
     let mut observer = NoopObserver;
     let mut dispatcher =
         ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.tool_scope_id);
@@ -456,6 +467,28 @@ mod tests {
             access: "full".to_owned(),
             rescan: None,
         }
+    }
+
+    #[test]
+    fn plan_mode_over_the_mcp_route_denies_mutations_and_keeps_reads() {
+        let root = temp_dir("plan-gate");
+        let ctx = test_context(&root, "mcp");
+        let denied = call_tool_with_mode_access(
+            &ctx,
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            Some("plan"),
+            Some("full"),
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        let listed = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some("plan"),
+            Some("full"),
+        );
+        assert_eq!(listed["ok"], true, "{listed}");
     }
 
     #[test]
