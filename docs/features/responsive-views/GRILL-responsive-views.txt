@@ -1,0 +1,42 @@
+Responsive views - GRILL (locked)
+
+Status: Locked
+Date: 2026-12-23
+Source: operator report with screenshots at narrow panel widths (Node, Story/Draft,
+Split).
+Slug: responsive-views
+
+Goal: every view (Story, One Hop/Node, Split, Raw, Map) stays usable and visually
+appealing from the smallest docked panel width to a full-screen window.
+
+Questions asked and locked answers
+
+Q: Why do panels look cramped even though the viewport is wide?
+A: The layouts use viewport breakpoints (`lg:grid-cols-...`, `md:`), which match on the
+    WINDOW width. A 390px docked panel inside a 1300px window still gets the desktop
+    two-column layout.
+WHY: reproduced from the operator screenshots and the source (StorySelection.tsx:121,
+    DraftStory.tsx:141, SplitView.tsx:52, Panels.tsx:245).
+SOURCE: operator screenshots, 2026-12-23.
+
+Q: What is the fix direction?
+A: Container queries (CSS @container) for panel-internal layouts, so a panel responds
+    to its own width; plain viewport breakpoints stay for page-level structure.
+WHY: the panel is the layout container, not the window. Tailwind 3.4 needs either the
+    container-queries plugin or a small explicit CSS layer in input.css.
+SOURCE: Q1 evidence.
+
+Q: Does the Node view header wrap?
+A: Yes - the action row now wraps as a row with non-breaking button labels instead of
+    squeezing each label onto two lines.
+WHY: the operator screenshot showed four two-line buttons.
+SOURCE: NodeView.tsx header.
+
+Scope
+- In: ui/src/views/** layout classes, ui/src/input.css container helpers, tests.
+- Out: server/agent behavior, content changes.
+
+Open items
+- Apply container queries to StorySelection, DraftStory, SplitView, Panels and the Raw
+  view; verify each at ~360px, ~480px and full width, light and dark.
+- Keep app.highlight/selection behavior unchanged.

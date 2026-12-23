@@ -1607,6 +1607,32 @@ test('the pinned task panel reads the latest task list across the conversation',
   assert.equal(latestTasks([...turns, noTasks]).length, 2);
 });
 
+test('a cleared task list keeps the last real list for the pinned sticker', () => {
+  const events = [
+    {
+      seq: 1,
+      kind: 'TasksUpdated',
+      payload: {
+        tasks: [
+          { id: 't1', title: 'Schemas', status: 'completed' },
+          { id: 't2', title: 'Drafts', status: 'in_progress' },
+        ],
+      },
+      createdAt: '',
+    },
+    // The agent clears the list when the turn ends; the sticker must not vanish.
+    { seq: 2, kind: 'TasksUpdated', payload: { tasks: [] }, createdAt: '' },
+  ];
+  assert.deepEqual(
+    scopeTasks(events).map((task) => [task.id, task.status]),
+    [
+      ['t1', 'completed'],
+      ['t2', 'in_progress'],
+    ]
+  );
+  const turn = { id: 1, role: 'assistant', content: '', status: 'complete', events };
+  assert.equal(latestTasks([turn]).length, 2);
+});
 test('message references append to the shared composer without losing the draft', () => {
   assert.equal(insertMessageRef('', 1), '@m1 ');
   assert.equal(insertMessageRef('why did this fail?', 12), 'why did this fail? @m12 ');
@@ -5899,6 +5925,45 @@ test('canvas gestures never start from a portal dialog or an interactive card', 
   assert.equal(
     canvasGestureFor({ insideCanvas: true, interactive: false, button: 2, space: false }),
     'none'
+  );
+  // The hand tool pans anywhere on the canvas, cards included, but a control
+  // (popover, toolbar, zoom) still owns its click.
+  assert.equal(
+    canvasGestureFor({
+      insideCanvas: true,
+      interactive: true,
+      button: 0,
+      space: false,
+      tool: 'hand',
+    }),
+    'pan'
+  );
+  assert.equal(
+    canvasGestureFor({
+      insideCanvas: true,
+      interactive: true,
+      controls: true,
+      button: 0,
+      space: false,
+      tool: 'hand',
+    }),
+    'none'
+  );
+  // Space is a spring-loaded hand: it pans over a card too.
+  assert.equal(
+    canvasGestureFor({ insideCanvas: true, interactive: true, button: 0, space: true }),
+    'pan'
+  );
+  // The select tool keeps the marquee on empty canvas.
+  assert.equal(
+    canvasGestureFor({
+      insideCanvas: true,
+      interactive: false,
+      button: 0,
+      space: false,
+      tool: 'select',
+    }),
+    'marquee'
   );
 });
 

@@ -556,6 +556,9 @@ export function scopeTasks(
     if (event.kind !== 'TasksUpdated') continue;
     const tasks = event.payload.tasks;
     if (!Array.isArray(tasks)) return [];
+    // The agent clears the list when the turn ends; keep the last real list so
+    // the pinned tasks sticker does not vanish one second after the final step.
+    if (!tasks.length) continue;
     return tasks
       .map((task) => {
         const value = record(task);

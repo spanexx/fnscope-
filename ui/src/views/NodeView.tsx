@@ -8,6 +8,7 @@ import {
   buildBoundaryView,
   buildNodeView,
   canvasGestureFor,
+  type CanvasTool,
   clampZoom,
   fitCanvas,
   isLeafFunction,
@@ -296,6 +297,8 @@ export default function NodeView({
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [dragging, setDragging] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  /** Persistent canvas tool: select draws a marquee, hand pans anywhere. */
+  const [tool, setTool] = useState<CanvasTool>('select');
   const [hover, setHover] = useState<{ fn: FnRecord; rect: Rect } | null>(null);
   const [focusIds, setFocusIds] = useState<string[]>([]);
   const [transient, setTransient] = useState<TransientDrag | null>(null);
@@ -650,18 +653,55 @@ export default function NodeView({
   };
 
   // Space is the pan modifier, so it must work before the first pointer down.
+  // The same listener owns the single-key canvas tools; typing targets and the
+  // assistant composer are excluded so a shortcut never eats a keystroke.
   useEffect(() => {
     const typing = (target: EventTarget | null) => {
       const element = target as HTMLElement | null;
       if (!element) return false;
       const tag = element.tagName.toLowerCase();
-      return tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable;
+      return (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        element.isContentEditable ||
+        Boolean(element.closest('#fnscope-assistant-panel, [data-assistant-composer]'))
+      );
     };
     const down = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' || typing(event.target)) return;
-      event.preventDefault();
-      spaceRef.current = true;
-      setSpaceHeld(true);
+      if (typing(event.target)) return;
+      if (event.code === 'Space') {
+        event.preventDefault();
+        spaceRef.current = true;
+        setSpaceHeld(true);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) {
+        if (event.key === '0') {
+          event.preventDefault();
+          const element = viewportRef.current;
+          if (!element) return;
+          const rect = element.getBoundingClientRect();
+          setHover(null);
+          userAdjusted.current = true;
+          setTransform((current) =>
+            zoomAtPoint(current, 1, rect.width / 2, rect.height / 2)
+          );
+        }
+        return;
+      }
+      if (event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 'v') {
+        setTool('select');
+      } else if (key === 'h' || key === 's') {
+        setTool('hand');
+      } else if (key === 'f') {
+        fit();
+      } else if (key === 'escape') {
+        setFocusIds([]);
+        setTool('select');
+      }
     };
     const up = (event: KeyboardEvent) => {
       if (event.code !== 'Space') return;
@@ -674,18 +714,21 @@ export default function NodeView({
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
-  }, []);
+  }, [fit]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     const insideCanvas = target instanceof Node && event.currentTarget.contains(target);
+    // Controls own their click in every tool; cards yield to the hand tool.
+    const controls = Boolean(
+      target.closest('[data-node-popover]') ||
+        target.closest('[data-zoom-controls]') ||
+        target.closest('[data-canvas-toolbar]')
+    );
     const interactive = Boolean(
       target.closest('[data-node-card]') ||
         target.closest('[data-schema-card]') ||
         target.closest('[data-draft-card]') ||
-        target.closest('[data-node-popover]') ||
-        target.closest('[data-zoom-controls]') ||
-        target.closest('[data-canvas-toolbar]') ||
         // A wire's hit area is a real SVG path; it owns its click, not a marquee.
         target.tagName.toLowerCase() === 'path' ||
         target.tagName.toLowerCase() === 'text'
@@ -693,8 +736,10 @@ export default function NodeView({
     const gesture = canvasGestureFor({
       insideCanvas,
       interactive,
+      controls,
       button: event.button,
       space: spaceRef.current,
+      tool,
     });
     if (gesture === 'none') return;
     if (gesture === 'pan') {
@@ -911,14 +956,14 @@ export default function NodeView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {schemaEnabled && !boundaryActive ? (
             <>
-              <Button size="sm" variant="secondary" onClick={onAddSchema}>
+              <Button size="sm" variant="secondary" onClick={onAddSchema} className="whitespace-nowrap">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Schema
               </Button>
-              <Button size="sm" variant="secondary" onClick={onAddDraft}>
+              <Button size="sm" variant="secondary" onClick={onAddDraft} className="whitespace-nowrap">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Draft
               </Button>
@@ -929,6 +974,7 @@ export default function NodeView({
                   onClick={arrange}
                   title="Recompute the left-to-right swimlanes and persist them"
                   data-auto-arrange
+                  className="whitespace-nowrap"
                 >
                   <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
                   Auto-Arrange
@@ -940,6 +986,7 @@ export default function NodeView({
                   variant="secondary"
                   onClick={onGenerateCode}
                   data-generate-button
+                  className="whitespace-nowrap"
                 >
                   <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Generate Code
@@ -1004,7 +1051,11 @@ export default function NodeView({
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
         className={`relative mt-3 min-h-0 flex-1 overflow-hidden border border-line bg-bg ${
-          dragging ? 'cursor-grabbing' : spaceHeld ? 'cursor-grab' : 'cursor-crosshair'
+          dragging
+            ? 'cursor-grabbing'
+            : tool === 'hand' || spaceHeld
+              ? 'cursor-grab'
+              : 'cursor-default'
         }`}
         style={{
           touchAction: 'none',
@@ -1298,6 +1349,45 @@ export default function NodeView({
             </div>
           </div>
         ) : null}
+
+        <div
+          data-canvas-toolbar
+          role="toolbar"
+          aria-label="Canvas tools"
+          className="absolute left-3 top-3 z-20 flex items-center gap-0.5 border border-line-strong bg-panel/95 p-0.5 shadow-lg"
+        >
+          {(
+            [
+              ['select', 'Select', 'V'],
+              ['hand', 'Pan', 'H'],
+            ] as const
+          ).map(([value, label, key]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setTool(value)}
+              aria-pressed={tool === value}
+              title={`${label} (${key})`}
+              className={`flex h-7 items-center gap-1 px-1.5 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                tool === value
+                  ? 'bg-accent/15 text-accent'
+                  : 'text-muted hover:bg-raised hover:text-ink'
+              }`}
+            >
+              {label}
+              <kbd className="font-mono text-[9px] text-faint">[{key}]</kbd>
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={fit}
+            title="Fit the graph (F)"
+            className="flex h-7 items-center gap-1 px-1.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            Fit
+            <kbd className="font-mono text-[9px] text-faint">[F]</kbd>
+          </button>
+        </div>
 
         <div
           data-zoom-controls

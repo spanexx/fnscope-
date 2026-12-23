@@ -1,0 +1,38 @@
+Node view tools - GRILL (locked)
+
+Status: Locked
+Date: 2026-12-23
+Source: operator prompt (2026-12-23), Node view tool switching + keyboard navigation.
+Slug: node-view-tools
+
+Goal: select/hand tool switching, canvas panning and keyboard navigation in Node view.
+
+Questions asked and locked answers
+
+Q: What is the Space key?
+A: Spring-loaded hand: it pans while held, even over cards, and restores the previous tool.
+WHY: the operator asked for temporary pan without changing the persistent tool.
+SOURCE: operator prompt, section 1.
+
+Q: Does the hand tool still let cards be clicked?
+A: A card click is a pan start in hand mode; only controls (popover, toolbar, zoom)
+    keep their click. Select mode is unchanged.
+WHY: "dragging anywhere on the canvas (even over nodes) pans".
+SOURCE: operator prompt; canvasGestureFor tests.
+
+Q: Which shortcuts ship first?
+A: V (select), H (hand, S alias), F (fit), Esc (clear focus + select), Ctrl/Cmd+0
+    (100% zoom); Space hold and middle-click pan already existed.
+WHY: these are the self-contained tool-mode slice; the graph-navigation table is a
+    separate slice.
+SOURCE: operator prompt, section 1.
+
+Q: Where do shortcuts apply?
+A: On the window, except when focus is in input/textarea/select/contenteditable or the
+    assistant panel/composer.
+WHY: typing must never trigger canvas tools.
+SOURCE: operator prompt, section 2 "Guard keyboard listeners".
+
+Open items
+- Shift+2 (center selection), Shift+1 alias, F6 focus zones, arrow/Tab traversal,
+  selection history, G-combos, and the `?` cheat sheet are not implemented yet.
