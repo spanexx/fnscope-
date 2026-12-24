@@ -229,7 +229,7 @@ Binary name `fnscope`. Clap derive (the derived top-level struct is named `FnSco
 fnscope scan <TARGET_DIR> [--out DIR] [--enrich] [--model NAME] [--include GLOB]... [--exclude GLOB]...
 fnscope [TARGET_DIR] | fnscope open [TARGET_DIR] [--port 4310] [--host 127.0.0.1] [--no-watch] [--invoke simulate|node|python|go|rust]
 ```
-Default out `.fnscope`, default port 4310. `open` scans first, then serves; watcher polls a directory fingerprint every 500ms and rescans on change. Print concise progress lines. Exit non-zero with a readable error on failure.
+Default out `.fnscope`, default port 4310. `open` scans first, then serves; watcher polls a directory fingerprint every 750ms and rescans on change. Print concise progress lines. Exit non-zero with a readable error on failure.
 
 ## 7. Directories owned by orchestrator (do not edit)
 
