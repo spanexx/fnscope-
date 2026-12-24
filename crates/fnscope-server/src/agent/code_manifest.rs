@@ -37,22 +37,33 @@ const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint and mess
 - SDK: `fnscope.<ns>.<tool>(args)`->`data`; `fnscope.call(name,args)`; `fnscope.list()`->`[{name,mutating,summary}]`; `fnscope.index`.";
 
 /// Renders the complete `code.run` description: terse usage rules plus the
-/// auto-generated compact typed signature index.
-pub(crate) fn code_run_description(registry: &ToolRegistry, mode: &str) -> String {
+/// auto-generated compact typed signature index filtered by the session allowlist.
+pub(crate) fn code_run_description(
+    registry: &ToolRegistry,
+    mode: &str,
+    allowed_tools: &[String],
+) -> String {
     let intro = if crate::agent::mode::is_plan_mode(mode) {
         PLAN_INTRO
     } else {
         BUILD_INTRO
     };
-    format!("{intro}\n\n{CALL_RULES}\n\n{}", signature_index(registry))
+    format!(
+        "{intro}\n\n{CALL_RULES}\n\n{}",
+        signature_index(registry, allowed_tools)
+    )
 }
 
 /// One line per executable tool, grouped by namespace and sorted by name.
-pub(crate) fn signature_index(registry: &ToolRegistry) -> String {
+///
+/// When `allowed_tools` is non-empty only tools admitted by it are rendered;
+/// the gate still enforces the same allowlist before dispatch.
+pub(crate) fn signature_index(registry: &ToolRegistry, allowed_tools: &[String]) -> String {
     let mut specs: Vec<ToolSpec> = registry
         .specs()
         .into_iter()
         .filter(|spec| registry.is_executable(&spec.name))
+        .filter(|spec| crate::agent::permission::tool_allowed(allowed_tools, &spec.name))
         .collect();
     specs.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     let mut lines: Vec<String> = vec![INDEX_HEADER.to_owned()];
@@ -492,7 +503,7 @@ mod tests {
     #[test]
     fn every_executable_tool_appears_exactly_once() {
         let registry = test_registry();
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         let mut executable = 0;
         for spec in registry.specs() {
             if !registry.is_executable(&spec.name) {
@@ -506,13 +517,13 @@ mod tests {
         // A spec with no handler is advertised but never callable from a script.
         let mut registry = test_registry();
         registry.register_spec(ToolSpec::object("ghost.tool", "Not executed", &[]));
-        assert!(!signature_index(&registry).contains("ghost.tool"));
+        assert!(!signature_index(&registry, &[]).contains("ghost.tool"));
     }
 
     #[test]
     fn top_level_parameters_match_the_input_schema_exactly() {
         let registry = test_registry();
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         for spec in registry.specs() {
             if !registry.is_executable(&spec.name) {
                 continue;
@@ -537,9 +548,9 @@ mod tests {
     #[test]
     fn description_fits_the_six_kilobyte_budget() {
         let registry = test_registry();
-        let index_chars = signature_index(&registry).chars().count();
+        let index_chars = signature_index(&registry, &[]).chars().count();
         for mode in ["build", "plan"] {
-            let text = code_run_description(&registry, mode);
+            let text = code_run_description(&registry, mode, &[]);
             let chars = text.chars().count();
             assert!(
                 chars <= 6_000,
@@ -561,7 +572,7 @@ mod tests {
     #[test]
     fn mutating_and_ui_tools_are_marked_and_plan_mode_blocks_mutations() {
         let mut registry = test_registry();
-        let build = code_run_description(&registry, "build");
+        let build = code_run_description(&registry, "build", &[]);
         assert!(build.contains("(build"));
         // `blocked` may appear as a return field; only the plan-mode denial is absent.
         assert!(!build.contains("`[mut]` blocked"));
@@ -577,10 +588,10 @@ mod tests {
         // Frontend origin is marked even without a ui./app. prefix.
         let spec = registry.spec("workspace.applyFix").expect("spec").clone();
         registry.register_frontend_executor("workspace.applyFix", Box::new(DummyTool { spec }));
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         assert!(line_for(&index, "workspace.applyFix").ends_with("[ui]"));
 
-        let plan = code_run_description(&registry, "plan");
+        let plan = code_run_description(&registry, "plan", &[]);
         assert!(plan.contains("(plan"));
         assert!(plan.contains("blocked"));
         // Signatures stay visible in plan mode; only execution is denied.
@@ -589,7 +600,7 @@ mod tests {
             line_for(&plan, "blueprint.listSchemas").starts_with("fnscope.blueprint.listSchemas()")
         );
         // Mode spelling is normalized at the shared helper, not by exact match.
-        assert_eq!(code_run_description(&registry, " PLAN "), plan);
+        assert_eq!(code_run_description(&registry, " PLAN ", &[]), plan);
     }
 
     #[test]
@@ -602,7 +613,7 @@ mod tests {
                 parameters: json!({ "type": "object" }),
             },
         }));
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         assert!(index.lines().any(|line| line == "fnscope.empty.tool()"));
     }
 
@@ -616,7 +627,7 @@ mod tests {
                 &[("alpha", "string", true), ("beta", "number", false)],
             ),
         }));
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         assert!(index.contains("fnscope.zz.synthetic({alpha:str,beta?:num})"));
     }
 
@@ -644,7 +655,7 @@ mod tests {
                 }),
             },
         }));
-        let line = line_for(&signature_index(&registry), "demo.shape").to_owned();
+        let line = line_for(&signature_index(&registry, &[]), "demo.shape").to_owned();
         assert!(line.contains("tags?:str[]"), "{line}");
         assert!(line.contains(r#"mode:"a"|"b""#), "{line}");
         assert!(line.contains("either?:str|num"), "{line}");
@@ -656,7 +667,7 @@ mod tests {
     #[test]
     fn nested_payloads_the_model_must_author_stay_visible() {
         let registry = test_registry();
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
 
         let schema = line_for(&index, "blueprint.upsertSchema");
         for needle in [
@@ -699,7 +710,7 @@ mod tests {
     #[test]
     fn return_hints_name_the_wrapped_payloads() {
         let registry = test_registry();
-        let index = signature_index(&registry);
+        let index = signature_index(&registry, &[]);
         let cases: [(&str, &[&str]); 11] = [
             ("blueprint.listSchemas", &["->{schemas:Schema[]}"]),
             ("blueprint.listDrafts", &["->{drafts:Draft[]}"]),
@@ -743,8 +754,8 @@ mod tests {
     #[test]
     fn order_is_deterministic_and_grouped_by_namespace() {
         let registry = test_registry();
-        let first = signature_index(&registry);
-        assert_eq!(first, signature_index(&registry));
+        let first = signature_index(&registry, &[]);
+        assert_eq!(first, signature_index(&registry, &[]));
         let position = |name: &str| {
             let needle = format!("fnscope.{name}(");
             first
@@ -758,5 +769,21 @@ mod tests {
         // Dotless tools share the `core` group between the namespaces.
         assert!(position("blueprint.upsertSchema") < position("task"));
         assert!(position("task") < position("terminal.run"));
+    }
+
+    #[test]
+    fn allowlist_filters_the_signature_index() {
+        let registry = test_registry();
+        let all = signature_index(&registry, &[]);
+        assert!(all.contains("fnscope.workspace.read_file("));
+        assert!(all.contains("fnscope.workspace.write_file("));
+        let allowed = signature_index(&registry, &["workspace.read_file".to_owned()]);
+        assert!(allowed.contains("fnscope.workspace.read_file("));
+        assert!(!allowed.contains("fnscope.workspace.write_file("));
+        assert!(!allowed.contains("fnscope.blueprint.upsertSchema("));
+        let alias = signature_index(&registry, &["fnscope_workspace_read_file".to_owned()]);
+        assert!(alias.contains("fnscope.workspace.read_file("));
+        let unknown = signature_index(&registry, &["no.such.tool".to_owned()]);
+        assert_eq!(unknown.lines().count(), 1);
     }
 }

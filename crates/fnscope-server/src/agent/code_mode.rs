@@ -79,6 +79,10 @@ pub(crate) struct CodeContext {
     pub(crate) project_scope_id: String,
     /// True for stateless callers (MCP/REST) that never have an approval UI.
     pub(crate) headless: bool,
+    /// Per-session allowlist for nested calls; empty allows every tool.
+    pub(crate) allowed_tools: Vec<String>,
+    /// Hard read-only flag applied to every nested call.
+    pub(crate) read_only: bool,
 }
 
 /// One `code.run` handler: the model writes a script, the host keeps the keys.
@@ -116,6 +120,8 @@ impl CodeTool {
         let mode = crate::agent::mode::normalize_mode(mode);
         let mut context = context;
         context.access = crate::agent::mode::normalize_access(&context.access);
+        context.allowed_tools =
+            crate::agent::permission::normalize_allowed_tools(&context.allowed_tools);
         let nested = Arc::new(build_nested_registry(
             scope_id, &root, &terminal, &store, &mode, &ui, &cancel,
         ));
@@ -163,7 +169,8 @@ impl CodeTool {
                 Arc::clone(&self.store),
                 &self.context.session_id,
                 self.context.headless,
-            ),
+            )
+            .with_policy(&self.context.allowed_tools, self.context.read_only),
             store: Arc::clone(&self.store),
             session_id: self.context.session_id.clone(),
             scope_id: self.scope_id.clone(),
@@ -171,6 +178,7 @@ impl CodeTool {
             tracer: Arc::clone(tracer),
             run_id: run_id.to_owned(),
             mode: self.mode.clone(),
+            allowed_tools: self.context.allowed_tools.clone(),
             seq: 0,
             calls: Vec::new(),
             needs_rescan: false,
@@ -235,7 +243,7 @@ impl CodeTool {
 
 impl Tool for CodeTool {
     fn spec(&self) -> ToolSpec {
-        code_run_spec(&self.nested, &self.mode)
+        code_run_spec(&self.nested, &self.mode, &self.context.allowed_tools)
     }
 
     fn execute(&self, call: &ToolCall) -> ToolResult {
@@ -393,10 +401,18 @@ fn build_nested_registry(
 ///
 /// Shared with the MCP bridge so both hosts advertise the exact same tool; the
 /// description is generated from the live registry so it can never drift.
-pub(crate) fn code_run_spec(registry: &ToolRegistry, mode: &str) -> ToolSpec {
+pub(crate) fn code_run_spec(
+    registry: &ToolRegistry,
+    mode: &str,
+    allowed_tools: &[String],
+) -> ToolSpec {
     ToolSpec {
         name: CODE_TOOL_NAME.to_owned(),
-        description: crate::agent::code_manifest::code_run_description(registry, mode),
+        description: crate::agent::code_manifest::code_run_description(
+            registry,
+            mode,
+            allowed_tools,
+        ),
         parameters: json!({
             "type": "object",
             "properties": {
@@ -539,6 +555,8 @@ struct CodeRunHost {
     run_id: String,
     /// `plan` or `build`, used to filter the SDK listing.
     mode: String,
+    /// Normalized per-session allowlist; empty shows every executable tool.
+    allowed_tools: Vec<String>,
     /// Monotonic nested-call counter.
     seq: usize,
     /// Compact call log returned to the model.
@@ -571,6 +589,9 @@ impl CodeRunHost {
             let mut tools: Vec<Value> = known
                 .iter()
                 .filter(|name| self.registry.is_executable(name.as_str()))
+                .filter(|name| {
+                    crate::agent::permission::tool_allowed(&self.allowed_tools, name.as_str())
+                })
                 // Plan mode never offers a statically mutating tool to the
                 // script. The listing is schema-only and has no call args, so
                 // the static marker stays conservative: arg-dependent reads
@@ -606,6 +627,20 @@ impl CodeRunHost {
             let requested = args.get("name").and_then(Value::as_str).unwrap_or("");
             let canonical =
                 resolve_tool_name(requested, &known).unwrap_or_else(|| requested.to_owned());
+            if !crate::agent::permission::tool_allowed(&self.allowed_tools, &canonical) {
+                return Ok(response_payload(
+                    false,
+                    Value::Null,
+                    Some(tool_error(
+                        "not_found",
+                        format!("unknown tool `{requested}`"),
+                        requested,
+                        "unknown tool",
+                        None,
+                        Value::Null,
+                    )),
+                ));
+            }
             return Ok(match self.registry.spec(&canonical) {
                 Some(spec) => response_payload(true, describe_spec(spec), None),
                 None => response_payload(
@@ -2071,6 +2106,94 @@ mod tests {
     }
 
     #[test]
+    fn allowlist_filters_the_index_listing_and_denies_other_tools() {
+        let harness = CodeHarness::build_with_policy(
+            "build",
+            "full",
+            &["workspace.read_file", "blueprint.listSchemas"],
+            false,
+        );
+        std::fs::write(harness.root.join("src/greet.ts"), "export const a = 1;\n").expect("seed");
+        let description = harness.tool.spec().description;
+        assert!(
+            description.contains("fnscope.workspace.read_file("),
+            "{description}"
+        );
+        assert!(
+            !description.contains("fnscope.workspace.write_file("),
+            "allowlist exclusion must hide write_file from the signature index"
+        );
+        assert!(!description.contains("fnscope.blueprint.upsertSchema("));
+        let result = harness.run(
+            "const listed = await fnscope.list();
+             const names = listed.map((tool) => tool.name);
+             let readWorked = false;
+             try { await fnscope.workspace.read_file({ path: 'src/greet.ts' }); readWorked = true; }
+             catch (error) { readWorked = error.kind; }
+             let denied = null;
+             try { await fnscope.workspace.write_file({ path: 'src/blocked.ts', content: 'x' }); }
+             catch (error) { denied = { kind: error.kind, tool: error.tool, message: error.message }; }
+             let described = null;
+             try { await fnscope.describe('workspace.write_file'); }
+             catch (error) { described = error.kind; }
+             const allowedShape = await fnscope.describe('workspace.read_file');
+             return { names, readWorked, denied, described, allowedShape: allowedShape.name };",
+        );
+        assert!(result.ok, "{}: {}", result.summary, result.data);
+        let outcome = &result.data["result"];
+        assert_eq!(
+            outcome["names"],
+            json!(["blueprint.listSchemas", "workspace.read_file"])
+        );
+        assert_eq!(outcome["readWorked"], true);
+        assert_eq!(outcome["denied"]["kind"], "permission");
+        assert_eq!(outcome["denied"]["tool"], "workspace.write_file");
+        assert!(outcome["denied"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("permission denied"));
+        assert_eq!(outcome["described"], "not_found");
+        assert_eq!(outcome["allowedShape"], "workspace.read_file");
+        assert!(!harness.root.join("src/blocked.ts").exists());
+        let _ = std::fs::remove_dir_all(&harness.root);
+    }
+
+    #[test]
+    fn read_only_blocks_mutations_and_native_shells_under_full_access() {
+        let harness = CodeHarness::build_with_policy("build", "full", &[], true);
+        let result = harness.run(
+            "let readWorked = false;
+             let listed = await fnscope.workspace.list_dir({ path: '.' });
+             const readOk = Array.isArray(listed.entries);
+             let denied = [];
+             for (const [tool, args] of [
+               ['workspace.write_file', { path: 'src/blocked.ts', content: 'x' }],
+               ['terminal.run', { command: 'echo should-not-run' }],
+               ['bash', { command: 'echo should-not-run' }],
+               ['edit', { path: 'src/greet.ts' }],
+             ]) {
+               try { await fnscope.call(tool, args); denied.push('ran'); }
+               catch (error) { denied.push(error.kind + ':' + error.tool); }
+             }
+             return { readOk, denied };",
+        );
+        assert!(result.ok, "{}: {}", result.summary, result.data);
+        let outcome = &result.data["result"];
+        assert_eq!(outcome["readOk"], true);
+        assert_eq!(
+            outcome["denied"],
+            json!([
+                "permission:workspace.write_file",
+                "permission:terminal.run",
+                "permission:bash",
+                "permission:edit"
+            ])
+        );
+        assert!(!harness.root.join("src/blocked.ts").exists());
+        let _ = std::fs::remove_dir_all(&harness.root);
+    }
+
+    #[test]
     fn limited_access_without_a_live_ui_fails_closed_as_permission_unavailable() {
         let _sse = sse_lock();
         let harness = CodeHarness::build("build", "limited");
@@ -2367,6 +2490,16 @@ mod tests {
     impl CodeHarness {
         /// Builds an isolated harness for one policy.
         fn build(mode: &str, access: &str) -> Self {
+            Self::build_with_policy(mode, access, &[], false)
+        }
+
+        /// Builds a harness with a per-session allowlist and hard read-only flag.
+        fn build_with_policy(
+            mode: &str,
+            access: &str,
+            allowed_tools: &[&str],
+            read_only: bool,
+        ) -> Self {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -2384,6 +2517,10 @@ mod tests {
                 .expect("scope");
             let ui: Arc<dyn UiBridgeTransport> =
                 Arc::new(MockBridge::new(Vec::<MockResponse>::new()));
+            let allowed_tools: Vec<String> = allowed_tools
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
             let tool = CodeTool::new(
                 &scope_id,
                 root.clone(),
@@ -2398,6 +2535,8 @@ mod tests {
                     rescan: None,
                     project_scope_id: String::new(),
                     headless: false,
+                    allowed_tools,
+                    read_only,
                 },
             );
             Self {

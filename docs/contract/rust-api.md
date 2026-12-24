@@ -1805,6 +1805,18 @@ it). Mode and access spellings are normalized case- and whitespace-insensitively
 (`agent::mode::is_plan_mode` / `is_limited_access`), so `" PLAN "` and `" LIMITED "` choose the
 same policy as their lowercase forms.
 
+Per-session policy is applied through `ServerPermission::with_policy(&allowed_tools, read_only)`.
+An empty allowlist admits every tool; a non-empty set admits only listed tools, matching canonical
+dotted names and the `fnscope_`/underscore spellings used by MCP and OpenCode. The hard read-only
+flag denies every mutating tool (through the argument-aware shared classifier) and native
+shell/edit (`shell`, `bash`, `edit`, `write`, `patch`) even under full access or a remembered
+"Always" rule. Both denials surface as the typed `permission` error naming the tool. `TurnInput`,
+`CodeContext` and `McpContext` carry the fields into the built-in turn, delegated children, nested
+Code Mode calls and the stateless MCP/REST bridge. When an allowlist is set, Code Mode's signature
+index, `fnscope.list()` and `fnscope.describe()` expose only allowed tools (the outer `code.run`
+entry stays exempt so nested calls can still be evaluated); the gate enforces the same allowlist
+before dispatch.
+
 When a server-owned tool evaluates to `ask`, the gate reports whether a UI stream can answer it
 (`PermissionGate::can_prompt`; `ServerPermission::approvals_available()` requires a live SSE
 stream attached for that gate's assistant session and is false for headless/stateless callers).
@@ -3087,7 +3099,8 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   and Stage prompt.
 - The LLM watcher wake in an isolated persistent session, presence-aware countdown,
   auto-continue dispatch and multi-watcher veto are the next item; the read-only
-  policy for that wake is plan mode plus limited access.
+  policy for that wake is plan mode plus limited access, with the session's hard
+  read-only flag and profile allowlist enforced by `ServerPermission` (§32).
 
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 

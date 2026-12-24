@@ -59,6 +59,10 @@ pub struct McpContext {
     pub mode: String,
     /// Access level for calls that carry none (`full` for the stateless MCP route).
     pub access: String,
+    /// Per-session allowlist; empty allows every tool.
+    pub allowed_tools: Vec<String>,
+    /// Hard read-only flag applied to every call and nested script call.
+    pub read_only: bool,
     /// Coordinator that syncs Code Mode file mutations back into the graph.
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
@@ -98,7 +102,11 @@ fn tool_entry(spec: &ToolSpec) -> Value {
 pub fn list_tools(ctx: &McpContext) -> Value {
     if ctx.tool_mode == "code" {
         let registry = ctx.registry();
-        return json!({ "tools": [tool_entry(&code_run_spec(&registry, &ctx.mode))] });
+        return json!({ "tools": [tool_entry(&code_run_spec(
+            &registry,
+            &ctx.mode,
+            &ctx.allowed_tools
+        ))] });
     }
     let registry = ctx.registry();
     let tools: Vec<Value> = registry
@@ -185,7 +193,8 @@ pub fn call_tool_with_mode_access(
         Arc::clone(&ctx.store),
         &ctx.session_id,
         true,
-    );
+    )
+    .with_policy(&ctx.allowed_tools, ctx.read_only);
     let mut observer = NoopObserver;
     let mut dispatcher =
         ToolDispatcher::new(&registry, &mut gate, &mut observer).with_scope(&ctx.tool_scope_id);
@@ -268,6 +277,8 @@ fn call_code_tool(
             rescan: ctx.rescan.clone(),
             project_scope_id: ctx.scope_id.clone(),
             headless: true,
+            allowed_tools: ctx.allowed_tools.clone(),
+            read_only: ctx.read_only,
         },
     );
     let started = std::time::Instant::now();
@@ -475,6 +486,8 @@ mod tests {
             session_id: String::new(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         }
     }
@@ -520,6 +533,76 @@ mod tests {
             rejected["error"]["kind"], "permission_unavailable",
             "{rejected}"
         );
+    }
+
+    #[test]
+    fn allowlist_and_read_only_apply_over_the_stateless_mcp_route() {
+        let root = temp_dir("policy-gate");
+        std::fs::write(root.join("hello.txt"), "hello").expect("fixture");
+        let mut ctx = test_context(&root, "mcp");
+        ctx.allowed_tools = vec!["workspace.list_dir".to_owned()];
+        let allowed = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(allowed["ok"], true, "{allowed}");
+        for name in ["workspace.write_file", "workspace.read_file"] {
+            let args = if name == "workspace.read_file" {
+                json!({ "path": "hello.txt" })
+            } else {
+                json!({ "path": "hello.txt", "content": "x" })
+            };
+            let denied = call_tool_with_mode_access(&ctx, name, args, Some("build"), Some("full"));
+            assert_eq!(denied["ok"], false, "{name}: {denied}");
+            assert_eq!(denied["error"]["kind"], "permission", "{name}: {denied}");
+            assert_eq!(denied["tool"], name, "{name}: {denied}");
+            assert!(denied["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&format!("permission denied: {name}")));
+        }
+        ctx.allowed_tools = Vec::new();
+        ctx.read_only = true;
+        let mutated = call_tool_with_mode_access(
+            &ctx,
+            "workspace.write_file",
+            json!({ "path": "src/new.ts", "content": "x" }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(mutated["ok"], false, "{mutated}");
+        assert_eq!(mutated["error"]["kind"], "permission", "{mutated}");
+        assert!(!root.join("src/new.ts").exists());
+        let read = call_tool_with_mode_access(
+            &ctx,
+            "workspace.list_dir",
+            json!({ "path": "." }),
+            Some("build"),
+            Some("full"),
+        );
+        assert_eq!(read["ok"], true, "{read}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn code_mode_description_hides_tools_outside_the_allowlist() {
+        let root = temp_dir("code-policy");
+        let mut ctx = test_context(&root, "code");
+        ctx.allowed_tools = vec!["workspace.read_file".to_owned()];
+        let listed = list_tools(&ctx);
+        let description = listed["tools"][0]["description"].as_str().unwrap_or("");
+        assert!(
+            description.contains("fnscope.workspace.read_file("),
+            "{description}"
+        );
+        assert!(
+            !description.contains("fnscope.workspace.write_file("),
+            "{description}"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -633,6 +716,8 @@ mod tests {
             session_id: session.id.clone(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         };
         let init = handle_traced_json_rpc(
@@ -739,6 +824,8 @@ mod tests {
             session_id: String::new(),
             mode: "build".to_owned(),
             access: "full".to_owned(),
+            allowed_tools: Vec::new(),
+            read_only: false,
             rescan: None,
         };
         let result = call_tool(&ctx, "ui.switchView", json!({ "view": "map" }));
@@ -762,7 +849,7 @@ mod tests {
         let tools = listed["tools"].as_array().expect("tools");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], CODE_TOOL_NAME);
-        let spec = code_run_spec(&ctx.registry(), &ctx.mode);
+        let spec = code_run_spec(&ctx.registry(), &ctx.mode, &ctx.allowed_tools);
         assert_eq!(tools[0]["description"], spec.description);
         assert_eq!(tools[0]["inputSchema"], spec.parameters);
         let rpc = handle_json_rpc(

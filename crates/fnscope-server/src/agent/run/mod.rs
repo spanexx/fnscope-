@@ -58,6 +58,10 @@ pub struct TurnInput {
     pub mode: String,
     /// `full` or `limited`, applied to the permission policy.
     pub access: String,
+    /// Per-session tool allowlist; empty admits every catalog tool.
+    pub allowed_tools: Vec<String>,
+    /// Hard read-only flag: denies mutations and native shell/edit.
+    pub read_only: bool,
     /// Effective tool interface: `mcp`, `cli`, `both` or `code`.
     pub tool_mode: String,
     /// Model backend shared with the archived layers.
@@ -151,6 +155,8 @@ pub fn run_turn_with_ui(
         rescan: input.rescan.clone(),
         project_scope_id: input.project_scope_id.clone(),
         headless: false,
+        allowed_tools: input.allowed_tools.clone(),
+        read_only: input.read_only,
     });
     // The parent is the only scope that may delegate; children get no `task`
     // tool, so delegation depth is exactly one.
@@ -169,12 +175,16 @@ pub fn run_turn_with_ui(
         ui: Arc::clone(&ui),
         rescan: input.rescan.clone(),
         project_scope_id: input.project_scope_id.clone(),
+        allowed_tools: input.allowed_tools.clone(),
+        read_only: input.read_only,
     });
     let (outcome, wrote, turn_usage) = execute_scope_with_ui(
         &scope_id,
         input.assistant_seq,
         &input.mode,
         &input.access,
+        &input.allowed_tools,
+        input.read_only,
         &input.session_id,
         &input.question,
         &input.scan_root,
@@ -253,6 +263,8 @@ fn execute_scope_with_ui(
     assistant_seq: i64,
     mode: &str,
     access: &str,
+    allowed_tools: &[String],
+    read_only: bool,
     session_id: &str,
     question: &str,
     root: &Path,
@@ -291,7 +303,8 @@ fn execute_scope_with_ui(
     // every other call, including flow steps re-entered through this gate,
     // still evaluates the real plan/access policy.
     let mut gate =
-        ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id);
+        ServerPermission::for_session(scope_id, mode, access, Arc::clone(store), session_id)
+            .with_policy(allowed_tools, read_only);
     let mut code_entry;
     let gate: &mut dyn fnscope_agent::PermissionGate = if tool_mode == "code" {
         code_entry = CodeEntryGate::new(&mut gate);

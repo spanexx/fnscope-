@@ -2331,6 +2331,8 @@ fn mcp_context(
         session_id,
         mode,
         access: "full".to_owned(),
+        allowed_tools: Vec::new(),
+        read_only: false,
         rescan: Some(Arc::clone(&state.rescan)),
     })
 }
@@ -3536,6 +3538,8 @@ async fn answer_in_scope(
                 image: image.clone(),
                 mode: mode.to_owned(),
                 access: access.to_owned(),
+                allowed_tools: Vec::new(),
+                read_only: false,
                 // The same effective value the guidance and OpenCode runtime see,
                 // so a saved `code` selection reaches the built-in registry.
                 tool_mode: state.opencode.tool_mode(),

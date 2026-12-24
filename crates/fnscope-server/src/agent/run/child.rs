@@ -17,6 +17,10 @@ pub(super) struct ChildHarness {
     pub(super) root: PathBuf,
     /// Access level inherited from the parent turn.
     pub(super) access: String,
+    /// Per-session tool allowlist inherited from the parent turn.
+    pub(super) allowed_tools: Vec<String>,
+    /// Hard read-only flag inherited from the parent turn.
+    pub(super) read_only: bool,
     /// Shared shell registry for child commands.
     pub(super) terminal: Arc<crate::terminal::SessionRegistry>,
     /// Same model backend as the parent.
@@ -62,6 +66,8 @@ impl ExternalHarness for ChildHarness {
             self.parent_seq,
             mode,
             &self.access,
+            &self.allowed_tools,
+            self.read_only,
             &self.session_id,
             &request.prompt,
             &self.root,

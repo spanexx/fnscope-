@@ -85,6 +85,10 @@ pub struct ServerPermission {
     rules: Vec<(String, String)>,
     /// Detached headless callers (MCP/REST) have no UI stream to answer an ask.
     headless: bool,
+    /// Per-session allowlist; empty allows every tool.
+    allowed_tools: Vec<String>,
+    /// Hard read-only flag: denies every mutating tool and native shell/edit.
+    read_only: bool,
 }
 
 impl ServerPermission {
@@ -98,6 +102,8 @@ impl ServerPermission {
             store: None,
             rules: Vec::new(),
             headless: false,
+            allowed_tools: Vec::new(),
+            read_only: false,
         }
     }
 
@@ -136,7 +142,21 @@ impl ServerPermission {
             store: Some(store),
             rules,
             headless,
+            allowed_tools: Vec::new(),
+            read_only: false,
         }
+    }
+
+    /// Applies a per-session allowlist and hard read-only flag to this gate.
+    ///
+    /// An empty allowlist keeps every tool allowed; a non-empty set admits only
+    /// the listed tools (accepting canonical dotted, `fnscope_` and underscore
+    /// spellings). Read-only denies every mutating tool and native shell/edit
+    /// even under full access or a remembered "Always" rule.
+    pub fn with_policy(mut self, allowed_tools: &[String], read_only: bool) -> Self {
+        self.allowed_tools = normalize_allowed_tools(allowed_tools);
+        self.read_only = read_only;
+        self
     }
 
     /// True when an attached UI stream can receive and answer an approval prompt.
@@ -262,6 +282,14 @@ impl PermissionGate for ServerPermission {
                 return Effect::Deny;
             }
         }
+        // Hard read-only and the per-session allowlist are checked before mode,
+        // access and remembered "Always" rules, so none of them can widen them.
+        if self.read_only && read_only_denied(call) {
+            return Effect::Deny;
+        }
+        if !tool_allowed(&self.allowed_tools, &call.name) {
+            return Effect::Deny;
+        }
         if crate::agent::mode::is_plan_mode(&self.mode) {
             return self.plan(call);
         }
@@ -322,6 +350,45 @@ impl PermissionGate for ServerPermission {
             }
         }
     }
+}
+
+/// Trims allowlist entries and drops blanks; empty means every tool is allowed.
+pub(crate) fn normalize_allowed_tools(allowed_tools: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for entry in allowed_tools {
+        let name = entry.trim();
+        if name.is_empty() || normalized.iter().any(|existing| existing == name) {
+            continue;
+        }
+        normalized.push(name.to_owned());
+    }
+    normalized
+}
+
+/// True when the tool name is admitted by an allowlist; empty admits all.
+pub(crate) fn tool_allowed(allowed_tools: &[String], name: &str) -> bool {
+    if allowed_tools.is_empty() {
+        return true;
+    }
+    let target = allowlist_key(name);
+    allowed_tools
+        .iter()
+        .any(|entry| allowlist_key(entry) == target)
+}
+
+/// Canonical comparison key across dotted, `fnscope_` and underscore spellings.
+fn allowlist_key(name: &str) -> String {
+    let trimmed = name.trim();
+    let unprefixed = trimmed.strip_prefix("fnscope_").unwrap_or(trimmed);
+    unprefixed.replace('.', "_")
+}
+
+/// True when a hard read-only session must never dispatch this call.
+fn read_only_denied(call: &ToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        "shell" | "bash" | "edit" | "write" | "patch"
+    ) || crate::agent::opencode::tool_is_mutating(&call.name, &call.args)
 }
 
 /// Resource compared by a rule: command text, file path or `*`.
@@ -833,6 +900,132 @@ mod tests {
             Effect::Allow
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn allowlist_restricts_tools_and_normalizes_entry_spellings() {
+        let gate = ServerPermission::new("s2", "build").with_policy(
+            &[
+                " workspace.read_file ".to_owned(),
+                "fnscope_workspace_list_dir".to_owned(),
+                String::new(),
+            ],
+            false,
+        );
+        assert_eq!(
+            gate.check(&call("workspace.read_file", json!({ "path": "a" }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call("workspace.list_dir", json!({ "path": "." }))),
+            Effect::Allow
+        );
+        assert_eq!(
+            gate.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Deny
+        );
+        assert_eq!(
+            gate.check(&call("terminal.run", json!({ "command": "echo hi" }))),
+            Effect::Deny
+        );
+        // A remembered "Always" rule cannot widen the allowlist.
+        let mut remembered = ServerPermission::new("s2", "build")
+            .with_policy(&["workspace.read_file".to_owned()], false);
+        remembered
+            .rules
+            .push(("workspace.write_file".to_owned(), "*".to_owned()));
+        assert_eq!(
+            remembered.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Deny
+        );
+        // An empty allowlist keeps the default (every tool allowed).
+        let open = ServerPermission::new("s2", "build").with_policy(&[], false);
+        assert_eq!(
+            open.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Allow
+        );
+    }
+
+    #[test]
+    fn read_only_denies_mutating_and_native_tools_across_access_levels() {
+        for access in ["full", "limited"] {
+            let gate = ServerPermission {
+                access: access.to_owned(),
+                ..ServerPermission::new("s2", "build").with_policy(&[], true)
+            };
+            assert_eq!(
+                gate.check(&call("workspace.read_file", json!({ "path": "a" }))),
+                Effect::Allow,
+                "{access}: read"
+            );
+            assert_eq!(
+                gate.check(&call("workspace.generateCode", json!({ "dryRun": true }))),
+                Effect::Allow,
+                "{access}: dry-run generateCode stays a read"
+            );
+            assert_eq!(
+                gate.check(&call(
+                    "workspace.invokeFn",
+                    json!({ "fnId": "f", "live": false })
+                )),
+                Effect::Allow,
+                "{access}: simulated invokeFn stays a read"
+            );
+            for (name, args) in [
+                (
+                    "workspace.write_file",
+                    json!({ "path": "a", "content": "x" }),
+                ),
+                ("workspace.patch_file", json!({ "path": "a" })),
+                ("terminal.run", json!({ "command": "echo hi" })),
+                ("terminal.send", json!({ "input": "x" })),
+                ("workspace.generateCode", json!({ "dryRun": false })),
+                ("workspace.invokeFn", json!({ "fnId": "f", "live": true })),
+                ("bash", json!({ "command": "echo hi" })),
+                ("edit", json!({ "path": "a" })),
+                ("write", json!({ "path": "a" })),
+                ("patch", json!({ "path": "a" })),
+                ("shell", json!({ "command": "echo hi" })),
+                ("task", json!({})),
+                ("flow.run", json!({})),
+            ] {
+                assert_eq!(
+                    gate.check(&call(name, args)),
+                    Effect::Deny,
+                    "{access}: {name}"
+                );
+            }
+            let mut remembered = gate;
+            remembered
+                .rules
+                .push(("workspace.write_file".to_owned(), "*".to_owned()));
+            assert_eq!(
+                remembered.check(&call(
+                    "workspace.write_file",
+                    json!({ "path": "a", "content": "x" })
+                )),
+                Effect::Deny,
+                "{access}: remembered rule cannot widen read-only"
+            );
+        }
+        // The default gate is unchanged: no allowlist, mutation allowed in full.
+        let default = ServerPermission::new("s2", "build");
+        assert_eq!(
+            default.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Allow
+        );
     }
 
     #[test]
