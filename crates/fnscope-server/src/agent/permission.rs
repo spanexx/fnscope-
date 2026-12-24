@@ -183,6 +183,8 @@ impl ServerPermission {
             "workspace.write_file"
             | "workspace.patch_file"
             | "workspace.applyFix"
+            | "annotation.note"
+            | "annotation.setStatus"
             | "annotation.reply"
             | "annotation.markInProgress" => Effect::Ask,
             "workspace.generateCode" => {
@@ -594,6 +596,8 @@ mod tests {
         // Every mutating catalog tool asks in limited mode, including ones that
         // do not look like file or shell operations.
         for name in [
+            "annotation.note",
+            "annotation.setStatus",
             "annotation.reply",
             "annotation.markInProgress",
             "workspace.applyFix",
@@ -635,6 +639,8 @@ mod tests {
             "workspace.scanProject",
             "workspace.applyFix",
             "workspace.generateCode",
+            "annotation.note",
+            "annotation.setStatus",
             "annotation.reply",
             "annotation.markInProgress",
             "terminal.send",

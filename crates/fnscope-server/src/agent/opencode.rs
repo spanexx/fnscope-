@@ -1623,6 +1623,7 @@ fn canonical_tool_name(tool: &str) -> String {
         ("goal_", "goal"),
         ("skill_", "skill"),
         ("plan_", "plan"),
+        ("annotation_", "annotation"),
     ] {
         if let Some(tail) = rest.strip_prefix(prefix) {
             return format!("{namespace}.{tail}");
@@ -1644,6 +1645,8 @@ pub(crate) fn tool_is_mutating(tool: &str, input: &Value) -> bool {
         | "workspace_applyFix"
         | "terminal_run"
         | "terminal_send"
+        | "annotation_note"
+        | "annotation_setStatus"
         | "annotation_reply"
         | "annotation_markInProgress"
         | "blueprint_upsertSchema"
@@ -3903,8 +3906,10 @@ mod tests {
             "fnscope_workspace_searchFunctions",
             &empty
         ));
-        // These four can change project state even though they look read-only.
+        // These change project state even though some look read-only.
         for name in [
+            "annotation.note",
+            "annotation.setStatus",
             "annotation.reply",
             "annotation.markInProgress",
             "terminal.send",
@@ -3964,6 +3969,14 @@ mod tests {
         );
         assert_eq!(canonical_tool_name("ui_switchView"), "ui.switchView");
         assert_eq!(canonical_tool_name("app_navigate"), "app.navigate");
+        assert_eq!(
+            canonical_tool_name("fnscope_annotation_note"),
+            "annotation.note"
+        );
+        assert_eq!(
+            canonical_tool_name("fnscope_annotation_setStatus"),
+            "annotation.setStatus"
+        );
         assert_eq!(canonical_tool_name("bash"), "bash");
         let label = tool_action_label(
             "fnscope_workspace_write_file",

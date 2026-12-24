@@ -32,10 +32,24 @@ Contract: `docs/contract/rust-api.md` §53
 - [x] Supervisor strip in the assistant panel: enabled watchers, Run check now, verdict
       and findings, Stage prompt (fills the composer, never sends).
 
-## Phase 2-3 (next stack item)
-- [x] LLM watcher wake in an isolated persistent session once the session binding exists,
+## Hardening and Phase 0.6 (feature/watcher-hardening)
+- [x] Phase 0.1-0.5 read-only hardening: canonical mutability classifier, MCP route
+      permission gate, fail-closed approvals, per-session allowlist + hard read-only,
+      Code Mode manifest filtering, contract §32 and drift D-69..D-73/D-78..D-86 closed.
+- [x] Phase 0.6 annotation notes (locked decision): `annotation.note` creates open agent
+      annotations; `annotation.setStatus` and owner-scoped `annotation.markInProgress`
+      move only agent-authored active notes between `open` and `in_progress`; humans keep
+      resolve/dismiss; UI labels `Agent note`; contract §49 and drift D-76 resolved.
+- [x] Phase 1 schema 28 multi-owner sessions: `assistant_sessions.owner_key`, unique
+      `(scope_id, owner_key)`, v27 migration to `main`, owner-aware store APIs, watcher
+      reset deletes its owner session; contract §28.1a/§53; drift D-74 narrowed to Phase 2.
+
+## Phase 2 (next)
+- [ ] LLM watcher wake in the persistent isolated session with Built-in + Code Mode
+      plan, profile engine/model/thinking, allowlist + read-only enforcement, strict
+      verdict parsing, `GET /api/scopes/{id}/findings`, wake only after sealed final,
       presence-aware countdown, auto-continue dispatch, multi-watcher veto, NDJSON parity
-      (`WATCHERS-PLAN.md`).
+      (`PLAN-watcher-implementation.md`, drift D-74 remains open).
 
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.

@@ -2774,7 +2774,11 @@ Annotations (schema 22):
 - `Annotation { id, targetKind, targetId, targetName?, title, body, status, author,
   changeId?, resolvedBy?, createdAt, updatedAt }`; statuses `open | stale | in_progress |
   resolved | dismissed` (`open` + `stale` + `in_progress` are active). `resolvedBy` is
-  only `user` or `apply`; agents can never resolve, dismiss or edit annotations.
+  only `user` or `apply`. Agents may create open annotation notes authored `agent`
+  (`annotation.note`), reply with `planned` proposals, and move only their own notes
+  between `open` and `in_progress` (`annotation.setStatus`/`annotation.markInProgress`),
+  starting from one of those two states; they can never resolve, dismiss or edit annotations, change a
+  user-authored annotation's status, or reopen an agent note closed by a human.
   `AnnotationReply { id, annotationId, author, body, status, changeId?, createdAt }`;
   agent replies must be `status: "planned"` proposals, user replies are `note`.
   `AnnotationCounts { open, stale, inProgress, resolved, dismissed, active }`
@@ -2783,13 +2787,14 @@ Annotations (schema 22):
   open/stale targets move to `in_progress` (UI marks on send, server auto-marks after
   accepting a turn; resolved/dismissed history is never overwritten). Route
   `POST /api/scopes/{id}/annotations/{annotation_id}/in-progress` exists for the UI
-  send path and agent tool `annotation.markInProgress` lets the assistant mark active
-  annotations working; no agent resolve/dismiss tool exists.
+  send path; agent tools `annotation.markInProgress`/`annotation.setStatus` move only
+  the assistant's own active notes; no agent resolve/dismiss tool exists.
 - Store schema 22 adds `annotations` and `annotation_replies` (cascade/forget cleanup),
-  `create_annotation`, `list_annotations(root, Option<filter>)` (`active` includes
-  open+stale), `get_annotation`, `annotation_replies`, `annotation_detail`,
-  `annotation_counts`, `update_annotation`, `set_annotation_status`,
-  `add_annotation_reply`, `link_annotation_change`.
+  `create_annotation`, `create_annotation_note`, `list_annotations(root, Option<filter>)`
+  (`active` includes open+stale), `get_annotation`, `annotation_replies`,
+  `annotation_detail`, `annotation_counts`, `update_annotation`,
+  `set_annotation_status`, `set_annotation_status_by_agent`, `add_annotation_reply`,
+  `link_annotation_change`.
 - HTTP: `GET|POST /api/scopes/{id}/annotations`, `GET|PUT
   /api/scopes/{id}/annotations/{annotation_id}`, `POST .../reply` (user note),
   `POST .../resolve` (explicit user click, resolvedBy user), `POST .../dismiss`,
@@ -2802,11 +2807,13 @@ Annotations (schema 22):
 - Annotation turn guard: `answer_in_scope` detects annotation context (context ref or
   `@annotation`) and the built-in loop registers only `catalog::tools_for_annotation_turn()`
   — read/inspect tools plus `goal.*`/`skill.*`/`plan.*` reads and
-  `annotation.list/get/reply`; workspace writes, schema mutations, terminal runs,
-  scan/generate/invoke, MCP and sub-agent delegation are hard-blocked for that turn.
-  External/OpenCode native `bash` is guarded by the same policy block in prompt
-  context (policy-level, not an OS hard block; stated in docs/UI).
-- Agent tools: `annotation.list`, `annotation.get`, `annotation.reply` (planned only;
+  `annotation.list/get/note/reply/setStatus/markInProgress`; workspace writes, schema
+  mutations, terminal runs, scan/generate/invoke, MCP and sub-agent delegation are
+  hard-blocked for that turn. External/OpenCode native `bash` is guarded by the same
+  policy block in prompt context (policy-level, not an OS hard block; stated in docs/UI).
+- Agent tools: `annotation.list`, `annotation.get`, `annotation.note` (creates an open
+  `agent` note), `annotation.reply` (planned only), `annotation.setStatus` (`open` or
+  `in_progress`, own active notes only), `annotation.markInProgress` (same authority;
   no resolve/edit tool). Plan mode advertises annotation.list/get only.
 - CLI read-only: `fnscope annotation list --path DIR [--status active|all|...] [--json]`
   and `fnscope annotation show --path DIR --id ID [--db FILE] [--json]`.
@@ -2815,7 +2822,9 @@ Annotations (schema 22):
   folded rows with lazy replies, explicit Resolve/Dismiss/Reopen, and "Send to
   assistant"/"Send all open to assistant" dispatching
   `fnscope:annotation-to-assistant` (attaches annotation context chip + fills prompt,
-  never auto-sends). Focused target annotations join `In this view` focus candidates.
+  never auto-sends). Inline popovers and overview rows label assistant-authored notes
+  with an `Agent note` badge. Focused target annotations join `In this view` focus
+  candidates.
 - Top-bar `Workspace` dropdown (follow-up): the former Goal trigger is replaced by a
   `Workspace` menu (`aria-label="Workspace menu"`) with items Goal, Annotations,
   Skills, Types / Models and Plan by patch; each opens the project workspace directly

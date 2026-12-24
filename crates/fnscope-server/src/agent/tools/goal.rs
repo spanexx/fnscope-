@@ -5,7 +5,7 @@
 //! It can never approve a proposal or mutate the goal directly.
 
 use fnscope_agent::{spill, Tool, ToolCall, ToolResult, ToolSpec};
-use fnscope_model::{PlanRecord, DEFAULT_SKILL_ID};
+use fnscope_model::{Annotation, PlanRecord, DEFAULT_SKILL_ID};
 use fnscope_store::Store;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -63,7 +63,9 @@ pub fn goal_tools(
         "plan.delete",
         "annotation.list",
         "annotation.get",
+        "annotation.note",
         "annotation.reply",
+        "annotation.setStatus",
         "annotation.markInProgress",
     ]
     .into_iter()
@@ -294,14 +296,20 @@ impl Tool for GoalTool {
             }
             "plan.delete" => "Delete one saved plan.",
             "annotation.list" => {
-                "List project annotations with exact counts; optional status filter open, stale, resolved, dismissed, active or all."
+                "List project annotations with exact counts; optional status filter open, stale, in_progress, resolved, dismissed, active or all."
             }
             "annotation.get" => "Read one annotation with its replies and planned proposals.",
             "annotation.reply" => {
                 "Add a planned proposal reply to an active annotation. Agents can never resolve, dismiss or edit annotations."
             }
+            "annotation.note" => {
+                "Create a new open annotation note authored by the assistant for follow-up work."
+            }
+            "annotation.setStatus" => {
+                "Set one of your own agent-authored annotation notes to open or in_progress. Agents cannot change user annotations or resolve/dismiss notes."
+            }
             "annotation.markInProgress" => {
-                "Mark an active annotation as being worked on by the assistant (status in_progress). Agents can never resolve or dismiss it."
+                "Mark an agent-authored annotation note you own as in_progress. Agents may only move their own notes between open and in_progress."
             }
             _ => "Goal workspace tool.",
         };
@@ -389,6 +397,27 @@ impl Tool for GoalTool {
                     "changeId": { "type": "string" }
                 },
                 "required": ["annotationId", "body"],
+                "additionalProperties": false
+            }),
+            "annotation.note" => json!({
+                "type": "object",
+                "properties": {
+                    "targetKind": { "type": "string", "enum": ["schema", "draft", "function", "type"] },
+                    "targetId": { "type": "string" },
+                    "targetName": { "type": "string" },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" }
+                },
+                "required": ["targetKind", "targetId", "title", "body"],
+                "additionalProperties": false
+            }),
+            "annotation.setStatus" => json!({
+                "type": "object",
+                "properties": {
+                    "annotationId": { "type": "string" },
+                    "status": { "type": "string", "enum": ["open", "in_progress"] }
+                },
+                "required": ["annotationId", "status"],
                 "additionalProperties": false
             }),
             "annotation.markInProgress" => json!({
@@ -738,6 +767,37 @@ impl Tool for GoalTool {
                     Err(error) => ToolResult::failed(format!("could not read annotation: {error}")),
                 }
             }
+            "annotation.note" => {
+                let Some(target_kind) = text_arg(call, "targetKind") else {
+                    return ToolResult::failed("targetKind is required");
+                };
+                let Some(target_id) = text_arg(call, "targetId") else {
+                    return ToolResult::failed("targetId is required");
+                };
+                let Some(title) = text_arg(call, "title") else {
+                    return ToolResult::failed("title is required");
+                };
+                let Some(body) = text_arg(call, "body") else {
+                    return ToolResult::failed("body is required");
+                };
+                let note = Annotation {
+                    target_kind,
+                    target_id,
+                    target_name: text_arg(call, "targetName"),
+                    title,
+                    body,
+                    ..Annotation::default()
+                };
+                match self.store.create_annotation_note(root, &note) {
+                    Ok(created) => ToolResult::done(
+                        format!("created agent annotation note {}", created.id),
+                        json!({ "annotation": created }),
+                    ),
+                    Err(error) => {
+                        ToolResult::failed(format!("could not create annotation note: {error}"))
+                    }
+                }
+            }
             "annotation.reply" => {
                 let Some(annotation_id) = text_arg(call, "annotationId") else {
                     return ToolResult::failed("annotationId is required");
@@ -763,37 +823,43 @@ impl Tool for GoalTool {
                     }
                 }
             }
+            "annotation.setStatus" => {
+                let Some(annotation_id) = text_arg(call, "annotationId") else {
+                    return ToolResult::failed("annotationId is required");
+                };
+                let Some(status) = text_arg(call, "status") else {
+                    return ToolResult::failed("status is required");
+                };
+                match self
+                    .store
+                    .set_annotation_status_by_agent(root, &annotation_id, &status)
+                {
+                    Ok(Some(updated)) => ToolResult::done(
+                        format!("annotation {annotation_id} is {}", updated.status),
+                        json!({ "annotation": updated }),
+                    ),
+                    Ok(None) => ToolResult::failed(format!("unknown annotation: {annotation_id}")),
+                    Err(error) => ToolResult::failed(format!(
+                        "could not set agent annotation status: {error}"
+                    )),
+                }
+            }
             "annotation.markInProgress" => {
                 let Some(annotation_id) = text_arg(call, "annotationId") else {
                     return ToolResult::failed("annotationId is required");
                 };
-                match self.store.get_annotation(root, &annotation_id) {
-                    Ok(Some(annotation)) => {
-                        if matches!(annotation.status.as_str(), "resolved" | "dismissed") {
-                            return ToolResult::failed(format!(
-                                "annotation is not active: {annotation_id}"
-                            ));
-                        }
-                        match self.store.set_annotation_status(
-                            root,
-                            &annotation_id,
-                            "in_progress",
-                            None,
-                        ) {
-                            Ok(Some(updated)) => ToolResult::done(
-                                format!("annotation {annotation_id} is in progress"),
-                                json!({ "annotation": updated }),
-                            ),
-                            Ok(None) => {
-                                ToolResult::failed(format!("unknown annotation: {annotation_id}"))
-                            }
-                            Err(error) => ToolResult::failed(format!(
-                                "could not mark annotation in progress: {error}"
-                            )),
-                        }
-                    }
+                match self
+                    .store
+                    .set_annotation_status_by_agent(root, &annotation_id, "in_progress")
+                {
+                    Ok(Some(updated)) => ToolResult::done(
+                        format!("annotation {annotation_id} is in progress"),
+                        json!({ "annotation": updated }),
+                    ),
                     Ok(None) => ToolResult::failed(format!("unknown annotation: {annotation_id}")),
-                    Err(error) => ToolResult::failed(format!("could not read annotation: {error}")),
+                    Err(error) => ToolResult::failed(format!(
+                        "could not mark annotation in progress: {error}"
+                    )),
                 }
             }
             other => ToolResult::failed(format!("unknown goal tool: {other}")),
@@ -1141,24 +1207,86 @@ mod tests {
         let tools = goal_tools(&root, Arc::clone(&store), "mcp");
         let names: Vec<String> = tools.iter().map(|tool| tool.spec().name).collect();
         assert!(names.iter().any(|name| name == "annotation.reply"));
+        assert!(names.iter().any(|name| name == "annotation.note"));
+        assert!(names.iter().any(|name| name == "annotation.setStatus"));
         assert!(!names.iter().any(|name| name.contains("resolve")));
         let list = GoalTool::new("annotation.list", &root, Arc::clone(&store));
         let listed = list.execute(&call("annotation.list", json!({ "status": "active" })));
         assert!(listed.ok);
         assert_eq!(listed.data["counts"]["open"], 1);
         assert_eq!(listed.data["annotations"][0]["status"], "open");
+        // Agents cannot move human-authored annotations to in_progress.
+        let mark_user = GoalTool::new("annotation.markInProgress", &root, Arc::clone(&store));
+        let rejected = mark_user.execute(&call(
+            "annotation.markInProgress",
+            json!({ "annotationId": annotation.id }),
+        ));
+        assert!(!rejected.ok, "user annotation status is human-owned");
+        assert_eq!(
+            store
+                .get_annotation(&root, &annotation.id)
+                .expect("annotation")
+                .expect("found")
+                .status,
+            "open"
+        );
+
+        let note_tool = GoalTool::new("annotation.note", &root, Arc::clone(&store));
+        let created = note_tool.execute(&call(
+            "annotation.note",
+            json!({
+                "targetKind": "function",
+                "targetId": "fn_checkout",
+                "targetName": "checkout",
+                "title": "Wire retry budget",
+                "body": "Finish the retry budget after the schema change.",
+                "author": "user"
+            }),
+        ));
+        assert!(created.ok, "{}", created.summary);
+        assert_eq!(created.data["annotation"]["author"], "agent");
+        assert_eq!(created.data["annotation"]["status"], "open");
+        let note_id = created.data["annotation"]["id"]
+            .as_str()
+            .expect("note id")
+            .to_owned();
+
+        let set_status = GoalTool::new("annotation.setStatus", &root, Arc::clone(&store));
+        let working = set_status.execute(&call(
+            "annotation.setStatus",
+            json!({ "annotationId": note_id, "status": "in_progress" }),
+        ));
+        assert!(working.ok, "{}", working.summary);
+        assert_eq!(working.data["annotation"]["status"], "in_progress");
+        let reopened = set_status.execute(&call(
+            "annotation.setStatus",
+            json!({ "annotationId": note_id, "status": "open" }),
+        ));
+        assert!(reopened.ok, "{}", reopened.summary);
+        assert_eq!(reopened.data["annotation"]["status"], "open");
+        let resolved = set_status.execute(&call(
+            "annotation.setStatus",
+            json!({ "annotationId": note_id, "status": "resolved" }),
+        ));
+        assert!(!resolved.ok, "agents cannot resolve their own note");
         let mark = GoalTool::new("annotation.markInProgress", &root, Arc::clone(&store));
         let marked = mark.execute(&call(
             "annotation.markInProgress",
-            json!({ "annotationId": annotation.id }),
+            json!({ "annotationId": note_id }),
         ));
         assert!(marked.ok, "{}", marked.summary);
         assert_eq!(marked.data["annotation"]["status"], "in_progress");
         let after = store
-            .annotation_detail(&root, &annotation.id)
+            .annotation_detail(&root, &note_id)
             .expect("detail")
             .expect("found");
         assert_eq!(after.annotation.status, "in_progress");
+        assert_eq!(after.annotation.author, "agent");
         assert_eq!(after.annotation.resolved_by, None);
+        let denied_user_note = mark.execute(&call(
+            "annotation.markInProgress",
+            json!({ "annotationId": annotation.id }),
+        ));
+        assert!(!denied_user_note.ok);
     }
 }

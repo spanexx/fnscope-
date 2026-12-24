@@ -981,7 +981,9 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "annotation.get",
         "annotation.list",
         "annotation.markInProgress",
+        "annotation.note",
         "annotation.reply",
+        "annotation.setStatus",
         "app.focus",
         "app.highlight",
         "app.navigate",
@@ -1092,6 +1094,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         );
     }
     assert!(!plan_tools.iter().any(|name| name == "annotation.reply"));
+    assert!(!plan_tools.iter().any(|name| name == "annotation.note"));
+    assert!(!plan_tools.iter().any(|name| name == "annotation.setStatus"));
     assert!(!plan_tools
         .iter()
         .any(|name| name == "annotation.markInProgress"));
@@ -1139,6 +1143,8 @@ fn wave1_golden_tool_manifest_and_typed_specs() {
         "workspace.list_dir",
         "annotation.list",
         "annotation.get",
+        "annotation.note",
+        "annotation.setStatus",
         "annotation.markInProgress",
         "annotation.reply",
         "goal.get",

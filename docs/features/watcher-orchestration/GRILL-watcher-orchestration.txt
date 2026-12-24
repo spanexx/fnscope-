@@ -56,5 +56,30 @@ and findings must survive context compaction. Three small tables keep those life
 separate.
 SOURCE: watcher prompt Phase 4 data model.
 
+[agent decision] Agents may create notes and move only their own notes open/in_progress
+WHY: The watcher and orchestrator need a durable "do this later" note, while the human
+keeps final authority. Store `create_annotation_note` fixes author `agent`; goal tools
+`annotation.note` and `annotation.setStatus` (plus owner-scoped `annotation.markInProgress`)
+allow only agent-authored active notes to move between `open` and `in_progress`; humans
+alone resolve/dismiss, and agent replies remain planned proposals only.
+SOURCE: user decision 2026-12-24: yes, agents can create annotations; own notes
+open/in_progress, humans keep resolved/dismissed.
+
+[agent decision] Built-in Code Mode plan is the default watcher surface
+WHY: It is the cheapest measured LLM path and supports hard read-only plus allowlist
+enforcement in code; OpenCode stays deferred until per-session denies replace `*: allow`.
+SOURCE: user decision 2026-12-24 and BRIEF-watcher-direction cost measurement.
+
+[agent decision] Watcher sessions persist per (project, watcher) and reset explicitly
+WHY: Schema 28 lets `assistant_sessions` hold `main` and `watcher:<id>` rows side by
+side (`owner_key`, unique `(scope_id, owner_key)`), and engine bindings stay keyed by
+session; Reset deletes the watcher owner session.
+SOURCE: user decision 2026-12-24 and schema 28 migration.
+
+[agent decision] Open findings are readable at GET /api/scopes/{id}/findings
+WHY: The UI needs one project-scoped read route with an optional watcher filter; writes
+stay behind watcher runs and finding upsert/resolve store helpers.
+SOURCE: user decision 2026-12-24.
+
 Non-goals here: no countdown timer, no auto-continue dispatch, no multi-watcher veto, no
 watcher engine different from the active engine in this item.

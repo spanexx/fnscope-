@@ -1,7 +1,11 @@
 # Watcher implementation plan (detailed)
 
-Status: Draft for confirmation (operator brief 2026-12-23 + read-only audit of
-`main` `76f0559`, v0.20.0, schema 27).
+Status: Phases 0.1-0.6 and 1 complete on `feature/watcher-hardening` (2026-12-24);
+Phase 2 (Built-in watcher LLM wake) is next.
+Base: operator brief 2026-12-23 + read-only audit of `main` `76f0559`, v0.20.0, schema 27.
+Decisions locked 2026-12-24: agents create annotation notes and move only their own
+active notes between `open` and `in_progress`; default watcher surface Built-in + Code
+Mode plan; persistent resettable watcher session; `GET /api/scopes/{id}/findings`.
 Companion: `BRIEF-watcher-direction.md` (locked direction), `GRILL-watcher-orchestration.txt`,
 `PRD-TRD-watcher-orchestration.md`, `IMPL-watcher-orchestration.md`.
 
@@ -64,22 +68,20 @@ watcher keeps the graph truthful and supplies presence signals.
   `has_live_sse_client`).
 - Tests: no-UI limited approval for a non-Code turn fails fast.
 
-0.6 **Annotation notes (contract change; needs a locked decision)**
+0.6 **Annotation notes (contract change; needs a locked decision)** - DONE
 - Problem: agents can leave a reply or mark in progress, but cannot leave a
   durable "do this later" note, and the locked rule says agents never resolve,
   dismiss or edit annotations.
-- Proposed: `annotation.note { annotationId?, title, body, target? }` creating a
-  new open annotation authored `agent` (or appending a planned-proposal reply),
-  and `annotation.setStatus { annotationId, status }` limited to
-  `open|in_progress` for agent-authored annotations. Human-only `resolved`,
-  `dismissed`.
-- Why it is not a one-liner: `docs/contract/rust-api.md` §48 (annotation
-  authority) must change; store `status authority user|apply` must gain an agent
-  case with tests; UI must label agent notes.
-- Decision needed: allow agents to create annotations (yes/no) and whether they
-  can set any status at all.
+- Locked: `annotation.note` creates a new open annotation authored `agent`;
+  `annotation.setStatus` moves the assistant's own notes between `open` and
+  `in_progress` (as does owner-scoped `annotation.markInProgress`), starting from one
+  of those two states. Humans alone resolve or dismiss; agents still cannot edit
+  annotations or change user-authored status.
+- Implemented: store `create_annotation_note` + `set_annotation_status_by_agent`, tools
+  in goal/catalog, mutating classification in permission/OpenCode, plan-mode exclusion,
+  annotation-turn allowlist, UI `Agent note` badges, contract §49, drift D-76 resolved.
 
-## Phase 1 - Multi-session binding (schema 28)
+## Phase 1 - Multi-session binding (schema 28) - DONE
 
 - Files: `crates/fnscope-store/src/lib.rs` (rebuild `assistant_sessions` with
   `owner_key TEXT NOT NULL DEFAULT 'main'`, unique `(scope_id, owner_key)`),
@@ -89,6 +91,9 @@ watcher keeps the graph truthful and supplies presence signals.
   `owner_key="watcher:<id>"`; engine mapping stays keyed by engine + owner.
 - Gate: v27 fixture migrates with all rows as `main`; a watcher and the main
   session coexist; `cargo test -p fnscope-store -p fnscope-server`.
+- Implemented in `e136478`: owner-aware APIs, reset deletes watcher owner session,
+  contract §28.1a/§53 updated, 94 store + 455 server tests pass at that commit
+  (95 store tests after Phase 0.6).
 
 ## Phase 2 - Watcher LLM wake, Built-in engine
 
@@ -152,11 +157,15 @@ bash scripts/check-culture.sh
 bash docs/features/watcher-orchestration/simulate.sh   # when the pack has one
 ```
 
-## Open decisions
+## Decisions locked 2026-12-24
 
-1. Agent annotation creation and status authority (Phase 0.6).
-2. Watcher default ToolMode: `code` plan mode (recommended) or filtered `mcp`.
+1. ~~Agent annotation creation and status authority (Phase 0.6).~~ Agents create
+   annotations (`annotation.note`) and move only their own notes between `open` and
+   `in_progress`; humans resolve/dismiss.
+2. ~~Watcher default ToolMode: `code` plan mode (recommended) or filtered `mcp`.~~
+   Built-in + Code Mode in `plan` mode.
 3. Direct chat inside watcher sessions: no for v1 (Take over instead).
-4. Persistent vs stateless watcher session: persistent (needs Phase 1).
-5. Findings route: `GET /api/scopes/{id}/findings` (recommended).
+4. ~~Persistent vs stateless watcher session: persistent (needs Phase 1).~~ Persistent,
+   resettable per `(project, watcher)`.
+5. ~~Findings route: `GET /api/scopes/{id}/findings` (recommended).~~ Locked.
 6. Wake trigger: `ScopeSealed{final}` + optional `GraphChanged` (recommended).

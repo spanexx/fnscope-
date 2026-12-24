@@ -6126,8 +6126,23 @@ impl Store {
         Ok(deleted > 0)
     }
 
-    /// Creates a user-owned annotation; agents never call this path.
+    /// Creates a user-owned annotation; agents use `create_annotation_note`.
     pub fn create_annotation(&self, root: &Path, input: &Annotation) -> Result<Annotation> {
+        self.create_annotation_with_author(root, input, "user")
+    }
+
+    /// Creates an open assistant-authored annotation note for follow-up work.
+    pub fn create_annotation_note(&self, root: &Path, input: &Annotation) -> Result<Annotation> {
+        self.create_annotation_with_author(root, input, "agent")
+    }
+
+    /// Shared creator; `author` is fixed by the calling route or tool, never input.
+    fn create_annotation_with_author(
+        &self,
+        root: &Path,
+        input: &Annotation,
+        author: &str,
+    ) -> Result<Annotation> {
         let target_kind = input.target_kind.trim().to_ascii_lowercase();
         if !matches!(
             target_kind.as_str(),
@@ -6152,7 +6167,7 @@ impl Store {
             "INSERT INTO annotations
              (project_id, id, target_kind, target_id, target_name, title, body, status, author,
               change_id, resolved_by, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', 'user', NULL, NULL, ?8, ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, NULL, NULL, ?9, ?9)",
             params![
                 project_id,
                 id,
@@ -6165,6 +6180,7 @@ impl Store {
                     .filter(|text| !text.is_empty()),
                 title,
                 body,
+                author,
                 now,
             ],
         )?;
@@ -6181,7 +6197,7 @@ impl Store {
             title: title.to_owned(),
             body: body.to_owned(),
             status: "open".to_owned(),
-            author: "user".to_owned(),
+            author: author.to_owned(),
             change_id: None,
             resolved_by: None,
             created_at: now.clone(),
@@ -6189,8 +6205,8 @@ impl Store {
         })
     }
 
-    /// Lists annotations, optionally filtered by `open`, `stale`, `resolved`,
-    /// `dismissed`, `active` (`open` + `stale`) or `all`.
+    /// Lists annotations, optionally filtered by `open`, `stale`, `in_progress`,
+    /// `resolved`, `dismissed`, `active` (`open` + `stale` + `in_progress`) or `all`.
     pub fn list_annotations(&self, root: &Path, filter: Option<&str>) -> Result<Vec<Annotation>> {
         let connection = self.lock();
         let project_id = Self::project_id_in(&connection, root)?;
@@ -6366,6 +6382,47 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
+        drop(connection);
+        self.get_annotation(root, id)
+    }
+
+    /// Agent-scoped status change: only the agent's own notes may move between
+    /// `open` and `in_progress`, starting from one of those two states. Humans
+    /// keep `resolved`/`dismissed` (and any other status they set) even for
+    /// agent-authored notes.
+    pub fn set_annotation_status_by_agent(
+        &self,
+        root: &Path,
+        id: &str,
+        status: &str,
+    ) -> Result<Option<Annotation>> {
+        let status = status.trim().to_ascii_lowercase();
+        if !matches!(status.as_str(), "open" | "in_progress") {
+            bail!("agents may only set annotation status to open or in_progress");
+        }
+        let connection = self.lock();
+        let project_id = Self::project_id_in(&connection, root)?;
+        let existing = connection
+            .query_row(
+                "SELECT author, status FROM annotations WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((author, current)) = existing else {
+            return Ok(None);
+        };
+        if author != "agent" {
+            bail!("agents may only change status of annotations they authored");
+        }
+        if !matches!(current.as_str(), "open" | "in_progress") {
+            bail!("agents may only move their own open or in_progress notes");
+        }
+        connection.execute(
+            "UPDATE annotations SET status = ?1, resolved_by = NULL, updated_at = ?2
+             WHERE project_id = ?3 AND id = ?4",
+            params![status, Utc::now().to_rfc3339(), project_id, id],
+        )?;
         drop(connection);
         self.get_annotation(root, id)
     }
@@ -12774,6 +12831,84 @@ mod tests {
             })
             .expect("count replies");
         assert_eq!((remaining, replies), (0, 0));
+    }
+
+    #[test]
+    fn agent_annotation_notes_move_only_their_own_active_status() {
+        let (_dir, store, root) = project_with_store("agent-annotation-notes");
+        let user = store
+            .create_annotation(
+                &root,
+                &Annotation {
+                    target_kind: "schema".to_owned(),
+                    target_id: "schema_room".to_owned(),
+                    title: "User note".to_owned(),
+                    body: "Human-owned annotation.".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("user annotation");
+        let note = store
+            .create_annotation_note(
+                &root,
+                &Annotation {
+                    target_kind: "function".to_owned(),
+                    target_id: "fn_1".to_owned(),
+                    target_name: Some("createRoom".to_owned()),
+                    title: "Add validation".to_owned(),
+                    body: "Validate the room name before insert.".to_owned(),
+                    author: "user".to_owned(),
+                    ..Annotation::default()
+                },
+            )
+            .expect("agent note");
+        assert_eq!(note.status, "open");
+        assert_eq!(note.author, "agent", "creator path fixes authorship");
+        assert_eq!(note.target_kind, "function");
+
+        let working = store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .expect("agent in progress")
+            .expect("note exists");
+        assert_eq!(working.status, "in_progress");
+        let reopened = store
+            .set_annotation_status_by_agent(&root, &note.id, " open ")
+            .expect("agent reopen")
+            .expect("note exists");
+        assert_eq!(reopened.status, "open");
+        assert_eq!(reopened.author, "agent");
+
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "resolved")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "dismissed")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, &user.id, "in_progress")
+            .is_err());
+        assert!(store
+            .set_annotation_status_by_agent(&root, "annotation_missing", "open")
+            .expect("unknown returns none")
+            .is_none());
+
+        // A human-set stale status is outside the agent's open/in_progress lane.
+        store
+            .set_annotation_status(&root, &note.id, "stale", None)
+            .expect("human stale");
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .is_err());
+
+        // Human/apply closure wins even on an agent-authored note.
+        let resolved = store
+            .set_annotation_status(&root, &note.id, "resolved", Some("user"))
+            .expect("human resolve")
+            .expect("note exists");
+        assert_eq!(resolved.status, "resolved");
+        assert!(store
+            .set_annotation_status_by_agent(&root, &note.id, "in_progress")
+            .is_err());
     }
 
     #[test]

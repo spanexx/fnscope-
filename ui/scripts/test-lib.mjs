@@ -309,8 +309,10 @@ const {
   annotationCountsLine,
   annotationReviewPrompt,
   annotationStatusLabel,
+  annotationAuthorLabel,
   allAnnotationsReviewPrompt,
   isActiveAnnotation,
+  isAgentAnnotation,
   normalizeAnnotation,
   normalizeAnnotationList,
 } = await bundle('src/lib/annotations.ts', 'annotations');
@@ -1794,6 +1796,10 @@ test('annotation helpers keep exact counts and never auto-send prompts', () => {
   );
   assert.equal(annotationStatusLabel('stale'), 'Stale');
   assert.equal(annotationStatusLabel('in_progress'), 'In progress');
+  assert.equal(isAgentAnnotation({ author: 'agent' }), true);
+  assert.equal(isAgentAnnotation({ author: 'user' }), false);
+  assert.equal(annotationAuthorLabel('agent'), 'Agent note');
+  assert.equal(annotationAuthorLabel('user'), 'User note');
   assert.deepEqual(annotationContextRef(result.annotations[0]), {
     kind: 'annotation',
     id: 'annotation_1',

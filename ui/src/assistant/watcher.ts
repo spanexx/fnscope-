@@ -49,6 +49,7 @@ export const MUTATING_WATCHER_TOOLS: string[] = [
   'workspace.patch_file',
   'workspace.scanProject',
   'workspace.generateCode',
+  'workspace.applyFix',
   'terminal.run',
   'blueprint.upsertSchema',
   'blueprint.upsertDraft',
@@ -59,6 +60,10 @@ export const MUTATING_WATCHER_TOOLS: string[] = [
   'goal.proposeEdit',
   'plan.upsert',
   'plan.delete',
+  'annotation.note',
+  'annotation.reply',
+  'annotation.setStatus',
+  'annotation.markInProgress',
 ];
 
 /** Human label for one verdict; an unknown value stays renderable. */
