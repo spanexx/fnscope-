@@ -572,6 +572,15 @@ impl<'a> ToolDispatcher<'a> {
                 ));
             }
             Effect::Ask => {
+                // No answerable approval channel: fail closed before telling the
+                // observer, so no PermissionAsked is persisted or broadcast.
+                if !self.gate.can_prompt() {
+                    return Err(ToolObservation::failed(
+                        call,
+                        "permission_unavailable",
+                        "approval requires an attached UI stream",
+                    ));
+                }
                 self.observer.permission_asked(call);
                 match self.gate.ask(call) {
                     PermissionReply::Once => {
@@ -1240,6 +1249,47 @@ mod tests {
         let error = observation.error.expect("structured error");
         assert_eq!(error.kind, "permission_unavailable");
         assert_eq!(error.message, "permission_unavailable");
+    }
+
+    #[test]
+    fn dispatcher_fails_closed_without_observer_prompt_when_no_ui_can_answer() {
+        struct NoPrompt;
+        impl PermissionGate for NoPrompt {
+            fn check(&self, _call: &ToolCall) -> Effect {
+                Effect::Ask
+            }
+            fn can_prompt(&self) -> bool {
+                false
+            }
+            fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+                panic!("ask must not run without an answerable UI");
+            }
+            fn remember(&mut self, _call: &ToolCall) {}
+        }
+        let registry = registry_with(
+            ToolSpec::object("echo", "Echo", &[]),
+            Echo {
+                spec: ToolSpec::object("echo", "Echo", &[]),
+                result: ToolResult::done("should not run", json!({})),
+            },
+        );
+        let mut gate = NoPrompt;
+        let mut observer = TraceObserver::default();
+        let call = ToolCall {
+            id: "call-no-ui".to_owned(),
+            name: "echo".to_owned(),
+            args: json!({}),
+        };
+        let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
+        assert!(!observation.ok);
+        let error = observation.error.expect("structured error");
+        assert_eq!(error.kind, "permission_unavailable");
+        assert_eq!(error.message, "approval requires an attached UI stream");
+        assert!(
+            observer.events.is_empty(),
+            "unanswerable prompt must not notify observer: {:?}",
+            observer.events
+        );
     }
 
     #[test]

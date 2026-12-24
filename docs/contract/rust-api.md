@@ -1797,11 +1797,22 @@ destructive terminal and blueprint-delete actions are `ask`.
 
 Permission rules are ordered and last-match-wins with the lattice `deny > ask > allow`. The server
 policy has a broad allow followed by `ask` rules; `plan` starts from deny and allows read/list,
-check, scan, invoke, terminal read/open and all `ui.*`.
+check, invoke, terminal read/open and all `ui.*`. A shared mutability classifier
+(`catalog::is_mutating` delegating to the argument-aware `opencode::tool_is_mutating`) overrides
+the plan and limited allow-lists, so `workspace.scanProject` (a store/graph rescan) is mutating:
+plan neither advertises nor allows it (`Policy::plan` and `catalog::tools_for_mode("plan")` exclude
+it). Mode and access spellings are normalized case- and whitespace-insensitively once
+(`agent::mode::is_plan_mode` / `is_limited_access`), so `" PLAN "` and `" LIMITED "` choose the
+same policy as their lowercase forms.
 
-When a server-owned tool evaluates to `ask`, the controller emits `PermissionAsked` and blocks on a
-reply channel inside the active tool task. The scope stays open (`Scope open - Waiting for
-approval`). The UI posts:
+When a server-owned tool evaluates to `ask`, the gate reports whether a UI stream can answer it
+(`PermissionGate::can_prompt`; `ServerPermission::approvals_available()` requires a live SSE
+stream attached for that gate's assistant session and is false for headless/stateless callers).
+With no session-matched stream the dispatcher fails closed before notifying the observer, returning
+a `permission_unavailable` observation ("approval requires an attached UI stream") and persisting
+no `PermissionAsked` or `PermissionReplied` event. With an attached stream, the controller emits
+`PermissionAsked` and blocks on a reply channel inside the active tool task. The scope stays open
+(`Scope open - Waiting for approval`). The UI posts:
 
 `POST /api/scopes/{id}/assistant/scopes/{scope_id}/permissions/{call_id}`
 body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
@@ -1815,6 +1826,12 @@ body `{ "reply": "once" | "always" | "reject", "feedback": "optional" }`
 Deferred UI actions are checked too: `plan` denies a mutation with an `ActionFailed` observation
 and never archives it as an action. In Wave 2 (§37) frontend tools execute inside the active scope
 through the bridge after the same permission check; no action is deferred or archived.
+
+Limited access (`access: "limited"`) asks before mutating tools (via the shared classifier,
+argument-aware: simulated `workspace.invokeFn` (`live: false`) and `workspace.generateCode`
+(`dryRun: true`) remain reads) and fails closed as `permission_unavailable` when no session-matched
+UI stream can answer. The stateless REST and MCP routes are headless and never wait for an
+approval.
 
 ## 33. Real mutations, code bodies, live invoke and diagnostics (2026-12-11, additive to 0.16.4)
 
@@ -3194,9 +3211,15 @@ process (startup-only, like `FNSCOPE_OPENCODE_MODEL`) and the view flags the ove
 - REST dispatcher `POST /api/scopes/{id}/agent/tools/call` accepts optional `mode` and
   `access` (an unknown access level is 400). `mode: "plan"` rejects a mutating call with
   403; `opencode::tool_is_mutating` accepts both canonical dotted names
-  (`workspace.write_file`) and OpenCode/MCP underscore names. A successful mutating call
+  (`workspace.write_file`) and OpenCode/MCP underscore names, with
+  `workspace.scanProject` classified as mutating. A successful mutating call
   triggers a workspace rescan before returning so the UI reflects the change. `limited`
-  remains prompt plus OpenCode's `bash: ask` permission.
+  asks on mutating tools through `ServerPermission`; the REST/MCP callers are headless, so
+  an ask fails closed as `permission_unavailable` immediately instead of waiting.
+  OpenCode's generated permission config derives one `ask` per mutating catalog tool plus
+  `ask` for native `bash`/`edit`/`write`/`patch`/`webfetch`/`task`, and the driver answers
+  each ask through the same `ServerPermission` policy, failing closed with
+  `permission_unavailable` when no session-matched UI stream is attached.
 - CLI: `FNSCOPE_DB` and `FNSCOPE_SCOPE` supply defaults for `--db` and the scope/path
   (a bare id selects the default scope; `ID=PATH` stays an override).
   `fnscope tool list` (grouped names, or raw JSON with `--json`) and
@@ -3316,8 +3339,10 @@ budget and a 600 s approval wait. A result over the inline budget returns `trunc
 flag. Plan mode denies mutating nested calls before dispatch (reads and `[ui]` still run);
 limited access asks through the persisted `PermissionAsked` event keyed by the nested call
 id, answered `once`/`always`/`reject` through `POST .../permissions/{call_id}`, and the
-script clock pauses while the prompt is open. With no live SSE client the host fails closed
-with `permission_unavailable` instead of publishing an unanswerable prompt.
+script clock pauses while the prompt is open. With no live SSE stream for the gate's session
+(or for a headless caller) the dispatcher fails closed before notifying the observer,
+returning `permission_unavailable` ("approval requires an attached UI stream") instead of
+publishing or persisting an unanswerable prompt.
 
 **Rescan.** At script end, if any successful filesystem-mutating call ran
 (`workspace.write_file`, `patch_file`, `scanProject`, `invokeFn`, `applyFix`,

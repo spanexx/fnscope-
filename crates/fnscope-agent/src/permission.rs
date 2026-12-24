@@ -78,7 +78,6 @@ impl Policy {
             Rule::new("workspace.setFocus", "*", Effect::Allow),
             Rule::new("workspace.clearFocus", "*", Effect::Allow),
             Rule::new("workspace.checkBlueprint", "*", Effect::Allow),
-            Rule::new("workspace.scanProject", "*", Effect::Allow),
             Rule::new("workspace.invokeFn", "*", Effect::Allow),
             Rule::new("flow.run", "*", Effect::Allow),
             Rule::new("blueprint.listSchemas", "*", Effect::Allow),
@@ -279,6 +278,15 @@ pub trait PermissionGate {
     /// Evaluates the policy without asking.
     fn check(&self, call: &ToolCall) -> Effect;
 
+    /// True when an approval prompt can reach a human and be answered.
+    ///
+    /// Defaults to true for in-process/test gates; a server gate with no
+    /// attached UI stream overrides this so the dispatcher fails closed before
+    /// persisting an unanswerable prompt.
+    fn can_prompt(&self) -> bool {
+        true
+    }
+
     /// Suspends until the user answers.
     fn ask(&mut self, call: &ToolCall) -> PermissionReply;
 
@@ -341,6 +349,8 @@ mod tests {
         assert_eq!(policy.evaluate("ui.switchView", "*"), Effect::Allow);
         assert_eq!(policy.evaluate("blueprint.upsertSchema", "*"), Effect::Deny);
         assert_eq!(policy.evaluate("terminal.run", "*"), Effect::Deny);
+        // A rescan writes store/graph state, so plan must not allow it.
+        assert_eq!(policy.evaluate("workspace.scanProject", "*"), Effect::Deny);
         let mut build = Policy::build();
         build.remember_allow("terminal.run");
         assert_eq!(build.evaluate("terminal.run", "*"), Effect::Allow);

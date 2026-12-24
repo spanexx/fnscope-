@@ -113,13 +113,16 @@ impl CodeTool {
         cancel: CancelToken,
         context: CodeContext,
     ) -> Self {
+        let mode = crate::agent::mode::normalize_mode(mode);
+        let mut context = context;
+        context.access = crate::agent::mode::normalize_access(&context.access);
         let nested = Arc::new(build_nested_registry(
-            scope_id, &root, &terminal, &store, mode, &ui, &cancel,
+            scope_id, &root, &terminal, &store, &mode, &ui, &cancel,
         ));
         Self {
             scope_id: scope_id.to_owned(),
             store,
-            mode: mode.to_owned(),
+            mode,
             cancel,
             context,
             nested,
@@ -568,9 +571,15 @@ impl CodeRunHost {
             let mut tools: Vec<Value> = known
                 .iter()
                 .filter(|name| self.registry.is_executable(name.as_str()))
-                // Plan mode never offers a mutating tool to the script.
+                // Plan mode never offers a statically mutating tool to the
+                // script. The listing is schema-only and has no call args, so
+                // the static marker stays conservative: arg-dependent reads
+                // (`live:false` invokeFn, `dryRun:true` generateCode) are still
+                // labeled mutating here, while the gate authorizes them when
+                // actually called with those args.
                 .filter(|name| {
-                    self.mode != "plan" || !crate::agent::catalog::is_mutating(name.as_str())
+                    !crate::agent::mode::is_plan_mode(&self.mode)
+                        || !crate::agent::catalog::is_mutating(name.as_str())
                 })
                 .map(|name| {
                     let summary = self
@@ -630,10 +639,10 @@ impl CodeRunHost {
             }
             Effect::Allow => {}
             Effect::Ask => {
-                // No attached UI can answer an approval prompt: fail closed at
-                // once instead of publishing an unanswerable prompt and waiting
-                // out the 600s timeout (the PRD's permission_unavailable path).
-                if !self.gate.approvals_available() {
+                // No attached UI for this session can answer an approval
+                // prompt: fail closed at once instead of publishing an
+                // unanswerable prompt and waiting out the 600s timeout.
+                if !self.gate.can_prompt() {
                     let observation = ToolObservation::failed(
                         &call,
                         "permission_unavailable",
@@ -783,6 +792,10 @@ impl PermissionGate for CodeEntryGate<'_> {
         }
     }
 
+    fn can_prompt(&self) -> bool {
+        self.inner.can_prompt()
+    }
+
     fn ask(&mut self, call: &ToolCall) -> PermissionReply {
         self.inner.ask(call)
     }
@@ -808,6 +821,10 @@ impl PermissionGate for ApprovedGate<'_> {
         } else {
             self.inner.check(call)
         }
+    }
+
+    fn can_prompt(&self) -> bool {
+        self.inner.can_prompt()
     }
 
     fn ask(&mut self, call: &ToolCall) -> PermissionReply {
@@ -1996,14 +2013,66 @@ mod tests {
     }
 
     #[test]
+    fn code_mode_list_marks_arg_dependent_tools_conservatively_and_plan_filters_them() {
+        let build = CodeHarness::build("build", "full");
+        let listed = build.run(
+            "const listed = await fnscope.list();
+             const markers = {};
+             for (const tool of listed) markers[tool.name] = tool.mutating;
+             return markers;",
+        );
+        assert!(listed.ok, "{}", listed.summary);
+        for name in [
+            "workspace.invokeFn",
+            "workspace.generateCode",
+            "workspace.scanProject",
+            "workspace.write_file",
+        ] {
+            assert_eq!(listed.data["result"][name], true, "{name}: {}", listed.data);
+        }
+        for name in [
+            "workspace.read_file",
+            "workspace.list_dir",
+            "blueprint.listSchemas",
+        ] {
+            assert_eq!(
+                listed.data["result"][name], false,
+                "{name}: {}",
+                listed.data
+            );
+        }
+
+        let plan = CodeHarness::build("plan", "full");
+        let plan_listed = plan.run(
+            "const listed = await fnscope.list();
+             return listed.map((tool) => tool.name);",
+        );
+        assert!(plan_listed.ok, "{}", plan_listed.summary);
+        let names: Vec<&str> = plan_listed.data["result"]
+            .as_array()
+            .expect("names")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for hidden in [
+            "workspace.invokeFn",
+            "workspace.generateCode",
+            "workspace.scanProject",
+            "workspace.write_file",
+        ] {
+            assert!(
+                !names.contains(&hidden),
+                "plan listing must hide statically mutating {hidden}: {names:?}"
+            );
+        }
+        assert!(names.contains(&"workspace.read_file"), "{names:?}");
+        let _ = std::fs::remove_dir_all(build.root);
+        let _ = std::fs::remove_dir_all(plan.root);
+    }
+
+    #[test]
     fn limited_access_without_a_live_ui_fails_closed_as_permission_unavailable() {
         let _sse = sse_lock();
-        // The counter is process-global; another test holding a stream would
-        // turn this into a real approval wait, so skip instead of hanging.
-        if stream::has_live_sse_client() {
-            eprintln!("SKIP: another test holds a live SSE client");
-            return;
-        }
         let harness = CodeHarness::build("build", "limited");
         let result = harness.run(
             "try { await fnscope.terminal.run({ command: 'echo should-not-run' }); return { ran: true }; }
@@ -2022,8 +2091,8 @@ mod tests {
     #[test]
     fn headless_code_mode_fails_closed_even_beside_a_live_ui() {
         let _sse = sse_lock();
-        let _client = stream::attach_sse_client();
         let mut harness = CodeHarness::build("build", "limited");
+        let _client = stream::attach_sse_client(&harness.session_id);
         harness.tool.context.headless = true;
         let result = harness.run(
             "try { await fnscope.terminal.run({ command: 'echo should-not-run' }); return { ran: true }; }
@@ -2041,8 +2110,8 @@ mod tests {
     #[test]
     fn limited_access_with_a_live_ui_waits_for_once_and_executes_exactly_once() {
         let _sse = sse_lock();
-        let _client = stream::attach_sse_client();
         let harness = CodeHarness::build("build", "limited");
+        let _client = stream::attach_sse_client(&harness.session_id);
         // The prompt delay is deliberately longer than the script clock: a
         // paused clock is the only way this run can finish successfully.
         let tool = harness.tool.with_timeout(Duration::from_millis(400));
@@ -2078,8 +2147,8 @@ mod tests {
     #[test]
     fn a_permission_reject_returns_a_catchable_permission_error() {
         let _sse = sse_lock();
-        let _client = stream::attach_sse_client();
         let harness = CodeHarness::build("build", "limited");
+        let _client = stream::attach_sse_client(&harness.session_id);
         let tool = harness.tool.with_timeout(Duration::from_millis(400));
         let responder = answer_permission(
             Arc::clone(&harness.store),

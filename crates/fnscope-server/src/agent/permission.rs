@@ -93,7 +93,7 @@ impl ServerPermission {
         Self {
             scope_id: scope_id.to_owned(),
             session_id: String::new(),
-            mode: mode.to_owned(),
+            mode: crate::agent::mode::normalize_mode(mode),
             access: "full".to_owned(),
             store: None,
             rules: Vec::new(),
@@ -131,13 +131,8 @@ impl ServerPermission {
         Self {
             scope_id: scope_id.to_owned(),
             session_id: session_id.to_owned(),
-            mode: mode.to_owned(),
-            access: if access.trim().eq_ignore_ascii_case("limited") {
-                "limited"
-            } else {
-                "full"
-            }
-            .to_owned(),
+            mode: crate::agent::mode::normalize_mode(mode),
+            access: crate::agent::mode::normalize_access(access),
             store: Some(store),
             rules,
             headless,
@@ -146,10 +141,12 @@ impl ServerPermission {
 
     /// True when an attached UI stream can receive and answer an approval prompt.
     ///
-    /// Headless callers (stateless MCP/REST) never can; every other caller still
-    /// needs at least one live SSE stream or approvals fail closed.
+    /// The stream must belong to this gate's assistant session: another
+    /// project's tab can receive frames but cannot answer this prompt.
+    /// Headless callers (stateless MCP/REST) never can; every other caller
+    /// still needs at least one live SSE stream for its own session.
     pub fn approvals_available(&self) -> bool {
-        !self.headless && crate::agent::stream::has_live_sse_client()
+        !self.headless && crate::agent::stream::has_live_sse_client(&self.session_id)
     }
 
     /// True when a persisted "Always" rule matches this call.
@@ -182,8 +179,9 @@ impl ServerPermission {
             }
             "blueprint.deleteSchema" | "blueprint.deleteDraft" => Effect::Ask,
             // Every other tool that changes project state needs approval too,
-            // not just the shell/file/delete cases above.
-            _ if crate::agent::catalog::is_mutating(&call.name) => Effect::Ask,
+            // not just the shell/file/delete cases above. Arg-aware: a simulated
+            // invokeFn (`live:false`) is a read, while live:true still asks.
+            _ if crate::agent::opencode::tool_is_mutating(&call.name, &call.args) => Effect::Ask,
             _ => Policy::build().evaluate(&call.name, resource),
         }
     }
@@ -264,18 +262,22 @@ impl PermissionGate for ServerPermission {
                 return Effect::Deny;
             }
         }
-        if self.mode.trim().eq_ignore_ascii_case("plan") {
+        if crate::agent::mode::is_plan_mode(&self.mode) {
             return self.plan(call);
         }
         let resource = resource(call);
         if self.allowed_by_memory(call) {
             return Effect::Allow;
         }
-        if self.access.trim().eq_ignore_ascii_case("limited") {
+        if crate::agent::mode::is_limited_access(&self.access) {
             self.limited(call, &resource)
         } else {
             Policy::full().evaluate(&call.name, &resource)
         }
+    }
+
+    fn can_prompt(&self) -> bool {
+        self.approvals_available()
     }
 
     fn ask(&mut self, call: &ToolCall) -> PermissionReply {
@@ -529,10 +531,26 @@ mod tests {
             "annotation.markInProgress",
             "workspace.applyFix",
             "workspace.invokeFn",
+            "workspace.scanProject",
             "flow.run",
         ] {
             assert_eq!(limited.check(&call(name, json!({}))), Effect::Ask, "{name}");
         }
+        // Arg-aware: only a simulated invoke is a read; live or unspecified asks.
+        assert_eq!(
+            limited.check(&call(
+                "workspace.invokeFn",
+                json!({ "fnId": "hotel", "live": false })
+            )),
+            Effect::Allow
+        );
+        assert_eq!(
+            limited.check(&call(
+                "workspace.invokeFn",
+                json!({ "fnId": "hotel", "live": true })
+            )),
+            Effect::Ask
+        );
         // The test struct must not carry a store for this check.
         limited.store = None;
     }
@@ -732,25 +750,34 @@ mod tests {
     #[test]
     fn approvals_fail_closed_without_a_live_ui_and_always_for_headless_gates() {
         let _lock = crate::agent::stream::test_sse_lock();
+        let session = format!("as_permission_approvals_{}", std::process::id());
+        let foreign = format!("as_permission_foreign_{}", std::process::id());
         let call = call(
             "annotation.reply",
             json!({ "annotationId": "a1", "body": "later" }),
         );
         let mut live = ServerPermission::new("s2", "build");
+        live.session_id = session.clone();
         live.access = "limited".to_owned();
         assert_eq!(live.check(&call), Effect::Ask);
         // No attached stream: reject at once instead of waiting for a reply.
+        assert!(!live.approvals_available());
+        // A stream attached for another session cannot answer this prompt.
+        let _foreign_ui = crate::agent::stream::attach_sse_client(&foreign);
+        assert!(crate::agent::stream::has_live_sse_client(&foreign));
         assert!(!live.approvals_available());
         assert_eq!(
             live.ask(&call),
             PermissionReply::Reject(Some("permission_unavailable".to_owned()))
         );
-        let _ui = crate::agent::stream::attach_sse_client();
+        let _ui = crate::agent::stream::attach_sse_client(&session);
         assert!(live.approvals_available());
+        assert_eq!(live.check(&call), Effect::Ask);
         let mut headless = ServerPermission {
             headless: true,
             ..ServerPermission::new("s2", "build")
         };
+        headless.session_id = session.clone();
         headless.access = "limited".to_owned();
         // A stateless caller never has a prompt channel, even beside a live UI.
         assert!(!headless.approvals_available());
@@ -761,9 +788,58 @@ mod tests {
     }
 
     #[test]
+    fn mode_and_access_spellings_normalize_at_the_gate() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fnscope-permission-norm-{stamp}"));
+        std::fs::create_dir_all(&root).expect("root");
+        let store = Arc::new(Store::open(root.join("fnscope.db")).expect("store"));
+        let plan = ServerPermission::for_session(
+            "s2",
+            " PLAN ",
+            " FULL ",
+            Arc::clone(&store),
+            "as_plan_norm",
+        );
+        assert_eq!(
+            plan.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Deny
+        );
+        assert_eq!(
+            plan.check(&call("workspace.read_file", json!({ "path": "a" }))),
+            Effect::Allow
+        );
+        let limited = ServerPermission::for_session(
+            "s2",
+            " BUILD ",
+            " LIMITED ",
+            Arc::clone(&store),
+            "as_limited_norm",
+        );
+        assert_eq!(
+            limited.check(&call(
+                "workspace.write_file",
+                json!({ "path": "a", "content": "x" })
+            )),
+            Effect::Ask
+        );
+        assert_eq!(
+            limited.check(&call("workspace.read_file", json!({ "path": "a" }))),
+            Effect::Allow
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_pending_ask_blocks_until_the_endpoint_replies() {
         let _lock = crate::agent::stream::test_sse_lock();
-        let _ui = crate::agent::stream::attach_sse_client();
+        let session = format!("as_permission_pending_{}", std::process::id());
+        let _ui = crate::agent::stream::attach_sse_client(&session);
         let scope = format!("s{}", std::process::id());
         let call = ToolCall {
             id: "call-resume".to_owned(),
@@ -771,8 +847,10 @@ mod tests {
             args: serde_json::json!({ "command": "echo hi" }),
         };
         let scope_for_thread = scope.clone();
+        let session_for_thread = session.clone();
         let handle = std::thread::spawn(move || {
             let mut gate = ServerPermission::new(&scope_for_thread, "build");
+            gate.session_id = session_for_thread;
             gate.ask(&call)
         });
         std::thread::sleep(Duration::from_millis(80));
@@ -783,8 +861,14 @@ mod tests {
             "call-resume",
             PermissionReply::Reject(Some("stop".to_owned()))
         ));
-        assert!(reply(
+        assert!(!reply(
             "",
+            &scope,
+            "call-resume",
+            PermissionReply::Reject(Some("stop".to_owned()))
+        ));
+        assert!(reply(
+            &session,
             &scope,
             "call-resume",
             PermissionReply::Reject(Some("stop".to_owned()))
@@ -793,6 +877,11 @@ mod tests {
             handle.join().expect("reply thread"),
             PermissionReply::Reject(Some("stop".to_owned()))
         );
-        assert!(!reply("", &scope, "call-resume", PermissionReply::Once));
+        assert!(!reply(
+            &session,
+            &scope,
+            "call-resume",
+            PermissionReply::Once
+        ));
     }
 }

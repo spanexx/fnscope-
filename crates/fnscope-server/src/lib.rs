@@ -2400,7 +2400,7 @@ async fn scoped_agent_tool_call(
     if request
         .mode
         .as_deref()
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("plan"))
+        .is_some_and(agent::mode::is_plan_mode)
         && mutating
     {
         return error_response(
@@ -4222,9 +4222,10 @@ async fn scoped_agent_stream(
     };
     let filter = query.scope_id.map(|value| value.trim().to_owned());
     let receiver = agent::stream::subscribe();
-    // The guard lives inside the stream closure: it counts only while the
-    // response is actually open, so approval prompts know a UI is attached.
-    let client = agent::stream::attach_sse_client();
+    // The guard lives inside the stream closure: it counts only for this
+    // assistant session while the response is actually open, so approval
+    // prompts know whether a UI attached to this session can answer them.
+    let client = agent::stream::attach_sse_client(&session_id);
     let stream = BroadcastStream::new(receiver).filter_map(move |item| {
         let _attached = &client;
         match item {
@@ -9324,6 +9325,7 @@ mod tests {
 
     #[tokio::test]
     async fn assistant_stream_drops_another_projects_events_that_reuse_the_same_scope_id() {
+        let _lock = agent::stream::test_sse_lock();
         let (state, root, dir) = assistant_store_state(None);
         let app = build_router(Arc::clone(&state));
         let store = state.registry.store().expect("store");

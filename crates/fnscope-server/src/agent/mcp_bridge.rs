@@ -175,12 +175,13 @@ pub fn call_tool_with_mode_access(
     // mutations, limited asks, full allows standard mutations. Both stateless
     // routes (REST and MCP JSON-RPC) have no UI prompt channel, so an Ask must
     // fail closed instead of waiting 600s for an answer nobody can send.
-    let gate_mode = mode.unwrap_or(ctx.mode.as_str());
-    let gate_access = access.unwrap_or(ctx.access.as_str());
+    let gate_mode = crate::agent::mode::normalize_mode(bridge_override(mode, ctx.mode.as_str()));
+    let gate_access =
+        crate::agent::mode::normalize_access(bridge_override(access, ctx.access.as_str()));
     let mut gate = ServerPermission::for_session_with_headless(
         &ctx.tool_scope_id,
-        gate_mode,
-        gate_access,
+        &gate_mode,
+        &gate_access,
         Arc::clone(&ctx.store),
         &ctx.session_id,
         true,
@@ -199,6 +200,17 @@ pub fn call_tool_with_mode_access(
         }
     }
     observation_json(&observation)
+}
+
+/// Normalizes an optional request policy override at the bridge boundary.
+///
+/// An empty/whitespace override means "not supplied": use the context default.
+/// Non-empty values go through the one shared normalizer (§32 mode/access).
+fn bridge_override<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+    value
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+        .unwrap_or(fallback)
 }
 
 /// Runs the one executable Code Mode tool, or rejects any other name.
@@ -230,19 +242,13 @@ fn call_code_tool(
         ));
     }
     // An empty override is "not supplied"; the context default is the policy the
-    // stateless MCP route has always used (build/full).
-    let mode = mode
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(ctx.mode.as_str());
-    // `ServerPermission` compares the mode exactly, so `PLAN` must not slip a
-    // mutating nested call past the read-only gate.
-    let mode = mode.to_ascii_lowercase();
-    let access = access
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(ctx.access.as_str())
-        .to_ascii_lowercase();
+    // stateless MCP route has always used (build/full). The shared normalizer
+    // canonicalizes both spellings, so `PLAN`/`LIMITED` reach the same gate,
+    // listing and manifest rules as their lowercase forms.
+    let raw_mode = bridge_override(mode, ctx.mode.as_str());
+    let mode = crate::agent::mode::normalize_mode(raw_mode);
+    let raw_access = bridge_override(access, ctx.access.as_str());
+    let access = crate::agent::mode::normalize_access(raw_access);
     let call = ToolCall {
         id: call_id,
         name: CODE_TOOL_NAME.to_owned(),
@@ -481,8 +487,8 @@ mod tests {
             &ctx,
             "blueprint.upsertSchema",
             json!({ "schema": { "name": "Room" } }),
-            Some("plan"),
-            Some("full"),
+            Some(" PLAN "),
+            Some(" FULL "),
         );
         assert_eq!(denied["ok"], false, "{denied}");
         assert_eq!(denied["error"]["kind"], "permission", "{denied}");
@@ -490,7 +496,7 @@ mod tests {
             &ctx,
             "workspace.list_dir",
             json!({ "path": "." }),
-            Some("plan"),
+            Some(" plan "),
             Some("full"),
         );
         assert_eq!(listed["ok"], true, "{listed}");
@@ -507,7 +513,7 @@ mod tests {
             "blueprint.upsertSchema",
             json!({ "schema": { "name": "Room" } }),
             Some("build"),
-            Some("limited"),
+            Some(" LIMITED "),
         );
         assert_eq!(rejected["ok"], false, "{rejected}");
         assert_eq!(
@@ -835,7 +841,7 @@ mod tests {
                            return { kind: error.kind, message: error.message };\n\
                          }"
             }),
-            Some("plan"),
+            Some(" PLAN "),
             None,
         );
         assert_eq!(result["ok"], true, "{}", result["summary"]);

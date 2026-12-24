@@ -3,8 +3,8 @@
 use fnscope_agent::AgentEvent as LiveAgentEvent;
 use fnscope_store::AgentEvent;
 use serde::Serialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use tokio::sync::broadcast;
 
 /// One event as the SSE/UI sees it.
@@ -60,40 +60,64 @@ fn bus() -> &'static broadcast::Sender<StreamEvent> {
     })
 }
 
-/// Count of live SSE responses attached to `/assistant/stream`.
+/// Live SSE response counts keyed by assistant session.
 ///
 /// The run sink subscribes directly to the bus and must not count: only an
-/// HTTP stream means a human can receive and answer an approval prompt.
-static SSE_CLIENTS: AtomicUsize = AtomicUsize::new(0);
+/// HTTP stream for that session means a human can receive and answer its
+/// approval prompt. A stream attached for another session never makes prompts
+/// in this session look answerable.
+fn sse_clients() -> &'static Mutex<HashMap<String, usize>> {
+    static SSE_CLIENTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    SSE_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
-/// Keeps one SSE connection counted for as long as its response stream lives.
+fn sse_clients_lock() -> std::sync::MutexGuard<'static, HashMap<String, usize>> {
+    sse_clients()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Keeps one SSE connection counted for its assistant session while the
+/// response stream lives.
 ///
 /// The guard is moved into the stream closure so dropping the response (client
-/// disconnect) decrements the count; dropping the handler's locals would not,
-/// because the response is returned before the connection ends.
-pub struct SseClientGuard;
+/// disconnect) decrements the session count; dropping the handler's locals
+/// would not, because the response is returned before the connection ends.
+pub struct SseClientGuard {
+    session_id: String,
+}
 
 impl SseClientGuard {
-    fn attach() -> Self {
-        SSE_CLIENTS.fetch_add(1, Ordering::SeqCst);
-        Self
+    fn attach(session_id: &str) -> Self {
+        *sse_clients_lock().entry(session_id.to_owned()).or_insert(0) += 1;
+        Self {
+            session_id: session_id.to_owned(),
+        }
     }
 }
 
 impl Drop for SseClientGuard {
     fn drop(&mut self) {
-        SSE_CLIENTS.fetch_sub(1, Ordering::SeqCst);
+        let mut clients = sse_clients_lock();
+        if let Some(count) = clients.get_mut(&self.session_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                clients.remove(&self.session_id);
+            }
+        }
     }
 }
 
-/// Registers one attached SSE client until the returned guard is dropped.
-pub fn attach_sse_client() -> SseClientGuard {
-    SseClientGuard::attach()
+/// Registers one attached SSE client for `session_id` until the guard drops.
+pub fn attach_sse_client(session_id: &str) -> SseClientGuard {
+    SseClientGuard::attach(session_id)
 }
 
-/// True when at least one UI stream is attached to receive approval prompts.
-pub fn has_live_sse_client() -> bool {
-    SSE_CLIENTS.load(Ordering::SeqCst) > 0
+/// True when at least one UI stream can answer a prompt for `session_id`.
+pub fn has_live_sse_client(session_id: &str) -> bool {
+    sse_clients_lock()
+        .get(session_id)
+        .is_some_and(|count| *count > 0)
 }
 
 /// Serializes tests that observe or change the process-global SSE client count.
@@ -147,15 +171,24 @@ mod tests {
     }
 
     #[test]
-    fn sse_client_guard_counts_attached_streams_until_dropped() {
+    fn sse_client_guard_counts_attached_streams_per_session_until_dropped() {
         let _lock = test_sse_lock();
-        let before = SSE_CLIENTS.load(Ordering::SeqCst);
+        let session = format!("as_stream_count_{}", std::process::id());
+        let foreign = format!("as_stream_foreign_{}", std::process::id());
+        let before = sse_clients_lock().get(&session).copied().unwrap_or(0);
         {
-            let _first = attach_sse_client();
-            let _second = attach_sse_client();
-            assert_eq!(SSE_CLIENTS.load(Ordering::SeqCst), before + 2);
+            let _first = attach_sse_client(&session);
+            let _second = attach_sse_client(&session);
+            assert_eq!(
+                sse_clients_lock().get(&session).copied().unwrap_or(0),
+                before + 2
+            );
+            assert!(has_live_sse_client(&session));
+            // Another session's stream must not make this session answerable.
+            assert!(!has_live_sse_client(&foreign));
         }
-        assert_eq!(SSE_CLIENTS.load(Ordering::SeqCst), before);
+        assert!(!sse_clients_lock().contains_key(&session));
+        assert!(!has_live_sse_client(&session));
     }
 
     #[test]

@@ -82,7 +82,7 @@ pub fn example_for(name: &str) -> Option<&'static str> {
 
 /// Catalog filtered for the current mode. `plan` advertises only read/inspect actions.
 pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
-    if mode != "plan" {
+    if !crate::agent::mode::is_plan_mode(mode) {
         return all_tools();
     }
     all_tools()
@@ -95,7 +95,6 @@ pub fn tools_for_mode(mode: &str) -> Vec<ToolSpec> {
                     | "workspace.search_file"
                     | "workspace.delete_temp_file"
                     | "workspace.checkBlueprint"
-                    | "workspace.scanProject"
                     | "workspace.invokeFn"
                     | "flow.run"
                     | "workspace.searchFunctions"
@@ -934,6 +933,18 @@ mod tests {
                 "{name} is not a tool"
             );
         }
+    }
+
+    #[test]
+    fn plan_mode_catalog_normalizes_spelling_and_excludes_scan() {
+        let plan = tools_for_mode(" PLAN\t");
+        assert!(plan.iter().any(|spec| spec.name == "workspace.read_file"));
+        assert!(!plan.iter().any(|spec| spec.name == "workspace.write_file"));
+        assert!(!plan.iter().any(|spec| spec.name == "workspace.scanProject"));
+        let build = tools_for_mode(" Build ");
+        assert!(build
+            .iter()
+            .any(|spec| spec.name == "workspace.scanProject"));
     }
 
     #[test]

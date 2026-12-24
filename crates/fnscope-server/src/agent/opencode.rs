@@ -3176,7 +3176,7 @@ fn handle_permission_event(
             }
         }
         Effect::Deny => {
-            let reason = if input.mode == "plan" {
+            let reason = if crate::agent::mode::is_plan_mode(&input.mode) {
                 "fnscope plan mode blocks mutating actions"
             } else {
                 "fnscope policy denies this action"
@@ -3190,10 +3190,11 @@ fn handle_permission_event(
             }
         }
         Effect::Ask => {
-            // Approval requires an attached UI stream (and OpenCode watchers are
-            // not headless here yet); with none, fail closed at once instead of
-            // waiting out the 600s timeout on an unanswerable prompt.
-            if !gate.approvals_available() {
+            // Approval requires an attached UI stream for this session (and
+            // OpenCode watchers are not headless here yet); with none, fail
+            // closed at once instead of waiting out the 600s timeout on an
+            // unanswerable prompt.
+            if !gate.can_prompt() {
                 let reply = PermissionReply::Reject(Some("permission_unavailable".to_owned()));
                 trace_record(
                     tracer,
@@ -3824,7 +3825,7 @@ fn compose_prompt(context: &str, question: &str, mode: &str, tool_mode: &str) ->
              Prefer them over duplicating state.\n",
         ),
     }
-    if mode == "plan" {
+    if crate::agent::mode::is_plan_mode(mode) {
         prompt.push_str("Mode: plan. Inspect and explain; do not mutate the project.\n");
     } else {
         prompt.push_str("Mode: build. You may edit the project when the request needs it.\n");
@@ -4671,12 +4672,17 @@ mod tests {
     #[test]
     fn limited_opencode_ask_fails_closed_without_a_live_ui() {
         let _lock = stream::test_sse_lock();
-        assert!(!stream::has_live_sse_client());
         let (root, store) = temp_store("permission-unavailable");
         let store = Arc::new(store);
         let session = store
             .get_or_create_assistant_session(&root.to_string_lossy())
             .expect("session");
+        // A stream attached for another session must not make this session's
+        // prompt answerable (regression for the old process-global counter).
+        let foreign_session = format!("as_opencode_foreign_{}", std::process::id());
+        let _foreign_ui = stream::attach_sse_client(&foreign_session);
+        assert!(stream::has_live_sse_client(&foreign_session));
+        assert!(!stream::has_live_sse_client(&session.id));
         let config = crate::workspace::WorkspaceConfig {
             scopes: vec![crate::workspace::ScopeConfig {
                 id: "s1".to_owned(),

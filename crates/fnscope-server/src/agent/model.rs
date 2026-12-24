@@ -234,7 +234,7 @@ impl AgentModel for FenceModel {
     }
 
     fn set_mode(&mut self, mode: &str) {
-        self.mode = mode.to_owned();
+        self.mode = crate::agent::mode::normalize_mode(mode);
     }
 
     fn last_reasoning(&self) -> Option<String> {
@@ -281,7 +281,7 @@ impl FenceModel {
     /// is the one exception to the directory: the model sees only `code.run`,
     /// so a 59-entry menu would be pure overhead.
     fn static_instructions(&self, capabilities: &[ToolSpec], advertised: &[ToolSpec]) -> String {
-        let rules = if self.mode == "plan" {
+        let rules = if crate::agent::mode::is_plan_mode(&self.mode) {
             "Mode: plan. Read, list, search, get, listSchemas, discover, todo_write and invoke are \
              allowed. File writes, code generation, blueprint mutations and terminal run/send are \
              denied. Explain the plan instead of mutating."

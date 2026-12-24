@@ -39,7 +39,7 @@ const CALL_RULES: &str = "- try/catch risky calls; `err` has kind, hint and mess
 /// Renders the complete `code.run` description: terse usage rules plus the
 /// auto-generated compact typed signature index.
 pub(crate) fn code_run_description(registry: &ToolRegistry, mode: &str) -> String {
-    let intro = if mode.trim().eq_ignore_ascii_case("plan") {
+    let intro = if crate::agent::mode::is_plan_mode(mode) {
         PLAN_INTRO
     } else {
         BUILD_INTRO
@@ -588,6 +588,8 @@ mod tests {
         assert!(
             line_for(&plan, "blueprint.listSchemas").starts_with("fnscope.blueprint.listSchemas()")
         );
+        // Mode spelling is normalized at the shared helper, not by exact match.
+        assert_eq!(code_run_description(&registry, " PLAN "), plan);
     }
 
     #[test]
