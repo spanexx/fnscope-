@@ -150,6 +150,7 @@ pub fn run_turn_with_ui(
         access: input.access.clone(),
         rescan: input.rescan.clone(),
         project_scope_id: input.project_scope_id.clone(),
+        headless: false,
     });
     // The parent is the only scope that may delegate; children get no `task`
     // tool, so delegation depth is exactly one.

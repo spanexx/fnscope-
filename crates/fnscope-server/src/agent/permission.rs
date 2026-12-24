@@ -1,7 +1,8 @@
 //! Server-side permission gate: policy plus a blocking reply channel.
 //!
 //! Access level and mode decide the policy; "Always" rules are persisted per
-//! session so a command family does not ask again. A timeout rejects.
+//! session so a command family does not ask again. A timeout rejects, and an
+//! approval with no attached SSE stream fails closed with permission_unavailable.
 
 use fnscope_agent::{CancelToken, Effect, PermissionGate, PermissionReply, Policy, ToolCall};
 use fnscope_store::Store;
@@ -82,6 +83,8 @@ pub struct ServerPermission {
     access: String,
     store: Option<Arc<Store>>,
     rules: Vec<(String, String)>,
+    /// Detached headless callers (MCP/REST) have no UI stream to answer an ask.
+    headless: bool,
 }
 
 impl ServerPermission {
@@ -94,16 +97,33 @@ impl ServerPermission {
             access: "full".to_owned(),
             store: None,
             rules: Vec::new(),
+            headless: false,
         }
     }
 
     /// Builds the gate for one session and access level, loading "Always" rules.
+    ///
+    /// `headless` marks a stateless MCP/REST caller with no UI stream attached:
+    /// any approval fails closed with `permission_unavailable` instead of
+    /// blocking a detached watcher for 600 s.
     pub fn for_session(
         scope_id: &str,
         mode: &str,
         access: &str,
         store: Arc<Store>,
         session_id: &str,
+    ) -> Self {
+        Self::for_session_with_headless(scope_id, mode, access, store, session_id, false)
+    }
+
+    /// Builds a gate that can be marked headless explicitly.
+    pub fn for_session_with_headless(
+        scope_id: &str,
+        mode: &str,
+        access: &str,
+        store: Arc<Store>,
+        session_id: &str,
+        headless: bool,
     ) -> Self {
         let rules = store
             .list_agent_permission_rules(session_id)
@@ -112,7 +132,7 @@ impl ServerPermission {
             scope_id: scope_id.to_owned(),
             session_id: session_id.to_owned(),
             mode: mode.to_owned(),
-            access: if access == "limited" {
+            access: if access.trim().eq_ignore_ascii_case("limited") {
                 "limited"
             } else {
                 "full"
@@ -120,7 +140,16 @@ impl ServerPermission {
             .to_owned(),
             store: Some(store),
             rules,
+            headless,
         }
+    }
+
+    /// True when an attached UI stream can receive and answer an approval prompt.
+    ///
+    /// Headless callers (stateless MCP/REST) never can; every other caller still
+    /// needs at least one live SSE stream or approvals fail closed.
+    pub fn approvals_available(&self) -> bool {
+        !self.headless && crate::agent::stream::has_live_sse_client()
     }
 
     /// True when a persisted "Always" rule matches this call.
@@ -134,7 +163,11 @@ impl ServerPermission {
     fn limited(&self, call: &ToolCall, resource: &str) -> Effect {
         match call.name.as_str() {
             "terminal.run" | "terminal.send" => Effect::Ask,
-            "workspace.write_file" | "workspace.patch_file" => Effect::Ask,
+            "workspace.write_file"
+            | "workspace.patch_file"
+            | "workspace.applyFix"
+            | "annotation.reply"
+            | "annotation.markInProgress" => Effect::Ask,
             "workspace.generateCode" => {
                 let dry_run = call
                     .args
@@ -148,6 +181,9 @@ impl ServerPermission {
                 }
             }
             "blueprint.deleteSchema" | "blueprint.deleteDraft" => Effect::Ask,
+            // Every other tool that changes project state needs approval too,
+            // not just the shell/file/delete cases above.
+            _ if crate::agent::catalog::is_mutating(&call.name) => Effect::Ask,
             _ => Policy::build().evaluate(&call.name, resource),
         }
     }
@@ -179,6 +215,10 @@ impl ServerPermission {
                     Effect::Deny
                 }
             }
+            // The shared classifier wins over the read allow-list, so a tool
+            // later marked mutating (for example `workspace.scanProject`) can
+            // never stay allowed in plan mode by accident.
+            name if crate::agent::catalog::is_mutating(name) => Effect::Deny,
             _ => Policy::plan().evaluate(&call.name, "*"),
         }
     }
@@ -198,6 +238,9 @@ fn plan_safe_flow_step(step: &serde_json::Value) -> bool {
             .pointer("/args/live")
             .and_then(serde_json::Value::as_bool)
             == Some(false);
+    }
+    if crate::agent::catalog::is_mutating(tool) {
+        return false;
     }
     Policy::plan().evaluate(tool, "*") == Effect::Allow
 }
@@ -221,14 +264,14 @@ impl PermissionGate for ServerPermission {
                 return Effect::Deny;
             }
         }
-        if self.mode == "plan" {
+        if self.mode.trim().eq_ignore_ascii_case("plan") {
             return self.plan(call);
         }
         let resource = resource(call);
         if self.allowed_by_memory(call) {
             return Effect::Allow;
         }
-        if self.access == "limited" {
+        if self.access.trim().eq_ignore_ascii_case("limited") {
             self.limited(call, &resource)
         } else {
             Policy::full().evaluate(&call.name, &resource)
@@ -236,6 +279,12 @@ impl PermissionGate for ServerPermission {
     }
 
     fn ask(&mut self, call: &ToolCall) -> PermissionReply {
+        // No attached UI (or a stateless caller that never has one) can answer
+        // an approval prompt: fail closed at once rather than publishing an
+        // unanswerable request and blocking for 600s.
+        if !self.approvals_available() {
+            return PermissionReply::Reject(Some("permission_unavailable".to_owned()));
+        }
         let (sender, receiver) = mpsc::channel();
         pending()
             .lock()
@@ -473,6 +522,17 @@ mod tests {
             limited.check(&call("workspace.clearFocus", json!({}))),
             Effect::Allow
         );
+        // Every mutating catalog tool asks in limited mode, including ones that
+        // do not look like file or shell operations.
+        for name in [
+            "annotation.reply",
+            "annotation.markInProgress",
+            "workspace.applyFix",
+            "workspace.invokeFn",
+            "flow.run",
+        ] {
+            assert_eq!(limited.check(&call(name, json!({}))), Effect::Ask, "{name}");
+        }
         // The test struct must not carry a store for this check.
         limited.store = None;
     }
@@ -484,6 +544,19 @@ mod tests {
             gate.check(&call("blueprint.upsertSchema", json!({}))),
             Effect::Deny
         );
+        // Every mutating call is denied, not only blueprint deletes: rescan,
+        // annotation replies and apply-fix all write state.
+        for name in [
+            "workspace.scanProject",
+            "workspace.applyFix",
+            "workspace.generateCode",
+            "annotation.reply",
+            "annotation.markInProgress",
+            "terminal.send",
+            "terminal.run",
+        ] {
+            assert_eq!(gate.check(&call(name, json!({}))), Effect::Deny, "{name}");
+        }
         assert_eq!(
             gate.check(&call(
                 "workspace.searchFunctions",
@@ -537,6 +610,11 @@ mod tests {
             { "tool": "workspace.invokeFn", "args": { "fnId": "hotel" } }
         ] });
         assert_eq!(gate.check(&call("flow.run", live_flow)), Effect::Deny);
+        // A flow cannot smuggle a mutating step through Policy::plan's allow-list.
+        let scan_flow = json!({ "steps": [
+            { "tool": "workspace.scanProject", "args": {} }
+        ] });
+        assert_eq!(gate.check(&call("flow.run", scan_flow)), Effect::Deny);
     }
 
     #[test]
@@ -652,7 +730,40 @@ mod tests {
     }
 
     #[test]
+    fn approvals_fail_closed_without_a_live_ui_and_always_for_headless_gates() {
+        let _lock = crate::agent::stream::test_sse_lock();
+        let call = call(
+            "annotation.reply",
+            json!({ "annotationId": "a1", "body": "later" }),
+        );
+        let mut live = ServerPermission::new("s2", "build");
+        live.access = "limited".to_owned();
+        assert_eq!(live.check(&call), Effect::Ask);
+        // No attached stream: reject at once instead of waiting for a reply.
+        assert!(!live.approvals_available());
+        assert_eq!(
+            live.ask(&call),
+            PermissionReply::Reject(Some("permission_unavailable".to_owned()))
+        );
+        let _ui = crate::agent::stream::attach_sse_client();
+        assert!(live.approvals_available());
+        let mut headless = ServerPermission {
+            headless: true,
+            ..ServerPermission::new("s2", "build")
+        };
+        headless.access = "limited".to_owned();
+        // A stateless caller never has a prompt channel, even beside a live UI.
+        assert!(!headless.approvals_available());
+        assert_eq!(
+            headless.ask(&call),
+            PermissionReply::Reject(Some("permission_unavailable".to_owned()))
+        );
+    }
+
+    #[test]
     fn a_pending_ask_blocks_until_the_endpoint_replies() {
+        let _lock = crate::agent::stream::test_sse_lock();
+        let _ui = crate::agent::stream::attach_sse_client();
         let scope = format!("s{}", std::process::id());
         let call = ToolCall {
             id: "call-resume".to_owned(),

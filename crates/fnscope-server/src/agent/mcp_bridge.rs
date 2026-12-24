@@ -172,15 +172,18 @@ pub fn call_tool_with_mode_access(
         args: arguments,
     };
     // The same policy a direct call uses, not a blanket allow: plan denies
-    // mutations, limited asks, full allows standard mutations.
+    // mutations, limited asks, full allows standard mutations. Both stateless
+    // routes (REST and MCP JSON-RPC) have no UI prompt channel, so an Ask must
+    // fail closed instead of waiting 600s for an answer nobody can send.
     let gate_mode = mode.unwrap_or(ctx.mode.as_str());
     let gate_access = access.unwrap_or(ctx.access.as_str());
-    let mut gate = ServerPermission::for_session(
+    let mut gate = ServerPermission::for_session_with_headless(
         &ctx.tool_scope_id,
         gate_mode,
         gate_access,
         Arc::clone(&ctx.store),
         &ctx.session_id,
+        true,
     );
     let mut observer = NoopObserver;
     let mut dispatcher =
@@ -258,6 +261,7 @@ fn call_code_tool(
             access,
             rescan: ctx.rescan.clone(),
             project_scope_id: ctx.scope_id.clone(),
+            headless: true,
         },
     );
     let started = std::time::Instant::now();
@@ -481,6 +485,7 @@ mod tests {
             Some("full"),
         );
         assert_eq!(denied["ok"], false, "{denied}");
+        assert_eq!(denied["error"]["kind"], "permission", "{denied}");
         let listed = call_tool_with_mode_access(
             &ctx,
             "workspace.list_dir",
@@ -489,6 +494,26 @@ mod tests {
             Some("full"),
         );
         assert_eq!(listed["ok"], true, "{listed}");
+    }
+
+    #[test]
+    fn limited_access_without_a_live_ui_fails_closed_over_the_mcp_route() {
+        let root = temp_dir("limited-gate");
+        let ctx = test_context(&root, "mcp");
+        // No browser turn is attached to a stateless RPC call, so the route asks
+        // nobody and fails closed instead of hanging for the 600s timeout.
+        let rejected = call_tool_with_mode_access(
+            &ctx,
+            "blueprint.upsertSchema",
+            json!({ "schema": { "name": "Room" } }),
+            Some("build"),
+            Some("limited"),
+        );
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert_eq!(
+            rejected["error"]["kind"], "permission_unavailable",
+            "{rejected}"
+        );
     }
 
     #[test]

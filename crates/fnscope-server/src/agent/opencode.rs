@@ -961,7 +961,7 @@ fn free_port() -> anyhow::Result<u16> {
 fn opencode_permission_config() -> Value {
     let mut rules = serde_json::Map::new();
     rules.insert("*".to_owned(), json!("allow"));
-    for native in ["bash", "edit", "webfetch", "task"] {
+    for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
         rules.insert(native.to_owned(), json!("ask"));
     }
     // One ask per mutating fnscope tool, derived from the catalog so a new
@@ -3190,6 +3190,30 @@ fn handle_permission_event(
             }
         }
         Effect::Ask => {
+            // Approval requires an attached UI stream (and OpenCode watchers are
+            // not headless here yet); with none, fail closed at once instead of
+            // waiting out the 600s timeout on an unanswerable prompt.
+            if !gate.approvals_available() {
+                let reply = PermissionReply::Reject(Some("permission_unavailable".to_owned()));
+                trace_record(
+                    tracer,
+                    "permission.unavailable",
+                    format!(
+                        "request={request_id} permission={permission} policy={policy_name} effect=Ask approvals=unavailable"
+                    ),
+                    Some(json!({
+                        "requestId": request_id,
+                        "permission": permission,
+                        "policyTool": policy_name,
+                        "mode": input.mode,
+                        "access": input.access,
+                    })),
+                );
+                if let Err(error) = reply_opencode_permission(client, &request_id, &reply) {
+                    trace_record(tracer, "permission.reply_failed", error.to_string(), None);
+                }
+                return;
+            }
             let resources = patterns
                 .iter()
                 .map(|pattern| pattern.trim())
@@ -3918,7 +3942,7 @@ mod tests {
             );
         }
         // Native risky tools stay asked even under `*: allow`.
-        for native in ["bash", "edit", "webfetch", "task"] {
+        for native in ["bash", "edit", "write", "patch", "webfetch", "task"] {
             assert_eq!(
                 config.get(native).and_then(Value::as_str),
                 Some("ask"),
@@ -4642,6 +4666,125 @@ mod tests {
         // A distinct engine key keeps Code Mode history from overwriting MCP's.
         assert_eq!(opencode_engine_id("code"), "opencode-code");
         assert_eq!(opencode_engine_id("mcp"), "opencode");
+    }
+
+    #[test]
+    fn limited_opencode_ask_fails_closed_without_a_live_ui() {
+        let _lock = stream::test_sse_lock();
+        assert!(!stream::has_live_sse_client());
+        let (root, store) = temp_store("permission-unavailable");
+        let store = Arc::new(store);
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        let config = crate::workspace::WorkspaceConfig {
+            scopes: vec![crate::workspace::ScopeConfig {
+                id: "s1".to_owned(),
+                label: "OpenCode test".to_owned(),
+                note: String::new(),
+                scan_root: root.clone(),
+                display_root: ".".to_owned(),
+                manifest_path: root.join("fnscope.json"),
+                project_root: None,
+                default_function_id: None,
+                invoke_mode: None,
+            }],
+            default_scope: "s1".to_owned(),
+            bind: "127.0.0.1:0".parse().expect("addr"),
+            invoke_mode: crate::InvokeMode::Simulate,
+            watch: false,
+            db_path: None,
+        };
+        let registry = Arc::new(crate::workspace::ScopeRegistry::new(config));
+        let rescan = crate::rescan::RescanCoordinator::new(Some(Arc::clone(&store)), registry);
+        // One-shot mock OpenCode reply endpoint: captures the permission reply body.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let (sender, receiver) = mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let read = socket.read(&mut buffer).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&data);
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= head + 4 + length {
+                        let _ = sender.send(text[head + 4..head + 4 + length].to_owned());
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+        let client = OpenCodeClient::new(format!("http://127.0.0.1:{port}"));
+        let input = OpencodeTurnInput {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            assistant_seq: 1,
+            project_scope_id: "project-1".to_owned(),
+            mcp_base_url: "http://127.0.0.1:1".to_owned(),
+            root: root.clone(),
+            mode: "build".to_owned(),
+            access: "limited".to_owned(),
+            question: String::new(),
+            context: String::new(),
+            provider: None,
+            thinking: None,
+            cancel: CancelToken::new(),
+            rescan,
+        };
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
+        let mut handled = HashSet::new();
+        let event = json!({
+            "type": "permission.asked",
+            "properties": { "id": "req1", "permission": "bash", "patterns": ["echo hi"] }
+        });
+        let started = Instant::now();
+        handle_permission_event(
+            &event,
+            &client,
+            &input,
+            "s1",
+            started + Duration::from_secs(600),
+            &mut handled,
+            &mut emitter,
+            None,
+        );
+        let body = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("permission reply");
+        server.join().expect("mock server");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "fail closed must not wait for the approval deadline"
+        );
+        let reply: Value = serde_json::from_str(&body).expect("reply json");
+        assert_eq!(reply["reply"], "reject", "{body}");
+        assert_eq!(reply["message"], "permission_unavailable", "{body}");
+        let events = store
+            .list_agent_events(&session.id, "s1", 0)
+            .unwrap_or_default();
+        assert!(
+            events.iter().all(|event| event.kind != "PermissionAsked"),
+            "no unanswerable prompt is recorded"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

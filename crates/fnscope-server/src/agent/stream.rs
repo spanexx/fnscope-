@@ -96,6 +96,15 @@ pub fn has_live_sse_client() -> bool {
     SSE_CLIENTS.load(Ordering::SeqCst) > 0
 }
 
+/// Serializes tests that observe or change the process-global SSE client count.
+#[cfg(test)]
+pub(crate) fn test_sse_lock() -> std::sync::MutexGuard<'static, ()> {
+    static SSE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SSE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Publishes one persisted event scoped to its assistant session. No subscribers is not an error.
 pub fn publish(session_id: &str, event: &AgentEvent) {
     let _ = bus().send(StreamEvent::from_event(session_id, event));
@@ -139,6 +148,7 @@ mod tests {
 
     #[test]
     fn sse_client_guard_counts_attached_streams_until_dropped() {
+        let _lock = test_sse_lock();
         let before = SSE_CLIENTS.load(Ordering::SeqCst);
         {
             let _first = attach_sse_client();

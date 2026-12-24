@@ -77,6 +77,8 @@ pub(crate) struct CodeContext {
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
     /// Workspace scope id the rescan belongs to.
     pub(crate) project_scope_id: String,
+    /// True for stateless callers (MCP/REST) that never have an approval UI.
+    pub(crate) headless: bool,
 }
 
 /// One `code.run` handler: the model writes a script, the host keeps the keys.
@@ -151,12 +153,13 @@ impl CodeTool {
         let host = Arc::new(Mutex::new(CodeRunHost {
             registry: Arc::clone(&self.nested),
             clock: Arc::clone(&clock),
-            gate: ServerPermission::for_session(
+            gate: ServerPermission::for_session_with_headless(
                 &self.scope_id,
                 &self.mode,
                 &self.context.access,
                 Arc::clone(&self.store),
                 &self.context.session_id,
+                self.context.headless,
             ),
             store: Arc::clone(&self.store),
             session_id: self.context.session_id.clone(),
@@ -630,7 +633,7 @@ impl CodeRunHost {
                 // No attached UI can answer an approval prompt: fail closed at
                 // once instead of publishing an unanswerable prompt and waiting
                 // out the 600s timeout (the PRD's permission_unavailable path).
-                if !stream::has_live_sse_client() {
+                if !self.gate.approvals_available() {
                     let observation = ToolObservation::failed(
                         &call,
                         "permission_unavailable",
@@ -1612,14 +1615,9 @@ mod tests {
     use super::*;
     use crate::agent::ui_bridge::{MockBridge, MockResponse, UiBridgeTransport};
 
-    /// Serializes tests that observe the process-global SSE client counter.
-    static SSE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
     /// Lock for tests that depend on the global SSE attachment state.
     fn sse_lock() -> MutexGuard<'static, ()> {
-        SSE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::agent::stream::test_sse_lock()
     }
 
     #[test]
@@ -2022,6 +2020,25 @@ mod tests {
     }
 
     #[test]
+    fn headless_code_mode_fails_closed_even_beside_a_live_ui() {
+        let _sse = sse_lock();
+        let _client = stream::attach_sse_client();
+        let mut harness = CodeHarness::build("build", "limited");
+        harness.tool.context.headless = true;
+        let result = harness.run(
+            "try { await fnscope.terminal.run({ command: 'echo should-not-run' }); return { ran: true }; }
+             catch (error) { return { kind: error.kind }; }",
+        );
+        assert!(result.ok, "{}", result.summary);
+        assert_eq!(
+            result.data["result"]["kind"], "permission_unavailable",
+            "{}",
+            result.data
+        );
+        let _ = std::fs::remove_dir_all(&harness.root);
+    }
+
+    #[test]
     fn limited_access_with_a_live_ui_waits_for_once_and_executes_exactly_once() {
         let _sse = sse_lock();
         let _client = stream::attach_sse_client();
@@ -2311,6 +2328,7 @@ mod tests {
                     access: access.to_owned(),
                     rescan: None,
                     project_scope_id: String::new(),
+                    headless: false,
                 },
             );
             Self {

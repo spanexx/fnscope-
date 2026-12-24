@@ -1094,6 +1094,7 @@ fn code_mode_registers_code_run_only_with_a_code_context() {
         access: "full".to_owned(),
         rescan: None,
         project_scope_id: String::new(),
+        headless: false,
     };
     let with_code = build_registry_with_code(
         "s2",

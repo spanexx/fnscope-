@@ -582,12 +582,18 @@ impl<'a> ToolDispatcher<'a> {
                         self.gate.remember(call);
                     }
                     PermissionReply::Reject(feedback) => {
+                        let feedback = feedback.filter(|text| !text.trim().is_empty());
                         self.observer
                             .permission_replied(call, "reject", feedback.as_deref());
-                        let message = feedback
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or_else(|| "permission rejected".to_owned());
-                        return Err(ToolObservation::failed(call, "permission", message));
+                        let kind = if feedback.as_deref().map(str::trim)
+                            == Some("permission_unavailable")
+                        {
+                            "permission_unavailable"
+                        } else {
+                            "permission"
+                        };
+                        let message = feedback.unwrap_or_else(|| "permission rejected".to_owned());
+                        return Err(ToolObservation::failed(call, kind, message));
                     }
                 }
             }
@@ -1201,6 +1207,39 @@ mod tests {
         let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
         assert!(!observation.ok);
         assert_eq!(observation.error.unwrap().kind, "permission");
+    }
+
+    #[test]
+    fn dispatcher_preserves_the_permission_unavailable_error_kind() {
+        struct Unavailable;
+        impl PermissionGate for Unavailable {
+            fn check(&self, _call: &ToolCall) -> Effect {
+                Effect::Ask
+            }
+            fn ask(&mut self, _call: &ToolCall) -> PermissionReply {
+                PermissionReply::Reject(Some("permission_unavailable".to_owned()))
+            }
+            fn remember(&mut self, _call: &ToolCall) {}
+        }
+        let registry = registry_with(
+            ToolSpec::object("echo", "Echo", &[]),
+            Echo {
+                spec: ToolSpec::object("echo", "Echo", &[]),
+                result: ToolResult::done("should not run", json!({})),
+            },
+        );
+        let mut gate = Unavailable;
+        let mut observer = NoopObserver;
+        let call = ToolCall {
+            id: "call-unavailable".to_owned(),
+            name: "echo".to_owned(),
+            args: json!({}),
+        };
+        let observation = ToolDispatcher::new(&registry, &mut gate, &mut observer).dispatch(&call);
+        assert!(!observation.ok);
+        let error = observation.error.expect("structured error");
+        assert_eq!(error.kind, "permission_unavailable");
+        assert_eq!(error.message, "permission_unavailable");
     }
 
     #[test]
