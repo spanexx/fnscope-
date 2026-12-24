@@ -85,7 +85,19 @@ import {
   type BlueprintPatch,
   type BlueprintSeverity,
 } from './lib/blueprintCheck';
-import { desktopInvoke, createPanelWindow, isDesktopShell } from './lib/desktop';
+import {
+  createPanelWindow,
+  desktopInvoke,
+  focusPanelWindow,
+  isDesktopShell,
+  listenPanelClosed,
+  listPanelWindows,
+} from './lib/desktop';
+import {
+  panelIdFromWindowLabel,
+  panelWindowLabel,
+  reconcilePanelModes,
+} from './lib/panelRecovery';
 import { indexFunctions, resolveDefaultFunctionId } from './lib/graph';
 import {
   changeMarkFromRow,
@@ -397,9 +409,36 @@ function WorkspaceApp() {
     (panelId: PanelId, bounds: PanelBounds) => updatePanel(panelId, { bounds }),
     [updatePanel]
   );
+  const reconcileOrphanedPanels = useCallback(async () => {
+    if (PANEL_WINDOW) return;
+    const openLabels = await listPanelWindows();
+    const reconciled = reconcilePanelModes(getUiState().panels, openLabels);
+    if (reconciled.changed) setUiState({ panels: reconciled.panels });
+  }, []);
+
+  const ensurePanelReachable = useCallback(
+    async (panelId: PanelId): Promise<'focused' | 'docked'> => {
+      if (PANEL_WINDOW || getUiState().panels[panelId].mode !== 'window') return 'docked';
+      const label = panelWindowLabel(panelId);
+      const openLabels = await listPanelWindows();
+      if (openLabels.includes(label) && (await focusPanelWindow(label))) {
+        return 'focused';
+      }
+      updatePanel(panelId, { mode: 'docked' });
+      return 'docked';
+    },
+    [updatePanel]
+  );
+
   const popOutPanel = useCallback(
     async (panelId: PanelId) => {
       if (!canPopOut) return;
+      const label = panelWindowLabel(panelId);
+      const openLabels = await listPanelWindows();
+      if (openLabels.includes(label) && (await focusPanelWindow(label))) {
+        updatePanel(panelId, { mode: 'window' });
+        return;
+      }
       const url = new URL(`${window.location.origin}/`);
       url.searchParams.set('panel', panelId);
       if (scopeId) url.searchParams.set('scope', scopeId);
@@ -416,7 +455,7 @@ function WorkspaceApp() {
         }
       }
       const opened = await createPanelWindow(
-        `fnscope-panel-${panelId}`,
+        label,
         url.toString(),
         `fnscope · ${panelId}`
       );
@@ -455,20 +494,39 @@ function WorkspaceApp() {
     };
   }, []);
 
-  // A panel whose pop-out vanished (crash, force-quit) must come back to the dock.
+  // A panel whose pop-out vanished (crash, shutdown, force-quit) must come back
+  // to the dock — wait for hydration so Tauri's ui-state.json is checked, not
+  // the empty initial localStorage snapshot. Also re-check when the main window
+  // regains focus so an orphaned window-mode panel never stays hidden.
+  useEffect(() => {
+    if (PANEL_WINDOW || !hydrated) return;
+    void reconcileOrphanedPanels();
+    const onFocus = () => void reconcileOrphanedPanels();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [hydrated, reconcileOrphanedPanels]);
+
+  // Native window destruction also docks the panel in case WebView2 skips
+  // beforeunload or drops BroadcastChannel during OS close.
   useEffect(() => {
     if (PANEL_WINDOW) return;
-    const current = getUiState().panels;
-    const repaired = { ...current };
-    let changed = false;
-    for (const id of ['assistant', 'terminal', 'inspector'] as PanelId[]) {
-      if (repaired[id].mode === 'window') {
-        repaired[id] = { ...repaired[id], mode: 'docked' };
-        changed = true;
-      }
-    }
-    if (changed) setUiState({ panels: repaired });
-  }, []);
+    let dispose: (() => void) | null = null;
+    let cancelled = false;
+    void listenPanelClosed((panelId) => {
+      const resolved =
+        panelId === 'assistant' || panelId === 'terminal' || panelId === 'inspector'
+          ? panelId
+          : panelIdFromWindowLabel(panelId);
+      if (resolved) updatePanel(resolved, { mode: 'docked' });
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else dispose = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, [updatePanel]);
 
   // Re-apply the pop-out target once the scope data arrives; boot may clear an
   // editor that was requested before the schema/draft list existed.
@@ -905,8 +963,10 @@ function WorkspaceApp() {
     setSchemaEditor(null);
     if (draftEditor) setDraftRefreshKey((key) => key + 1);
     setDraftEditor(null);
-    setAssistantOpen(true);
-  }, [schemaEditor, draftEditor]);
+    void ensurePanelReachable('assistant').then((outcome) => {
+      if (outcome === 'docked') setAssistantOpen(true);
+    });
+  }, [schemaEditor, draftEditor, ensurePanelReachable]);
   const openAssistantAt = useCallback((seq: number | null) => {
     if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
     setDrawerOpen(false);
@@ -914,13 +974,21 @@ function WorkspaceApp() {
     if (draftEditor) setDraftRefreshKey((key) => key + 1);
     setDraftEditor(null);
     setAssistantHighlightSeq(seq);
-    setAssistantOpen(true);
     // Sending from the Goal workspace modal must reveal the assistant, not leave
     // it behind the dialog.
     setGoalOpen(false);
-  }, [schemaEditor, draftEditor]);
+    void ensurePanelReachable('assistant').then((outcome) => {
+      if (outcome === 'docked') setAssistantOpen(true);
+    });
+  }, [schemaEditor, draftEditor, ensurePanelReachable]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
   const toggleAssistant = useCallback(() => {
+    if (getUiState().panels.assistant.mode === 'window') {
+      void ensurePanelReachable('assistant').then((outcome) => {
+        if (outcome === 'docked') setAssistantOpen(true);
+      });
+      return;
+    }
     setAssistantOpen((current) => {
       if (!current) {
         if (schemaEditor) setSchemaRefreshKey((key) => key + 1);
@@ -931,7 +999,7 @@ function WorkspaceApp() {
       }
       return !current;
     });
-  }, [schemaEditor, draftEditor]);
+  }, [schemaEditor, draftEditor, ensurePanelReachable]);
   /** The status-bar pill owns the persisted on/off switch for the HUD. */
   const toggleLiveOperator = useCallback(() => {
     setUiState({ liveOperatorEnabled: !getUiState().liveOperatorEnabled });
@@ -2896,7 +2964,15 @@ function WorkspaceApp() {
           assistantOpen={assistantOpen}
           onToggleAssistant={toggleAssistant}
           terminalOpen={ui.terminalOpen}
-          onToggleTerminal={() => setUiState({ terminalOpen: !ui.terminalOpen })}
+          onToggleTerminal={() => {
+            if (getUiState().panels.terminal.mode === 'window') {
+              void ensurePanelReachable('terminal').then((outcome) => {
+                if (outcome === 'docked') setUiState({ terminalOpen: true });
+              });
+              return;
+            }
+            setUiState({ terminalOpen: !ui.terminalOpen });
+          }}
           desktop={isDesktopShell()}
           openingFolder={openingFolder}
           onOpenFolder={openFolder}

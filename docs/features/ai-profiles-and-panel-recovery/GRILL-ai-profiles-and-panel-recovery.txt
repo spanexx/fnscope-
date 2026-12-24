@@ -1,0 +1,42 @@
+# GRILL — AI settings redesign, provider profiles and detachable panel recovery
+
+Status: Locked
+Date: 2026-12-24
+Origin: post-implementation reconstruction (documented after initial code edits following operator review; not presented as pre-implementation sign-off)
+Owner: assistant-settings-panels
+Drift: D-70, D-71
+
+## User request (verbatim)
+
+> i am having some issues with the assistance. 1st i dont like the settings panel can you redesign it to be uo to standards,
+>
+> 2nd the detatchable panels on the fn system have an issue, if detatched and fn scope closed or system accidentally shots down there seem the detatched panel seem to vanish. this is tru for assitance panel perhabs same for other panels too
+>
+> there is no way to sve providers as profiles and select their models
+
+## Locked decisions
+
+Q: Which delivery path covers this work?
+A: Feature pack `ai-profiles-and-panel-recovery` paired with drift entries `D-70` (detachable panel recovery bug) and `D-71` (superseding the old `ai-settings` non-goal against saved provider profiles and model discovery).
+WHY: Panel recovery closes a defect against the existing docking contract comment in `ui/src/App.tsx`, while provider profiles and the settings redesign extend the locked `ai-settings` spec.
+SOURCE: operator request; `docs/ethics/origin.md`; `docs/drift.md` (D-70, D-71).
+
+Q: How should the AI Settings panel be structured?
+A: A spacious two-column modal (`max-w-[860px]`) with a left navigation rail (horizontal scrollable strip on narrow screens) splitting concerns into five focused sections: Model & Runtime, Providers, Agents, Memory & Scans, and Watchers.
+WHY: The previous `max-w-[560px]` modal crowded runtime, tool mode, agent catalog and model browsing into one tab and lacked room for provider profile management.
+SOURCE: operator request ("redesign it to be uo to standards"); `ui/src/components/AppModal.tsx` and `formStyles.ts` design tokens.
+
+Q: How are reusable provider profiles stored and secured?
+A: Inside the existing `ai.json` beside the SQLite database as additive `profiles[]` and `activeProfileId` fields, written atomically with owner-only permissions on Unix. API keys are never returned to the browser; views expose only `apiKeySet`, `apiKeyHint` and `loopback`.
+WHY: Keeps one local config file shared by server, desktop and CLI with zero migration burden on older `ai.json` files and preserves the existing key-masking guarantee.
+SOURCE: operator request; `docs/contract/rust-api.md` §11; `docs/features/ai-settings/PRD-TRD-ai-settings.md`.
+
+Q: How are models discovered and selected per provider?
+A: `POST /api/ai/profiles/models` fetches OpenAI-compatible `/models` for a saved or draft endpoint (reusing a saved profile's stored key when omitted), caches returned model ids on the profile when saved, and allows adding/removing manual model ids. Clicking a model sets the profile default; active profile models also merge into `GET /api/agent/catalog` and appear under a compact profile switcher strip in the assistant composer popover.
+WHY: Users need to switch between providers and select each provider's models without re-typing endpoints or keys, including when a remote `/models` endpoint is slow or offline.
+SOURCE: operator request ("sve providers as profiles and select their models"); existing `curated.rs` `/models` parser.
+
+Q: How should orphaned detached panels behave after close, crash or shutdown?
+A: Wait until `hydrateUiState()` finishes before reconciling saved `window` modes against live native `fnscope-panel-*` window labels; dock any orphaned panel back to `docked`. Also emit `fnscope-panel-closed` from Tauri `WindowEvent::Destroyed`, re-reconcile on main window `focus`, and focus live pop-outs (or dock missing ones) when opening/toggling Assistant or Terminal.
+WHY: Previously the repair effect ran on mount before Tauri loaded `ui-state.json`, leaving `mode === 'window'` with no window rendered so the panel vanished.
+SOURCE: operator request; `ui/src/App.tsx:458` recovery contract; D-70.

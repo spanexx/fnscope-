@@ -11,6 +11,9 @@ import type {
   AssistantEngineInfo,
   AiSettingsUpdate,
   AiTestResult,
+  ProviderModelsResult,
+  ProviderProfile,
+  ProviderProfileUpdate,
   AssistantAction,
   AssistantArchiveMessage,
   AssistantCompactionMode,
@@ -909,12 +912,34 @@ export function normalizeAiSettings(raw: unknown): AiSettings {
   const value = raw as AiSettings;
   const cliBinary = asString(value.cliBinary).trim();
   const cliReason = asString(value.cliReason).trim();
+  const activeProfileId = asString(value.activeProfileId).trim();
+  const profiles = Array.isArray(value.profiles)
+    ? value.profiles
+        .filter(isRecord)
+        .map((entry): ProviderProfile => ({
+          id: asString(entry.id).trim(),
+          name: asString(entry.name).trim(),
+          baseUrl: asString(entry.baseUrl).trim(),
+          apiKeySet: entry.apiKeySet === true,
+          apiKeyHint: typeof entry.apiKeyHint === 'string' ? entry.apiKeyHint : null,
+          loopback: entry.loopback === true,
+          model: asString(entry.model).trim(),
+          thinking: asString(entry.thinking).trim(),
+          models: Array.isArray(entry.models)
+            ? entry.models.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            : [],
+          active: entry.active === true,
+        }))
+        .filter((profile) => profile.id.length > 0)
+    : [];
   return {
     ...value,
     toolMode: normalizeToolMode(value.toolMode),
     toolModeEnvOverride: value.toolModeEnvOverride === true,
     cliAvailable: value.cliAvailable === true,
     cliBinary,
+    profiles,
+    activeProfileId,
     ...(cliReason ? { cliReason } : {}),
   };
 }
@@ -962,6 +987,97 @@ export async function testAi(signal?: AbortSignal): Promise<AiTestResult> {
     throw new SyntaxError('/api/ai/test did not return a result');
   }
   return raw as unknown as AiTestResult;
+}
+
+/** Save a new reusable provider profile. */
+export async function createProviderProfile(
+  update: ProviderProfileUpdate,
+  signal?: AbortSignal
+): Promise<{ profile: ProviderProfile; settings: AiSettings }> {
+  const raw = await requestJsonDetailed('/api/ai/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+    signal,
+  });
+  if (!isRecord(raw) || !isRecord(raw.profile) || !isRecord(raw.settings)) {
+    throw new SyntaxError('/api/ai/profiles did not return a profile response');
+  }
+  return {
+    profile: raw.profile as unknown as ProviderProfile,
+    settings: normalizeAiSettings(raw.settings),
+  };
+}
+
+/** Update an existing saved provider profile. */
+export async function updateProviderProfile(
+  id: string,
+  update: ProviderProfileUpdate,
+  signal?: AbortSignal
+): Promise<{ profile: ProviderProfile; settings: AiSettings }> {
+  const raw = await requestJsonDetailed(`/api/ai/profiles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+    signal,
+  });
+  if (!isRecord(raw) || !isRecord(raw.profile) || !isRecord(raw.settings)) {
+    throw new SyntaxError('/api/ai/profiles did not return a profile response');
+  }
+  return {
+    profile: raw.profile as unknown as ProviderProfile,
+    settings: normalizeAiSettings(raw.settings),
+  };
+}
+
+/** Delete one saved provider profile. */
+export async function deleteProviderProfile(
+  id: string,
+  signal?: AbortSignal
+): Promise<AiSettings> {
+  const raw = await requestJsonDetailed(`/api/ai/profiles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
+    throw new SyntaxError('/api/ai/profiles delete did not return AI settings');
+  }
+  return normalizeAiSettings(raw);
+}
+
+/** Activate a saved provider profile and optionally override its selected model. */
+export async function activateProviderProfile(
+  id: string,
+  options: { model?: string; thinking?: string } = {},
+  signal?: AbortSignal
+): Promise<AiSettings> {
+  const raw = await requestJsonDetailed(`/api/ai/profiles/${encodeURIComponent(id)}/activate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.configured !== 'boolean') {
+    throw new SyntaxError('/api/ai/profiles activate did not return AI settings');
+  }
+  return normalizeAiSettings(raw);
+}
+
+/** Fetch OpenAI-compatible `/models` for a saved or draft provider profile. */
+export async function fetchProviderProfileModels(
+  payload: { profileId?: string; baseUrl?: string; apiKey?: string },
+  signal?: AbortSignal
+): Promise<ProviderModelsResult> {
+  const raw = await requestJsonDetailed('/api/ai/profiles/models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError('/api/ai/profiles/models did not return a models response');
+  }
+  return raw as unknown as ProviderModelsResult;
 }
 
 function assistantUrl(scope: ScopeDescriptor): string {

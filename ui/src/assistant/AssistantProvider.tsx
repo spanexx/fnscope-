@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  activateProviderProfile,
   applyBlueprintPatch,
   askAssistant,
   assistantScopeStreamUrl,
@@ -215,6 +216,8 @@ export interface AssistantRuntime {
   catalog: AgentCatalogResponse | null;
   /** Persists a model + thinking choice immediately through PUT /api/ai/settings. */
   saveModelChoice(model: string, thinking: string, source?: string): Promise<void>;
+  /** Switches the active saved provider profile and refreshes its model catalog. */
+  activateProfile(profileId: string, model?: string): Promise<void>;
   /** Durable assistant session id, once the archive route or an ask returns it. */
   sessionId: string | null;
   turns: Turn[];
@@ -850,6 +853,17 @@ export function AssistantProvider({
     },
     [aiSettings]
   );
+
+  const activateProfile = useCallback(async (profileId: string, model?: string) => {
+    const saved = await activateProviderProfile(profileId, model ? { model } : {});
+    setAiSettings(saved);
+    setVision(saved.vision === true);
+    try {
+      setCatalog(await fetchAgentCatalog());
+    } catch {
+      // Profile switch already persisted; a stale catalog must not block it.
+    }
+  }, []);
 
   // Voice is optional: a missing provider resolves to null and renders nothing.
   useEffect(() => {
@@ -1701,6 +1715,7 @@ export function AssistantProvider({
       aiSettings,
       catalog,
       saveModelChoice,
+      activateProfile,
       sessionId,
       turns,
       question,
@@ -1763,6 +1778,7 @@ export function AssistantProvider({
       aiSettings,
       catalog,
       saveModelChoice,
+      activateProfile,
       sessionId,
       turns,
       question,

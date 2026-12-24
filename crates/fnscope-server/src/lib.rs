@@ -8,12 +8,12 @@ use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use std::process::Command;
 #[cfg(test)]
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
@@ -32,7 +32,7 @@ use fnscope_model::{
 use fnscope_store::{
     CreateDraftOutcome, CreateSchemaOutcome, DeleteDraftOutcome, DeleteSchemaOutcome,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
@@ -497,6 +497,16 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
                 .delete(ai_settings_delete),
         )
         .route("/api/ai/test", post(ai_test))
+        .route(
+            "/api/ai/profiles",
+            get(ai_profiles_list).post(ai_profile_create),
+        )
+        .route("/api/ai/profiles/models", post(ai_profile_models))
+        .route(
+            "/api/ai/profiles/{id}",
+            put(ai_profile_update).delete(ai_profile_delete),
+        )
+        .route("/api/ai/profiles/{id}/activate", post(ai_profile_activate))
         .route("/api/fn-graph.json", get(fn_graph))
         .route("/api/invoke", post(invoke))
         .route("/api/invoke/stream", post(invoke_stream))
@@ -732,7 +742,7 @@ async fn agent_catalog(
     let fallback_for_error = fallback_model.clone();
     let fallback_source = settings.model_source.clone();
     let manager = Arc::clone(&state.opencode);
-    let models = tokio::task::spawn_blocking(move || {
+    let mut models = tokio::task::spawn_blocking(move || {
         let cli_models = manager.catalog_models();
         agent::curated::model_options(
             &fetch_base,
@@ -755,6 +765,29 @@ async fn agent_catalog(
             thinking: Vec::new(),
         }]
     });
+    // Include saved models from the active profile so offline/custom endpoints
+    // remain selectable inside the picker.
+    if let Some(active) = settings
+        .profiles
+        .iter()
+        .find(|profile| profile.id == settings.active_profile_id)
+    {
+        for saved_model in &active.models {
+            let trimmed = saved_model.trim();
+            if trimmed.is_empty() || models.iter().any(|entry| entry.id == trimmed) {
+                continue;
+            }
+            models.push(agent::curated::ModelOption {
+                id: trimmed.to_owned(),
+                label: trimmed.to_owned(),
+                provider: active.name.clone(),
+                source: "provider".to_owned(),
+                free: false,
+                vision: crate::ai_settings::is_vision_model(trimmed),
+                thinking: Vec::new(),
+            });
+        }
+    }
     Json(agent::curated::response(&state.engines, &settings, models))
 }
 
@@ -2803,6 +2836,193 @@ async fn ai_settings_delete(State(state): State<Arc<AppState>>) -> Response {
     }
     reload_ai(&state);
     Json(ai_view(&state)).into_response()
+}
+
+/// Request payload for refreshing `/models` for a saved or draft provider profile.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderModelsRequest {
+    /// Saved profile id whose stored URL/key serve as fallbacks when omitted.
+    #[serde(default)]
+    profile_id: Option<String>,
+    /// Draft or explicit OpenAI-compatible base URL.
+    #[serde(default)]
+    base_url: Option<String>,
+    /// Optional API key override; blank reuses the saved profile's key.
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+/// Response payload for `POST /api/ai/profiles/models`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderModelsResponse {
+    ok: bool,
+    models: Vec<agent::curated::ModelOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<ai_settings::ProviderProfileView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Lists all saved provider profiles with API keys masked.
+async fn ai_profiles_list(State(state): State<Arc<AppState>>) -> Response {
+    let view = ai_view(&state);
+    Json(serde_json::json!({
+        "profiles": view.profiles,
+        "activeProfileId": view.active_profile_id,
+    }))
+    .into_response()
+}
+
+/// Creates a reusable provider profile in `ai.json`.
+async fn ai_profile_create(
+    State(state): State<Arc<AppState>>,
+    Json(update): Json<ai_settings::ProviderProfileUpdate>,
+) -> Response {
+    if let Err(message) = ai_settings::validate_profile_update(&update) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    match ai_settings::upsert_profile(&state.ai_config_path, None, update) {
+        Ok((profile, should_reload)) => {
+            if should_reload {
+                reload_ai(&state);
+            }
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "profile": profile,
+                    "settings": ai_view(&state),
+                })),
+            )
+                .into_response()
+        }
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+/// Updates one saved provider profile, syncing live settings when it is active.
+async fn ai_profile_update(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(update): Json<ai_settings::ProviderProfileUpdate>,
+) -> Response {
+    if let Err(message) = ai_settings::validate_profile_update(&update) {
+        return error_response(StatusCode::BAD_REQUEST, message);
+    }
+    match ai_settings::upsert_profile(&state.ai_config_path, Some(&id), update) {
+        Ok((profile, should_reload)) => {
+            if should_reload {
+                reload_ai(&state);
+            }
+            Json(serde_json::json!({
+                "profile": profile,
+                "settings": ai_view(&state),
+            }))
+            .into_response()
+        }
+        Err(message) if message.starts_with("unknown provider profile:") => {
+            error_response(StatusCode::NOT_FOUND, message)
+        }
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+/// Deletes one saved provider profile without erasing the active fallback config.
+async fn ai_profile_delete(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match ai_settings::delete_profile(&state.ai_config_path, &id) {
+        Ok(_) => {
+            reload_ai(&state);
+            Json(ai_view(&state)).into_response()
+        }
+        Err(message) if message.starts_with("unknown provider profile:") => {
+            error_response(StatusCode::NOT_FOUND, message)
+        }
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+/// Activates a saved provider profile immediately without restarting the server.
+async fn ai_profile_activate(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ai_settings::ActivateProfileRequest>>,
+) -> Response {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    match ai_settings::activate_profile(&state.ai_config_path, &id, request) {
+        Ok(_) => {
+            reload_ai(&state);
+            Json(ai_view(&state)).into_response()
+        }
+        Err(message) if message.starts_with("unknown provider profile:") => {
+            error_response(StatusCode::NOT_FOUND, message)
+        }
+        Err(message) if message.starts_with("thinking must be") => {
+            error_response(StatusCode::BAD_REQUEST, message)
+        }
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+/// Fetches OpenAI-compatible `/models` for a saved or draft provider profile.
+async fn ai_profile_models(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<ProviderModelsRequest>,
+) -> Response {
+    let (base_url, api_key) = match ai_settings::resolve_profile_endpoint(
+        &state.ai_config_path,
+        request.profile_id.as_deref(),
+        request.base_url.as_deref(),
+        request.api_key.as_deref(),
+    ) {
+        Ok(resolved) => resolved,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    let fetched = tokio::task::spawn_blocking(move || {
+        agent::curated::fetch_provider_models(&base_url, api_key.as_deref(), Duration::from_secs(6))
+    })
+    .await;
+    match fetched {
+        Ok(Ok(models)) => {
+            let saved_profile = if let Some(profile_id) = request
+                .profile_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                let ids: Vec<String> = models.iter().map(|entry| entry.id.clone()).collect();
+                ai_settings::save_profile_models(&state.ai_config_path, profile_id, ids)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            Json(ProviderModelsResponse {
+                ok: true,
+                models,
+                profile: saved_profile,
+                error: None,
+            })
+            .into_response()
+        }
+        Ok(Err(message)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(ProviderModelsResponse {
+                ok: false,
+                models: Vec::new(),
+                profile: None,
+                error: Some(message),
+            }),
+        )
+            .into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("model fetch task failed: {error}"),
+        ),
+    }
 }
 
 /// Performs a tiny model request without any project source in the prompt.
@@ -7131,6 +7351,94 @@ mod tests {
         let body: Value = serde_json::from_str(&body_text(cleared).await).expect("valid JSON");
         assert_eq!(body["apiKeySet"], false);
         assert_eq!(body["configured"], false);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&manifest);
+    }
+
+    #[tokio::test]
+    async fn ai_profiles_crud_activate_and_mask_keys() {
+        let manifest = write_assistant_manifest();
+        let path = unique_ai_path();
+        let app = assistant_router_with_ai(manifest.clone(), None, path.clone());
+
+        let created = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/ai/profiles",
+                json!({
+                    "name": "Local Ollama",
+                    "baseUrl": "http://127.0.0.1:11434/v1",
+                    "apiKey": "sk-profile-9876",
+                    "model": "qwen2.5-coder",
+                    "models": ["qwen2.5-coder", "llama3.2"],
+                    "activate": true,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created_text = body_text(created).await;
+        assert!(!created_text.contains("sk-profile-9876"));
+        let created_body: Value = serde_json::from_str(&created_text).expect("valid JSON");
+        let id = created_body["profile"]["id"]
+            .as_str()
+            .expect("profile id")
+            .to_owned();
+        assert_eq!(created_body["profile"]["active"], true);
+        assert_eq!(created_body["profile"]["apiKeyHint"], "…9876");
+        assert_eq!(created_body["settings"]["activeProfileId"], id);
+        assert_eq!(created_body["settings"]["model"], "qwen2.5-coder");
+
+        let listed = call(
+            app.clone(),
+            ai_request("GET", "/api/ai/profiles", json!({})),
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed_body: Value =
+            serde_json::from_str(&body_text(listed).await).expect("valid JSON");
+        assert_eq!(listed_body["activeProfileId"], id);
+        assert_eq!(
+            listed_body["profiles"].as_array().expect("profiles").len(),
+            1
+        );
+
+        let activated = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/ai/profiles/{id}/activate"),
+                json!({ "model": "llama3.2" }),
+            ),
+        )
+        .await;
+        assert_eq!(activated.status(), StatusCode::OK);
+        let activated_body: Value =
+            serde_json::from_str(&body_text(activated).await).expect("valid JSON");
+        assert_eq!(activated_body["model"], "llama3.2");
+
+        let bad_delete = call(
+            app.clone(),
+            ai_request("DELETE", "/api/ai/profiles/missing", json!({})),
+        )
+        .await;
+        assert_eq!(bad_delete.status(), StatusCode::NOT_FOUND);
+
+        let deleted = call(
+            app,
+            ai_request("DELETE", &format!("/api/ai/profiles/{id}"), json!({})),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+        let deleted_body: Value =
+            serde_json::from_str(&body_text(deleted).await).expect("valid JSON");
+        assert_eq!(deleted_body["activeProfileId"], "");
+        assert_eq!(
+            deleted_body["profiles"].as_array().expect("profiles").len(),
+            0
+        );
+
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&manifest);
     }
