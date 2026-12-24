@@ -30,7 +30,10 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 27;
+pub const STORE_SCHEMA_VERSION: i64 = 28;
+
+/// Owner key of the human's primary assistant session in a project.
+pub const MAIN_SESSION_OWNER: &str = "main";
 
 /// Default file name inside the per-user data directory.
 const DB_FILE: &str = "fnscope.db";
@@ -161,13 +164,15 @@ pub struct GraphChangeSummary {
     pub changed_paths: Vec<String>,
 }
 
-/// One continuous assistant conversation per canonical project root.
+/// One continuous assistant conversation per canonical project and owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssistantSession {
     /// Stable `as_<hex>` identity.
     pub id: String,
-    /// Canonical project root; unique so a scope has one thread.
+    /// Canonical project root; unique together with `owner_key`.
     pub scope_id: String,
+    /// `main` for the human thread, or `watcher:<id>` for a watcher session.
+    pub owner_key: String,
     /// Deterministic index JSON; cleared by Clear Working Focus.
     pub culture_notes: String,
     /// `deterministic` or `llm`.
@@ -780,13 +785,15 @@ impl Store {
             );
             CREATE TABLE IF NOT EXISTS assistant_sessions (
                 id TEXT PRIMARY KEY,
-                scope_id TEXT NOT NULL UNIQUE,
+                scope_id TEXT NOT NULL,
+                owner_key TEXT NOT NULL DEFAULT 'main',
                 culture_notes TEXT NOT NULL DEFAULT '',
                 compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
                 token_ceiling INTEGER NOT NULL DEFAULT 200000,
                 focus_seq INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope_id, owner_key)
             );
             CREATE TABLE IF NOT EXISTS assistant_messages (
                 id TEXT PRIMARY KEY,
@@ -1341,6 +1348,45 @@ impl Store {
                 CREATE INDEX agent_scopes_session ON agent_scopes(session_id, assistant_seq);
                 CREATE INDEX agent_events_scope_seq ON agent_events(session_id, scope_id, seq);
                 CREATE INDEX agent_traces_scope_seq ON agent_traces(session_id, scope_id, seq);
+                "#,
+            )?;
+            transaction.commit()?;
+            connection.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        let assistant_sessions_have_owner = connection
+            .prepare("PRAGMA table_info(assistant_sessions)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|name| name == "owner_key");
+        if !assistant_sessions_have_owner {
+            // Schema 28: one session per `(scope_id, owner_key)` so a persistent
+            // watcher session can coexist with the human thread. Existing rows
+            // belong to the human and migrate as `main`.
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(
+                r#"
+                CREATE TABLE assistant_sessions_v28 (
+                    id TEXT PRIMARY KEY,
+                    scope_id TEXT NOT NULL,
+                    owner_key TEXT NOT NULL DEFAULT 'main',
+                    culture_notes TEXT NOT NULL DEFAULT '',
+                    compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                    token_ceiling INTEGER NOT NULL DEFAULT 200000,
+                    focus_seq INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(scope_id, owner_key)
+                );
+                INSERT INTO assistant_sessions_v28
+                    (id, scope_id, owner_key, culture_notes, compaction_mode,
+                     token_ceiling, focus_seq, created_at, updated_at)
+                SELECT id, scope_id, 'main', culture_notes, compaction_mode,
+                       token_ceiling, focus_seq, created_at, updated_at
+                FROM assistant_sessions;
+                DROP TABLE assistant_sessions;
+                ALTER TABLE assistant_sessions_v28 RENAME TO assistant_sessions;
                 "#,
             )?;
             transaction.commit()?;
@@ -3144,15 +3190,45 @@ impl Store {
         Ok(projects)
     }
 
-    /// Returns the scope's one assistant session, creating it with contract defaults.
+    /// Returns the scope's human assistant session, creating it with contract defaults.
     pub fn get_or_create_assistant_session(&self, scope_id: &str) -> Result<AssistantSession> {
         self.get_or_create_assistant_session_with_defaults(scope_id, 200_000, "deterministic")
     }
 
-    /// Creates a session with the supplied defaults, but never rewrites an existing row.
+    /// Creates a session for the human thread with supplied defaults, never rewriting existing rows.
     pub fn get_or_create_assistant_session_with_defaults(
         &self,
         scope_id: &str,
+        token_ceiling: i64,
+        compaction_mode: &str,
+    ) -> Result<AssistantSession> {
+        self.get_or_create_assistant_session_for_owner_with_defaults(
+            scope_id,
+            MAIN_SESSION_OWNER,
+            token_ceiling,
+            compaction_mode,
+        )
+    }
+
+    /// Returns the session for one `(scope, owner)`, creating it with contract defaults.
+    pub fn get_or_create_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<AssistantSession> {
+        self.get_or_create_assistant_session_for_owner_with_defaults(
+            scope_id,
+            owner_key,
+            200_000,
+            "deterministic",
+        )
+    }
+
+    /// Creates a session for one `(scope, owner)`, never rewriting an existing row.
+    pub fn get_or_create_assistant_session_for_owner_with_defaults(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
         token_ceiling: i64,
         compaction_mode: &str,
     ) -> Result<AssistantSession> {
@@ -3162,27 +3238,29 @@ impl Store {
         if !matches!(compaction_mode, "deterministic" | "llm") {
             bail!("compaction mode must be deterministic or llm");
         }
+        let owner_key = normalize_session_owner(owner_key)?;
         let mut connection = self.lock();
-        if let Some(session) = read_assistant_session(&connection, scope_id)? {
+        if let Some(session) = read_assistant_session(&connection, scope_id, &owner_key)? {
             return Ok(session);
         }
         let transaction = connection.transaction()?;
         let now = Utc::now().to_rfc3339();
         transaction.execute(
             "INSERT INTO assistant_sessions
-                 (id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                  created_at, updated_at)
-             VALUES (?1, ?2, '', ?3, ?4, 0, ?5, ?5)
-             ON CONFLICT(scope_id) DO NOTHING",
+                 (id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                  focus_seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '', ?4, ?5, 0, ?6, ?6)
+             ON CONFLICT(scope_id, owner_key) DO NOTHING",
             params![
                 new_assistant_id("as"),
                 scope_id,
+                owner_key,
                 compaction_mode,
                 token_ceiling,
                 now
             ],
         )?;
-        let session = read_assistant_session(&transaction, scope_id)?
+        let session = read_assistant_session(&transaction, scope_id, &owner_key)?
             .context("assistant session disappeared during create")?;
         transaction.commit()?;
         Ok(session)
@@ -3471,8 +3549,8 @@ impl Store {
         }
         let session = transaction
             .query_row(
-                "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                        created_at, updated_at
+                "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                        focus_seq, created_at, updated_at
                  FROM assistant_sessions WHERE id = ?1",
                 [session_id],
                 map_assistant_session,
@@ -3533,10 +3611,35 @@ impl Store {
         Ok(())
     }
 
-    /// Reads one session by its canonical scope key without creating it.
+    /// Reads the human session by its canonical scope key without creating it.
     pub fn get_assistant_session(&self, scope_id: &str) -> Result<Option<AssistantSession>> {
+        self.get_assistant_session_for_owner(scope_id, MAIN_SESSION_OWNER)
+    }
+
+    /// Reads one `(scope, owner)` session without creating it.
+    pub fn get_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<Option<AssistantSession>> {
+        let owner_key = normalize_session_owner(owner_key)?;
         let connection = self.lock();
-        read_assistant_session(&connection, scope_id)
+        read_assistant_session(&connection, scope_id, &owner_key)
+    }
+
+    /// Deletes one `(scope, owner)` session and cascades its messages and bindings.
+    pub fn delete_assistant_session_for_owner(
+        &self,
+        scope_id: &str,
+        owner_key: &str,
+    ) -> Result<bool> {
+        let owner_key = normalize_session_owner(owner_key)?;
+        let connection = self.lock();
+        let deleted = connection.execute(
+            "DELETE FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
+            params![scope_id, owner_key],
+        )?;
+        Ok(deleted > 0)
     }
 
     /// Returns the external session bound to one conversation for one engine.
@@ -8290,17 +8393,30 @@ fn parse_step_kind(value: &str) -> Result<StepKind> {
     }
 }
 
-/// Reads one session by scope, or `None` when the scope has never asked.
+/// Trims one session owner key, rejecting an empty key.
+fn normalize_session_owner(owner_key: &str) -> Result<String> {
+    let owner = owner_key.trim();
+    if owner.is_empty() {
+        bail!("assistant session owner must not be empty");
+    }
+    Ok(owner.to_owned())
+}
+
+/// Reads one session by scope and owner, or `None` when it has never been created.
 fn read_assistant_session(
     connection: &Connection,
     scope_id: &str,
+    owner_key: &str,
 ) -> Result<Option<AssistantSession>> {
+    // Existing callers pass canonical main or normalized owners; normalize here too
+    // so a direct read with surrounding whitespace still resolves the same row.
+    let owner_key = normalize_session_owner(owner_key)?;
     Ok(connection
         .query_row(
-            "SELECT id, scope_id, culture_notes, compaction_mode, token_ceiling, focus_seq,
-                    created_at, updated_at
-             FROM assistant_sessions WHERE scope_id = ?1",
-            [scope_id],
+            "SELECT id, scope_id, owner_key, culture_notes, compaction_mode, token_ceiling,
+                    focus_seq, created_at, updated_at
+             FROM assistant_sessions WHERE scope_id = ?1 AND owner_key = ?2",
+            params![scope_id, owner_key],
             map_assistant_session,
         )
         .optional()?)
@@ -8311,12 +8427,13 @@ fn map_assistant_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantS
     Ok(AssistantSession {
         id: row.get(0)?,
         scope_id: row.get(1)?,
-        culture_notes: row.get(2)?,
-        compaction_mode: row.get(3)?,
-        token_ceiling: row.get(4)?,
-        focus_seq: row.get(5)?,
-        created_at: row.get(6)?,
-        updated_at: row.get(7)?,
+        owner_key: row.get(2)?,
+        culture_notes: row.get(3)?,
+        compaction_mode: row.get(4)?,
+        token_ceiling: row.get(5)?,
+        focus_seq: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 
@@ -13463,7 +13580,7 @@ mod tests {
         let dir = TestDir::new("schema-27-watchers");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
         let connection = store.lock();
-        assert_eq!(STORE_SCHEMA_VERSION, 27);
+        assert!(STORE_SCHEMA_VERSION >= 27);
         for table in ["watcher_profiles", "watcher_scope_state", "open_findings"] {
             let count: i64 = connection
                 .query_row(
@@ -13831,6 +13948,262 @@ mod tests {
             store.get_watcher_profile(&profile.id).expect("profile"),
             Some(profile),
             "watcher profiles are global and survive forget"
+        );
+    }
+
+    #[test]
+    fn schema_28_migrates_v27_rows_to_main_and_allows_watcher_coexistence() {
+        let dir = TestDir::new("schema-28-owner-migration");
+        let path = dir.path().join("fnscope.db");
+        {
+            let connection = Connection::open(&path).expect("legacy db");
+            connection
+                .execute_batch(
+                    r#"
+                    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    INSERT INTO meta (key, value) VALUES ('schema_version', '27');
+                    CREATE TABLE assistant_sessions (
+                        id TEXT PRIMARY KEY,
+                        scope_id TEXT NOT NULL UNIQUE,
+                        culture_notes TEXT NOT NULL DEFAULT '',
+                        compaction_mode TEXT NOT NULL DEFAULT 'deterministic',
+                        token_ceiling INTEGER NOT NULL DEFAULT 200000,
+                        focus_seq INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE assistant_messages (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        seq INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        actions_json TEXT,
+                        source_msg_id TEXT,
+                        created_at TEXT NOT NULL,
+                        reply_to_seq INTEGER,
+                        reply_snippet TEXT,
+                        model TEXT,
+                        usage_json TEXT,
+                        duration_ms INTEGER,
+                        UNIQUE(session_id, seq)
+                    );
+                    CREATE TABLE agent_scopes (
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        id TEXT NOT NULL,
+                        assistant_seq INTEGER NOT NULL,
+                        parent_scope_id TEXT,
+                        mode TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        opened_at TEXT NOT NULL,
+                        sealed_at TEXT,
+                        seal_reason TEXT,
+                        PRIMARY KEY (session_id, id)
+                    );
+                    CREATE TABLE engine_sessions (
+                        engine_id TEXT NOT NULL,
+                        assistant_session_id TEXT NOT NULL
+                            REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        external_session_id TEXT NOT NULL,
+                        directory TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (engine_id, assistant_session_id)
+                    );
+                    CREATE TABLE opencode_sessions (
+                        assistant_session_id TEXT PRIMARY KEY
+                            REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        opencode_session_id TEXT NOT NULL,
+                        directory TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE agent_permission_rules (
+                        session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+                        tool TEXT NOT NULL,
+                        pattern TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (session_id, tool, pattern)
+                    );
+                    INSERT INTO assistant_sessions
+                        (id, scope_id, culture_notes, compaction_mode, token_ceiling,
+                         focus_seq, created_at, updated_at)
+                    VALUES ('as_legacy', '/legacy/project', '{"directives":[]}', 'llm',
+                            50000, 1, 't0', 't1');
+                    INSERT INTO assistant_messages
+                        (id, session_id, seq, role, content, status, created_at)
+                    VALUES ('am_legacy', 'as_legacy', 1, 'user', 'legacy question', 'complete', 't2');
+                    INSERT INTO agent_scopes
+                        (session_id, id, assistant_seq, mode, status, title, opened_at, seal_reason)
+                    VALUES ('as_legacy', 's1', 1, 'build', 'sealed', 'Legacy', 't3', 'final');
+                    INSERT INTO engine_sessions
+                        (engine_id, assistant_session_id, external_session_id, directory,
+                         created_at, updated_at)
+                    VALUES ('builtin', 'as_legacy', 'ext-main', '/legacy/project', 't4', 't4');
+                    INSERT INTO opencode_sessions
+                        (assistant_session_id, opencode_session_id, directory, created_at, updated_at)
+                    VALUES ('as_legacy', 'opencode-legacy', '/legacy/project', 't5', 't5');
+                    INSERT INTO agent_permission_rules (session_id, tool, pattern, created_at)
+                    VALUES ('as_legacy', 'terminal.run', 'pytest', 't6');
+                    "#,
+                )
+                .expect("seed v27 store");
+        }
+
+        let store = Store::open(&path).expect("migrate v27 store");
+        assert_eq!(STORE_SCHEMA_VERSION, 28);
+        let version: String = store
+            .lock()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read schema version");
+        assert_eq!(version, "28");
+
+        let main = store
+            .get_assistant_session("/legacy/project")
+            .expect("read main")
+            .expect("legacy row migrated");
+        assert_eq!(main.id, "as_legacy");
+        assert_eq!(main.owner_key, "main");
+        assert_eq!(main.compaction_mode, "llm");
+        assert_eq!(main.token_ceiling, 50_000);
+        assert_eq!(main.focus_seq, 1);
+        assert_eq!(main.culture_notes, "{\"directives\":[]}");
+        assert_eq!(
+            store
+                .list_assistant_messages("as_legacy", 10)
+                .expect("messages")
+                .len(),
+            1
+        );
+        let legacy_scope = store
+            .get_agent_scope("as_legacy", "s1")
+            .expect("scope")
+            .expect("migrated scope");
+        assert_eq!(legacy_scope.mode, "build");
+        assert_eq!(legacy_scope.seal_reason.as_deref(), Some("final"));
+        assert_eq!(
+            store
+                .list_engine_sessions("as_legacy")
+                .expect("bindings")
+                .len(),
+            2
+        );
+
+        // A watcher session is a distinct row for the same canonical project.
+        let watcher = store
+            .get_or_create_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("watcher session");
+        assert_ne!(watcher.id, main.id);
+        assert_eq!(watcher.scope_id, "/legacy/project");
+        assert_eq!(watcher.owner_key, "watcher:wat_a");
+        assert_eq!(
+            store
+                .get_assistant_session_for_owner("/legacy/project", "  watcher:wat_a  ")
+                .expect("trimmed lookup")
+                .expect("watcher row")
+                .id,
+            watcher.id
+        );
+        assert_eq!(
+            store
+                .get_or_create_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+                .expect("idempotent watcher")
+                .id,
+            watcher.id
+        );
+        assert_eq!(
+            store
+                .get_assistant_session("/legacy/project")
+                .expect("main after watcher")
+                .expect("main row")
+                .id,
+            main.id
+        );
+
+        store
+            .append_assistant_message(&watcher.id, "user", "watcher note", "complete", None, None)
+            .expect("watcher message");
+        assert_eq!(
+            store
+                .list_assistant_messages(&main.id, 10)
+                .expect("main messages")
+                .len(),
+            1,
+            "watcher turns must not enter the human archive"
+        );
+        assert_eq!(
+            store
+                .list_assistant_messages(&watcher.id, 10)
+                .expect("watcher messages")
+                .len(),
+            1
+        );
+        store
+            .set_engine_session("builtin", &watcher.id, "ext-watcher", "/legacy/project")
+            .expect("watcher binding");
+        assert_eq!(
+            store
+                .engine_session_id("builtin", &main.id)
+                .expect("main binding"),
+            Some("ext-main".to_owned()),
+            "engine bindings stay per assistant session, keyed by engine plus owner"
+        );
+        assert_eq!(
+            store
+                .engine_session_id("builtin", &watcher.id)
+                .expect("watcher binding read"),
+            Some("ext-watcher".to_owned())
+        );
+        assert_eq!(
+            store
+                .engine_session_id("opencode", &main.id)
+                .expect("migrated opencode binding"),
+            Some("opencode-legacy".to_owned())
+        );
+
+        assert!(store
+            .get_assistant_session_for_owner("/legacy/project", "   ")
+            .is_err());
+        assert!(store
+            .get_or_create_assistant_session_for_owner("/legacy/project", "")
+            .is_err());
+
+        // The rebuilt table keeps foreign-key cascades and rejects dangling children.
+        assert!(store
+            .append_assistant_message("as_missing", "user", "x", "complete", None, None)
+            .is_err());
+        assert!(store
+            .delete_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("delete watcher"));
+        assert!(!store
+            .delete_assistant_session_for_owner("/legacy/project", "watcher:wat_a")
+            .expect("delete watcher twice"));
+        assert_eq!(
+            store
+                .list_assistant_messages(&watcher.id, 10)
+                .expect("watcher messages gone")
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .list_engine_sessions(&watcher.id)
+                .expect("watcher bindings gone")
+                .len(),
+            0
+        );
+        assert_eq!(
+            store
+                .list_engine_sessions(&main.id)
+                .expect("main bindings intact")
+                .len(),
+            2
         );
     }
 }

@@ -218,6 +218,11 @@ pub fn verdict_for(profile: &WatcherProfile, findings: &[WatcherFinding]) -> Wat
     }
 }
 
+/// Owner key of one watcher's persistent assistant session in a project.
+pub fn session_owner(watcher_id: &str) -> String {
+    format!("watcher:{}", watcher_id.trim())
+}
+
 /// Runs one manual check and persists its findings and scope state.
 pub fn run_manual_check(
     store: &Store,
@@ -361,6 +366,12 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn watcher_session_owner_is_namespaced_and_trimmed() {
+        assert_eq!(session_owner("wat_a"), "watcher:wat_a");
+        assert_eq!(session_owner(" wat_a "), "watcher:wat_a");
     }
 
     #[test]

@@ -1598,6 +1598,36 @@ Store helpers (additive): `get_or_create_assistant_session(scope_id)`,
 `recall_assistant_messages(session_id, query)`, `reset_assistant_focus(session_id)`,
 `set_assistant_settings(session_id, token_ceiling, compaction_mode)`.
 
+### 28.1a Multi-owner sessions (schema 28, additive 2026-12-24)
+
+Store schema 28 rebuilds `assistant_sessions` with `owner_key TEXT NOT NULL DEFAULT 'main'`
+and `UNIQUE(scope_id, owner_key)` instead of `scope_id UNIQUE`; existing v27 rows migrate
+as `main`. `AssistantSession` gains `pub owner_key: String` (`main` for the human thread,
+`watcher:<id>` for a watcher). Schema 28 is idempotent and preserves child rows through the
+`assistant_sessions(id)` foreign keys.
+
+```rust
+pub const STORE_SCHEMA_VERSION: i64 = 28;
+pub const MAIN_SESSION_OWNER: &str = "main";
+
+pub fn get_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<Option<AssistantSession>>;
+pub fn get_or_create_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<AssistantSession>;
+pub fn get_or_create_assistant_session_for_owner_with_defaults(&self, scope_id: &str,
+    owner_key: &str, token_ceiling: i64, compaction_mode: &str) -> Result<AssistantSession>;
+pub fn delete_assistant_session_for_owner(&self, scope_id: &str, owner_key: &str)
+    -> Result<bool>;
+```
+
+- Existing helpers (`get_assistant_session`, `get_or_create_assistant_session`,
+  `get_or_create_assistant_session_with_defaults`) operate on `owner_key = "main"`.
+  Owner keys are trimmed and must not be empty.
+- Engine bindings remain keyed by `(engine_id, assistant_session_id)`, so each owner has
+  its own per-engine binding and deletion cascades to messages, scopes, runs and bindings.
+- The server watcher reset route deletes the watcher owner's session for the project
+  (`watchers::session_owner(id) == "watcher:<id>"`) after clearing its scope state.
+
 ### 28.2 HTTP
 
 `GET /api/assistant/session?scopeId=<canonical-root>` — 200:
@@ -3060,7 +3090,9 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
 
 ## 53. Persistent read-only watchers (Phase 4) (2026-12-19, additive)
 
-Store schema 27 adds three tables; profiles are global, state and findings are per project:
+Store schema 27 adds three tables; profiles are global, state and findings are per project.
+Schema 28 adds `assistant_sessions.owner_key` with unique `(scope_id, owner_key)` (§28.1a) so
+the persistent watcher session can coexist with the human `main` session:
 
 ```rust
 pub struct WatcherProfile { id, name, enabled, engine_id, model, thinking,
@@ -3085,7 +3117,8 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
   consecutiveTurns, lastFinding? }] }`),
   `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
-  `POST .../run`, `POST .../reset`.
+  `POST .../run`, `POST .../reset`. Reset clears the scope state and deletes the persistent
+  `watcher:<id>` assistant session for the project when one exists.
 - The run is deterministic and spends no model call: it checks empty schemas,
   dangling schema relations, draft edges to unknown targets, unreviewed graph changes
   and active annotations, stores findings in `open_findings`, enables the watcher for

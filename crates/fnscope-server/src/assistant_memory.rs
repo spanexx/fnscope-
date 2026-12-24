@@ -890,6 +890,7 @@ mod tests {
         AssistantSession {
             id: "as_test".to_owned(),
             scope_id: "/projects/demo".to_owned(),
+            owner_key: fnscope_store::MAIN_SESSION_OWNER.to_owned(),
             culture_notes: String::new(),
             compaction_mode: "deterministic".to_owned(),
             token_ceiling,

@@ -4792,8 +4792,13 @@ async fn scoped_watcher_reset(
         return unknown_scope(&id);
     };
     let project_scope = scope.id.clone();
-    match tokio::task::spawn_blocking(move || {
-        store.reset_watcher_scope_state(&project_scope, &watcher_id)
+    let session_scope = crate::session_scope_key(&scope);
+    let owner = watchers::session_owner(&watcher_id);
+    match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        store.reset_watcher_scope_state(&project_scope, &watcher_id)?;
+        // Reset forgets the persistent watcher conversation itself, not only its pointer.
+        store.delete_assistant_session_for_owner(&session_scope, &owner)?;
+        Ok(())
     })
     .await
     {
