@@ -207,3 +207,61 @@ export function modelOptionLabel(
 export function activeVariantLabel(thinking: string | null | undefined): string {
   return variantLabel(thinking);
 }
+
+/** Pill copy when a model advertises no thinking variants. */
+export const REASONING_NOT_ADVERTISED = 'Default \u00b7 not advertised';
+
+/** True when the model exposes no choices beyond the default. */
+export function reasoningIsDefaultOnly(options: readonly string[]): boolean {
+  return options.length <= 1;
+}
+
+/**
+ * Strips provider-list prefixes such as `Default > ` from display labels; the
+ * picker renders ids as the primary identity and only shows a differing label.
+ */
+export function cleanModelLabel(label: string | null | undefined): string {
+  return (label ?? '')
+    .replace(/^(?:default\s*[>\u203a\u00bb]\s*)+/i, '')
+    .trim();
+}
+
+/** Drops blank ids and duplicate rows so each model id renders once. */
+export function dedupeModelOptions(
+  models: readonly AgentModelOption[]
+): AgentModelOption[] {
+  const seen = new Set<string>();
+  const out: AgentModelOption[] = [];
+  for (const option of models) {
+    const id = (option.id ?? '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ ...option, id });
+  }
+  return out;
+}
+
+/** One single-select combobox row: id first, display name only when it differs. */
+export interface ModelComboboxRow {
+  id: string;
+  secondary: string | null;
+  provider: string;
+  source: ModelSource;
+}
+
+/** Reshapes a model option for the combobox list and trigger. */
+export function modelComboboxRow(option: AgentModelOption): ModelComboboxRow {
+  const id = option.id.trim();
+  const label = cleanModelLabel(option.label);
+  return {
+    id,
+    secondary: label && label !== id ? label : null,
+    provider: modelProviderLabel(option),
+    source: modelSourceOf(option),
+  };
+}
+
+/** Builds deduped combobox rows for models; each id appears exactly once. */
+export function modelComboboxRows(models: readonly AgentModelOption[]): ModelComboboxRow[] {
+  return dedupeModelOptions(models).map(modelComboboxRow);
+}

@@ -174,3 +174,118 @@ export function watcherModeLabel(mode: WatcherMode): string {
       return 'Nudge';
   }
 }
+
+/** Display order of the 3-way mode segmented control. */
+export const WATCHER_MODES: readonly WatcherMode[] = [
+  'audit_only',
+  'nudge',
+  'auto_continue',
+];
+
+/** Audit-only runs never trigger follow-up turns, so countdown fields dim. */
+export function watcherModeDimsSchedule(mode: WatcherMode): boolean {
+  return mode === 'audit_only';
+}
+
+/** One namespace group of read-only watcher tools, counted from the live catalog. */
+export interface WatcherToolGroup {
+  namespace: string;
+  label: string;
+  tools: string[];
+  count: number;
+}
+
+/** Groups read-only tools by their `namespace.tool` prefix without hardcoding counts. */
+export function watcherToolGroups(
+  tools: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): WatcherToolGroup[] {
+  const order: string[] = [];
+  const buckets = new Map<string, string[]>();
+  for (const raw of tools) {
+    const tool = raw.trim();
+    if (!tool) continue;
+    const namespace = tool.includes('.') ? tool.slice(0, tool.indexOf('.')) : tool;
+    let bucket = buckets.get(namespace);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(namespace, bucket);
+      order.push(namespace);
+    }
+    if (!bucket.includes(tool)) bucket.push(tool);
+  }
+  return order.map((namespace) => {
+    const bucket = buckets.get(namespace) ?? [];
+    return {
+      namespace,
+      label: `${namespace}.*`,
+      tools: bucket,
+      count: bucket.length,
+    };
+  });
+}
+
+/** Only registered read-only tools survive; duplicates and mutating names drop. */
+export function sanitizeWatcherTools(
+  tools: readonly string[],
+  catalog: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): string[] {
+  const allowed = new Set(catalog);
+  const out: string[] = [];
+  for (const raw of tools) {
+    const tool = raw.trim();
+    if (!tool || !allowed.has(tool) || out.includes(tool)) continue;
+    out.push(tool);
+  }
+  return out;
+}
+
+/** Live count of allowed read-only tools (never includes mutating entries). */
+export function countAllowedWatcherTools(
+  allowed: readonly string[],
+  catalog: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): number {
+  return sanitizeWatcherTools(allowed, catalog).length;
+}
+
+/** True when every tool in one namespace group is allowed. */
+export function watcherNamespaceAllowed(
+  allowed: readonly string[],
+  namespace: string,
+  catalog: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): boolean {
+  const group = watcherToolGroups(catalog).find((entry) => entry.namespace === namespace);
+  if (!group) return false;
+  const picked = new Set(sanitizeWatcherTools(allowed, catalog));
+  return group.tools.every((tool) => picked.has(tool));
+}
+
+/** Adds or removes every read-only tool in one namespace group. */
+export function toggleWatcherNamespace(
+  allowed: readonly string[],
+  namespace: string,
+  catalog: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): string[] {
+  const group = watcherToolGroups(catalog).find((entry) => entry.namespace === namespace);
+  if (!group) return sanitizeWatcherTools(allowed, catalog);
+  const picked = sanitizeWatcherTools(allowed, catalog);
+  const allOn = group.tools.every((tool) => picked.includes(tool));
+  if (allOn) {
+    return picked.filter((tool) => !group.tools.includes(tool));
+  }
+  // Preserve catalog order so payloads stay deterministic across toggles.
+  const wanted = new Set([...picked, ...group.tools]);
+  return catalog.filter((tool) => wanted.has(tool));
+}
+
+/** Adds or removes one individual tool while keeping the read-only invariant. */
+export function toggleWatcherTool(
+  allowed: readonly string[],
+  tool: string,
+  catalog: readonly string[] = READ_ONLY_WATCHER_TOOLS
+): string[] {
+  if (!catalog.includes(tool)) return sanitizeWatcherTools(allowed, catalog);
+  const picked = sanitizeWatcherTools(allowed, catalog);
+  if (picked.includes(tool)) return picked.filter((entry) => entry !== tool);
+  const wanted = new Set([...picked, tool]);
+  return catalog.filter((entry) => wanted.has(entry));
+}

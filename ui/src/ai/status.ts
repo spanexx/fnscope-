@@ -78,3 +78,37 @@ export function maskedKeyPlaceholder(
   const tail = (settings.apiKeyHint ?? '').replace(/^[^0-9A-Za-z]+/, '').trim();
   return tail ? `\u2022\u2022\u2022\u2022\u2022\u2022${tail}` : '\u2022\u2022\u2022\u2022\u2022\u2022';
 }
+
+/**
+ * One-line modal subtitle: `<runtime> · <tool mode> · <model> · <host>`.
+ * Empty pieces read as honest placeholders instead of collapsing separators.
+ */
+export function aiHeaderSubtitle(parts: {
+  runtime?: string | null;
+  toolMode?: string | null;
+  model?: string | null;
+  host?: string | null;
+}): string {
+  const clean = (value: string | null | undefined, fallback: string): string =>
+    (value ?? '').trim() || fallback;
+  return [
+    clean(parts.runtime, 'Auto'),
+    clean(parts.toolMode, 'MCP'),
+    clean(parts.model, 'no model'),
+    clean(parts.host, 'localhost'),
+  ].join(' \u00b7 ');
+}
+
+/** One-line runtime explanation shown under the Assistant runtime selector. */
+export function runtimeHelp(runtimeId: string | null | undefined, engineName?: string): string {
+  const id = (runtimeId ?? '').trim();
+  if (id === 'builtin') return "Uses fnscope's local agent loop.";
+  if (id === 'opencode') {
+    return 'Uses the managed OpenCode sidecar for native streaming, approvals and UI tools.';
+  }
+  if (id === '' || id === 'auto') {
+    return 'Picks OpenCode when it is installed and available, otherwise Built-in.';
+  }
+  const name = (engineName ?? '').trim() || id;
+  return `Runs turns through the ${name} engine adapter.`;
+}

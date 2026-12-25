@@ -1530,7 +1530,13 @@ export async function updateWatcherProfile(
     body: JSON.stringify(body),
     signal,
   });
-  return watcherProfileFrom(raw, url);
+  const direct = normalizeWatcherProfile(isRecord(raw) && 'watcher' in raw ? raw.watcher : raw);
+  if (direct) return direct;
+  // Older servers acknowledge updates with `{ ok: true }`; re-read the profile.
+  const listed = await fetchWatcherProfiles(signal);
+  const saved = listed.find((entry) => entry.id === id);
+  if (saved) return saved;
+  throw new SyntaxError(`${url} did not return a watcher profile`);
 }
 
 /** Deletes one profile; its per-project state goes with it. */

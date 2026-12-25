@@ -276,12 +276,20 @@ const {
 const {
   MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
+  WATCHER_MODES,
   canStageWatcherRun,
+  countAllowedWatcherTools,
   findingSummary,
   groupFindingsByWatcher,
+  sanitizeWatcherTools,
   stagedWatcherPrompt,
+  toggleWatcherNamespace,
+  toggleWatcherTool,
   watcherDisplayFindings,
+  watcherModeDimsSchedule,
   watcherModeLabel,
+  watcherNamespaceAllowed,
+  watcherToolGroups,
   watcherVerdictLabel,
   watcherVerdictTone,
 } = await bundle('src/assistant/watcher.ts', 'assistant-watcher');
@@ -357,15 +365,26 @@ const { buildScreenSnapshot, screenSnapshotLine } = await bundle(
   'assistant-screen-snapshot'
 );
 const { normalizeViewId } = await bundle('src/lib/viewId.ts', 'view-id');
-const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
-  'src/ai/status.ts',
-  'ai-status'
-);
+const {
+  aiHeaderSubtitle,
+  aiStatusPill,
+  isLoopbackBaseUrl,
+  maskedKeyPlaceholder,
+  runtimeHelp,
+} = await bundle('src/ai/status.ts', 'ai-status');
 const {
   PROVIDER_PRESETS,
+  applyProviderPreset,
+  emptyProviderDraft,
   findActiveProfile,
+  matchedProviderPreset,
   mergeProfileModels,
+  presetChipLabel,
   profileKeyLabel,
+  profileModelView,
+  providerDraftDirty,
+  providerDraftFromProfile,
+  providerDraftPayload,
   providerHostLabel,
 } = await bundle('src/ai/profiles.ts', 'ai-profiles');
 const {
@@ -379,20 +398,35 @@ const {
   toolModeSwitchWarning,
 } = await bundle('src/lib/toolMode.ts', 'tool-mode');
 const {
+  REASONING_NOT_ADVERTISED,
   activeVariantLabel,
+  cleanModelLabel,
+  dedupeModelOptions,
   filterModels,
   groupModels,
   isExternalEngine,
+  modelComboboxRow,
+  modelComboboxRows,
   modelOptionLabel,
   modelProviderLabel,
   modelSourceOf,
   readRecentModels,
+  reasoningIsDefaultOnly,
   recordRecentModel,
   selectionForModel,
   sourceModelsFor,
   variantLabel,
   writeRecentModels,
 } = await bundle('src/ai/models.ts', 'ai-models');
+const { MODEL_TAB_HEADER, modelTabDirty, modelTabDraftFromSettings, runtimeOptionsFor } =
+  await bundle('src/ai/settingsState.ts', 'ai-settings-state');
+const {
+  emptyWatcherDraft,
+  watcherDraftDirty,
+  watcherDraftFromProfile,
+  watcherDraftPayload,
+  wholeNumber,
+} = await bundle('src/ai/watcherDraft.ts', 'ai-watcher-draft');
 const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
   'src/views/breadcrumbBadge.ts',
   'breadcrumb-badge'
@@ -2839,11 +2873,11 @@ test('tool mode selector copy and CLI status stay honest per mode', () => {
   );
   assert.equal(
     TOOL_MODE_HELP.code,
-    'Code Mode gives the model one small code runner plus a tiny fnscope SDK instead of a large tool menu. Best for multi-step Blueprint and file workflows; legacy MCP/CLI remain available.'
+    'QuickJS sandbox + small fnscope SDK (fewer tokens).'
   );
   assert.equal(
     TOOL_MODE_HELP.cli,
-    'Unplugs MCP completely (zero MCP tool schemas) and instructs the assistant to use the fnscope CLI. Starts a fresh engine session.'
+    'Zero MCP schemas; instructs the assistant to use the fnscope CLI. Starts a fresh engine session.'
   );
   assert.equal(
     TOOL_MODE_HELP.both,
@@ -6581,4 +6615,257 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('AI header subtitle and runtime descriptions stay dynamic', () => {
+  assert.equal(
+    aiHeaderSubtitle({
+      runtime: 'Built-in',
+      toolMode: 'Code',
+      model: 'auto',
+      host: 'localhost:3001',
+    }),
+    'Built-in · Code · auto · localhost:3001'
+  );
+  assert.equal(
+    aiHeaderSubtitle({ runtime: '', toolMode: null, model: undefined, host: '' }),
+    'Auto · MCP · no model · localhost'
+  );
+  assert.equal(runtimeHelp('builtin'), "Uses fnscope's local agent loop.");
+  assert.match(runtimeHelp('auto'), /Picks OpenCode when it is installed/);
+  assert.match(runtimeHelp('opencode'), /managed OpenCode sidecar/);
+  assert.match(runtimeHelp('custom', 'My Engine'), /My Engine/);
+});
+
+test('model combobox helpers dedupe ids, strip prefixes and keep one row per id', () => {
+  assert.equal(cleanModelLabel('Default > openai/gpt-4o'), 'openai/gpt-4o');
+  assert.equal(cleanModelLabel('Default › gpt-4o'), 'gpt-4o');
+  assert.equal(cleanModelLabel('gpt-4o'), 'gpt-4o');
+
+  const models = [
+    { id: 'gpt-4o', label: 'Default > GPT-4o', provider: 'OpenAI', source: 'provider', vision: true, thinking: [] },
+    { id: 'gpt-4o', label: 'duplicate', provider: 'Other', source: 'provider', vision: false, thinking: [] },
+    { id: ' ', label: 'blank', provider: '', source: 'provider', vision: false, thinking: [] },
+    { id: 'claude', label: 'claude', provider: 'OpenCode', source: 'opencode', vision: true, thinking: ['low', 'high'] },
+  ];
+  assert.deepEqual(
+    dedupeModelOptions(models).map((entry) => entry.id),
+    ['gpt-4o', 'claude']
+  );
+  const rows = modelComboboxRows(models);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 'gpt-4o');
+  assert.equal(rows[0].secondary, 'GPT-4o');
+  assert.equal(rows[0].provider, 'OpenAI');
+  assert.equal(rows[1].secondary, null);
+  assert.equal(rows[1].provider, 'OpenCode');
+  assert.equal(rows[1].source, 'opencode');
+
+  // Single-select search keeps keyboard-independent filtering behavior intact.
+  const filtered = filterModels(dedupeModelOptions(models), 'claude');
+  assert.deepEqual(filtered.map((entry) => entry.id), ['claude']);
+  assert.deepEqual(
+    sourceModelsFor(dedupeModelOptions(models), 'builtin').map((entry) => entry.id),
+    ['gpt-4o']
+  );
+});
+
+test('reasoning effort advertises a flat default pill when no variants exist', () => {
+  assert.equal(REASONING_NOT_ADVERTISED, 'Default · not advertised');
+  assert.equal(reasoningIsDefaultOnly([]), true);
+  assert.equal(reasoningIsDefaultOnly(['default']), true);
+  assert.equal(reasoningIsDefaultOnly(['default', 'low', 'high']), false);
+});
+
+test('model tab draft dirty tracking catches every editable field', () => {
+  const baseSettings = {
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'gpt-4o',
+    thinking: '',
+    modelSource: 'provider',
+    enrichScans: false,
+    tokenCeiling: 50000,
+    compactionMode: 'llm',
+    agentRuntimePreference: 'builtin',
+    toolMode: 'code',
+  };
+  const baseline = modelTabDraftFromSettings(baseSettings);
+  assert.equal(modelTabDirty({ ...baseline }, baseline), false);
+  assert.equal(MODEL_TAB_HEADER, 'Default engine, tool transport, and active model.');
+  assert.equal(modelTabDirty({ ...baseline, toolMode: 'mcp' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, agentRuntime: 'opencode' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, model: 'qwen2.5-coder' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, modelSource: 'opencode' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, thinking: 'low' }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, tokenCeiling: 200000 }, baseline), true);
+  assert.equal(modelTabDirty({ ...baseline, enrichScans: true }, baseline), true);
+
+  const fallback = runtimeOptionsFor(null);
+  assert.deepEqual(fallback.map((entry) => entry.id), ['auto', 'builtin', 'opencode']);
+  const withEngines = runtimeOptionsFor({
+    engines: [
+      { id: 'builtin', name: 'Built-in' },
+      { id: 'opencode', name: 'OpenCode' },
+      { id: 'custom', name: 'Custom Engine' },
+    ],
+  });
+  assert.deepEqual(
+    withEngines.map((entry) => entry.label),
+    ['Auto', 'Built-in', 'OpenCode', 'Custom Engine']
+  );
+});
+
+test('provider profile drafts support presets, dirty tracking and collapsed model views', () => {
+  const seed = emptyProviderDraft({
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5-coder',
+  });
+  const openai = PROVIDER_PRESETS.find((preset) => preset.name === 'OpenAI');
+  assert.ok(openai);
+  const filled = applyProviderPreset(emptyProviderDraft(), openai);
+  assert.equal(filled.name, 'OpenAI');
+  assert.equal(filled.baseUrl, openai.baseUrl);
+  assert.equal(filled.model, openai.defaultModel);
+  assert.deepEqual(filled.models, [openai.defaultModel]);
+
+  // Choosing Custom leaves a manually entered endpoint untouched.
+  const manual = { ...filled, name: 'My Proxy', baseUrl: 'https://proxy.example/v1' };
+  assert.equal(applyProviderPreset(manual, null), manual);
+  assert.equal(matchedProviderPreset(openai.baseUrl.toUpperCase() + '/')?.id, openai.id);
+  assert.equal(matchedProviderPreset('https://proxy.example/v1'), null);
+  assert.equal(presetChipLabel('https://proxy.example/v1'), 'Custom');
+
+  const savedProfile = {
+    id: 'p1',
+    name: 'Work',
+    baseUrl: openai.baseUrl,
+    apiKeySet: true,
+    apiKeyHint: '1234',
+    loopback: false,
+    model: 'gpt-4o',
+    thinking: '',
+    models: ['gpt-4o-mini'],
+    active: true,
+  };
+  const baseline = providerDraftFromProfile(savedProfile);
+  assert.deepEqual(baseline.models, ['gpt-4o-mini', 'gpt-4o']);
+  assert.equal(baseline.apiKey, '');
+  assert.equal(providerDraftDirty(baseline, providerDraftFromProfile(savedProfile)), false);
+  assert.equal(providerDraftDirty({ ...baseline, apiKey: 'sk-new' }, baseline), true);
+  assert.equal(providerDraftDirty({ ...baseline, model: 'gpt-4o-mini' }, baseline), true);
+  assert.equal(providerDraftDirty(emptyProviderDraft(), emptyProviderDraft()), false);
+  assert.equal(providerDraftDirty(seed, emptyProviderDraft()), true);
+  assert.deepEqual(providerDraftPayload({ ...baseline, model: '  gpt-4o  ' }).model, 'gpt-4o');
+
+  const many = Array.from({ length: 30 }, (_, index) => `model-${index}`);
+  const collapsed = profileModelView(many, '', false);
+  assert.equal(collapsed.total, 30);
+  assert.equal(collapsed.items.length, 12);
+  assert.equal(collapsed.hidden, 18);
+  assert.equal(collapsed.collapsible, true);
+  assert.equal(collapsed.searchable, true);
+  assert.equal(profileModelView(many, '', true).items.length, 30);
+  const searched = profileModelView(many, 'model-2', false);
+  assert.deepEqual(searched.items, ['model-2', 'model-20', 'model-21', 'model-22', 'model-23', 'model-24', 'model-25', 'model-26', 'model-27', 'model-28', 'model-29']);
+  assert.equal(profileModelView(many.slice(0, 4), '', false).collapsible, false);
+});
+
+test('watcher namespace pills compute live counts and toggle read-only groups only', () => {
+  const groups = watcherToolGroups();
+  const byName = Object.fromEntries(groups.map((group) => [group.namespace, group]));
+  assert.equal(byName.goal.count, READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('goal.')).length);
+  assert.equal(byName.blueprint.count, READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('blueprint.')).length);
+  assert.ok(byName.workspace.count >= 1);
+  assert.equal(byName.terminal, undefined, 'mutating namespaces are never listed');
+  assert.ok(groups.every((group) => group.label === `${group.namespace}.*`));
+  assert.equal(
+    groups.reduce((sum, group) => sum + group.count, 0),
+    READ_ONLY_WATCHER_TOOLS.length
+  );
+
+  const all = [...READ_ONLY_WATCHER_TOOLS];
+  assert.equal(countAllowedWatcherTools(all), READ_ONLY_WATCHER_TOOLS.length);
+  assert.equal(watcherNamespaceAllowed(all, 'goal'), true);
+  const noGoal = toggleWatcherNamespace(all, 'goal');
+  assert.equal(noGoal.some((tool) => tool.startsWith('goal.')), false);
+  assert.equal(watcherNamespaceAllowed(noGoal, 'goal'), false);
+  assert.equal(countAllowedWatcherTools(noGoal), all.length - byName.goal.count);
+  const back = toggleWatcherNamespace(noGoal, 'goal');
+  assert.deepEqual(back, all);
+
+  const oneOff = toggleWatcherTool(all, 'goal.list');
+  assert.equal(watcherNamespaceAllowed(oneOff, 'goal'), false);
+  assert.equal(countAllowedWatcherTools(oneOff), all.length - 1);
+  // Mutating tools and unknown names never enter the allowlist.
+  assert.deepEqual(toggleWatcherTool(all, 'workspace.write_file'), all);
+  assert.deepEqual(sanitizeWatcherTools(['workspace.write_file', 'goal.list', 'goal.list', '']), ['goal.list']);
+  assert.deepEqual(
+    toggleWatcherNamespace([], 'goal'),
+    READ_ONLY_WATCHER_TOOLS.filter((tool) => tool.startsWith('goal.'))
+  );
+  // Sanitizing reorders into the registry's canonical order.
+  assert.deepEqual(sanitizeWatcherTools(all, ['goal.list', 'goal.get']), ['goal.get', 'goal.list']);
+});
+
+test('watcher mode segmented control dims schedule fields for audit only', () => {
+  assert.deepEqual(WATCHER_MODES, ['audit_only', 'nudge', 'auto_continue']);
+  assert.equal(watcherModeDimsSchedule('audit_only'), true);
+  assert.equal(watcherModeDimsSchedule('nudge'), false);
+  assert.equal(watcherModeDimsSchedule('auto_continue'), false);
+  assert.equal(wholeNumber('12', 20, 0), 12);
+  assert.equal(wholeNumber('', 20, 0), 20);
+  assert.equal(wholeNumber('-4', 20, 0), 0);
+  assert.equal(wholeNumber('0', 1, 1), 1);
+});
+
+test('watcher editor dirty state tracks real edits and ignores whitespace/order noise', () => {
+  const profile = {
+    id: 'w1',
+    name: 'Auditor',
+    enabled: true,
+    builtin: true,
+    mode: 'nudge',
+    allowedTools: ['goal.list', 'goal.get'],
+    countdownSeconds: 20,
+    presenceAware: false,
+    maxConsecutiveTurns: 1,
+    instructions: 'Audit changes',
+    sessionPolicy: 'persistent',
+    engineId: 'builtin',
+    model: null,
+    thinking: null,
+    createdAt: '',
+    updatedAt: '',
+  };
+  const base = watcherDraftFromProfile(profile);
+  assert.equal(watcherDraftDirty({ ...base }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, allowedTools: ['goal.get', 'goal.list'] }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, name: ' Auditor ' }, base), false);
+  assert.equal(watcherDraftDirty({ ...base, mode: 'audit_only' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, instructions: 'Changed' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, presenceAware: true }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, countdownSeconds: '30' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, allowedTools: ['goal.list'] }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, engineId: '' }, base), true);
+  assert.equal(watcherDraftDirty({ ...base, model: 'qwen2.5-coder' }, base), true);
+
+  const fresh = emptyWatcherDraft();
+  assert.deepEqual(fresh.allowedTools, READ_ONLY_WATCHER_TOOLS);
+  assert.equal(fresh.mode, 'nudge');
+  assert.equal(fresh.engineId, 'builtin');
+  const payload = watcherDraftPayload({
+    ...fresh,
+    name: '  New  ',
+    countdownSeconds: '0',
+    maxConsecutiveTurns: '0',
+    allowedTools: ['goal.list', 'workspace.write_file'],
+    model: '  ',
+    thinking: 'high',
+  });
+  assert.equal(payload.name, 'New');
+  assert.equal(payload.countdownSeconds, 0);
+  assert.equal(payload.maxConsecutiveTurns, 1);
+  assert.deepEqual(payload.allowedTools, ['goal.list']);
+  assert.equal('model' in payload, false);
+  assert.equal(payload.thinking, 'high');
 });

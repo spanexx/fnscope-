@@ -19,8 +19,8 @@ export const TOOL_MODE_LABEL: Record<ToolMode, string> = {
 /** One-line explanation per mode, shown under the selector. */
 export const TOOL_MODE_HELP: Record<ToolMode, string> = {
   mcp: "Uses fnscope's MCP tool bridge. Full UI and permission integration.",
-  code: 'Code Mode gives the model one small code runner plus a tiny fnscope SDK instead of a large tool menu. Best for multi-step Blueprint and file workflows; legacy MCP/CLI remain available.',
-  cli: 'Unplugs MCP completely (zero MCP tool schemas) and instructs the assistant to use the fnscope CLI. Starts a fresh engine session.',
+  code: 'QuickJS sandbox + small fnscope SDK (fewer tokens).',
+  cli: 'Zero MCP schemas; instructs the assistant to use the fnscope CLI. Starts a fresh engine session.',
   both: 'Keeps MCP enabled and also exposes the CLI (experimental; MCP schemas still sent).',
 };
 

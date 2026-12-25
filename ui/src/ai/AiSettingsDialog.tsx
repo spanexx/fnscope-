@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -10,6 +10,7 @@ import {
   Loader2,
   PlugZap,
   Server,
+  Settings2,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -62,12 +63,32 @@ import {
   toolModeSwitchWarning,
 } from '../lib/toolMode';
 import { useFocusTrap } from '../state/useFocusTrap';
-import ModelBrowser from './ModelBrowser';
+import ModelCombobox from './ModelCombobox';
 import ProviderProfilesPanel from './ProviderProfilesPanel';
 import WatcherSettings from './WatcherSettings';
-import { modelOptionLabel, variantLabel } from './models';
+import { variantLabel } from './models';
 import { findActiveProfile, providerHostLabel } from './profiles';
-import { aiStatusPill } from './status';
+import {
+  aiHeaderSubtitle,
+  aiStatusPill,
+  runtimeHelp,
+} from './status';
+import {
+  MODEL_TAB_HEADER,
+  modelTabDirty,
+  modelTabDraftFromSettings,
+  runtimeOptionsFor,
+  type ModelTabDraft,
+} from './settingsState';
+import {
+  AI_HELPER,
+  AI_LABEL,
+  Segmented,
+  SettingsFooter,
+  Switch,
+  TabIntro,
+} from './settingsUi';
+import { REASONING_NOT_ADVERTISED, reasoningIsDefaultOnly } from './models';
 
 interface AiSettingsDialogProps {
   open: boolean;
@@ -91,13 +112,13 @@ const NAV_ITEMS: readonly NavItem[] = [
   {
     id: 'model',
     label: 'Model & Runtime',
-    description: 'Active engine, tool mode, model and reasoning effort.',
+    description: MODEL_TAB_HEADER,
     icon: Sparkles,
   },
   {
     id: 'provider',
     label: 'Providers',
-    description: 'Save reusable API endpoints, keys and fetched model lists.',
+    description: 'Save reusable API endpoints, keys, and fetched model lists.',
     icon: Server,
   },
   {
@@ -133,33 +154,11 @@ const MODE_LABEL: Record<AssistantCompactionMode, string> = {
   llm: 'LLM',
 };
 
-/** Assistant runtime choices shown in the setup dialog. */
-const RUNTIME_OPTIONS: AgentRuntimePreference[] = ['auto', 'opencode', 'builtin'];
-
-const RUNTIME_LABEL: Record<AgentRuntimePreference, string> = {
-  auto: 'Auto',
-  opencode: 'OpenCode',
-  builtin: 'Built-in',
-};
-
-/** Shared segmented-control button classes. */
-function segmentClass(active: boolean): string {
-  return `rounded-md px-2.5 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
-    active ? 'bg-accent font-medium text-accent-ink shadow-sm' : 'text-muted hover:text-ink'
-  }`;
-}
-
 /** Tone classes for the single header pill. */
 const PILL_TONE = {
   ok: 'border-ok/30 bg-ok/10 text-ok',
   info: 'border-info/30 bg-info/10 text-info',
   warn: 'border-warn/35 bg-warn/10 text-warn',
-} as const;
-
-const DOT_TONE = {
-  ok: 'bg-ok',
-  info: 'bg-info',
-  warn: 'bg-warn',
 } as const;
 
 /** Modern two-column settings dialog for the assistant, providers and watchers. */
@@ -272,6 +271,35 @@ export default function AiSettingsDialog({
     setThinking((current) => normalizeThinking(current, thinkingOptions(option?.thinking)));
   }, [catalog, model]);
 
+  const modelDraft: ModelTabDraft = useMemo(
+    () => ({
+      baseUrl,
+      model,
+      thinking,
+      modelSource,
+      enrichScans,
+      tokenCeiling,
+      compactionMode,
+      agentRuntime,
+      toolMode,
+    }),
+    [
+      baseUrl,
+      model,
+      thinking,
+      modelSource,
+      enrichScans,
+      tokenCeiling,
+      compactionMode,
+      agentRuntime,
+      toolMode,
+    ]
+  );
+  const modelBaseline = useMemo(
+    () => (settings ? modelTabDraftFromSettings(settings) : null),
+    [settings]
+  );
+
   if (!open) return null;
 
   const busy = loading || saving || testing || installing || switchingProfile !== null;
@@ -280,20 +308,9 @@ export default function AiSettingsDialog({
   const activeProfile = findActiveProfile(profiles, settings?.activeProfileId);
   const currentNav = NAV_ITEMS.find((entry) => entry.id === tab) ?? NAV_ITEMS[0];
   const tabOwnsFooter = tab === 'provider' || tab === 'watchers';
+  const modelDirty = modelBaseline ? modelTabDirty(modelDraft, modelBaseline) : false;
 
-  const runtimeOptions: Array<{ id: string; label: string }> =
-    engines && engines.engines.length
-      ? [
-          { id: 'auto', label: 'Auto' },
-          ...engines.engines.map((engine) => ({
-            id: engine.id,
-            label: engine.name,
-          })),
-        ]
-      : RUNTIME_OPTIONS.map((runtime) => ({
-          id: runtime,
-          label: RUNTIME_LABEL[runtime] ?? runtime,
-        }));
+  const runtimeOptions = runtimeOptionsFor(engines);
   const opencodeEngine = engineDescriptor(engines?.engines, 'opencode');
   const activeEngine = engines?.engines.find((engine) => engine.active);
   const opencodeMissing = opencodeEngine !== undefined && !opencodeEngine.available;
@@ -305,8 +322,13 @@ export default function AiSettingsDialog({
   const selectedModelOption =
     catalog?.models.find((option) => option.id === model) ?? undefined;
   const modelThinking = thinkingOptions(selectedModelOption?.thinking);
+  const reasoningDefaultOnly = reasoningIsDefaultOnly(modelThinking);
   const selectedManagesOwnContext = engineManagesOwnContext(effectiveEngineId);
   const selectedEngineName = effectiveEngine?.name ?? engineDisplayName(effectiveEngineId);
+  const host =
+    typeof window !== 'undefined' && window.location?.host
+      ? window.location.host
+      : 'localhost';
 
   const browserModels: AgentModelOption[] = (() => {
     const base = catalog ? [...catalog.models] : [];
@@ -401,6 +423,13 @@ export default function AiSettingsDialog({
     }
   }
 
+  function handleRevertChanges() {
+    if (!settings) return;
+    applySettings(settings);
+    setError(null);
+    setNotice(null);
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (tabOwnsFooter || busy) return;
@@ -486,179 +515,182 @@ export default function AiSettingsDialog({
       cliReason: settings?.cliReason,
     });
     const toolModeEnvNote = toolModeEnvOverrideNote(settings?.toolModeEnvOverride);
+    const runtimeNote = runtimeHelp(agentRuntime, effectiveEngine?.name);
+    const rowClass =
+      'grid gap-x-5 gap-y-2 py-3.5 sm:grid-cols-[168px_minmax(0,1fr)] sm:items-start';
+    const rowLabel = 'pt-0.5 text-[13px] font-medium text-ink';
 
     return (
-      <div className="space-y-4">
-        <div className="space-y-3 rounded-lg border border-line bg-bg/35 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-[12.5px] font-medium text-ink">Active provider profile</p>
-              <p className="text-[11px] text-muted">
-                {activeProfile
-                  ? `${activeProfile.name} · ${providerHostLabel(activeProfile.baseUrl)}`
-                  : providerHostLabel(baseUrl)}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTab('provider')}
-              className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink"
-            >
-              Manage profiles
-            </button>
+      <div className="space-y-3">
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-ink"
+          >
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
+            <span className="whitespace-pre-wrap">{error}</span>
           </div>
-          {profiles.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {profiles.map((profile) => {
-                const isActive = activeProfile?.id === profile.id;
-                return (
-                  <button
-                    key={profile.id}
-                    type="button"
+        ) : null}
+        {notice ? (
+          <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-3 py-2 text-[12px] leading-5 text-ink">
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+        ) : null}
+
+        <div className="divide-y divide-line/70 border-y border-line/70" data-model-runtime-rows>
+          <div className={rowClass}>
+            <p className={rowLabel}>Provider profile</p>
+            <div className="flex min-w-0 items-center justify-between gap-3">
+              <div className="min-w-0">
+                {profiles.length > 1 ? (
+                  <select
+                    aria-label="Active provider profile"
+                    value={activeProfile?.id ?? ''}
                     disabled={busy}
-                    onClick={() => void handleQuickSwitchProfile(profile)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-45 ${
-                      isActive
-                        ? 'border-accent/50 bg-accent/15 font-medium text-ink'
-                        : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
-                    }`}
+                    onChange={(event) => {
+                      const next = profiles.find((entry) => entry.id === event.target.value);
+                      if (next) void handleQuickSwitchProfile(next);
+                    }}
+                    className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 font-mono text-[12.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-45"
                   >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-accent' : 'bg-faint'}`}
-                      aria-hidden="true"
-                    />
-                    {switchingProfile === profile.id ? (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    ) : null}
-                    <span>{profile.name}</span>
-                  </button>
-                );
-              })}
+                    {profiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <p className="truncate font-mono text-[12.5px] text-ink">
+                    {activeProfile ? activeProfile.name : providerHostLabel(baseUrl)}
+                  </p>
+                )}
+                <p className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                  {activeProfile
+                    ? providerHostLabel(activeProfile.baseUrl)
+                    : baseUrl || 'No endpoint saved'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('provider')}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-transparent px-2.5 py-1 text-[12px] font-medium text-muted transition-colors hover:border-line-strong hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Manage profiles
+              </button>
             </div>
-          ) : null}
-        </div>
+          </div>
 
-        <div className="grid gap-3 rounded-lg border border-line bg-bg/35 p-4 lg:grid-cols-2">
-          <div className="space-y-2">
-            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-faint">
-              Assistant runtime
-            </p>
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-line/70 bg-bg p-0.5">
-              {runtimeOptions.map((runtime) => (
-                <button
-                  key={runtime.id}
-                  type="button"
-                  aria-pressed={agentRuntime === runtime.id}
+          <div className={rowClass}>
+            <p className={rowLabel}>Assistant runtime</p>
+            <div className="min-w-0">
+              <p className={AI_HELPER}>{runtimeNote}</p>
+              <div className="mt-2">
+                <Segmented
+                  ariaLabel="Assistant runtime"
+                  value={agentRuntime}
                   disabled={busy}
-                  onClick={() => setAgentRuntime(runtime.id)}
-                  className={segmentClass(agentRuntime === runtime.id)}
-                >
-                  {runtime.label}
-                </button>
-              ))}
+                  onChange={(value) => setAgentRuntime(value)}
+                  options={runtimeOptions.map((runtime) => ({
+                    value: runtime.id,
+                    label: runtime.label,
+                    title:
+                      runtime.id === 'opencode' && opencodeMissing
+                        ? 'OpenCode is not installed'
+                        : undefined,
+                  }))}
+                />
+              </div>
             </div>
-            <p className="font-mono text-[10px] leading-4 text-faint">
-              Active: {selectedEngineName}
-              {activeEngine?.binary ? ` · ${activeEngine.binary}` : ''}
-              {!activeEngine && settings?.opencodeBinary
-                ? ` · ${settings.opencodeBinary}`
-                : ''}
-            </p>
           </div>
 
-          <div className="space-y-2">
-            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-faint">
-              Tool mode
-            </p>
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-line/70 bg-bg p-0.5">
-              {TOOL_MODES.map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={toolMode === mode}
+          <div className={rowClass}>
+            <p className={rowLabel}>Tool mode</p>
+            <div className="min-w-0">
+              <p className={AI_HELPER}>{TOOL_MODE_HELP[toolMode]}</p>
+              <div className="mt-2">
+                <Segmented
+                  ariaLabel="Tool mode"
+                  value={toolMode}
                   disabled={busy}
-                  onClick={() => setToolMode(mode)}
-                  title={TOOL_MODE_HELP[mode]}
-                  className={segmentClass(toolMode === mode)}
+                  onChange={(value) => setToolMode(value)}
+                  options={TOOL_MODES.map((mode) => ({
+                    value: mode,
+                    label: TOOL_MODE_LABEL[mode],
+                    title: TOOL_MODE_HELP[mode],
+                  }))}
+                />
+              </div>
+              {toolModeWarning ? (
+                <p className="mt-1.5 text-[11.5px] leading-4 text-warn">{toolModeWarning}</p>
+              ) : null}
+              {toolModeStatus ? (
+                <p
+                  className={`mt-1 font-mono text-[10.5px] leading-4 ${
+                    toolModeStatus.tone === 'ok' ? 'text-ok' : 'text-err'
+                  }`}
                 >
-                  {TOOL_MODE_LABEL[mode]}
-                </button>
-              ))}
+                  {toolModeStatus.text}
+                </p>
+              ) : null}
+              {toolModeEnvNote ? (
+                <p className="mt-1 font-mono text-[10.5px] leading-4 text-warn">
+                  {toolModeEnvNote}
+                </p>
+              ) : null}
             </div>
-            <p className="text-[10.5px] leading-4 text-muted">{TOOL_MODE_HELP[toolMode]}</p>
           </div>
 
-          {toolModeWarning ? (
-            <p className="rounded-md border border-warn/35 bg-warn/10 px-2.5 py-1.5 text-[11px] leading-4 text-warn lg:col-span-2">
-              {toolModeWarning}
-            </p>
-          ) : null}
-          {toolModeStatus ? (
-            <p
-              className={`font-mono text-[10px] leading-4 lg:col-span-2 ${
-                toolModeStatus.tone === 'ok' ? 'text-ok' : 'text-err'
-              }`}
-            >
-              {toolModeStatus.text}
-            </p>
-          ) : null}
-          {toolModeEnvNote ? (
-            <p className="font-mono text-[10px] leading-4 text-warn lg:col-span-2">
-              {toolModeEnvNote}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="space-y-2.5 rounded-lg border border-line bg-bg/35 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-faint">
-              Model &amp; reasoning
-            </p>
-            <span
-              className="min-w-0 truncate rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-ink"
-              title={model}
-            >
-              {modelOptionLabel(selectedModelOption, model || '—')} · {variantLabel(thinking)}
-            </span>
+          <div className={rowClass}>
+            <p className={rowLabel}>Model</p>
+            <div className="min-w-0">
+              <p className={AI_HELPER}>Active model for the selected runtime.</p>
+              <div className="mt-2">
+                <ModelCombobox
+                  models={browserModels}
+                  selectedModel={model}
+                  selectedThinking={thinking}
+                  engineId={effectiveEngineId}
+                  disabled={busy}
+                  onChoose={(choice) => {
+                    setModel(choice.model);
+                    setModelSource(choice.source);
+                    const option = catalog?.models.find((entry) => entry.id === choice.model);
+                    setThinking(
+                      normalizeThinking(choice.thinking, thinkingOptions(option?.thinking))
+                    );
+                  }}
+                />
+              </div>
+            </div>
           </div>
-          <ModelBrowser
-            className="h-[300px]"
-            models={browserModels}
-            selectedModel={model}
-            selectedThinking={thinking}
-            engineId={effectiveEngineId}
-            onChoose={(choice) => {
-              setModel(choice.model);
-              setModelSource(choice.source);
-              const option = catalog?.models.find((entry) => entry.id === choice.model);
-              setThinking(normalizeThinking(choice.thinking, thinkingOptions(option?.thinking)));
-            }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div>
-              <span className="text-[12px] font-medium text-ink">Reasoning effort</span>
-              <p className="text-[10.5px] text-muted">
+
+          <div className={rowClass}>
+            <p className={rowLabel}>Reasoning effort</p>
+            <div className="min-w-0">
+              <p className={AI_HELPER}>
                 Sent when the selected model advertises thinking variants.
               </p>
-            </div>
-            {modelThinking.length > 1 ? (
-              <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line/70 bg-bg p-0.5">
-                {modelThinking.map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={thinking === option}
+              <div className="mt-2">
+                {reasoningDefaultOnly ? (
+                  <span className="inline-flex items-center rounded-full border border-line/70 bg-raised px-2.5 py-1 font-mono text-[11px] text-muted">
+                    {REASONING_NOT_ADVERTISED}
+                  </span>
+                ) : (
+                  <Segmented
+                    ariaLabel="Reasoning effort"
+                    value={thinking}
                     disabled={busy}
-                    onClick={() => setThinking(option)}
-                    className={segmentClass(thinking === option)}
-                  >
-                    {variantLabel(option)}
-                  </button>
-                ))}
+                    onChange={(value) => setThinking(value)}
+                    options={modelThinking.map((option) => ({
+                      value: option,
+                      label: variantLabel(option),
+                    }))}
+                  />
+                )}
               </div>
-            ) : (
-              <span className="font-mono text-[11px] text-faint">{variantLabel(thinking)}</span>
-            )}
+            </div>
           </div>
         </div>
       </div>
@@ -668,14 +700,14 @@ export default function AiSettingsDialog({
   function renderAgentsTab() {
     const entries = catalog?.engines ?? [];
     return (
-      <div className="space-y-4">
+      <div className="space-y-3">
         {opencodeMissing ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/35 bg-accent/10 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-accent/35 bg-accent/10 px-3 py-2.5">
             <div className="flex items-start gap-2.5">
               <Bot className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
               <div>
                 <p className="text-[12.5px] font-medium text-ink">OpenCode is not installed</p>
-                <p className="mt-0.5 text-[11px] text-muted">
+                <p className="mt-0.5 text-[11.5px] text-muted">
                   Install the managed OpenCode sidecar for native streaming, approvals and UI tools.
                 </p>
               </div>
@@ -698,7 +730,7 @@ export default function AiSettingsDialog({
         ) : null}
 
         {entries.length > 0 ? (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <ul className="divide-y divide-line/70 border-y border-line/70">
             {entries.map((entry) => {
               const caps = [
                 entry.capabilities.streaming ? 'stream' : null,
@@ -708,23 +740,33 @@ export default function AiSettingsDialog({
                 entry.capabilities.images ? 'vision' : null,
               ].filter((cap): cap is string => cap !== null);
               return (
-                <article
-                  key={entry.id}
-                  className={`flex flex-col gap-2.5 rounded-lg border p-4 ${
-                    entry.active
-                      ? 'border-accent/45 bg-accent/5'
-                      : 'border-line bg-bg/35'
-                  }`}
-                >
+                <li key={entry.id} className="py-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <h4 className="truncate text-[13px] font-medium text-ink">{entry.name}</h4>
-                        <span className="shrink-0 rounded border border-line bg-surface px-1.5 py-px font-mono text-[9px] text-faint">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h4 className="truncate text-[13px] font-medium text-ink">
+                          {entry.name}
+                        </h4>
+                        <span className="shrink-0 rounded border border-line bg-raised px-1.5 py-px font-mono text-[9.5px] text-faint">
                           {entry.curated ? 'curated' : 'custom'}
                         </span>
+                        {caps.map((cap) => (
+                          <span
+                            key={cap}
+                            className="rounded border border-line bg-raised px-1.5 py-0.5 font-mono text-[9.5px] text-muted"
+                          >
+                            {cap}
+                          </span>
+                        ))}
                       </div>
-                      <p className="mt-1 text-[11px] leading-4 text-muted">{entry.description}</p>
+                      <p className="mt-1 text-[11.5px] leading-4 text-muted">{entry.description}</p>
+                      <p className="mt-1 font-mono text-[10px] leading-4 text-faint">
+                        {entry.available
+                          ? entry.active
+                            ? 'Active runtime'
+                            : 'Available'
+                          : entry.installHint}
+                      </p>
                     </div>
                     {entry.available ? (
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden="true" />
@@ -732,29 +774,12 @@ export default function AiSettingsDialog({
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden="true" />
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {caps.map((cap) => (
-                      <span
-                        key={cap}
-                        className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-muted"
-                      >
-                        {cap}
-                      </span>
-                    ))}
-                  </div>
-                  <p className="border-t border-line/60 pt-2 font-mono text-[10px] leading-4 text-faint">
-                    {entry.available
-                      ? entry.active
-                        ? 'Active runtime'
-                        : 'Available'
-                      : entry.installHint}
-                  </p>
-                </article>
+                </li>
               );
             })}
-          </div>
+          </ul>
         ) : (
-          <p className="rounded-lg border border-line bg-bg/35 px-4 py-3 text-[12px] text-muted">
+          <p className="border-y border-line/70 py-3 text-[12px] text-muted">
             No engine catalog entries reported yet.
           </p>
         )}
@@ -763,106 +788,165 @@ export default function AiSettingsDialog({
   }
 
   function renderMemoryTab() {
+    const rowClass =
+      'grid gap-x-5 gap-y-2 py-3.5 sm:grid-cols-[168px_minmax(0,1fr)] sm:items-start';
+    const rowLabel = 'pt-0.5 text-[13px] font-medium text-ink';
     return (
-      <div className="space-y-4">
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-line bg-bg/35 p-4">
-          <div className="min-w-0">
-            <p className="text-[13px] font-medium text-ink">Automatic scan enrichment</p>
-            <p className="mt-0.5 text-[11.5px] leading-5 text-muted">
-              Generate function descriptions and step explanations automatically when running
-              scans without <code className="font-mono text-[10.5px]">--enrich</code>.
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enrichScans}
-            aria-label="Use AI for scan enrichment"
-            disabled={busy}
-            onClick={() => setEnrichScans((value) => !value)}
-            className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
-              enrichScans ? 'border-accent bg-accent' : 'border-line bg-bg'
-            }`}
+      <div className="space-y-3">
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-ink"
           >
-            <span
-              aria-hidden="true"
-              className={`absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full transition-all ${
-                enrichScans ? 'left-[18px] bg-accent-ink' : 'left-0.5 bg-faint'
-              }`}
-            />
-          </button>
-        </div>
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
+            <span className="whitespace-pre-wrap">{error}</span>
+          </div>
+        ) : null}
+        {notice ? (
+          <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-3 py-2 text-[12px] leading-5 text-ink">
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+        ) : null}
 
-        <div className="space-y-4 rounded-lg border border-line bg-bg/35 p-4">
-          {selectedManagesOwnContext ? (
-            <div className="rounded-md border border-line bg-surface/60 px-3 py-2.5 text-[11.5px] leading-5 text-muted">
-              <p className="font-medium text-ink">
-                Context window managed by {selectedEngineName}
+        <div className="divide-y divide-line/70 border-y border-line/70">
+          <div className={rowClass}>
+            <p className={rowLabel}>Automatic scan enrichment</p>
+            <div className="flex min-w-0 items-center justify-between gap-4">
+              <p className={AI_HELPER}>
+                Generate function descriptions and step explanations automatically when running
+                scans without <code className="font-mono text-[11px]">--enrich</code>.
               </p>
-              <p className="mt-0.5">
-                fnscope&apos;s prompt budget applies only when the Built-in engine is active.
-              </p>
+              <Switch
+                checked={enrichScans}
+                disabled={busy}
+                onChange={(next) => setEnrichScans(next)}
+                label="Use AI for scan enrichment"
+              />
             </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <span className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-                  {PROMPT_BUDGET_LABEL}
-                  <span
-                    className="inline-flex text-faint"
-                    title="Every message stays archived in SQLite; this caps the Built-in engine's working prompt budget."
-                    aria-label="About the fnscope prompt budget"
-                  >
-                    <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  </span>
-                </span>
-                <p className="mt-0.5 text-[11.5px] text-muted">
-                  Caps working context tokens while preserving full history in SQLite.
+          </div>
+
+          <div className={rowClass}>
+            <p className={rowLabel}>{PROMPT_BUDGET_LABEL}</p>
+            <div className="min-w-0">
+              {selectedManagesOwnContext ? (
+                <p className={AI_HELPER}>
+                  Context window is managed by {selectedEngineName}. fnscope&apos;s prompt budget
+                  applies only when the Built-in engine is active.
                 </p>
-              </div>
-              <div className="inline-flex items-center gap-0.5 rounded-lg border border-line/70 bg-bg p-0.5">
-                {TOKEN_CEILINGS.map((ceiling) => (
-                  <button
-                    key={ceiling}
-                    type="button"
-                    aria-pressed={tokenCeiling === ceiling}
-                    disabled={busy}
-                    onClick={() => setTokenCeiling(ceiling)}
-                    className={`${segmentClass(tokenCeiling === ceiling)} font-mono`}
-                  >
-                    {CEILING_LABEL[ceiling]}
-                  </button>
-                ))}
-              </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className={`${AI_HELPER} flex items-center gap-1.5`}>
+                      Caps working context tokens while preserving full history in SQLite.
+                      <span
+                        className="inline-flex text-faint"
+                        title="Every message stays archived in SQLite; this caps the Built-in engine's working prompt budget."
+                        aria-label="About the fnscope prompt budget"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                    </p>
+                    <Segmented
+                      ariaLabel="fnscope prompt budget"
+                      value={String(tokenCeiling)}
+                      disabled={busy}
+                      onChange={(value) =>
+                        setTokenCeiling(Number(value) as AssistantTokenCeiling)
+                      }
+                      options={TOKEN_CEILINGS.map((ceiling) => ({
+                        value: String(ceiling),
+                        label: CEILING_LABEL[ceiling],
+                      }))}
+                    />
+                  </div>
+                </>
+              )}
             </div>
-          )}
+          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/60 pt-4">
-            <div>
-              <p className="text-[13px] font-medium text-ink">Culture note compaction</p>
-              <p className="mt-0.5 text-[11.5px] text-muted">
+          <div className={rowClass}>
+            <p className={rowLabel}>Culture note compaction</p>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+              <p className={AI_HELPER}>
                 Choose how project memory condenses when notes outgrow their token budget.
               </p>
+              <Segmented
+                ariaLabel="Culture note compaction"
+                value={compactionMode}
+                disabled={busy}
+                onChange={(value) => setCompactionMode(value as AssistantCompactionMode)}
+                options={COMPACTION_MODES.map((mode) => ({
+                  value: mode,
+                  label: MODE_LABEL[mode],
+                }))}
+              />
             </div>
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-line/70 bg-bg p-0.5">
-              {COMPACTION_MODES.map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={compactionMode === mode}
-                  disabled={busy}
-                  onClick={() => setCompactionMode(mode)}
-                  className={segmentClass(compactionMode === mode)}
-                >
-                  {MODE_LABEL[mode]}
-                </button>
-              ))}
+          </div>
+
+          <div className={rowClass}>
+            <p className={rowLabel}>Reset saved settings</p>
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+              <p className={AI_HELPER}>
+                Remove saved browser settings and provider profiles; environment variables and
+                defaults apply again.
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void handleReset()}
+                disabled={busy}
+                title="Remove the saved browser settings"
+              >
+                Reset
+              </Button>
             </div>
           </div>
         </div>
       </div>
     );
   }
+
+  function renderParentFooter() {
+    return (
+      <SettingsFooter
+        leftLabel="Revert changes"
+        onLeft={handleRevertChanges}
+        leftDisabled={!modelDirty || busy}
+        dirty={modelDirty}
+        busy={busy}
+      >
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy || !settings?.configured}
+          onClick={() => void runTest()}
+        >
+          {testing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          Test
+        </Button>
+        <Button type="submit" variant="primary" size="sm" disabled={busy}>
+          {saving || testing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {saving ? 'Saving…' : testing ? 'Testing…' : 'Save & Test'}
+        </Button>
+      </SettingsFooter>
+    );
+  }
+
+  const headerSubtitle = aiHeaderSubtitle({
+    runtime: selectedEngineName,
+    toolMode: TOOL_MODE_LABEL[toolMode],
+    model: model || 'no model',
+    host,
+  });
 
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center p-3 sm:p-6">
@@ -878,9 +962,9 @@ export default function AiSettingsDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="fnscope-ai-settings-title"
-        className="relative flex h-[min(700px,calc(100dvh-1.5rem))] w-full max-w-[860px] flex-col overflow-hidden rounded-xl border border-line-strong bg-surface shadow-2xl"
+        className="relative flex h-[min(700px,calc(100dvh-1.5rem))] w-full max-w-[860px] flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-2xl"
       >
-        <header className="flex shrink-0 items-center gap-3 border-b border-line bg-bg px-5 py-3.5">
+        <header className="flex shrink-0 items-center gap-3 border-b border-line bg-panel px-5 py-3.5">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-accent/30 bg-accent/10 text-accent">
             <OperatorMark size={16} />
           </span>
@@ -895,16 +979,21 @@ export default function AiSettingsDialog({
                   title={pill.label}
                 >
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_TONE[pill.tone]}`}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      pill.tone === 'ok'
+                        ? 'bg-ok'
+                        : pill.tone === 'info'
+                          ? 'bg-info'
+                          : 'bg-warn'
+                    }`}
                     aria-hidden="true"
                   />
                   <span className="truncate">{pill.label}</span>
                 </span>
               ) : null}
             </div>
-            <p className="truncate font-mono text-[10.5px] text-faint">
-              {activeProfile ? `${activeProfile.name} · ` : ''}
-              {model || 'no model'} · {providerHostLabel(baseUrl)}
+            <p className="truncate font-mono text-[10.5px] text-faint" title={headerSubtitle}>
+              {headerSubtitle}
             </p>
           </div>
           <IconButton label="Close AI setup" size="sm" onClick={onClose}>
@@ -912,149 +1001,96 @@ export default function AiSettingsDialog({
           </IconButton>
         </header>
 
-        {loading ? (
-          <div className="flex flex-1 items-center justify-center gap-2.5 text-[13px] text-muted">
-            <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
-            Reading local AI settings…
-          </div>
-        ) : (
-          <form
-            className="flex min-h-0 flex-1 flex-col sm:flex-row"
-            onSubmit={(event) => void handleSubmit(event)}
+        <form
+          className="flex min-h-0 flex-1 flex-col sm:flex-row"
+          onSubmit={(event) => void handleSubmit(event)}
+        >
+          <nav
+            role="tablist"
+            aria-label="AI settings sections"
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-surface p-2 sm:w-[208px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r sm:p-3"
           >
-            <nav
-              role="tablist"
-              aria-label="AI settings sections"
-              className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-bg/60 p-2 sm:w-[208px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r sm:p-3"
-            >
-              {NAV_ITEMS.map((entry) => {
-                const Icon = entry.icon;
-                const active = tab === entry.id;
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    role="tab"
-                    id={`fnscope-ai-tab-${entry.id}`}
-                    aria-selected={active}
-                    aria-controls={`fnscope-ai-panel-${entry.id}`}
-                    onClick={() => {
-                      setTab(entry.id);
-                      setError(null);
-                      setNotice(null);
-                    }}
-                    className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 sm:w-full ${
-                      active
-                        ? 'bg-accent/15 font-medium text-ink shadow-sm ring-1 ring-accent/25'
-                        : 'text-muted hover:bg-raised/70 hover:text-ink'
+            {NAV_ITEMS.map((entry) => {
+              const Icon = entry.icon;
+              const active = tab === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  role="tab"
+                  id={`fnscope-ai-tab-${entry.id}`}
+                  aria-selected={active}
+                  aria-controls={`fnscope-ai-panel-${entry.id}`}
+                  onClick={() => {
+                    setTab(entry.id);
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className={`relative flex shrink-0 items-center gap-2.5 rounded-md px-3 py-2 text-left text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 sm:w-full ${
+                    active
+                      ? 'bg-active/40 font-medium text-ink'
+                      : 'text-muted hover:bg-raised/60 hover:text-ink'
+                  }`}
+                >
+                  <span
+                    className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full ${
+                      active ? 'bg-accent' : 'bg-transparent'
                     }`}
-                  >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${active ? 'text-accent' : 'text-faint'}`}
-                    />
-                    <span className="truncate">{entry.label}</span>
-                    {entry.id === 'provider' && profiles.length > 0 ? (
-                      <span className="ml-auto rounded-full bg-bg px-1.5 py-px font-mono text-[9.5px] text-faint">
-                        {profiles.length}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <div
-                role="tabpanel"
-                id={`fnscope-ai-panel-${tab}`}
-                aria-labelledby={`fnscope-ai-tab-${tab}`}
-                className="min-h-0 flex-1 overflow-y-auto p-5"
-              >
-                <div className="mb-4 border-b border-line/60 pb-3">
-                  <h3 className="text-[14px] font-semibold text-ink">{currentNav.label}</h3>
-                  <p className="mt-0.5 text-[11.5px] text-muted">{currentNav.description}</p>
-                </div>
-
-                {tab === 'model' ? renderModelTab() : null}
-                {tab === 'provider' ? (
-                  <ProviderProfilesPanel
-                    settings={settings}
-                    onSettingsChange={(next) => {
-                      applySettings(next);
-                      refreshCatalog();
-                    }}
-                    onSaved={onSaved}
+                    aria-hidden="true"
                   />
-                ) : null}
-                {tab === 'agents' ? renderAgentsTab() : null}
-                {tab === 'memory' ? renderMemoryTab() : null}
-                {tab === 'watchers' ? <WatcherSettings scope={scope} /> : null}
-              </div>
-
-              {tabOwnsFooter ? null : (
-                <footer className="shrink-0 space-y-2 border-t border-line bg-bg/70 px-5 py-3">
-                  {error ? (
-                    <div
-                      role="alert"
-                      className="flex items-start gap-2 rounded-lg border border-err/35 bg-err/10 px-3 py-2 text-[12px] leading-5 text-ink"
-                    >
-                      <AlertCircle
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err"
-                        aria-hidden="true"
-                      />
-                      <span className="whitespace-pre-wrap">{error}</span>
-                    </div>
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${active ? 'text-accent' : 'text-faint'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{entry.label}</span>
+                  {entry.id === 'provider' && profiles.length > 0 ? (
+                    <span className="ml-auto rounded-full bg-panel px-1.5 py-px font-mono text-[9.5px] text-faint">
+                      {profiles.length}
+                    </span>
                   ) : null}
+                </button>
+              );
+            })}
+          </nav>
 
-                  {notice ? (
-                    <div className="flex items-start gap-2 rounded-lg border border-ok/35 bg-ok/10 px-3 py-2 text-[12px] leading-5 text-ink">
-                      <CheckCircle2
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok"
-                        aria-hidden="true"
-                      />
-                      <span>{notice}</span>
-                    </div>
-                  ) : null}
-
-                  <div className="flex items-center justify-between gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void handleReset()}
-                      disabled={busy}
-                      title="Remove the saved browser settings"
-                    >
-                      Reset
-                    </Button>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy || !settings?.configured}
-                        onClick={() => void runTest()}
-                      >
-                        {testing ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : null}
-                        Test
-                      </Button>
-                      <Button type="submit" variant="primary" size="sm" disabled={busy}>
-                        {saving || testing ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        {saving ? 'Saving…' : testing ? 'Testing…' : 'Save & Test'}
-                      </Button>
-                    </div>
-                  </div>
-                </footer>
-              )}
-            </div>
-          </form>
-        )}
+          <div
+            role="tabpanel"
+            id={`fnscope-ai-panel-${tab}`}
+            aria-labelledby={`fnscope-ai-tab-${tab}`}
+            className="flex min-h-0 min-w-0 flex-1 flex-col bg-panel"
+          >
+            {loading ? (
+              <>
+                <div className="flex flex-1 items-center justify-center gap-2.5 text-[13px] text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                  Reading local AI settings…
+                </div>
+                {renderParentFooter()}
+              </>
+            ) : tab === 'provider' ? (
+              <ProviderProfilesPanel
+                settings={settings}
+                onSettingsChange={(next) => {
+                  applySettings(next);
+                  refreshCatalog();
+                }}
+                onSaved={onSaved}
+              />
+            ) : tab === 'watchers' ? (
+              <WatcherSettings scope={scope} />
+            ) : (
+              <>
+                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                  <TabIntro title={currentNav.label} description={currentNav.description} />
+                  {tab === 'model' ? renderModelTab() : null}
+                  {tab === 'agents' ? renderAgentsTab() : null}
+                  {tab === 'memory' ? renderMemoryTab() : null}
+                </div>
+                {renderParentFooter()}
+              </>
+            )}
+          </div>
+        </form>
       </section>
     </div>
   );

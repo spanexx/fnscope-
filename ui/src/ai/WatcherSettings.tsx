@@ -1,104 +1,105 @@
 /**
- * Watcher settings for the AI Settings dialog: profile create/edit/delete with
- * a locked mutating-tool catalog, plus this project's enablement and session
- * reset. It owns its requests; one failed route never hides the rest.
+ * Watcher settings for the AI Settings dialog: flat hairline profile rows,
+ * grouped read-only tool pills computed from the live registry, this project's
+ * audit state and one sticky footer. It owns its requests; one failed route
+ * never hides the rest.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  CheckCircle2,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Info,
   Loader2,
   Lock,
   Plus,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import Badge from '../components/Badge';
 import Button from '../components/Button';
-import { INPUT, LABEL, SMALL_INPUT, TEXTAREA } from '../components/formStyles';
 import {
   createWatcherProfile,
   deleteWatcherProfile,
+  fetchAgentEngines,
+  fetchScopeFindings,
   fetchScopeWatchers,
   fetchWatcherProfiles,
   resetScopeWatcher,
+  runScopeWatcher,
   setScopeWatcherEnabled,
   updateWatcherProfile,
 } from '../api';
 import {
-  MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
+  WATCHER_MODES,
+  countAllowedWatcherTools,
+  toggleWatcherNamespace,
+  toggleWatcherTool,
+  watcherModeDimsSchedule,
   watcherModeLabel,
+  watcherNamespaceAllowed,
+  watcherToolGroups,
+  watcherVerdictLabel,
 } from '../assistant/watcher';
 import type {
+  AgentEnginesResponse,
   ScopeDescriptor,
+  ScopeFinding,
   WatcherMode,
-  WatcherProfileUpdate,
   WatcherProfileView,
+  WatcherRunResponse,
   WatcherScopeView,
 } from '../lib/types';
-
-const MODES: readonly WatcherMode[] = ['nudge', 'auto_continue', 'audit_only'];
-
-/** One editable profile shape; numbers stay text so a half-typed value survives. */
-interface WatcherDraft {
-  name: string;
-  instructions: string;
-  mode: WatcherMode;
-  countdownSeconds: string;
-  presenceAware: boolean;
-  maxConsecutiveTurns: string;
-  allowedTools: string[];
-}
-
-/** New profiles start with every read-only tool and no mutating one. */
-function emptyDraft(): WatcherDraft {
-  return {
-    name: '',
-    instructions: '',
-    mode: 'nudge',
-    countdownSeconds: '20',
-    presenceAware: false,
-    maxConsecutiveTurns: '1',
-    allowedTools: [...READ_ONLY_WATCHER_TOOLS],
-  };
-}
-
-function draftFrom(profile: WatcherProfileView): WatcherDraft {
-  return {
-    name: profile.name,
-    instructions: profile.instructions,
-    mode: profile.mode,
-    countdownSeconds: String(profile.countdownSeconds),
-    presenceAware: profile.presenceAware,
-    maxConsecutiveTurns: String(profile.maxConsecutiveTurns),
-    // Only read-only tools are grantable; legacy mutating entries are dropped.
-    allowedTools: profile.allowedTools.filter((tool) => READ_ONLY_WATCHER_TOOLS.includes(tool)),
-  };
-}
-
-/** Clamps a free-typed whole number; blank or junk falls back. */
-function wholeNumber(text: string, fallback: number, min: number): number {
-  const parsed = Number.parseInt(text, 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(min, parsed);
-}
+import {
+  AI_HELPER,
+  AI_INPUT,
+  AI_LABEL,
+  AI_PILL_BUTTON,
+  AI_TEXTAREA,
+  Segmented,
+  SettingsFooter,
+  StatusBanners,
+  Switch,
+  TabIntro,
+} from './settingsUi';
+import {
+  emptyWatcherDraft,
+  watcherDraftDirty,
+  watcherDraftFromProfile,
+  watcherDraftPayload,
+  type WatcherDraft,
+} from './watcherDraft';
 
 interface WatcherSettingsProps {
   /** Active project; null hides the per-project enablement section. */
   scope: ScopeDescriptor | null;
 }
 
+interface EngineChoice {
+  id: string;
+  label: string;
+  note: string;
+  disabled: boolean;
+}
+
 export default function WatcherSettings({ scope }: WatcherSettingsProps) {
   const [profiles, setProfiles] = useState<WatcherProfileView[]>([]);
   const [scopeRows, setScopeRows] = useState<WatcherScopeView[]>([]);
+  const [findings, setFindings] = useState<ScopeFinding[]>([]);
+  const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<WatcherDraft>(emptyDraft);
+  const [draft, setDraft] = useState<WatcherDraft>(emptyWatcherDraft);
   const [loading, setLoading] = useState(true);
-  /** One action at a time: save, delete, `scope:<id>` or `reset:<id>`. */
+  /** One action at a time: save, delete, `run:<id>`, `scope:<id>` or `reset:<id>`. */
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [showTools, setShowTools] = useState(false);
+  const [engineOpen, setEngineOpen] = useState(false);
+  const [lastRun, setLastRun] = useState<
+    { name: string; run: WatcherRunResponse } | null
+  >(null);
+  const engineRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,11 +118,23 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAgentEngines(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setEngines(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEngines(null);
+      });
+    return () => controller.abort();
+  }, []);
+
   const scopeId = scope?.id ?? null;
   const scopeCompatibility = scope?.compatibility === true;
   const canUseScope = Boolean(scope) && !scopeCompatibility;
 
-  /** Re-reads this project's enablement after a toggle or reset. */
+  /** Re-reads this project's enablement after a toggle or run. */
   const refreshScopeRows = useCallback(async () => {
     if (!scope || scope.compatibility) return;
     try {
@@ -131,8 +144,22 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     }
   }, [scope]);
 
+  const refreshFindings = useCallback(async () => {
+    if (!scope || scope.compatibility) {
+      setFindings([]);
+      return;
+    }
+    try {
+      setFindings(await fetchScopeFindings(scope));
+    } catch {
+      setFindings([]);
+    }
+  }, [scope]);
+
   useEffect(() => {
     setScopeRows([]);
+    setFindings([]);
+    setLastRun(null);
     if (!scope || scope.compatibility) return undefined;
     const controller = new AbortController();
     fetchScopeWatchers(scope, controller.signal)
@@ -143,31 +170,98 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
         // An older server has no watcher route; the section simply lists none.
         if (!controller.signal.aborted) setScopeRows([]);
       });
+    fetchScopeFindings(scope, undefined, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setFindings(rows);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFindings([]);
+      });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId, scopeCompatibility]);
 
-  function selectProfile(profile: WatcherProfileView) {
-    setSelectedId(profile.id);
-    setDraft(draftFrom(profile));
+  useEffect(() => {
+    if (!engineOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!engineRef.current?.contains(event.target as Node)) setEngineOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [engineOpen]);
+
+  const selectedProfile = selectedId
+    ? profiles.find((entry) => entry.id === selectedId) ?? null
+    : null;
+  const baseline = selectedProfile
+    ? watcherDraftFromProfile(selectedProfile)
+    : emptyWatcherDraft();
+  const dirty = watcherDraftDirty(draft, baseline);
+  const allowedCount = countAllowedWatcherTools(draft.allowedTools);
+  const toolGroups = useMemo(() => watcherToolGroups(READ_ONLY_WATCHER_TOOLS), []);
+  const auditOnly = watcherModeDimsSchedule(draft.mode);
+  const activeEngine = engines?.engines.find((engine) => engine.active);
+
+  const engineChoices: EngineChoice[] = useMemo(() => {
+    const activeLabel = activeEngine ? `Active engine (${activeEngine.name})` : 'Active engine';
+    const list: EngineChoice[] = [
+      {
+        id: 'builtin',
+        label: 'Built-in',
+        note: "fnscope's local agent loop",
+        disabled: false,
+      },
+      {
+        id: '',
+        label: activeLabel,
+        note: 'Inherits the assistant runtime; fails closed if it is not Built-in',
+        disabled: false,
+      },
+    ];
+    for (const engine of engines?.engines ?? []) {
+      if (engine.id === 'builtin') continue;
+      list.push({
+        id: engine.id,
+        label: engine.name,
+        note: 'Blocked for watcher runs in this phase (D-75)',
+        disabled: true,
+      });
+    }
+    if (draft.engineId && !list.some((entry) => entry.id === draft.engineId)) {
+      const extra = engines?.engines.find((engine) => engine.id === draft.engineId);
+      list.push({
+        id: draft.engineId,
+        label: extra?.name ?? draft.engineId,
+        note: 'Blocked for watcher runs in this phase (D-75)',
+        disabled: true,
+      });
+    }
+    return list;
+  }, [engines, activeEngine, draft.engineId]);
+  const selectedEngineChoice =
+    engineChoices.find((entry) => entry.id === draft.engineId) ?? engineChoices[0];
+
+  function clearBanners() {
     setError(null);
     setNotice(null);
+  }
+
+  function selectProfile(profile: WatcherProfileView) {
+    setSelectedId(profile.id);
+    setDraft(watcherDraftFromProfile(profile));
+    setEngineOpen(false);
+    clearBanners();
   }
 
   function startNew() {
     setSelectedId(null);
-    setDraft(emptyDraft());
-    setError(null);
-    setNotice(null);
+    setDraft(emptyWatcherDraft());
+    setEngineOpen(false);
+    clearBanners();
   }
 
-  function toggleTool(tool: string) {
-    setDraft((previous) => ({
-      ...previous,
-      allowedTools: previous.allowedTools.includes(tool)
-        ? previous.allowedTools.filter((entry) => entry !== tool)
-        : [...previous.allowedTools, tool],
-    }));
+  function updateDraft(patch: Partial<WatcherDraft>) {
+    setDraft((previous) => ({ ...previous, ...patch }));
   }
 
   async function saveProfile() {
@@ -178,18 +272,10 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     }
     if (busy) return;
     setBusy('save');
-    setError(null);
-    setNotice(null);
-    const body: WatcherProfileUpdate & { name: string } = {
-      name,
-      instructions: draft.instructions.trim(),
-      mode: draft.mode,
-      countdownSeconds: wholeNumber(draft.countdownSeconds, 0, 0),
-      presenceAware: draft.presenceAware,
-      maxConsecutiveTurns: wholeNumber(draft.maxConsecutiveTurns, 1, 1),
-      allowedTools: [...draft.allowedTools],
-    };
+    clearBanners();
+    const body = watcherDraftPayload(draft);
     try {
+      const wasEditing = Boolean(selectedId);
       const saved = selectedId
         ? await updateWatcherProfile(selectedId, body)
         : await createWatcherProfile(body);
@@ -199,8 +285,8 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
           : [...previous, saved]
       );
       setSelectedId(saved.id);
-      setDraft(draftFrom(saved));
-      setNotice(`${selectedId ? 'Saved' : 'Created'} ${saved.name}.`);
+      setDraft(watcherDraftFromProfile(saved));
+      setNotice(`${wasEditing ? 'Saved' : 'Created'} ${saved.name}.`);
       if (canUseScope) void refreshScopeRows();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -209,10 +295,8 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     }
   }
 
-  async function deleteProfile() {
-    if (!selectedId || busy) return;
-    const profile = profiles.find((entry) => entry.id === selectedId);
-    if (!profile) return;
+  async function deleteProfile(profile: WatcherProfileView) {
+    if (busy) return;
     if (
       !window.confirm(
         `Delete watcher "${profile.name}"? Its project state and open findings go with it.`
@@ -220,16 +304,38 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     ) {
       return;
     }
-    setBusy('delete');
-    setError(null);
-    setNotice(null);
+    setBusy(`delete:${profile.id}`);
+    clearBanners();
     try {
-      await deleteWatcherProfile(selectedId);
-      setProfiles((previous) => previous.filter((entry) => entry.id !== selectedId));
-      setScopeRows((previous) => previous.filter((row) => row.profile.id !== selectedId));
-      setSelectedId(null);
-      setDraft(emptyDraft());
+      await deleteWatcherProfile(profile.id);
+      setProfiles((previous) => previous.filter((entry) => entry.id !== profile.id));
+      setScopeRows((previous) => previous.filter((row) => row.profile.id !== profile.id));
+      if (selectedId === profile.id) {
+        setSelectedId(null);
+        setDraft(emptyWatcherDraft());
+      }
       setNotice(`Deleted ${profile.name}.`);
+      if (canUseScope) void refreshFindings();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function runCheck(profile: WatcherProfileView) {
+    if (!scope || scope.compatibility || busy) return;
+    setBusy(`run:${profile.id}`);
+    clearBanners();
+    try {
+      const run = await runScopeWatcher(scope, profile.id);
+      setLastRun({ name: profile.name, run });
+      await Promise.all([refreshScopeRows(), refreshFindings()]);
+      setNotice(
+        `Ran ${profile.name}: ${watcherVerdictLabel(run.verdict)}${
+          run.rationale ? ` \u2014 ${run.rationale}` : ''
+        }.`
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -240,8 +346,7 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
   async function toggleScopeWatcher(row: WatcherScopeView) {
     if (!scope || scope.compatibility || busy) return;
     setBusy(`scope:${row.profile.id}`);
-    setError(null);
-    setNotice(null);
+    clearBanners();
     try {
       await setScopeWatcherEnabled(scope, row.profile.id, !row.enabled);
       await refreshScopeRows();
@@ -267,8 +372,7 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
       return;
     }
     setBusy(`reset:${row.profile.id}`);
-    setError(null);
-    setNotice(null);
+    clearBanners();
     try {
       await resetScopeWatcher(scope, row.profile.id);
       await refreshScopeRows();
@@ -280,338 +384,556 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
     }
   }
 
+  function handleLeftAction() {
+    if (selectedProfile) {
+      setDraft(watcherDraftFromProfile(selectedProfile));
+      clearBanners();
+      return;
+    }
+    startNew();
+  }
+
+  const creating = selectedProfile === null;
+  const showNewHeaderButton = profiles.length > 0 || selectedId !== null;
+  const runTarget = selectedProfile ?? profiles[0] ?? null;
+
+  const auditStatus = (() => {
+    if (!scope) return 'Open a project to track audit state.';
+    if (scope.compatibility) return 'Watchers are unavailable for the compatibility scope.';
+    if (findings.length > 0) {
+      return `${findings.length} open finding${findings.length === 1 ? '' : 's'} recorded for this project.`;
+    }
+    return 'No watcher findings recorded for this project yet.';
+  })();
+
   return (
-    <div className="space-y-4" data-watcher-settings>
-      {error ? (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-md border border-err/35 bg-err/10 px-2.5 py-2 text-[12px] leading-5 text-ink"
-        >
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" aria-hidden="true" />
-          <span className="whitespace-pre-wrap">{error}</span>
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="flex items-start gap-2 rounded-md border border-ok/35 bg-ok/10 px-2.5 py-2 text-[12px] leading-5 text-ink">
-          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-          <span>{notice}</span>
-        </div>
-      ) : null}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-watcher-settings>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <TabIntro
+          title="Watchers"
+          description="Read-only background audit profiles for this project."
+        />
+        <StatusBanners error={error} notice={notice} />
 
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
-            Watchers
-          </p>
-          <p className="mt-0.5 text-[10.5px] leading-4 text-muted">
-            Read-only profiles that audit this project on demand.
-          </p>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          onClick={startNew}
-          disabled={busy !== null}
-          className="shrink-0"
-        >
-          <Plus className="h-3 w-3" aria-hidden="true" />
-          New
-        </Button>
-      </div>
-
-      {loading ? (
-        <p className="flex items-center gap-2 text-[11.5px] text-muted">
-          <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-          Reading watchers…
-        </p>
-      ) : profiles.length ? (
-        <ul className="space-y-1">
-          {profiles.map((profile) => {
-            const selected = profile.id === selectedId;
-            return (
-              <li key={profile.id}>
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => selectProfile(profile)}
-                  title={profile.instructions || profile.name}
-                  className={`flex w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                    selected
-                      ? 'border-accent/40 bg-accent/10'
-                      : 'border-line bg-bg/40 hover:border-line-strong'
-                  }`}
-                >
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-ink">
-                    {profile.name}
-                  </span>
-                  <span className="shrink-0 font-mono text-[9.5px] text-faint">
-                    {watcherModeLabel(profile.mode)}
-                  </span>
-                  <span
-                    className="max-w-[110px] shrink-0 truncate font-mono text-[9.5px] text-faint"
-                    title={profile.model ?? 'engine default model'}
-                  >
-                    {profile.model || 'default'}
-                  </span>
-                  <Badge tone={profile.enabled ? 'ok' : 'neutral'}>
-                    {profile.enabled ? 'on' : 'off'}
-                  </Badge>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="rounded border border-line bg-bg/40 px-2.5 py-2 text-[11px] leading-4 text-muted">
-          No watcher profiles yet. Create one to audit this project without giving an agent
-          write access.
-        </p>
-      )}
-
-      <div className="space-y-2.5 rounded-lg border border-line bg-bg/30 p-3">
-        <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
-          {selectedId ? 'Edit watcher' : 'New watcher'}
-        </p>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="block">
-            <span className={LABEL}>Name</span>
-            <input
-              className={INPUT}
-              value={draft.name}
-              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-              placeholder="Blueprint auditor"
-              spellCheck={false}
-            />
-          </label>
-          <label className="block">
-            <span className={LABEL}>Mode</span>
-            <select
-              className={`${INPUT} cursor-pointer`}
-              value={draft.mode}
-              onChange={(event) =>
-                setDraft({ ...draft, mode: event.target.value as WatcherMode })
-              }
-            >
-              {MODES.map((mode) => (
-                <option key={mode} value={mode}>
-                  {watcherModeLabel(mode)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <label className="block">
-          <span className={LABEL}>Standing instructions</span>
-          <textarea
-            className={`${TEXTAREA} min-h-[72px]`}
-            rows={3}
-            value={draft.instructions}
-            onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
-            placeholder="Audit schema relations and draft edges after every change."
-          />
-        </label>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="block">
-            <span className={LABEL}>Countdown seconds</span>
-            <input
-              type="number"
-              min={0}
-              className={SMALL_INPUT}
-              value={draft.countdownSeconds}
-              onChange={(event) =>
-                setDraft({ ...draft, countdownSeconds: event.target.value })
-              }
-            />
-          </label>
-          <label className="block">
-            <span className={LABEL}>Max consecutive turns</span>
-            <input
-              type="number"
-              min={1}
-              className={SMALL_INPUT}
-              value={draft.maxConsecutiveTurns}
-              onChange={(event) =>
-                setDraft({ ...draft, maxConsecutiveTurns: event.target.value })
-              }
-            />
-          </label>
-        </div>
-
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            className="h-3 w-3 shrink-0 accent-accent"
-            checked={draft.presenceAware}
-            onChange={(event) =>
-              setDraft({ ...draft, presenceAware: event.target.checked })
-            }
-          />
-          <span className="text-[11.5px] text-ink">Wait for the user to be present</span>
-          <span className="text-[10px] text-faint">countdown pauses while you type</span>
-        </label>
-
-        <div>
-          <p className={LABEL}>Allowed tools</p>
-          <div className="max-h-[188px] overflow-y-auto overscroll-contain rounded border border-line bg-bg/40 p-1.5">
-            <div className="grid grid-cols-2 gap-x-2 gap-y-0.5">
-              {READ_ONLY_WATCHER_TOOLS.map((tool) => (
-                <label
-                  key={tool}
-                  className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 hover:bg-raised/60"
-                >
-                  <input
-                    type="checkbox"
-                    className="h-3 w-3 shrink-0 accent-accent"
-                    checked={draft.allowedTools.includes(tool)}
-                    onChange={() => toggleTool(tool)}
-                  />
-                  <span
-                    className="min-w-0 truncate font-mono text-[10px] text-muted"
-                    title={tool}
-                  >
-                    {tool}
-                  </span>
-                </label>
-              ))}
+        <section className="border-b border-line pb-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h4 className="text-[13px] font-medium text-ink">Saved profiles</h4>
+              <p className={AI_HELPER}>Audit rules that never gain write access.</p>
             </div>
-            <p className="mt-1.5 flex items-center gap-1 border-t border-line/60 pt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-faint">
-              <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              Locked · watchers never mutate
+            {showNewHeaderButton ? (
+              <button
+                type="button"
+                onClick={startNew}
+                disabled={busy !== null}
+                className={AI_PILL_BUTTON}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                New watcher
+              </button>
+            ) : null}
+          </div>
+
+          {loading ? (
+            <p className="mt-2 flex items-center gap-2 py-2 text-[12px] text-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+              Reading watchers…
             </p>
-            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5">
-              {MUTATING_WATCHER_TOOLS.map((tool) => (
-                <label
-                  key={tool}
-                  title="Mutating tool: a watcher is read-only"
-                  className="flex min-w-0 cursor-not-allowed items-center gap-1.5 rounded px-1 py-0.5 opacity-50"
-                >
-                  <input type="checkbox" className="h-3 w-3 shrink-0" checked={false} disabled readOnly />
-                  <Lock className="h-2.5 w-2.5 shrink-0 text-faint" aria-hidden="true" />
-                  <span className="min-w-0 truncate font-mono text-[10px] text-faint">
-                    {tool}
-                  </span>
-                </label>
-              ))}
+          ) : profiles.length > 0 ? (
+            <ul className="mt-2 divide-y divide-line/70">
+              {profiles.map((profile) => {
+                const row = scopeRows.find((entry) => entry.profile.id === profile.id);
+                const enabled = canUseScope ? Boolean(row?.enabled) : profile.enabled;
+                const selected = profile.id === selectedId;
+                return (
+                  <li
+                    key={profile.id}
+                    className={`flex flex-wrap items-center gap-x-2.5 gap-y-1.5 py-2.5 ${
+                      selected ? 'bg-active/25' : ''
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        enabled ? 'bg-ok' : 'bg-line-strong'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="truncate text-[13px] font-medium text-ink">
+                          {profile.name}
+                        </span>
+                        <span className="rounded border border-line bg-raised px-1.5 py-px text-[10.5px] text-muted">
+                          {watcherModeLabel(profile.mode)}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 block truncate text-[11px] text-muted">
+                        {canUseScope
+                          ? enabled
+                            ? 'Enabled for this project'
+                            : 'Off for this project'
+                          : profile.enabled
+                            ? 'Enabled'
+                            : 'Disabled'}
+                        {row?.lastFinding ? ` · ${row.lastFinding}` : ''}
+                      </span>
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {canUseScope ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(row?.enabled)}
+                          aria-label={`Enable ${profile.name} for this project`}
+                          title="Enabled for this project"
+                          disabled={busy !== null}
+                          onClick={() =>
+                            row
+                              ? void toggleScopeWatcher(row)
+                              : (() => {
+                                  /* row appears after the next scope refresh */
+                                })()
+                          }
+                          className={`relative mr-1 h-4 w-7 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
+                            row?.enabled ? 'border-accent bg-accent' : 'border-line bg-raised'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full transition-all ${
+                              row?.enabled ? 'left-[15px] bg-accent-ink' : 'left-0.5 bg-faint'
+                            }`}
+                          />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => selectProfile(profile)}
+                        className="rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy !== null || !canUseScope}
+                        title={
+                          canUseScope
+                            ? 'Run a manual read-only check'
+                            : 'Open a project to run watchers'
+                        }
+                        onClick={() => void runCheck(profile)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                      >
+                        {busy === `run:${profile.id}` ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        Run
+                      </button>
+                      {row?.lastSessionId ? (
+                        <button
+                          type="button"
+                          aria-label={`Reset session for ${profile.name}`}
+                          title="Clear the mapped session; the next run starts fresh"
+                          disabled={busy !== null}
+                          onClick={() => void resetSession(row)}
+                          className="grid h-7 w-7 place-items-center rounded-md text-faint transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                        >
+                          {busy === `reset:${profile.id}` ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        aria-label={`Delete ${profile.name}`}
+                        title="Delete watcher"
+                        disabled={busy !== null}
+                        onClick={() => void deleteProfile(profile)}
+                        className="grid h-7 w-7 place-items-center rounded-md text-faint transition-colors hover:bg-err/10 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                      >
+                        {busy === `delete:${profile.id}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <div className="mt-2 flex items-start gap-2 border-t border-line/70 py-2.5">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden="true" />
+              <p className="text-[12px] text-muted">
+                No watcher profiles yet. Create a profile below to audit this project without
+                write access.
+              </p>
+            </div>
+          )}
+        </section>
+
+        <section className="pt-4">
+          <h4 className="text-[13px] font-medium text-ink">
+            {selectedProfile ? 'Edit watcher' : 'New watcher'}
+          </h4>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className={AI_LABEL}>Profile name</span>
+              <input
+                className={`${AI_INPUT} mt-1 font-sans`}
+                value={draft.name}
+                onChange={(event) => updateDraft({ name: event.target.value })}
+                placeholder="Blueprint auditor"
+                spellCheck={false}
+              />
+            </label>
+            <div>
+              <span className={AI_LABEL}>Mode</span>
+              <Segmented<WatcherMode>
+                className="mt-1"
+                ariaLabel="Watcher mode"
+                value={draft.mode}
+                disabled={busy !== null}
+                onChange={(mode) => updateDraft({ mode })}
+                options={WATCHER_MODES.map((mode) => ({
+                  value: mode,
+                  label: watcherModeLabel(mode),
+                }))}
+              />
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          {selectedId ? (
-            <Button
-              type="button"
-              variant="danger"
-              size="sm"
-              onClick={() => void deleteProfile()}
-              disabled={busy !== null}
-            >
-              {busy === 'delete' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Delete
-            </Button>
-          ) : (
-            <span />
-          )}
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={() => void saveProfile()}
-            disabled={busy !== null}
-          >
-            {busy === 'save' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : null}
-            {selectedId ? 'Save watcher' : 'Create watcher'}
-          </Button>
-        </div>
-      </div>
-
-      <div className="space-y-2 border-t border-line/60 pt-3">
-        <p className="text-[9.5px] font-medium uppercase tracking-[0.14em] text-faint">
-          This project
-        </p>
-        {!scope ? (
-          <p className="text-[10.5px] leading-4 text-muted">
-            Open a project to enable watchers.
-          </p>
-        ) : scope.compatibility ? (
-          <p className="text-[10.5px] leading-4 text-muted">
-            Watchers are unavailable for the compatibility scope.
-          </p>
-        ) : scopeRows.length ? (
-          <ul className="space-y-1">
-            {scopeRows.map((row) => (
-              <li
-                key={row.profile.id}
-                className="flex min-w-0 items-center gap-2 rounded border border-line bg-bg/40 px-2 py-1.5"
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.enabled ? 'bg-ok' : 'bg-faint'}`}
-                  aria-hidden="true"
-                />
-                <span
-                  className="min-w-0 flex-1 truncate text-[11px] text-ink"
-                  title={row.lastFinding || row.profile.name}
-                >
-                  {row.profile.name}
-                </span>
-                <span className="shrink-0 font-mono text-[9.5px] text-faint">
-                  {row.consecutiveTurns} turns
-                </span>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <span className={AI_LABEL}>Supervisor engine</span>
+              <div ref={engineRef} className="relative mt-1">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={row.enabled}
-                  aria-label={`Enable ${row.profile.name} for this project`}
-                  title="Enabled for this project"
+                  aria-haspopup="listbox"
+                  aria-expanded={engineOpen}
+                  aria-label="Supervisor engine"
                   disabled={busy !== null}
-                  onClick={() => void toggleScopeWatcher(row)}
-                  className={`relative h-4 w-7 shrink-0 rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40 ${
-                    row.enabled ? 'border-accent bg-accent' : 'border-line bg-bg'
-                  }`}
+                  onClick={() => setEngineOpen((value) => !value)}
+                  className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-line bg-raised px-3 text-left transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={`absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full transition-all ${
-                      row.enabled ? 'left-[15px] bg-accent-ink' : 'left-0.5 bg-faint'
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
+                    {selectedEngineChoice.label}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-faint transition-transform ${
+                      engineOpen ? 'rotate-180' : ''
                     }`}
+                    aria-hidden="true"
                   />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void resetSession(row)}
-                  disabled={busy !== null || !row.lastSessionId}
-                  title={
-                    row.lastSessionId
-                      ? 'Clear the mapped session; the next run starts fresh'
-                      : 'No mapped session yet'
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {busy === `reset:${row.profile.id}` ? (
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
-                  )}
-                  Reset
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-[10.5px] leading-4 text-muted">
-            No watcher state for this project yet.
-          </p>
-        )}
+                {engineOpen ? (
+                  <div
+                    role="listbox"
+                    aria-label="Supervisor engine choices"
+                    className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 overflow-hidden rounded-lg border border-line bg-panel p-1 shadow-2xl"
+                  >
+                    {engineChoices.map((choice) => {
+                      const selected = choice.id === draft.engineId;
+                      return (
+                        <button
+                          key={choice.id || 'active'}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          disabled={choice.disabled}
+                          onClick={() => {
+                            if (choice.disabled) return;
+                            updateDraft({ engineId: choice.id });
+                            setEngineOpen(false);
+                          }}
+                          className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            selected ? 'bg-accent/10' : 'hover:bg-active/50'
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-mono text-[12px] text-ink">
+                              {choice.label}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[10.5px] text-muted">
+                              {choice.note}
+                            </span>
+                          </span>
+                          <span className="grid h-4 w-4 shrink-0 place-items-center">
+                            {selected ? (
+                              <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              <p className={`mt-1 ${AI_HELPER}`}>
+                {engines ? 'Only Built-in can run watchers in this phase.' : 'Uses the selected engine.'}
+              </p>
+            </div>
+
+            <div
+              className={`grid grid-cols-2 gap-2.5 transition-opacity ${
+                auditOnly ? 'opacity-50' : ''
+              }`}
+            >
+              <label className="block">
+                <span className={AI_LABEL}>Countdown</span>
+                <span className="relative mt-1 block">
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={auditOnly || busy !== null}
+                    title={
+                      auditOnly
+                        ? 'Audit only never schedules a follow-up turn'
+                        : 'Seconds before an automatic follow-up'
+                    }
+                    className={`${AI_INPUT} pr-7 disabled:cursor-not-allowed`}
+                    value={draft.countdownSeconds}
+                    onChange={(event) => updateDraft({ countdownSeconds: event.target.value })}
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] text-faint">
+                    s
+                  </span>
+                </span>
+              </label>
+              <label className="block">
+                <span className={AI_LABEL}>Max turns</span>
+                <span className="relative mt-1 block">
+                  <input
+                    type="number"
+                    min={1}
+                    disabled={auditOnly || busy !== null}
+                    title={
+                      auditOnly
+                        ? 'Audit only never schedules a follow-up turn'
+                        : 'Hard cap on consecutive automatic turns'
+                    }
+                    className={`${AI_INPUT} pr-12 disabled:cursor-not-allowed`}
+                    value={draft.maxConsecutiveTurns}
+                    onChange={(event) =>
+                      updateDraft({ maxConsecutiveTurns: event.target.value })
+                    }
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[11px] text-faint">
+                    turn
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Switch
+              checked={draft.presenceAware}
+              disabled={auditOnly || busy !== null}
+              onChange={(next) => updateDraft({ presenceAware: next })}
+              label="Pause while typing"
+            />
+            <span
+              className={`text-[12px] font-medium text-ink ${auditOnly ? 'opacity-50' : ''}`}
+            >
+              Pause while typing
+            </span>
+            <span className={`text-[11.5px] text-muted ${auditOnly ? 'opacity-50' : ''}`}>
+              Countdown pauses while you are active
+            </span>
+          </div>
+
+          <div className="mt-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <label htmlFor="ai-watcher-instructions" className={AI_LABEL}>
+                Standing instructions
+              </label>
+              <span className="text-[11.5px] text-muted">
+                System prompt · survives context compaction
+              </span>
+            </div>
+            <textarea
+              id="ai-watcher-instructions"
+              className={`${AI_TEXTAREA} mt-1 min-h-[76px] max-h-[160px] leading-5`}
+              rows={3}
+              value={draft.instructions}
+              onChange={(event) => updateDraft({ instructions: event.target.value })}
+              onInput={(event) => {
+                const element = event.currentTarget;
+                element.style.height = 'auto';
+                element.style.height = `${Math.min(160, Math.max(76, element.scrollHeight))}px`;
+              }}
+              placeholder="Audit schema relations and draft edges after every change."
+            />
+          </div>
+
+          <div className="mt-4 border-t border-line/70 pt-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h5 className="text-[13px] font-medium text-ink">Allowed read tools</h5>
+                <p className={`mt-0.5 flex items-center gap-1.5 ${AI_HELPER}`}>
+                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {allowedCount} tool{allowedCount === 1 ? '' : 's'} allowed · write access is
+                    strictly blocked
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-expanded={showTools}
+                onClick={() => setShowTools((value) => !value)}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                Customize tools
+                {showTools ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {toolGroups.map((group) => {
+                const allOn = watcherNamespaceAllowed(draft.allowedTools, group.namespace);
+                const partial = !allOn && group.tools.some((tool) => draft.allowedTools.includes(tool));
+                return (
+                  <button
+                    key={group.namespace}
+                    type="button"
+                    aria-pressed={allOn}
+                    disabled={busy !== null}
+                    onClick={() =>
+                      updateDraft({
+                        allowedTools: toggleWatcherNamespace(
+                          draft.allowedTools,
+                          group.namespace
+                        ),
+                      })
+                    }
+                    title={`Toggle all ${group.namespace} read tools`}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40 ${
+                      allOn
+                        ? 'border-accent/50 bg-accent/15 text-ink'
+                        : partial
+                          ? 'border-warn/40 bg-warn/10 text-ink'
+                          : 'border-line bg-transparent text-muted hover:border-line-strong hover:text-ink'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        allOn ? 'bg-accent' : partial ? 'bg-warn' : 'bg-line-strong'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{group.label}</span>
+                    <span className="text-faint">{group.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {showTools ? (
+              <div className="mt-2.5 rounded-md border border-line bg-bg/40 p-2.5">
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
+                  {READ_ONLY_WATCHER_TOOLS.map((tool) => (
+                    <label
+                      key={tool}
+                      className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-raised/60"
+                    >
+                      <input
+                        type="checkbox"
+                        className="h-3 w-3 shrink-0 accent-accent"
+                        checked={draft.allowedTools.includes(tool)}
+                        onChange={() =>
+                          updateDraft({
+                            allowedTools: toggleWatcherTool(draft.allowedTools, tool),
+                          })
+                        }
+                      />
+                      <span className="min-w-0 truncate font-mono" title={tool}>
+                        {tool}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 flex items-center gap-1.5 border-t border-line/60 pt-2 text-[10.5px] text-faint">
+                  <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  Mutating tools are not available to watchers.
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </section>
       </div>
+
+      <div
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-2.5"
+        data-project-audit-state
+      >
+        <div className="min-w-0">
+          <p className="text-[12px] font-medium text-ink">Project audit state</p>
+          <p className="mt-0.5 truncate text-[11.5px] text-muted">{auditStatus}</p>
+          {lastRun ? (
+            <p className="mt-0.5 truncate text-[11px] text-faint">
+              Last run: {lastRun.name} → {watcherVerdictLabel(lastRun.run.verdict)}
+              {lastRun.run.rationale ? ` · ${lastRun.run.rationale}` : ''}
+            </p>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          disabled={busy !== null || !canUseScope || !runTarget}
+          title={
+            !scope
+              ? 'Open a project to run watchers'
+              : scope.compatibility
+                ? 'Watchers are unavailable for the compatibility scope'
+                : !runTarget
+                  ? 'Create a watcher profile first'
+                  : `Run a manual read-only check with ${runTarget.name}`
+          }
+          onClick={() => {
+            if (runTarget) void runCheck(runTarget);
+          }}
+          className={AI_PILL_BUTTON}
+        >
+          {busy === `run:${runTarget?.id ?? ''}` ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          Run check now
+        </button>
+      </div>
+
+      <SettingsFooter
+        leftLabel={creating ? 'Cancel' : 'Revert changes'}
+        onLeft={handleLeftAction}
+        leftDisabled={creating && !dirty}
+        dirty={dirty}
+        busy={busy !== null}
+      >
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          disabled={busy !== null}
+          onClick={() => void saveProfile()}
+        >
+          {busy === 'save' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {selectedProfile ? 'Save watcher' : 'Create watcher'}
+        </Button>
+      </SettingsFooter>
     </div>
   );
 }
