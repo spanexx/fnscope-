@@ -97,6 +97,8 @@ interface AiSettingsDialogProps {
   onSaved: () => void;
   /** Active scope whose session receives the ceiling and compaction mode. */
   scope?: ScopeDescriptor | null;
+  /** Tab shown when the dialog opens; defaults to Model & Runtime. */
+  initialTab?: SettingsTab;
 }
 
 type SettingsTab = 'model' | 'provider' | 'agents' | 'memory' | 'watchers';
@@ -167,6 +169,7 @@ export default function AiSettingsDialog({
   onClose,
   onSaved,
   scope = null,
+  initialTab = 'model',
 }: AiSettingsDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<SettingsTab>('model');
@@ -222,7 +225,7 @@ export default function AiSettingsDialog({
     setLoading(true);
     setError(null);
     setNotice(null);
-    setTab('model');
+    setTab(initialTab);
     fetchAiSettings(controller.signal)
       .then((loaded) => {
         if (controller.signal.aborted) return;
@@ -237,7 +240,7 @@ export default function AiSettingsDialog({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [open]);
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) return undefined;

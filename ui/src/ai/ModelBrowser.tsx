@@ -1,21 +1,23 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ChevronRight, Search } from 'lucide-react';
-import type { AgentModelOption } from '../lib/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Search, Settings } from 'lucide-react';
+import type { AgentModelOption, ProviderProfile } from '../lib/types';
 import { engineDisplayName, normalizeThinking, thinkingOptions } from '../assistant/session';
 import {
+  REASONING_NOT_ADVERTISED,
+  composerModelGroups,
+  composerModelRow,
+  composerPickerModels,
   filterModels,
-  groupModels,
   isExternalEngine,
-  modelOptionLabel,
   modelSourceOf,
-  readRecentModels,
-  recordRecentModel,
+  reasoningIsDefaultOnly,
   selectionForModel,
-  sourceModelsFor,
+  stepComposerIndex,
   variantLabel,
-  writeRecentModels,
   type ModelChoice,
 } from './models';
+import { findActiveProfile } from './profiles';
+import { Segmented } from './settingsUi';
 
 export interface ModelBrowserProps {
   /** Full catalog from GET /api/agent/catalog. */
@@ -24,87 +26,162 @@ export interface ModelBrowserProps {
   selectedModel: string;
   /** Currently saved thinking (`default` sentinel or variant token). */
   selectedThinking?: string;
+  /** Saved model source (`provider` or `opencode`). */
+  modelSource?: string;
   /** Effective assistant engine; filters OpenCode-native entries for Built-in. */
   engineId?: string | null;
-  /** Fires whenever the user picks a model or variant. */
+  /** Reusable provider profiles shown as flat switcher tabs. */
+  profiles?: ProviderProfile[];
+  /** Active saved provider profile id. */
+  activeProfileId?: string;
+  /** Optional FNSCOPE_OPENCODE_MODEL override reported by the server. */
+  envModelOverride?: string | null;
+  /** Fires whenever the user picks a model or reasoning variant. */
   onChoose: (choice: ModelChoice) => void;
-  /** Fires after a complete selection so popovers can close. */
-  onDone?: () => void;
+  /** Switches the active provider profile tab. */
+  onActivateProfile?: (profileId: string, model?: string) => Promise<void> | void;
+  /** Closes the composer popover after a complete selection. */
+  onClose?: () => void;
+  /** Closes the picker and opens AI Settings, optionally on a specific tab. */
+  onOpenSettings?: (tab?: 'model' | 'provider') => void;
   className?: string;
 }
 
 /**
- * OpenCode-style model browser: search, Recent + provider groups with Free
- * badges and sublabels, and a right-side variant panel. Shared by the AI
- * Settings modal and the composer popover.
+ * Single-column composer model picker: flat profile tabs, hairline search,
+ * single-select rows and an integrated reasoning footer. Shared through
+ * ComposerModelControl by the docked drawer and the Live Operator HUD.
  */
 export default function ModelBrowser({
   models,
   selectedModel,
   selectedThinking = 'default',
+  modelSource = '',
   engineId = null,
+  profiles = [],
+  activeProfileId = '',
+  envModelOverride = null,
   onChoose,
-  onDone,
+  onActivateProfile,
+  onClose,
+  onOpenSettings,
   className = '',
 }: ModelBrowserProps) {
-  const available = useMemo(() => sourceModelsFor(models, engineId), [models, engineId]);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
-  const [targetId, setTargetId] = useState(selectedModel);
-  const [recent, setRecent] = useState<string[]>(() => readRecentModels());
+  const [pendingProfileId, setPendingProfileId] = useState<string | null>(null);
+  const activeProfile = findActiveProfile(profiles, activeProfileId);
+  const pendingProfile = pendingProfileId
+    ? profiles.find((profile) => profile.id === pendingProfileId) ?? null
+    : null;
+  const tabProfile = pendingProfile ?? activeProfile;
+  const switching = pendingProfileId !== null && pendingProfileId !== activeProfile?.id;
 
-  const external = isExternalEngine(engineId);
-  const filtered = useMemo(() => filterModels(available, query), [available, query]);
-  const groups = useMemo(() => groupModels(filtered, recent), [filtered, recent]);
-  const selectedOption = available.find((option) => option.id === selectedModel);
-  const thinkingTarget =
-    available.find((option) => option.id === targetId) ?? selectedOption ?? null;
-  const variantOptions = thinkingTarget ? thinkingOptions(thinkingTarget.thinking) : [];
-  const targetThinking = thinkingTarget
-    ? thinkingTarget.id === selectedModel
-      ? normalizeThinking(selectedThinking, variantOptions)
-      : 'default'
-    : 'default';
+  useEffect(() => {
+    setPendingProfileId(null);
+  }, [activeProfile?.id]);
 
-  function remember(id: string) {
-    const next = recordRecentModel(recent, id);
-    setRecent(next);
-    writeRecentModels(next);
-  }
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
 
-  function rowVariantLabel(option: AgentModelOption): string {
-    if (option.id === selectedModel) {
-      return variantLabel(normalizeThinking(selectedThinking, thinkingOptions(option.thinking)));
-    }
-    return variantLabel('default');
-  }
-
-  function chooseRow(option: AgentModelOption) {
-    remember(option.id);
-    setTargetId(option.id);
-    const options = thinkingOptions(option.thinking);
-    if (options.length > 1) {
-      const preferred = option.id === selectedModel ? selectedThinking : 'default';
-      onChoose(selectionForModel(option, preferred));
-      return;
-    }
-    onChoose(selectionForModel(option, null));
-    onDone?.();
-  }
-
-  function chooseVariant(option: AgentModelOption, variant: string) {
-    remember(option.id);
-    onChoose({
-      model: option.id,
-      thinking: variant === 'default' ? 'default' : variant,
-      source: modelSourceOf(option),
+  const available = useMemo(() => {
+    const includeSelected =
+      !tabProfile || (tabProfile.id === activeProfile?.id && modelSource !== 'opencode');
+    return composerPickerModels({
+      models,
+      engineId,
+      profile: tabProfile,
+      selectedModel,
+      includeSelected,
     });
-    onDone?.();
+  }, [models, engineId, tabProfile, activeProfile?.id, modelSource, selectedModel]);
+
+  const filtered = useMemo(() => filterModels(available, query), [available, query]);
+  const groups = useMemo(
+    () => composerModelGroups(filtered, tabProfile?.name ?? null),
+    [filtered, tabProfile?.name]
+  );
+  const [activeIndex, setActiveIndex] = useState(() =>
+    Math.max(0, available.findIndex((option) => option.id === selectedModel))
+  );
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, tabProfile?.id]);
+
+  const safeIndex = filtered.length ? Math.min(activeIndex, filtered.length - 1) : -1;
+  const highlighted = safeIndex >= 0 ? filtered[safeIndex] : undefined;
+  const selectedOption = useMemo(
+    () => models.find((option) => option.id === selectedModel),
+    [models, selectedModel]
+  );
+  const variantOptions = selectedOption ? thinkingOptions(selectedOption.thinking) : ['default'];
+  const normalizedThinking = normalizeThinking(selectedThinking, variantOptions);
+  const defaultOnly = reasoningIsDefaultOnly(variantOptions);
+  const external = isExternalEngine(engineId);
+
+  function switchProfile(profile: ProviderProfile) {
+    if (switching) return;
+    if (profile.id === tabProfile?.id && !pendingProfileId) return;
+    if (!onActivateProfile) return;
+    setQuery('');
+    setPendingProfileId(profile.id);
+    try {
+      const result = onActivateProfile(profile.id, profile.model || undefined);
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        (result as Promise<void>).catch(() => setPendingProfileId(null));
+      }
+    } catch {
+      setPendingProfileId(null);
+    }
+  }
+
+  function chooseModel(option: AgentModelOption) {
+    if (switching) return;
+    const variants = thinkingOptions(option.thinking);
+    const preferred = option.id === selectedModel ? selectedThinking : null;
+    onChoose(selectionForModel(option, preferred));
+    // A model with reasoning choices keeps the popover open for the footer;
+    // a model without variants closes cleanly after selection.
+    if (variants.length <= 1) onClose?.();
+  }
+
+  function chooseVariant(variant: string) {
+    if (!selectedModel) return;
+    onChoose({
+      model: selectedModel,
+      thinking: variant === 'default' ? 'default' : variant,
+      source: selectedOption
+        ? modelSourceOf(selectedOption)
+        : modelSource === 'opencode'
+          ? 'opencode'
+          : 'provider',
+    });
+  }
+
+  function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex(stepComposerIndex(safeIndex, 1, filtered.length));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex(stepComposerIndex(safeIndex, -1, filtered.length));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (highlighted) chooseModel(highlighted);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose?.();
+    }
   }
 
   if (external) {
     return (
       <div
-        className={`flex h-full items-center justify-center rounded-md border border-line bg-bg/40 px-4 py-5 text-center text-[11.5px] leading-4 text-muted ${className}`}
+        className={`flex min-h-[120px] items-center justify-center px-4 py-5 text-center text-[11.5px] leading-4 text-muted ${className}`}
       >
         {engineDisplayName(engineId)} manages its own model selection. Choose the model inside
         that engine.
@@ -114,126 +191,195 @@ export default function ModelBrowser({
 
   return (
     <div
-      className={`flex min-h-0 min-w-0 overflow-hidden rounded-md border border-line bg-bg ${className}`}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-panel ${className}`}
       data-model-browser
+      data-composer-model-picker
     >
-      <div className="flex min-w-0 flex-1 flex-col">
-        <label className="relative block shrink-0 border-b border-line/70">
-          <Search
-            className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-faint"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search models"
-            aria-label="Search models"
-            spellCheck={false}
-            autoComplete="off"
-            className="h-8 w-full bg-transparent pl-7 pr-2.5 text-[11.5px] text-ink placeholder:text-faint focus-visible:outline-none"
-          />
-        </label>
-        <div
-          role="listbox"
-          aria-label="Models"
-          className="min-h-0 flex-1 overflow-y-auto p-1"
-        >
-          {groups.length === 0 ? (
-            <p className="px-2 py-3 text-[11px] text-faint">
-              {available.length === 0
-                ? 'No models reported by the active engine yet.'
-                : 'No models match this search.'}
-            </p>
-          ) : (
-            groups.map((group) => (
-              <div key={group.id} className="mb-1 last:mb-0">
-                <div className="px-2 pb-0.5 pt-1.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-faint">
-                  {group.label}
-                </div>
-                {group.models.map((option) => {
-                  const selected = option.id === selectedModel;
-                  return (
-                    <button
-                      key={`${group.id}:${option.id}`}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={() => chooseRow(option)}
-                      onMouseEnter={() => setTargetId(option.id)}
-                      onFocus={() => setTargetId(option.id)}
-                      className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                        selected ? 'bg-accent/10' : 'hover:bg-raised/70'
-                      }`}
-                    >
+      {profiles.length > 0 || onOpenSettings ? (
+        <div className="flex shrink-0 items-center gap-1 border-b border-line pr-1">
+          {profiles.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label="Provider profiles"
+              className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {profiles.map((profile) => {
+                const isActive = profile.id === tabProfile?.id;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    disabled={switching && !isActive}
+                    onClick={() => switchProfile(profile)}
+                    className={`relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-wait ${
+                      isActive ? 'font-medium text-ink' : 'text-muted hover:text-ink'
+                    }`}
+                  >
+                    {isActive ? (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                    ) : null}
+                    <span>{profile.name}</span>
+                    {isActive ? (
                       <span
-                        className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded-sm border ${
-                          selected
-                            ? 'border-accent bg-accent text-accent-ink'
-                            : 'border-line-strong/70'
-                        }`}
+                        className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-accent"
                         aria-hidden="true"
-                      >
-                        {selected ? <Check className="h-2.5 w-2.5" /> : null}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-[12px] text-ink">
-                            {modelOptionLabel(option, option.id)}
-                          </span>
-                          {option.free ? (
-                            <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
-                              Free
-                            </span>
-                          ) : null}
-                        </span>
-                        <span className="block truncate font-mono text-[10px] text-faint">
-                          {option.id}
-                        </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-0.5 text-[10px] text-muted">
-                        {rowVariantLabel(option)}
-                        <ChevronRight className="h-3 w-3 text-faint" aria-hidden="true" />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-      <div className="flex w-[148px] shrink-0 flex-col border-l border-line bg-panel/40">
-        <div className="shrink-0 truncate border-b border-line/70 px-2.5 py-2 font-mono text-[10px] text-faint">
-          {thinkingTarget ? modelOptionLabel(thinkingTarget, thinkingTarget.id) : 'Variants'}
-        </div>
-        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1" role="group" aria-label="Thinking">
-          {thinkingTarget ? (
-            variantOptions.map((variant) => {
-              const active = targetThinking === variant;
-              return (
-                <button
-                  key={variant}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => chooseVariant(thinkingTarget, variant)}
-                  className={`flex w-full items-center justify-between gap-1 rounded px-2 py-1.5 text-left text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                    active
-                      ? 'bg-accent/10 font-medium text-ink'
-                      : 'text-muted hover:bg-raised/70 hover:text-ink'
-                  }`}
-                >
-                  <span>{variantLabel(variant)}</span>
-                  {active ? <Check className="h-3 w-3 text-accent" aria-hidden="true" /> : null}
-                </button>
-              );
-            })
+                      />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
           ) : (
-            <p className="px-2 py-2 text-[10.5px] leading-4 text-faint">
-              Pick a model to see its thinking variants.
-            </p>
+            <span className="min-w-0 flex-1 px-3 text-[11px] font-medium text-muted">Models</span>
           )}
+          {onOpenSettings ? (
+            <button
+              type="button"
+              aria-label="Open AI Settings"
+              title="Open AI Settings"
+              onClick={() => onOpenSettings('provider')}
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
+      ) : null}
+
+      <label className="relative block shrink-0 border-b border-line">
+        <Search
+          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
+          aria-hidden="true"
+        />
+        <input
+          ref={searchRef}
+          type="search"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="composer-model-listbox"
+          aria-activedescendant={highlighted ? `composer-model-${highlighted.id}` : undefined}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleSearchKeyDown}
+          placeholder="Search models..."
+          aria-label="Search models"
+          spellCheck={false}
+          autoComplete="off"
+          className="h-10 w-full bg-transparent pl-8 pr-12 text-[12.5px] text-ink placeholder:text-faint [&::-webkit-search-cancel-button]:hidden focus-visible:outline-none"
+        />
+        <span
+          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[10.5px] tabular-nums text-faint"
+          aria-label={`${filtered.length} models`}
+        >
+          {filtered.length}
+        </span>
+      </label>
+
+      <div
+        id="composer-model-listbox"
+        role="listbox"
+        aria-label="Models"
+        className="min-h-0 max-h-[300px] flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1 [scrollbar-width:thin] [scrollbar-color:rgb(var(--line))_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-line [&::-webkit-scrollbar-track]:bg-transparent"
+      >
+        {groups.length === 0 ? (
+          <p className="px-2.5 py-4 text-[11.5px] text-muted">
+            {available.length === 0
+              ? 'No models reported by the active engine yet.'
+              : `No models match "${query.trim()}"`}
+          </p>
+        ) : (
+          groups.map((group) => (
+            <div key={group.id} className="mb-0.5 last:mb-0">
+              <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted">
+                {group.label}
+              </div>
+              {group.models.map((option) => {
+                const index = filtered.findIndex((entry) => entry.id === option.id);
+                const selected = option.id === selectedModel;
+                const isHighlighted = index === safeIndex;
+                const row = composerModelRow(option);
+                return (
+                  <button
+                    key={option.id}
+                    id={`composer-model-${option.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={switching}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => chooseModel(option)}
+                    className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:cursor-wait disabled:opacity-60 ${
+                      selected
+                        ? 'bg-active'
+                        : isHighlighted
+                          ? 'bg-raised'
+                          : 'hover:bg-raised/70'
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 truncate text-[12.5px] font-medium text-ink">
+                          {row.title}
+                        </span>
+                        {row.free ? (
+                          <span className="shrink-0 rounded-full bg-ok/10 px-1.5 py-px text-[10px] font-medium leading-4 text-ok">
+                            Free
+                          </span>
+                        ) : null}
+                      </span>
+                      {row.showId ? (
+                        <span
+                          className="mt-0.5 block truncate font-mono text-[10.5px] text-faint"
+                          onMouseEnter={(event) => {
+                            const node = event.currentTarget;
+                            // Only offer the raw id tooltip when the line actually overflows.
+                            if (node.scrollWidth > node.clientWidth) node.title = row.id;
+                            else node.removeAttribute('title');
+                          }}
+                          onMouseLeave={(event) => event.currentTarget.removeAttribute('title')}
+                        >
+                          {row.id}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="grid h-4 w-4 shrink-0 place-items-center" aria-hidden="true">
+                      {selected ? <Check className="h-3.5 w-3.5 text-accent" /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      {envModelOverride ? (
+        <p className="shrink-0 border-t border-line px-3 py-1.5 text-[10.5px] text-muted">
+          FNSCOPE_OPENCODE_MODEL forces{' '}
+          <span className="font-mono text-ink">{envModelOverride}</span> for OpenCode turns.
+        </p>
+      ) : null}
+
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-3 py-2">
+        <span className="text-[11.5px] text-muted">Reasoning</span>
+        {defaultOnly ? (
+          <span className="inline-flex items-center rounded-full border border-line/70 bg-raised px-2.5 py-1 font-mono text-[11px] text-muted">
+            {REASONING_NOT_ADVERTISED}
+          </span>
+        ) : (
+          <Segmented
+            ariaLabel="Reasoning"
+            semantic="radio"
+            value={normalizedThinking}
+            onChange={chooseVariant}
+            options={variantOptions.map((option) => ({
+              value: option,
+              label: variantLabel(option),
+            }))}
+          />
+        )}
       </div>
     </div>
   );

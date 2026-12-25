@@ -81,6 +81,7 @@ export function Segmented<T extends string>({
   onChange,
   disabled = false,
   ariaLabel,
+  semantic = 'pressed',
   className = '',
 }: {
   value: T;
@@ -88,11 +89,13 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
   disabled?: boolean;
   ariaLabel?: string;
+  /** `pressed` for mode toggles, `radio` for mutually exclusive choices. */
+  semantic?: 'pressed' | 'radio';
   className?: string;
 }) {
   return (
     <div
-      role="group"
+      role={semantic === 'radio' ? 'radiogroup' : 'group'}
       aria-label={ariaLabel}
       className={`inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-line/70 bg-raised p-0.5 ${className}`}
     >
@@ -102,7 +105,9 @@ export function Segmented<T extends string>({
           <button
             key={option.value}
             type="button"
-            aria-pressed={active}
+            role={semantic === 'radio' ? 'radio' : undefined}
+            aria-checked={semantic === 'radio' ? active : undefined}
+            aria-pressed={semantic === 'radio' ? undefined : active}
             title={option.title}
             disabled={disabled || option.disabled}
             onClick={() => onChange(option.value)}

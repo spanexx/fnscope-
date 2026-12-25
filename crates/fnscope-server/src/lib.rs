@@ -3111,6 +3111,7 @@ fn ai_view(state: &AppState) -> ai_settings::AiSettingsView {
     view.agent_runtime_preference = engines.preference;
     view.tool_mode = state.opencode.tool_mode();
     view.tool_mode_env_override = state.opencode.tool_mode_env_override().is_some();
+    view.opencode_model_env_override = state.opencode.model_env_override();
     let (cli_available, cli_binary, cli_reason) = agent::opencode::fnscope_cli_status();
     view.cli_available = cli_available;
     view.cli_binary = cli_binary;

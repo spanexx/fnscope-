@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -401,6 +401,12 @@ const {
   REASONING_NOT_ADVERTISED,
   activeVariantLabel,
   cleanModelLabel,
+  composerModelGroups,
+  composerModelRow,
+  composerModelTitle,
+  composerPickerModels,
+  composerPopoverLayout,
+  composerTriggerText,
   dedupeModelOptions,
   filterModels,
   groupModels,
@@ -410,11 +416,13 @@ const {
   modelOptionLabel,
   modelProviderLabel,
   modelSourceOf,
+  profileModelOptions,
   readRecentModels,
   reasoningIsDefaultOnly,
   recordRecentModel,
   selectionForModel,
   sourceModelsFor,
+  stepComposerIndex,
   variantLabel,
   writeRecentModels,
 } = await bundle('src/ai/models.ts', 'ai-models');
@@ -6868,4 +6876,262 @@ test('watcher editor dirty state tracks real edits and ignores whitespace/order 
   assert.deepEqual(payload.allowedTools, ['goal.list']);
   assert.equal('model' in payload, false);
   assert.equal(payload.thinking, 'high');
+});
+
+test('composer model rows strip a redundant Free suffix while keeping raw search text', () => {
+  const freeOption = {
+    id: 'opencode/deepseek-v4.1-flash-free',
+    label: 'DeepSeek V4.1 Flash 1214 Free',
+    provider: 'OpenCode',
+    source: 'opencode',
+    free: true,
+    vision: false,
+    thinking: ['low', 'high'],
+  };
+  assert.equal(composerModelTitle(freeOption), 'DeepSeek V4.1 Flash 1214');
+  assert.equal(
+    composerModelTitle({ ...freeOption, free: false }),
+    'DeepSeek V4.1 Flash 1214 Free'
+  );
+  assert.equal(composerModelTitle({ id: 'gpt-4o', label: 'gpt-4o', free: false }), 'gpt-4o');
+
+  const row = composerModelRow(freeOption);
+  assert.deepEqual(row, {
+    id: freeOption.id,
+    title: 'DeepSeek V4.1 Flash 1214',
+    showId: true,
+    free: true,
+  });
+  const sameId = composerModelRow({
+    id: 'gpt-4o',
+    label: 'gpt-4o',
+    provider: 'OpenAI',
+    source: 'provider',
+    free: false,
+    vision: true,
+    thinking: [],
+  });
+  assert.deepEqual(sameId, { id: 'gpt-4o', title: 'gpt-4o', showId: false, free: false });
+
+  // Search still indexes the raw id/label, so typing free finds the de-duped row.
+  assert.deepEqual(
+    filterModels([freeOption], 'free').map((option) => option.id),
+    [freeOption.id]
+  );
+});
+
+test('composer profile tabs only expose models that belong to the active profile', () => {
+  const catalog = [
+    {
+      id: 'opencode/deepseek-v4.1-flash-free',
+      label: 'DeepSeek V4.1 Flash 1214 Free',
+      provider: 'OpenCode',
+      source: 'opencode',
+      free: true,
+      vision: false,
+      thinking: ['low', 'high'],
+    },
+    {
+      id: 'gpt-4o-mini',
+      label: 'GPT-4o mini',
+      provider: 'api.openai.com',
+      source: 'provider',
+      free: false,
+      vision: true,
+      thinking: ['low', 'high'],
+    },
+  ];
+  const profile = {
+    id: 'p1',
+    name: 'OpenAI Work',
+    model: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4o'],
+  };
+
+  const own = profileModelOptions(profile, catalog);
+  assert.deepEqual(own.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
+  assert.equal(own[0].provider, 'OpenAI Work');
+  assert.equal(own[1].label, 'gpt-4o');
+  assert.equal(own.some((option) => option.id.startsWith('opencode/')), false);
+
+  const picked = composerPickerModels({
+    models: catalog,
+    engineId: 'opencode',
+    profile,
+    selectedModel: 'opencode/deepseek-v4.1-flash-free',
+  });
+  assert.deepEqual(picked.map((option) => option.id), ['gpt-4o-mini', 'gpt-4o']);
+
+  // No profile: engine source filtering still removes unrelated models.
+  const native = composerPickerModels({
+    models: catalog,
+    engineId: 'opencode',
+    selectedModel: 'gpt-4o-mini',
+  });
+  assert.deepEqual(native.map((option) => option.id), [
+    'opencode/deepseek-v4.1-flash-free',
+    'gpt-4o-mini',
+  ]);
+  const builtinOnly = composerPickerModels({
+    models: catalog,
+    engineId: 'builtin',
+    profile: null,
+    selectedModel: 'gpt-4o-mini',
+  });
+  assert.deepEqual(builtinOnly.map((option) => option.id), ['gpt-4o-mini']);
+
+  // A selected model missing from the provider catalog still stays visible when asked.
+  const missing = composerPickerModels({
+    models: catalog,
+    engineId: 'builtin',
+    selectedModel: 'qwen2.5-coder',
+  });
+  assert.equal(missing[0].id, 'qwen2.5-coder');
+  assert.deepEqual(
+    composerPickerModels({
+      models: catalog,
+      engineId: 'builtin',
+      selectedModel: 'qwen2.5-coder',
+      includeSelected: false,
+    }).map((option) => option.id),
+    ['gpt-4o-mini']
+  );
+
+  // The group heading follows the active profile name, never an unrelated provider.
+  const profileGroups = composerModelGroups(own, 'OpenAI Work');
+  assert.equal(profileGroups.length, 1);
+  assert.equal(profileGroups[0].label, 'OpenAI Work');
+  assert.equal(composerModelGroups([], 'OpenAI Work').length, 0);
+
+  // Without profiles, groups use sentence-case provider labels from real metadata.
+  const plainGroups = composerModelGroups(catalog, null);
+  assert.deepEqual(plainGroups.map((group) => group.label), ['OpenCode', 'api.openai.com']);
+  assert.equal(plainGroups.some((group) => group.label === 'OPENCODE'), false);
+});
+
+test('composer trigger, keyboard wrap and popover placement stay consistent', () => {
+  const option = {
+    id: 'opencode/hy4.1-flash-free',
+    label: 'Hy4.1 Flash Free',
+    provider: 'OpenCode',
+    source: 'opencode',
+    free: true,
+    vision: false,
+    thinking: ['low', 'high'],
+  };
+  assert.deepEqual(composerTriggerText(option, option.id, 'default'), {
+    title: 'Hy4.1 Flash',
+    reasoning: 'Default',
+    full: 'Hy4.1 Flash · Default',
+  });
+  assert.deepEqual(composerTriggerText(option, option.id, 'high'), {
+    title: 'Hy4.1 Flash',
+    reasoning: 'High',
+    full: 'Hy4.1 Flash · High',
+  });
+  assert.deepEqual(composerTriggerText(undefined, 'gpt-4o', ''), {
+    title: 'gpt-4o',
+    reasoning: 'Default',
+    full: 'gpt-4o · Default',
+  });
+
+  assert.equal(stepComposerIndex(0, -1, 3), 2);
+  assert.equal(stepComposerIndex(2, 1, 3), 0);
+  assert.equal(stepComposerIndex(1, 1, 1), 0);
+  assert.equal(stepComposerIndex(0, 1, 0), 0);
+
+  const above = composerPopoverLayout(
+    { left: 100, top: 500, bottom: 600, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(above.above, true);
+  assert.equal(above.left, 100);
+  assert.equal(above.width, 336);
+  assert.equal(above.bottom, 306);
+  assert.equal(above.maxHeight, 460);
+
+  const clamped = composerPopoverLayout(
+    { left: 800, top: 500, bottom: 600, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(clamped.left, 1000 - clamped.width - 8);
+  assert.equal(clamped.left + clamped.width <= 1000, true);
+
+  const narrow = composerPopoverLayout(
+    { left: 10, top: 500, bottom: 600, width: 400 },
+    { width: 320, height: 640 }
+  );
+  assert.equal(narrow.width, 304);
+  assert.equal(narrow.left >= 8, true);
+  assert.equal(narrow.left + narrow.width <= 312, true);
+
+  const below = composerPopoverLayout(
+    { left: 100, top: 40, bottom: 140, width: 400 },
+    { width: 1000, height: 800 }
+  );
+  assert.equal(below.above, false);
+  assert.equal(below.top, 146);
+  assert.equal(below.maxHeight <= 646, true);
+});
+
+test('composer model popover markup is single-column, opaque and shared by both surfaces', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const browser = read('src/ai/ModelBrowser.tsx');
+  const control = read('src/ai/ComposerModelControl.tsx');
+  const composer = read('src/assistant/AssistantComposer.tsx');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const hud = read('src/assistant/LiveOperatorHud.tsx');
+  const app = read('src/App.tsx');
+  const dialog = read('src/ai/AiSettingsDialog.tsx');
+  const settingsUi = read('src/ai/settingsUi.tsx');
+
+  // Flat popover shell: one opaque column, portal fixed placement, no split pane.
+  assert.match(control, /createPortal/);
+  assert.match(control, /data-composer-model-popover/);
+  assert.match(control, /bg-panel/);
+  assert.match(control, /border border-line/);
+  assert.match(control, /zIndex: 80/);
+  assert.match(control, /aria-haspopup="listbox"/);
+  assert.match(control, /envModelOverride/);
+  assert.match(control, /onOpenSettings/);
+  assert.equal(browser.includes('type="checkbox"'), false);
+  assert.equal(browser.includes('Default >'), false);
+  assert.equal(browser.includes('w-[148px]'), false);
+  assert.equal(browser.includes('border-l '), false);
+  assert.equal(browser.includes('bg-surface'), false);
+  assert.match(browser, /data-composer-model-picker/);
+  assert.match(browser, /bg-panel/);
+
+  // Underline profile tabs + gear button, hairline search row and single scroller.
+  assert.match(browser, /role="tablist"/);
+  assert.match(browser, /role="tab"/);
+  assert.match(browser, /aria-selected=\{isActive\}/);
+  assert.match(browser, /aria-label="Open AI Settings"/);
+  assert.match(browser, /placeholder="Search models\.\.\."/);
+  assert.match(browser, /role="listbox"/);
+  assert.match(browser, /role="option"/);
+  assert.match(browser, /overflow-y-auto/);
+  assert.match(browser, /REASONING_NOT_ADVERTISED/);
+  assert.match(browser, /semantic="radio"/);
+  assert.match(browser, /onKeyDown=\{handleSearchKeyDown\}/);
+  assert.match(browser, /event\.key === 'ArrowDown'/);
+  assert.match(browser, /event\.key === 'ArrowUp'/);
+  assert.match(browser, /event\.key === 'Escape'/);
+  assert.match(browser, /composerModelRow/);
+  assert.match(settingsUi, /role=\{semantic === 'radio' \? 'radiogroup' : 'group'\}/);
+
+  // Shared composer wiring for the drawer and HUD, plus mutual exclusion with @ and /.
+  assert.match(composer, /import ComposerModelControl from '\.\.\/ai\/ComposerModelControl'/);
+  assert.match(composer, /<ComposerModelControl/);
+  assert.match(composer, /onOpenSettings/);
+  assert.match(composer, /if \(picker \|\| modelMenuOpen\) return;/);
+  assert.match(composer, /setModelMenuOpen\(false\)/);
+  assert.match(composer, /opencodeModelEnvOverride/);
+  assert.equal(panel.includes("from '../ai/ModelBrowser'"), false);
+  assert.match(panel, /onOpenSettings=\{onOpenSettings\}/);
+  assert.match(hud, /onOpenSettings=\{onOpenSettings\}/);
+  assert.match(hud, /<AssistantComposer/);
+  assert.match(app, /onOpenSettings=\{openAiSettings\}/);
+  assert.match(app, /initialTab=\{aiSettingsTab\}/);
+  assert.match(dialog, /\}, \[open, initialTab\]\);/);
 });

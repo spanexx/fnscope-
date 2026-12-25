@@ -323,6 +323,7 @@ function WorkspaceApp() {
   const { visual: runVisual, begin: beginRun, settle: settleRun, reset: resetRun } =
     useInvocationVisual();
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [aiSettingsTab, setAiSettingsTab] = useState<'model' | 'provider'>('model');
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -919,7 +920,10 @@ function WorkspaceApp() {
     },
     []
   );
-  const openAiSettings = useCallback(() => setAiSettingsOpen(true), []);
+  const openAiSettings = useCallback((tab: 'model' | 'provider' = 'model') => {
+    setAiSettingsTab(tab);
+    setAiSettingsOpen(true);
+  }, []);
   const openNewProject = useCallback(() => {
     setNewProjectDraft(null);
     setNewProjectOpen(true);
@@ -3259,6 +3263,7 @@ function WorkspaceApp() {
         onClose={() => setAiSettingsOpen(false)}
         onSaved={aiSettingsSaved}
         scope={scope}
+        initialTab={aiSettingsTab}
       />
       <NewProjectDialog
         open={newProjectOpen}
@@ -3309,6 +3314,7 @@ function WorkspaceApp() {
           onPositionChange={(position) => setUiState({ liveOperatorPos: position })}
           onExpand={openAssistantAt}
           drawerOpen={assistantOpen}
+          onOpenSettings={openAiSettings}
         />
       ) : null}
       </>

@@ -950,6 +950,8 @@ export interface AiSettings {
   toolMode: ToolMode;
   /** True when FNSCOPE_OPENCODE_TOOL_MODE overrides the saved tool mode. */
   toolModeEnvOverride?: boolean;
+  /** `provider/model` forced by FNSCOPE_OPENCODE_MODEL, when set. */
+  opencodeModelEnvOverride?: string | null;
   /** True when the fnscope CLI binary resolved for CLI/Both turns. */
   cliAvailable?: boolean;
   /** Resolved fnscope executable path; empty when unresolved. */

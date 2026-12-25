@@ -3503,3 +3503,26 @@ registered and allowlisted in `apps/desktop/src-tauri/permissions/app.toml`, and
 a `fnscope-panel-*` native window emits `fnscope-panel-closed` with the panel id so the
 main shell docks orphaned panels back safely (drift D-70).
 
+## 57. Composer model picker env override reflection (2026-12-25, additive)
+
+`FNSCOPE_OPENCODE_MODEL` forces a `provider/model` for OpenCode turns. The browser reflects
+that override instead of silently ignoring the saved selection:
+
+```rust
+impl OpencodeManager {
+    /// The `provider/model` forced by `FNSCOPE_OPENCODE_MODEL`, when one is set.
+    pub fn model_env_override(&self) -> Option<String>;
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsView {
+    // ...existing fields...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_model_env_override: Option<String>,
+}
+```
+
+`GET /api/ai/settings` populates `opencodeModelEnvOverride` when the environment override is
+active; it is omitted otherwise so older clients and saved files are unaffected. The composer
+trigger tooltip and picker footer surface the override to the user.
+

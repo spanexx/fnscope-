@@ -633,6 +633,14 @@ impl OpencodeManager {
         self.settings.tool_mode.clone()
     }
 
+    /// The `provider/model` forced by `FNSCOPE_OPENCODE_MODEL`, when one is set.
+    pub fn model_env_override(&self) -> Option<String> {
+        self.settings
+            .model
+            .as_ref()
+            .map(|(provider, model)| format!("{provider}/{model}"))
+    }
+
     /// Current saved preference.
     fn preference_value(&self) -> String {
         self.preference
@@ -4540,6 +4548,32 @@ mod tests {
         assert_eq!(saved.tool_mode(), "both");
         saved.apply_tool_mode("not-a-mode");
         assert_eq!(saved.tool_mode(), "mcp");
+    }
+
+    #[test]
+    fn model_env_override_reports_provider_and_model() {
+        let manager = OpencodeManager {
+            settings: OpencodeSettings {
+                env_override: None,
+                opencode_bin: PathBuf::from("opencode"),
+                available: false,
+                model: Some(("opencode".to_owned(), "hy4.1-flash".to_owned())),
+                agent: "build".to_owned(),
+                tool_mode: None,
+            },
+            preference: Mutex::new("auto".to_owned()),
+            tool_mode: Mutex::new("mcp".to_owned()),
+            sidecars: Mutex::new(HashMap::new()),
+            active_traces: Mutex::new(HashMap::new()),
+            installed_binary: Mutex::new(None),
+            engine_dir: Mutex::new(None),
+            provider_catalog: Mutex::new(None),
+            cli_catalog: Mutex::new(None),
+        };
+        assert_eq!(
+            manager.model_env_override().as_deref(),
+            Some("opencode/hy4.1-flash")
+        );
     }
 
     #[test]

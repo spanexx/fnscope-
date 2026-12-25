@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowUp,
@@ -10,6 +10,14 @@ import {
 } from 'lucide-react';
 import { latestArchivedSeq } from './composer';
 import { useAssistant } from './AssistantProvider';
+import { useToast } from '../components/Toast';
+import ComposerModelControl from '../ai/ComposerModelControl';
+import {
+  currentModelOption,
+  isExternalEngine,
+  sourceModelsFor,
+  type ModelChoice,
+} from '../ai/models';
 import {
   CONTEXT_REF_LIMIT,
   contextKindLabel,
@@ -75,6 +83,8 @@ export interface AssistantComposerProps {
   sendIcon?: 'arrow' | 'send';
   /** Accessible name for the composer form; defaults to the docked assistant label. */
   formLabel?: string;
+  /** Closes the model picker and opens AI Settings, optionally on a specific tab. */
+  onOpenSettings?: (tab?: 'model' | 'provider') => void;
 }
 
 /** Shared clean composer card for the Assistant drawer and Live Operator HUD. */
@@ -93,8 +103,10 @@ export default function AssistantComposer({
   sendLabel = 'Send question',
   sendIcon = 'arrow',
   formLabel = 'Assistant composer',
+  onOpenSettings,
 }: AssistantComposerProps) {
   const assistant = useAssistant();
+  const { push } = useToast();
   const {
     scope,
     configured,
@@ -109,11 +121,17 @@ export default function AssistantComposer({
     focusContextRef,
     runSlashCommand,
     turns,
+    aiSettings,
+    agentRuntime,
+    catalog,
+    saveModelChoice,
+    activateProfile,
   } = assistant;
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fieldRef = textareaRef ?? internalRef;
   const [picker, setPicker] = useState<PickerState | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [pickerBox, setPickerBox] = useState<{
     left: number;
     width: number;
@@ -130,6 +148,42 @@ export default function AssistantComposer({
   });
   const tokenRefs = useRef<Map<string, string>>(new Map());
   const latestSeq = latestArchivedSeq(turns);
+  const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
+  const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
+  const effectiveModelEngine = aiSettings?.agentRuntime ?? agentRuntime ?? 'auto';
+  const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
+  const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
+  const showModelControls =
+    Boolean(aiSettings) &&
+    !isExternalEngine(effectiveModelEngine) &&
+    Boolean(currentModelId) &&
+    (composerModels.length > 0 || Boolean(selectedModelOption));
+
+  const handleModelOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) setPicker(null);
+      setModelMenuOpen(next);
+    },
+    []
+  );
+
+  const handleModelChoose = (choice: ModelChoice) => {
+    void saveModelChoice(choice.model, choice.thinking, choice.source).catch((caught) => {
+      push(caught instanceof Error ? caught.message : String(caught), 'error');
+    });
+  };
+
+  const handleActivateProfile = (profileId: string, model?: string) =>
+    activateProfile(profileId, model).catch((caught) => {
+      push(caught instanceof Error ? caught.message : String(caught), 'error');
+      throw caught;
+    });
+
+  const handleOpenSettings = (tab?: 'model' | 'provider') => {
+    setModelMenuOpen(false);
+    setPicker(null);
+    onOpenSettings?.(tab);
+  };
 
   const items = useMemo<PickerItem[]>(() => {
     if (!picker) return [];
@@ -274,11 +328,13 @@ export default function AssistantComposer({
   const updateTrigger = (next: string, caret: number) => {
     const mention = mentionTriggerAt(next, caret);
     if (mention) {
+      setModelMenuOpen(false);
       setPicker({ mode: 'mention', start: mention.start, end: mention.end, query: mention.query });
       return;
     }
     const slash = slashTriggerAt(next, caret);
     if (slash) {
+      setModelMenuOpen(false);
       setPicker({ mode: 'slash', start: slash.start, end: slash.end, query: slash.query });
       return;
     }
@@ -318,6 +374,7 @@ export default function AssistantComposer({
     const caret = field?.selectionStart ?? value.length;
     const next = `${value.slice(0, caret)}@${value.slice(caret)}`;
     onChange(next);
+    setModelMenuOpen(false);
     setPicker({ mode: 'mention', start: caret, end: caret + 1, query: '' });
     focusTextareaAt(caret + 1);
   };
@@ -507,7 +564,7 @@ export default function AssistantComposer({
       className="relative"
       onSubmit={(event) => {
         event.preventDefault();
-        if (picker) return;
+        if (picker || modelMenuOpen) return;
         if (canSend) onSubmit();
       }}
     >
@@ -609,6 +666,12 @@ export default function AssistantComposer({
           onChange={handleChange}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
+            if (modelMenuOpen) {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                return;
+              }
+            }
             if (picker) {
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
@@ -648,6 +711,23 @@ export default function AssistantComposer({
         />
 
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+          {showModelControls ? (
+            <ComposerModelControl
+              open={modelMenuOpen}
+              onOpenChange={handleModelOpenChange}
+              models={catalog?.models ?? []}
+              profiles={aiSettings?.profiles ?? []}
+              activeProfileId={aiSettings?.activeProfileId ?? ''}
+              selectedModel={currentModelId}
+              selectedThinking={currentThinking}
+              modelSource={aiSettings?.modelSource ?? catalog?.current.source ?? ''}
+              engineId={effectiveModelEngine}
+              envModelOverride={aiSettings?.opencodeModelEnvOverride ?? null}
+              onChoose={handleModelChoose}
+              onActivateProfile={handleActivateProfile}
+              onOpenSettings={onOpenSettings ? handleOpenSettings : undefined}
+            />
+          ) : null}
           {leading}
           <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1">
             {counter ? (

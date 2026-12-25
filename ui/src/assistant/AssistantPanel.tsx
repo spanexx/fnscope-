@@ -62,7 +62,7 @@ import {
   scopeGroups,
   type ScopeEventStep,
 } from './agentEvents';
-import { engineDisplayName, insertMessageRef, shortenSessionId, thinkingOptions } from './session';
+import { engineDisplayName, insertMessageRef, shortenSessionId } from './session';
 import { toolModeBadge } from '../lib/toolMode';
 import {
   sessionBreadcrumb,
@@ -80,16 +80,6 @@ import {
   watcherVerdictLabel,
   watcherVerdictTone,
 } from './watcher';
-import ModelBrowser from '../ai/ModelBrowser';
-import {
-  activeVariantLabel,
-  currentModelOption,
-  isExternalEngine,
-  modelOptionLabel,
-  modelSourceOf,
-  sourceModelsFor,
-  variantLabel,
-} from '../ai/models';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type {
   AgentEventView,
@@ -117,8 +107,8 @@ export interface AssistantPanelProps {
   onClose: () => void;
   /** Contextual mention from a function, input, caller or step. */
   mention?: AssistantMention | null;
-  /** Opens the shared browser AI setup dialog. */
-  onOpenSettings?: () => void;
+  /** Opens the shared browser AI setup dialog, optionally on a specific tab. */
+  onOpenSettings?: (tab?: 'model' | 'provider') => void;
   /** Assistant seq the HUD asked to reveal; the drawer scrolls and flashes it. */
   highlightSeq?: number | null;
   /** Float the assistant over the canvas. */
@@ -238,8 +228,6 @@ export default function AssistantPanel({
   const [traceLoading, setTraceLoading] = useState(false);
   const [traceError, setTraceError] = useState<string | null>(null);
   const [copiedSession, setCopiedSession] = useState(false);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [variantMenuOpen, setVariantMenuOpen] = useState(false);
   /** fnscope session tree for this project, loaded while the drawer is open. */
   const [sessions, setSessions] = useState<AgentSessionView[]>([]);
   /** Whether the compact Sessions strip under the header is expanded. */
@@ -258,24 +246,7 @@ export default function AssistantPanel({
   const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
   const [watcherError, setWatcherError] = useState<string | null>(null);
 
-  const currentModelId = aiSettings?.model ?? catalog?.current.model ?? '';
-  const selectedModelOption = currentModelOption(catalog?.models, currentModelId);
-  const effectiveModelEngine = aiSettings?.agentRuntime ?? agentRuntime ?? 'auto';
-  const composerModels = sourceModelsFor(catalog?.models ?? [], effectiveModelEngine);
-  const currentThinking = aiSettings?.thinking ?? catalog?.current.thinking ?? '';
-  const currentVariantOptions = thinkingOptions(selectedModelOption?.thinking);
   const modeBadge = toolModeBadge(aiSettings?.toolMode);
-  const showModelControls =
-    Boolean(aiSettings) &&
-    !isExternalEngine(effectiveModelEngine) &&
-    Boolean(currentModelId) &&
-    (composerModels.length > 0 || Boolean(selectedModelOption));
-
-  function saveComposerChoice(model: string, thinking: string, source?: string) {
-    void saveModelChoice(model, thinking, source).catch((caught) => {
-      push(caught instanceof Error ? caught.message : String(caught), 'error');
-    });
-  }
 
   const pendingApprovals = useMemo(() => {
     const out: Array<{
@@ -2251,6 +2222,7 @@ export default function AssistantPanel({
             }
             ariaLabel={fn ? `Ask about ${fn.name}` : 'Workspace operator question'}
             textareaRef={inputRef}
+            onOpenSettings={onOpenSettings}
             header={
               replyTo ? (
                 <div
@@ -2275,153 +2247,6 @@ export default function AssistantPanel({
             }
             leading={
               <>
-                {showModelControls ? (
-                  <div className="relative flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded={modelMenuOpen}
-                      aria-label="Model"
-                      title={currentModelId}
-                      onClick={() => {
-                        setVariantMenuOpen(false);
-                        setModelMenuOpen((open) => !open);
-                      }}
-                      className="inline-flex h-6 max-w-[190px] items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                    >
-                      <span className="truncate">
-                        {modelOptionLabel(selectedModelOption, currentModelId)}
-                      </span>
-                      {selectedModelOption?.free ? (
-                        <span className="shrink-0 rounded border border-ok/35 bg-ok/10 px-1 py-px font-mono text-[9px] leading-3 text-ok">
-                          Free
-                        </span>
-                      ) : null}
-                      <ChevronDown className="h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                    </button>
-                    {currentVariantOptions.length > 1 ? (
-                      <button
-                        type="button"
-                        aria-haspopup="menu"
-                        aria-expanded={variantMenuOpen}
-                        aria-label="Thinking"
-                        title="Reasoning effort"
-                        onClick={() => {
-                          setModelMenuOpen(false);
-                          setVariantMenuOpen((open) => !open);
-                        }}
-                        className="inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-                      >
-                        {activeVariantLabel(currentThinking)}
-                        <ChevronDown className="h-3 w-3 text-faint" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                    {modelMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          className="fixed inset-0 z-40 cursor-default"
-                          aria-label="Close model picker"
-                          onClick={() => setModelMenuOpen(false)}
-                        />
-                        <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
-                          {aiSettings?.profiles?.length ? (
-                            <div className="flex items-center gap-1 overflow-x-auto border-b border-line bg-bg/70 px-2 py-1.5">
-                              {aiSettings.profiles.map((profile) => {
-                                const isActive =
-                                  profile.active ||
-                                  (aiSettings.activeProfileId
-                                    ? profile.id === aiSettings.activeProfileId
-                                    : false);
-                                return (
-                                  <button
-                                    key={profile.id}
-                                    type="button"
-                                    onClick={() => {
-                                      void activateProfile(profile.id, profile.model || undefined).catch(
-                                        (caught) => {
-                                          push(
-                                            caught instanceof Error
-                                              ? caught.message
-                                              : String(caught),
-                                            'error'
-                                          );
-                                        }
-                                      );
-                                    }}
-                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
-                                      isActive
-                                        ? 'border-accent/50 bg-accent/15 font-medium text-ink'
-                                        : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-accent' : 'bg-faint'}`}
-                                      aria-hidden="true"
-                                    />
-                                    <span>{profile.name}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-                          <ModelBrowser
-                            className="h-[300px] rounded-none border-0"
-                            models={catalog?.models ?? []}
-                            selectedModel={currentModelId}
-                            selectedThinking={currentThinking}
-                            engineId={effectiveModelEngine}
-                            onChoose={(choice) => {
-                              saveComposerChoice(choice.model, choice.thinking, choice.source);
-                            }}
-                            onDone={() => setModelMenuOpen(false)}
-                          />
-                        </div>
-                      </>
-                    ) : null}
-                    {variantMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          className="fixed inset-0 z-40 cursor-default"
-                          aria-label="Close thinking menu"
-                          onClick={() => setVariantMenuOpen(false)}
-                        />
-                        <div
-                          role="menu"
-                          aria-label="Thinking"
-                          className="absolute bottom-full left-0 z-50 mb-2 w-[132px] rounded-lg border border-line-strong bg-surface p-1 shadow-2xl"
-                        >
-                          {currentVariantOptions.map((option) => (
-                            <button
-                              key={option}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={variantLabel(currentThinking) === variantLabel(option)}
-                              onClick={() => {
-                                setVariantMenuOpen(false);
-                                saveComposerChoice(
-                                  currentModelId,
-                                  option === 'default' ? '' : option,
-                                  selectedModelOption
-                                    ? modelSourceOf(selectedModelOption)
-                                    : aiSettings?.modelSource
-                                );
-                              }}
-                              className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11.5px] transition-colors hover:bg-raised/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-                                variantLabel(currentThinking) === variantLabel(option)
-                                  ? 'bg-accent/10 font-medium text-ink'
-                                  : 'text-muted'
-                              }`}
-                            >
-                              {variantLabel(option)}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-                ) : null}
                 <button
                   type="button"
                   aria-label="Agent mode"

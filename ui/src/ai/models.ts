@@ -3,7 +3,7 @@
  * Kept DOM-free so search, grouping, source filtering and recent history stay unit-tested.
  */
 import { normalizeThinking, thinkingOptions } from '../assistant/session';
-import type { AgentModelOption } from '../lib/types';
+import type { AgentModelOption, ProviderProfile } from '../lib/types';
 
 /** Where a model is served: fnscope's configured endpoint or OpenCode itself. */
 export type ModelSource = 'provider' | 'opencode';
@@ -264,4 +264,181 @@ export function modelComboboxRow(option: AgentModelOption): ModelComboboxRow {
 /** Builds deduped combobox rows for models; each id appears exactly once. */
 export function modelComboboxRows(models: readonly AgentModelOption[]): ModelComboboxRow[] {
   return dedupeModelOptions(models).map(modelComboboxRow);
+}
+
+/** The composer trigger label; trailing "Free" is dropped when the badge shows it. */
+export function composerModelTitle(
+  option: Pick<AgentModelOption, 'id' | 'label' | 'free'>
+): string {
+  const cleaned = cleanModelLabel(option.label) || option.id.trim();
+  if (option.free) {
+    const stripped = cleaned.replace(/\s+free$/i, '').trim();
+    if (stripped) return stripped;
+  }
+  return cleaned;
+}
+
+/** One single-select row in the composer model popover. */
+export interface ComposerModelRow {
+  id: string;
+  title: string;
+  showId: boolean;
+  free: boolean;
+}
+
+/** Reshapes a model for the composer list: de-duplicated title, optional id line. */
+export function composerModelRow(option: AgentModelOption): ComposerModelRow {
+  const id = option.id.trim();
+  const title = composerModelTitle(option) || id;
+  return { id, title, showId: id !== title, free: option.free === true };
+}
+
+/** Models that belong to one saved provider profile tab. */
+export function profileModelOptions(
+  profile: Pick<ProviderProfile, 'name' | 'model' | 'models'>,
+  catalog: readonly AgentModelOption[],
+  includeModelId?: string | null
+): AgentModelOption[] {
+  const ids: string[] = [];
+  const add = (value: string | null | undefined) => {
+    const id = (value ?? '').trim();
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  for (const id of profile.models ?? []) add(id);
+  add(profile.model);
+  add(includeModelId);
+  const byId = new Map(catalog.map((option) => [option.id, option]));
+  return ids.map((id) => {
+    const found = byId.get(id);
+    if (found) {
+      return { ...found, provider: profile.name || found.provider };
+    }
+    return {
+      id,
+      label: id,
+      provider: profile.name,
+      source: 'provider',
+      free: false,
+      vision: false,
+      thinking: [],
+    };
+  });
+}
+
+/** Resolves the real model list for the active composer profile or engine. */
+export function composerPickerModels(input: {
+  models: readonly AgentModelOption[];
+  engineId?: string | null;
+  profile?: Pick<ProviderProfile, 'name' | 'model' | 'models'> | null;
+  selectedModel?: string;
+  /** False while a non-active profile tab is pending activation. */
+  includeSelected?: boolean;
+}): AgentModelOption[] {
+  const includeSelected = input.includeSelected !== false;
+  if (input.profile) {
+    // A profile tab only offers the models configured on that profile; the
+    // committed model from another engine must never leak into its list.
+    return profileModelOptions(input.profile, input.models);
+  }
+  const available = dedupeModelOptions(sourceModelsFor(input.models, input.engineId));
+  const selectedId = (input.selectedModel ?? '').trim();
+  if (includeSelected && selectedId && !available.some((option) => option.id === selectedId)) {
+    const existing = input.models.find((option) => option.id === selectedId);
+    available.unshift(
+      existing ?? {
+        id: selectedId,
+        label: selectedId,
+        provider: 'Current',
+        source: 'provider',
+        free: false,
+        vision: false,
+        thinking: [],
+      }
+    );
+  }
+  return available;
+}
+
+/** Sentence-case groups for the composer list; profile tabs keep one honest group. */
+export function composerModelGroups(
+  filtered: readonly AgentModelOption[],
+  profileName?: string | null
+): ModelGroup[] {
+  if (profileName) {
+    if (filtered.length === 0) return [];
+    return [{ id: `profile:${profileName}`, label: profileName, models: [...filtered] }];
+  }
+  const groups = new Map<string, ModelGroup>();
+  for (const option of filtered) {
+    const label = modelProviderLabel(option);
+    const id = `provider:${label}`;
+    const group = groups.get(id) ?? { id, label, models: [] };
+    group.models.push(option);
+    groups.set(id, group);
+  }
+  return [...groups.values()];
+}
+
+/** Arrow-key wrap across the filtered composer model list. */
+export function stepComposerIndex(current: number, delta: number, count: number): number {
+  if (count <= 0) return 0;
+  const start = Number.isFinite(current) ? Math.trunc(current) : 0;
+  return (((start + delta) % count) + count) % count;
+}
+
+/** Trigger text always derives from the committed model + variant. */
+export function composerTriggerText(
+  option: AgentModelOption | null | undefined,
+  fallbackId: string,
+  thinking: string | null | undefined
+): { title: string; reasoning: string; full: string } {
+  const title = option
+    ? composerModelTitle(option) || option.id
+    : cleanModelLabel(fallbackId) || fallbackId.trim();
+  const reasoning = activeVariantLabel(thinking);
+  return { title, reasoning, full: `${title} \u00b7 ${reasoning}` };
+}
+
+/** Fixed popover placement: above the composer, wide, but never off-screen. */
+export interface ComposerPopoverLayout {
+  left: number;
+  top?: number;
+  bottom?: number;
+  width: number;
+  maxHeight: number;
+  above: boolean;
+}
+
+/** Computes a single-column popover layout anchored to the composer form. */
+export function composerPopoverLayout(
+  formRect: { left: number; top: number; bottom: number; width: number },
+  viewport: { width: number; height: number },
+  gap = 6,
+  margin = 8
+): ComposerPopoverLayout {
+  const desired = Math.round(formRect.width * 0.84);
+  const maxWidth = Math.max(0, viewport.width - margin * 2);
+  const width = Math.min(maxWidth, Math.max(Math.min(240, maxWidth), desired), formRect.width);
+  const maxLeft = Math.max(margin, viewport.width - width - margin);
+  const left = Math.min(Math.max(margin, formRect.left), maxLeft);
+  const spaceAbove = formRect.top - gap - margin;
+  const spaceBelow = viewport.height - formRect.bottom - gap - margin;
+  const above = spaceAbove >= 220 || spaceAbove >= spaceBelow;
+  const available = above ? spaceAbove : spaceBelow;
+  const maxHeight = Math.max(160, Math.min(460, Math.floor(available)));
+  return above
+    ? {
+        left,
+        width,
+        bottom: Math.max(margin, viewport.height - formRect.top + gap),
+        maxHeight,
+        above: true,
+      }
+    : {
+        left,
+        width,
+        top: Math.max(margin, formRect.bottom + gap),
+        maxHeight,
+        above: false,
+      };
 }
