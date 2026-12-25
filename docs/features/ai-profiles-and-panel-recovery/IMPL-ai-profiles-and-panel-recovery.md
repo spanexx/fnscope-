@@ -48,5 +48,6 @@ Status: Implemented (2026-12-24); origin pack reconstructed post-edit at operato
 ## Deviations & surface honesty
 
 - Origin pack was written after initial code edits (reconstructed from session evidence) and explicitly labelled as such.
-- On Windows, `ui/node_modules` contains `@esbuild/win32-x64`, so `bash ui/build.sh` ran Tailwind in WSL and failed on esbuild; `ui/dist/app.js` was then bundled via Windows Node + esbuild with the same production define. Re-check `ui/dist/index.html` stamp if running `scripts/check-surfaces.sh`.
-- Per `docs/workflows/surface-checklist.md`, the WSL CLI, Windows CLI, and installed Tauri desktop app (`fnscope-desktop.exe`) are separate installs and must be rebuilt/reinstalled before claiming full 3-surface delivery.
+- On Windows, `ui/node_modules` contains `@esbuild/win32-x64`, so `bash ui/build.sh` ran Tailwind in WSL and failed on esbuild; `ui/dist/app.js` was instead bundled via Windows Node + esbuild with the same production define, and the committed bundle matches UI source hash `b9419e7629ff4c92`.
+- All four surfaces were rebuilt and reinstalled from commit `3fa3936` (CI run `51639754350` for Windows artifacts): WSL CLI, Windows CLI, Tauri desktop NSIS installer and browser bundle all carry UI source hash `b9419e7629ff4c92`; `bash scripts/check-surfaces.sh` returned `SURFACES_OK`.
+- Verification run on the committed tree: `cargo fmt --all -- --check`, `cargo test --workspace`, `npm --prefix ui test`, `npm --prefix ui run check`, `node scripts/check-desktop-acl.mjs`, `node ui/scripts/check-ui.mjs --self-test`, `bash scripts/check-culture.sh` (`CULTURE_OK`).
