@@ -44,12 +44,32 @@ Contract: `docs/contract/rust-api.md` §53
       `(scope_id, owner_key)`, v27 migration to `main`, owner-aware store APIs, watcher
       reset deletes its owner session; contract §28.1a/§53; drift D-74 narrowed to Phase 2.
 
-## Phase 2 (next)
-- [ ] LLM watcher wake in the persistent isolated session with Built-in + Code Mode
-      plan, profile engine/model/thinking, allowlist + read-only enforcement, strict
-      verdict parsing, `GET /api/scopes/{id}/findings`, wake only after sealed final,
-      presence-aware countdown, auto-continue dispatch, multi-watcher veto, NDJSON parity
-      (`PLAN-watcher-implementation.md`, drift D-74 remains open).
+## Phase 2 — Built-in LLM wake
+- [x] Deterministic `run_checks` first, then one bounded Built-in turn through `agent::run`
+      in `plan` mode, `limited` access, hard read-only, profile allowlist (empty ->
+      no-tools sentinel), profile engine/model/thinking and standing instructions in the
+      ambient system slot.
+- [x] Persistent `watcher:<id>` assistant session + mapped `agent_sessions` row; `session_id`
+      persisted on scope state; reset deletes both assistant and agent rows.
+- [x] Strict/lenient verdict parsing (`continue|nudge|halt|complete`); malformed reply and
+      failed turn halt with `watcher-malformed-verdict` / `watcher-turn-failed`; non-builtin
+      engine and missing backend fail closed (`watcher-engine-blocked` /
+      `watcher-model-unavailable`) with no model call.
+- [x] `GET /api/scopes/{id}/findings` with optional `?watcher=`; findings persist across
+      reload.
+- [x] Automatic wake only after clean `ScopeSealed { reason: "final" }`; never on cancel,
+      error, step limit or `session.idle`; `maxConsecutiveTurns` enforced
+      (`watcher-turn-limit`, no model spend, no turn counted); human activity resets streak.
+- [x] UI: persisted findings loaded/displayed, refreshed after run; `continue` verdict
+      shown; Stage enabled only with non-empty `nextPrompt` (`complete`/`audit_only` never
+      stage); nothing auto-sends.
+- [x] Tests: store `delete_agent_session_by_owner`; server scripted-backend integration
+      tests (wake once on final, turn cap, malformed/failed halt, findings persistence,
+      read-only/allowlist denial, blocked engine/model, reset clears sessions); UI helper
+      and API tests.
+- [x] Contract §53 updated; drift D-74 resolved.
+- Later phases (not this item): OpenCode isolation (Phase 3), presence-aware countdown,
+      auto-continue dispatch (Phase 4), multi-watcher veto and NDJSON parity (Phase 5).
 
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.

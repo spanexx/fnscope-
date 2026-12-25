@@ -43,6 +43,7 @@ import {
   fetchAgentSessions,
   fetchAssistantEngine,
   fetchScopeEvents,
+  fetchScopeFindings,
   fetchScopeTrace,
   fetchScopeWatchers,
   runScopeWatcher,
@@ -71,7 +72,14 @@ import {
   sessionStatusLabel,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
-import { stagedWatcherPrompt, watcherVerdictLabel, watcherVerdictTone } from './watcher';
+import {
+  canStageWatcherRun,
+  groupFindingsByWatcher,
+  stagedWatcherPrompt,
+  watcherDisplayFindings,
+  watcherVerdictLabel,
+  watcherVerdictTone,
+} from './watcher';
 import ModelBrowser from '../ai/ModelBrowser';
 import {
   activeVariantLabel,
@@ -88,6 +96,7 @@ import type {
   AgentSessionView,
   AgentTraceEntry,
   AssistantEngineInfo,
+  WatcherFinding,
   WatcherRunResponse,
   WatcherScopeView,
 } from '../lib/types';
@@ -243,6 +252,8 @@ export default function AssistantPanel({
   const [watcherRows, setWatcherRows] = useState<WatcherScopeView[]>([]);
   /** Last manual check per watcher id; Stage reads the matching verdict. */
   const [watcherRuns, setWatcherRuns] = useState<Record<string, WatcherRunResponse>>({});
+  /** Open findings loaded from the server so they survive a panel reload. */
+  const [watcherFindings, setWatcherFindings] = useState<Record<string, WatcherFinding[]>>({});
   const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
   const [watcherError, setWatcherError] = useState<string | null>(null);
 
@@ -363,6 +374,7 @@ export default function AssistantPanel({
   // stale runs so a Stage button never stages another project's verdict.
   useEffect(() => {
     setWatcherRuns({});
+    setWatcherFindings({});
     setWatcherError(null);
     if (!open || !scope || scope.compatibility) {
       setWatcherRows([]);
@@ -376,6 +388,14 @@ export default function AssistantPanel({
       .catch(() => {
         // An older server has no watcher route; the strip simply lists none.
         if (!controller.signal.aborted) setWatcherRows([]);
+      });
+    fetchScopeFindings(scope, undefined, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setWatcherFindings(groupFindingsByWatcher(rows));
+      })
+      .catch(() => {
+        // An older server has no findings route; runs still show their own findings.
+        if (!controller.signal.aborted) setWatcherFindings({});
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -428,9 +448,20 @@ export default function AssistantPanel({
     try {
       const run = await runScopeWatcher(scope, id);
       setWatcherRuns((previous) => ({ ...previous, [id]: run }));
-      // Refresh the row so the last finding and session state stay current.
-      fetchScopeWatchers(scope)
-        .then((rows) => setWatcherRows(rows))
+      setWatcherFindings((previous) => ({ ...previous, [id]: run.findings }));
+      // Refresh rows, persisted findings and sessions after the wake so the
+      // strip and the session list reflect the run without a manual reload.
+      void Promise.all([
+        fetchScopeWatchers(scope),
+        fetchScopeFindings(scope),
+      ])
+        .then(([rows, findings]) => {
+          setWatcherRows(rows);
+          setWatcherFindings(groupFindingsByWatcher(findings));
+        })
+        .catch(() => undefined);
+      void fetchAgentSessions(scope)
+        .then((rows) => setSessions(rows))
         .catch(() => undefined);
     } catch (caught) {
       setWatcherError(caught instanceof Error ? caught.message : String(caught));
@@ -1360,6 +1391,8 @@ export default function AssistantPanel({
         <ul className="space-y-1">
           {watcherRows.map((row) => {
             const run = watcherRuns[row.profile.id];
+            const findings = watcherDisplayFindings(run, watcherFindings[row.profile.id]);
+            const stageable = canStageWatcherRun(run);
             return (
               <li key={row.profile.id} data-watcher-row={row.profile.id} className="min-w-0">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -1394,31 +1427,40 @@ export default function AssistantPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      if (run) stageWatcherRun(run);
+                      if (run && stageable) stageWatcherRun(run);
                     }}
-                    disabled={!run}
-                    title="Fill the composer with the staged prompt; nothing is sent"
+                    disabled={!stageable}
+                    title={
+                      stageable
+                        ? 'Fill the composer with the staged prompt; nothing is sent'
+                        : 'No next prompt to stage'
+                    }
                     className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     Stage
                   </button>
                 </div>
-                {run ? (
+                {run || findings.length ? (
                   <div
                     data-watcher-verdict
                     className="mt-1 rounded border border-line bg-surface/70 px-2 py-1.5"
                   >
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
-                      <Badge tone={watcherVerdictTone(run.verdict)}>
-                        {watcherVerdictLabel(run.verdict)}
-                      </Badge>
-                      <span className="min-w-0 text-[10.5px] leading-4 text-muted">
-                        {run.rationale}
-                      </span>
-                    </div>
-                    {run.findings.length ? (
-                      <ul className="mt-1 space-y-0.5">
-                        {run.findings.slice(0, 4).map((finding) => (
+                    {run ? (
+                      <div className="flex min-w-0 flex-wrap items-center gap-1">
+                        <Badge tone={watcherVerdictTone(run.verdict)}>
+                          {watcherVerdictLabel(run.verdict)}
+                        </Badge>
+                        <span className="min-w-0 text-[10.5px] leading-4 text-muted">
+                          {run.rationale}
+                        </span>
+                      </div>
+                    ) : null}
+                    {findings.length ? (
+                      <ul
+                        data-watcher-findings
+                        className={`${run ? 'mt-1 ' : ''}space-y-0.5`}
+                      >
+                        {findings.slice(0, 4).map((finding) => (
                           <li key={finding.key} className="flex min-w-0 items-start gap-1">
                             <Badge
                               tone={
@@ -1439,9 +1481,9 @@ export default function AssistantPanel({
                         ))}
                       </ul>
                     ) : null}
-                    {run.findings.length > 4 ? (
+                    {findings.length > 4 ? (
                       <p className="mt-0.5 font-mono text-[9.5px] text-faint">
-                        +{run.findings.length - 4} more findings
+                        +{findings.length - 4} more findings
                       </p>
                     ) : null}
                   </div>

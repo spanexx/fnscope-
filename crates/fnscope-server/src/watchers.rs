@@ -1,14 +1,37 @@
-//! Watcher profiles and the zero-token manual check.
+//! Watcher profiles, deterministic checks and the bounded read-only LLM wake.
 //!
-//! The manual check is deterministic on purpose: it inspects the project and
-//! stages a prompt, and never spends a model call or mutates anything.
+//! The deterministic checks always run first and spend no tokens. When a
+//! backend is configured, the same run wakes one plan-mode turn in the
+//! watcher's own persistent session and parses its JSON verdict.
 
+use crate::agent::runs::AgentRuns;
+use crate::agent::ui_bridge::UiBridgeTransport;
+use crate::assistant::AssistantBackend;
+use crate::assistant_memory;
+use crate::rescan::RescanCoordinator;
+use crate::terminal::SessionRegistry;
 use crate::workspace::ScopeConfig;
-use fnscope_store::{OpenFinding, Store, WatcherProfile, WatcherScopeState};
+use fnscope_store::{AgentSession, OpenFinding, Store, WatcherProfile, WatcherScopeState};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
+
+/// Cap on findings accepted from one model verdict.
+const MAX_LLM_FINDINGS: usize = 20;
+/// Allowlist sentinel that admits no real tool when the profile lists none.
+const NO_TOOLS_SENTINEL: &str = "__watcher_no_tools__";
+/// Stable key for the fail-closed malformed-verdict finding.
+pub const MALFORMED_VERDICT_KEY: &str = "watcher-malformed-verdict";
+/// Stable key for the max-consecutive-turns finding.
+pub const TURN_LIMIT_KEY: &str = "watcher-turn-limit";
+/// Stable key for a watcher engine blocked in this phase.
+pub const ENGINE_BLOCKED_KEY: &str = "watcher-engine-blocked";
+/// Stable key for a watcher model turn that failed or sealed abnormally.
+pub const TURN_FAILED_KEY: &str = "watcher-turn-failed";
+/// Stable key for a wake blocked because no Built-in model backend is configured.
+pub const MODEL_UNAVAILABLE_KEY: &str = "watcher-model-unavailable";
 
 /// Read-only tools a watcher may use by default.
 pub const DEFAULT_WATCHER_TOOLS: [&str; 17] = [
@@ -73,9 +96,45 @@ pub struct WatcherRun {
     pub next_prompt: Option<String>,
     /// Stored findings.
     pub findings: Vec<WatcherFinding>,
-    /// Persistent session id once the LLM wake exists; absent today.
+    /// Mapped persistent `agent_sessions` id once a wake turn has run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+}
+
+/// What started one watcher wake turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatcherTrigger {
+    /// The human pressed Run check.
+    Manual,
+    /// The orchestrator turn sealed clean with this final reply.
+    FinalSeal {
+        /// Final orchestrator answer, passed as bounded untrusted context.
+        answer: String,
+    },
+}
+
+/// Runtime services one watcher wake needs that the store does not own.
+pub struct WatcherWakeDeps {
+    /// Shared store that owns the watcher session and findings.
+    pub store: Arc<Store>,
+    /// Shared shell registry handed to the bounded agent turn.
+    pub terminal: Arc<SessionRegistry>,
+    /// Live-turn registry so a project delete can cancel the wake.
+    pub runs: Arc<AgentRuns>,
+    /// Single-flight coordinator used if a future tool ever mutates.
+    pub rescan: Option<Arc<RescanCoordinator>>,
+    /// Runtime-composed UI transport, when an embedding installed one.
+    pub ui: Option<Arc<dyn UiBridgeTransport>>,
+    /// Effective Built-in model backend for this profile.
+    pub backend: Arc<dyn AssistantBackend>,
+    /// Effective model label recorded on the mapped agent session row.
+    pub model: Option<String>,
+    /// Effective thinking label recorded on the mapped agent session row.
+    pub thinking: Option<String>,
+    /// Token ceiling copied into a newly created watcher session.
+    pub token_ceiling: i64,
+    /// Compaction mode copied into a newly created watcher session.
+    pub compaction_mode: String,
 }
 
 /// Builds one normalized finding.
@@ -218,28 +277,326 @@ pub fn verdict_for(profile: &WatcherProfile, findings: &[WatcherFinding]) -> Wat
     }
 }
 
+/// Bounds text without splitting a UTF-8 scalar.
+fn clip_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+/// Stable FNV-1a hex digest for findings the model left without a key.
+fn stable_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.trim().to_ascii_lowercase().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Finds the first JSON object in model prose or a fenced block.
+fn extract_json_object(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if value.is_object() {
+            return Some(value);
+        }
+    }
+    let start = trimmed.find('{')?;
+    let stream = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Value>();
+    for item in stream {
+        match item {
+            Ok(value) if value.is_object() => return Some(value),
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+/// Fail-closed verdict for a reply that is not valid verdict JSON.
+fn malformed_verdict(raw: &str) -> WatcherVerdict {
+    let text = raw.trim();
+    let rationale = if text.is_empty() {
+        "Watcher returned an empty answer; halted for safety.".to_owned()
+    } else {
+        clip_chars(text, 600)
+    };
+    WatcherVerdict {
+        verdict: "halt".to_owned(),
+        next_prompt: None,
+        rationale,
+        findings: vec![finding(
+            "error",
+            MALFORMED_VERDICT_KEY.to_owned(),
+            "Watcher returned an invalid verdict".to_owned(),
+            "The answer was not a JSON object with verdict continue|nudge|halt|complete, \
+             so the watcher halted."
+                .to_owned(),
+        )],
+    }
+}
+
+/// Normalizes model-provided findings, dropping untitled rows and deduping keys.
+fn parse_findings(value: Option<&Value>) -> Vec<WatcherFinding> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in value.and_then(Value::as_array).into_iter().flatten() {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if title.is_empty() {
+            continue;
+        }
+        let severity = match object
+            .get("severity")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("error") | Some("err") | Some("critical") | Some("high") => "error",
+            Some("warn") | Some("warning") | Some("medium") => "warn",
+            _ => "info",
+        };
+        let detail = object
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let raw_key = object
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let key = if raw_key.is_empty() {
+            format!("llm-{}", stable_hash(title))
+        } else {
+            clip_chars(raw_key, 120)
+        };
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        out.push(finding(
+            severity,
+            key,
+            clip_chars(title, 160),
+            clip_chars(detail, 600),
+        ));
+        if out.len() >= MAX_LLM_FINDINGS {
+            break;
+        }
+    }
+    out
+}
+
+/// Parses the watcher reply leniently; anything without a valid verdict halts.
+pub fn parse_verdict(raw: &str, profile: &WatcherProfile) -> WatcherVerdict {
+    let Some(value) = extract_json_object(raw) else {
+        return malformed_verdict(raw);
+    };
+    let Some(object) = value.as_object() else {
+        return malformed_verdict(raw);
+    };
+    let raw_verdict = object
+        .get("verdict")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let verdict = match raw_verdict.as_str() {
+        "continue" | "nudge" | "halt" | "complete" => raw_verdict,
+        _ => return malformed_verdict(raw),
+    };
+    let rationale = object
+        .get("rationale")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let mut next_prompt = object
+        .get("nextPrompt")
+        .or_else(|| object.get("next_prompt"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| clip_chars(text, 4_000));
+    if profile.mode == "audit_only" || verdict == "complete" {
+        next_prompt = None;
+    }
+    WatcherVerdict {
+        verdict,
+        next_prompt,
+        rationale,
+        findings: parse_findings(object.get("findings")),
+    }
+}
+
+/// Dedupes deterministic and model findings, keeping deterministic rows first.
+pub fn merge_findings(
+    deterministic: &[WatcherFinding],
+    model: &[WatcherFinding],
+) -> Vec<WatcherFinding> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in deterministic.iter().chain(model.iter()) {
+        if seen.insert(item.key.clone()) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// Combines deterministic checks with the model verdict; deterministic blockers win.
+pub fn combine_verdict(
+    profile: &WatcherProfile,
+    deterministic: &WatcherVerdict,
+    parsed: &WatcherVerdict,
+) -> WatcherVerdict {
+    let findings = merge_findings(&deterministic.findings, &parsed.findings);
+    let has_blocker = deterministic
+        .findings
+        .iter()
+        .any(|item| item.severity == "error");
+    // Only deterministic errors escalate over the model; warnings and notes are
+    // context the model already saw, so it may still choose complete or continue.
+    let escalate = has_blocker && parsed.verdict != "halt";
+    let (verdict, mut rationale, mut next_prompt) = if escalate {
+        let det_rationale = deterministic.rationale.trim();
+        let model_rationale = parsed.rationale.trim();
+        let rationale = match (det_rationale.is_empty(), model_rationale.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => model_rationale.to_owned(),
+            (false, true) => det_rationale.to_owned(),
+            (false, false) if det_rationale == model_rationale => det_rationale.to_owned(),
+            (false, false) => format!("{det_rationale} {model_rationale}"),
+        };
+        ("halt".to_owned(), rationale, None)
+    } else {
+        (
+            parsed.verdict.clone(),
+            parsed.rationale.trim().to_owned(),
+            parsed.next_prompt.clone(),
+        )
+    };
+    if rationale.is_empty() {
+        rationale = deterministic.rationale.trim().to_owned();
+    }
+    let audit = profile.mode == "audit_only";
+    if audit || verdict == "complete" {
+        next_prompt = None;
+    } else if next_prompt.is_none() {
+        next_prompt = verdict_for(profile, &findings).next_prompt;
+    }
+    if next_prompt.is_none() && !audit && verdict != "complete" {
+        let name = if profile.name.trim().is_empty() {
+            "Watcher"
+        } else {
+            profile.name.trim()
+        };
+        next_prompt = Some(if rationale.is_empty() {
+            format!("Watcher `{name}` asked to continue the goal.")
+        } else {
+            format!("Watcher `{name}`: {rationale}")
+        });
+    }
+    WatcherVerdict {
+        verdict,
+        next_prompt,
+        rationale,
+        findings,
+    }
+}
+
+/// Ambient system block carrying the watcher role, standing instructions and output contract.
+pub fn standing_instructions(profile: &WatcherProfile) -> String {
+    let name = if profile.name.trim().is_empty() {
+        "Watcher"
+    } else {
+        profile.name.trim()
+    };
+    let body = if profile.instructions.trim().is_empty() {
+        "No extra standing instructions were configured."
+    } else {
+        profile.instructions.trim()
+    };
+    format!(
+        "## Watch supervisor role\n\n\
+         You are the read-only watcher `{name}`. You run between orchestrator turns, after the main \
+         turn sealed cleanly. Inspect the project with your allowed read-only tools and judge whether \
+         the work should continue, be nudged, halt or is complete. You cannot edit files, schemas, \
+         drafts, goals, plans or annotations; never claim to have changed anything.\n\n\
+         Standing instructions:\n{body}\n\n\
+         ## Verdict response contract\n\n\
+         End your turn with exactly one JSON object and no extra prose:\n\
+         {{\"verdict\":\"continue|nudge|halt|complete\",\"rationale\":\"one concise reason\",\
+         \"nextPrompt\":\"only when the orchestrator should act next; omit for complete or audit-only\",\
+         \"findings\":[{{\"key\":\"stable-short-key\",\"severity\":\"error|warn|info\",\
+         \"title\":\"short headline\",\"detail\":\"what to fix\"}}]}}\n\
+         Use `continue` when the goal still needs work and the orchestrator should keep going, \
+         `nudge` when the human should review and stage a prompt, `halt` when something blocks \
+         progress, and `complete` when the goal is satisfied. Repeat still-open findings so they \
+         stay open; omit findings that are fixed. A malformed answer halts automatically."
+    )
+}
+
+/// Profile tool names with fail-closed defaults: bad JSON falls back to the read-only set,
+/// and an explicitly empty list denies every tool instead of admitting the whole catalog.
+pub fn resolve_allowed_tools(profile: &WatcherProfile) -> Vec<String> {
+    match serde_json::from_str::<Vec<String>>(profile.allowed_tools_json.trim()) {
+        Ok(list) => {
+            let mut out: Vec<String> = Vec::new();
+            for entry in list {
+                let name = entry.trim();
+                if name.is_empty() || out.iter().any(|existing| existing == name) {
+                    continue;
+                }
+                out.push(name.to_owned());
+            }
+            if out.is_empty() {
+                vec![NO_TOOLS_SENTINEL.to_owned()]
+            } else {
+                out
+            }
+        }
+        Err(_) => DEFAULT_WATCHER_TOOLS
+            .iter()
+            .map(|tool| (*tool).to_owned())
+            .collect(),
+    }
+}
+
 /// Owner key of one watcher's persistent assistant session in a project.
 pub fn session_owner(watcher_id: &str) -> String {
     format!("watcher:{}", watcher_id.trim())
 }
 
-/// Runs one manual check and persists its findings and scope state.
-pub fn run_manual_check(
+/// Persists one run's findings, resolving keys the run no longer reports.
+pub fn store_findings(
     store: &Store,
-    scope: &ScopeConfig,
-    profile: &WatcherProfile,
-) -> anyhow::Result<WatcherRun> {
-    let Some(root) = scope.project_root.as_deref() else {
-        anyhow::bail!("watchers require a stored project scope");
-    };
-    let findings = run_checks(store, Path::new(root), profile)?;
-    let verdict = verdict_for(profile, &findings);
+    scope_id: &str,
+    watcher_id: &str,
+    findings: &[WatcherFinding],
+) -> anyhow::Result<()> {
+    let keep: BTreeSet<&str> = findings.iter().map(|item| item.key.as_str()).collect();
+    for old in store.list_open_findings(scope_id, Some(watcher_id))? {
+        if !keep.contains(old.finding_key.as_str()) {
+            store.resolve_open_finding(scope_id, watcher_id, &old.finding_key)?;
+        }
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let rows: Vec<OpenFinding> = findings
         .iter()
         .map(|item| OpenFinding {
-            project_scope_id: scope.id.clone(),
-            watcher_id: profile.id.clone(),
+            project_scope_id: scope_id.to_owned(),
+            watcher_id: watcher_id.to_owned(),
             finding_key: item.key.clone(),
             severity: item.severity.clone(),
             title: item.title.clone(),
@@ -248,17 +605,413 @@ pub fn run_manual_check(
             resolved_at: None,
         })
         .collect();
-    store.upsert_open_findings(&scope.id, &profile.id, &rows)?;
-    // Enablement is per project; running a check implies the watcher is in use.
+    store.upsert_open_findings(scope_id, watcher_id, &rows)?;
+    Ok(())
+}
+
+/// Compact one-line status shown in the supervisor strip and settings list.
+fn finding_summary(verdict: &str, rationale: &str, findings: &[WatcherFinding]) -> String {
+    let text = if !rationale.trim().is_empty() {
+        rationale.trim().to_owned()
+    } else if let Some(first) = findings.first() {
+        first.title.clone()
+    } else {
+        String::new()
+    };
+    if text.is_empty() {
+        verdict.to_owned()
+    } else {
+        format!("{verdict}: {text}")
+    }
+}
+
+/// True when an automatic wake is allowed for an enabled watcher under its turn cap.
+pub fn auto_wake_allowed(profile: &WatcherProfile, state: Option<&WatcherScopeState>) -> bool {
+    let Some(state) = state else {
+        return false;
+    };
+    profile.enabled
+        && state.enabled
+        && state.consecutive_turns < profile.max_consecutive_turns.max(1)
+}
+
+/// Persists one completed verdict and advances the watcher scope state.
+fn persist_verdict(
+    store: &Store,
+    scope: &ScopeConfig,
+    profile: &WatcherProfile,
+    deterministic: &WatcherVerdict,
+    parsed: &WatcherVerdict,
+    session_id: Option<&str>,
+) -> anyhow::Result<WatcherRun> {
+    let combined = combine_verdict(profile, deterministic, parsed);
+    let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
+    store_findings(store, &scope.id, &profile.id, &combined.findings)?;
     store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
+    let turns = existing
+        .as_ref()
+        .map(|state| state.consecutive_turns)
+        .unwrap_or(0)
+        + 1;
+    let stored_session = session_id
+        .map(str::to_owned)
+        .or_else(|| existing.and_then(|state| state.last_session_id));
+    let last_finding = clip_chars(
+        &finding_summary(&combined.verdict, &combined.rationale, &combined.findings),
+        160,
+    );
+    store.record_watcher_scope_run(
+        &scope.id,
+        &profile.id,
+        stored_session.as_deref(),
+        turns,
+        Some(&last_finding),
+    )?;
     Ok(WatcherRun {
         ok: true,
-        verdict: verdict.verdict,
+        verdict: combined.verdict,
+        rationale: combined.rationale,
+        next_prompt: combined.next_prompt,
+        findings: combined.findings,
+        session_id: session_id.map(str::to_owned),
+    })
+}
+
+/// Records a fail-closed halt without running a model turn (blocked engine or turn limit).
+pub fn record_blocked_wake(
+    store: &Store,
+    scope: &ScopeConfig,
+    profile: &WatcherProfile,
+    key: &str,
+    title: &str,
+    rationale: &str,
+) -> anyhow::Result<WatcherRun> {
+    let deterministic_findings = match scope.project_root.as_deref() {
+        Some(root) => run_checks(store, Path::new(root), profile).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let blocked = finding(
+        "error",
+        key.to_owned(),
+        title.to_owned(),
+        rationale.to_owned(),
+    );
+    let findings = merge_findings(&deterministic_findings, &[blocked]);
+    let mut verdict = verdict_for(profile, &findings);
+    verdict.verdict = "halt".to_owned();
+    verdict.rationale = rationale.to_owned();
+    let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
+    store_findings(store, &scope.id, &profile.id, &findings)?;
+    store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
+    let session_id = existing
+        .as_ref()
+        .and_then(|state| state.last_session_id.clone());
+    let turns = existing
+        .as_ref()
+        .map(|state| state.consecutive_turns)
+        .unwrap_or(0);
+    let last_finding = clip_chars(
+        &finding_summary(&verdict.verdict, &verdict.rationale, &findings),
+        160,
+    );
+    store.record_watcher_scope_run(
+        &scope.id,
+        &profile.id,
+        session_id.as_deref(),
+        turns,
+        Some(&last_finding),
+    )?;
+    Ok(WatcherRun {
+        ok: true,
+        verdict: "halt".to_owned(),
         rationale: verdict.rationale,
         next_prompt: verdict.next_prompt,
         findings,
-        session_id: None,
+        session_id,
     })
+}
+
+/// Builds the bounded per-turn context: deterministic findings, prior open findings, goal.
+fn build_watcher_context(
+    store: &Store,
+    scope: &ScopeConfig,
+    root: &Path,
+    profile: &WatcherProfile,
+    trigger: &WatcherTrigger,
+    deterministic: &[WatcherFinding],
+) -> String {
+    let mut context = String::new();
+    let project = if scope.label.trim().is_empty() {
+        scope.id.as_str()
+    } else {
+        scope.label.trim()
+    };
+    context.push_str(&format!("Project: {project}\n"));
+    match trigger {
+        WatcherTrigger::Manual => {
+            context.push_str("Trigger: manual watcher check.\n");
+        }
+        WatcherTrigger::FinalSeal { answer } => {
+            context.push_str("Trigger: the latest orchestrator turn sealed clean (final).\n");
+            if !answer.trim().is_empty() {
+                context.push_str("Latest orchestrator final reply (excerpt):\n");
+                context.push_str(&clip_chars(answer.trim(), 4_000));
+                context.push('\n');
+            }
+        }
+    }
+    context.push_str("\nDeterministic check findings (zero-token, always included):\n");
+    if deterministic.is_empty() {
+        context.push_str("- none\n");
+    } else {
+        for item in deterministic {
+            context.push_str(&format!(
+                "- [{}] {}: {} ({})\n",
+                item.severity, item.title, item.detail, item.key
+            ));
+        }
+    }
+    if let Ok(open) = store.list_open_findings(&scope.id, Some(&profile.id)) {
+        if !open.is_empty() {
+            context.push_str(
+                "\nPreviously open findings for this watcher (repeat those still true):\n",
+            );
+            for item in open.iter().take(12) {
+                context.push_str(&format!(
+                    "- [{}] {}: {} ({})\n",
+                    item.severity, item.title, item.detail, item.finding_key
+                ));
+            }
+            if open.len() > 12 {
+                context.push_str(&format!("- …{} more open finding(s)\n", open.len() - 12));
+            }
+        }
+    }
+    if let Ok(counts) = store.annotation_counts(root) {
+        context.push_str(&format!("\nActive annotations: {}.\n", counts.active));
+    }
+    if let Ok(goal) = store.goal_context(root) {
+        let rendered = crate::agent::goal_context::render(&goal);
+        let rendered = rendered.trim();
+        if !rendered.is_empty() {
+            context.push('\n');
+            context.push_str(&clip_chars(rendered, 6_000));
+            context.push('\n');
+        }
+    }
+    context
+}
+
+/// Question archived in the watcher session; volatile details live in context only.
+fn watcher_question(trigger: &WatcherTrigger) -> String {
+    match trigger {
+        WatcherTrigger::Manual => {
+            "Manual watcher check: review the project state now and return the JSON verdict."
+                .to_owned()
+        }
+        WatcherTrigger::FinalSeal { .. } => {
+            "The orchestrator turn just sealed clean; review the project state and return the \
+             JSON verdict."
+                .to_owned()
+        }
+    }
+}
+
+/// Fail-closed verdict when the watcher model turn did not seal final.
+fn failed_turn_verdict(reason: &str, detail: &str) -> WatcherVerdict {
+    WatcherVerdict {
+        verdict: "halt".to_owned(),
+        next_prompt: None,
+        rationale: format!("Watcher turn ended with `{reason}`; halted for safety."),
+        findings: vec![finding(
+            "error",
+            TURN_FAILED_KEY.to_owned(),
+            "Watcher turn did not finish cleanly".to_owned(),
+            detail.to_owned(),
+        )],
+    }
+}
+
+/// Runs deterministic checks and one bounded read-only Built-in turn in the watcher session.
+pub fn wake_watcher(
+    deps: &WatcherWakeDeps,
+    scope: &ScopeConfig,
+    profile: &WatcherProfile,
+    trigger: WatcherTrigger,
+) -> anyhow::Result<WatcherRun> {
+    let Some(root) = scope.project_root.as_deref() else {
+        anyhow::bail!("watchers require a stored project scope");
+    };
+    let root_path = Path::new(root);
+    // Deterministic checks always run first and spend zero tokens.
+    let deterministic_findings = run_checks(&deps.store, root_path, profile)?;
+    let deterministic = verdict_for(profile, &deterministic_findings);
+    let question = watcher_question(&trigger);
+    let context = build_watcher_context(
+        &deps.store,
+        scope,
+        root_path,
+        profile,
+        &trigger,
+        &deterministic_findings,
+    );
+    let session_key = crate::session_scope_key(scope);
+    let owner = session_owner(&profile.id);
+    let session = deps
+        .store
+        .get_or_create_assistant_session_for_owner_with_defaults(
+            &session_key,
+            &owner,
+            deps.token_ceiling,
+            &deps.compaction_mode,
+        )?;
+    let user = deps.store.append_assistant_message(
+        &session.id,
+        "user",
+        &question,
+        "complete",
+        None,
+        None,
+    )?;
+    let placeholder = deps.store.append_assistant_message(
+        &session.id,
+        "assistant",
+        "",
+        "streaming",
+        None,
+        Some(&user.id),
+    )?;
+    let messages = deps
+        .store
+        .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
+    let ceiling = session.token_ceiling.max(1) as usize;
+    let layers = assistant_memory::build_layers(
+        &session,
+        &messages,
+        &session.culture_notes,
+        &[],
+        &context,
+        &[],
+        None,
+        &question,
+        user.seq,
+        ceiling,
+    );
+    // Standing instructions live in the ambient system slot, stable across turns.
+    let system = format!("{}\n\n{}", layers.system, standing_instructions(profile));
+    let now = chrono::Utc::now().to_rfc3339();
+    let agent_session = deps.store.register_agent_session(&AgentSession {
+        id: String::new(),
+        project_scope_id: scope.id.clone(),
+        session_kind: "watcher".to_owned(),
+        parent_session_id: None,
+        parent_action_id: None,
+        owner_key: Some(owner),
+        engine_id: "builtin".to_owned(),
+        external_session_id: None,
+        event_scope_id: format!("s{}", placeholder.seq),
+        label: profile.name.clone(),
+        interaction_mode: "supervised".to_owned(),
+        model: deps.model.clone(),
+        thinking: deps.thinking.clone(),
+        status: "running".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+    })?;
+    let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
+    let run_scope = format!("watcher:{}:s{}", profile.id, placeholder.seq);
+    let cancel = if run_root.is_empty() {
+        fnscope_agent::CancelToken::new()
+    } else {
+        deps.runs.begin(&run_root, &run_scope)
+    };
+    let input = crate::agent::run::TurnInput {
+        store: Arc::clone(&deps.store),
+        session_id: session.id.clone(),
+        assistant_seq: placeholder.seq,
+        scan_root: scope.scan_root.clone(),
+        terminal: Arc::clone(&deps.terminal),
+        mode: "plan".to_owned(),
+        access: "limited".to_owned(),
+        allowed_tools: resolve_allowed_tools(profile),
+        read_only: true,
+        tool_mode: "code".to_owned(),
+        backend: Arc::clone(&deps.backend),
+        system,
+        history: layers.history,
+        context,
+        question: question.clone(),
+        image: None,
+        cancel: cancel.clone(),
+        rescan: deps.rescan.clone(),
+        project_scope_id: scope.id.clone(),
+    };
+    let ran = crate::agent::run::run_turn_with_ui(input, deps.ui.clone());
+    if !run_root.is_empty() {
+        deps.runs.end(&run_root, &run_scope, &cancel);
+    }
+    let result = match ran {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = deps.store.update_agent_session(
+                &scope.id,
+                &agent_session.id,
+                Some("failed"),
+                None,
+                None,
+                None,
+            );
+            let text = format!("watcher turn failed: {error}");
+            let _ = deps.store.update_assistant_message(
+                &session.id,
+                placeholder.seq,
+                "interrupted",
+                Some(&text),
+                None,
+            );
+            let parsed = failed_turn_verdict("error", &text);
+            return persist_verdict(
+                &deps.store,
+                scope,
+                profile,
+                &deterministic,
+                &parsed,
+                Some(&agent_session.id),
+            );
+        }
+    };
+    let session_status = match result.reason {
+        "final" => "completed",
+        "cancelled" => "cancelled",
+        _ => "failed",
+    };
+    deps.store.update_agent_session(
+        &scope.id,
+        &agent_session.id,
+        Some(session_status),
+        None,
+        None,
+        None,
+    )?;
+    let parsed = if result.reason == "final" {
+        parse_verdict(&result.answer, profile)
+    } else {
+        failed_turn_verdict(
+            result.reason,
+            &format!(
+                "The watcher model turn sealed with reason `{}` instead of final; no verdict was accepted.",
+                result.reason
+            ),
+        )
+    };
+    persist_verdict(
+        &deps.store,
+        scope,
+        profile,
+        &deterministic,
+        &parsed,
+        Some(&agent_session.id),
+    )
 }
 
 /// Request body shared by profile create and update.
@@ -402,5 +1155,163 @@ mod tests {
         let clean = verdict_for(&profile("nudge"), &[]);
         assert_eq!(clean.verdict, "complete");
         assert_eq!(clean.next_prompt, None);
+    }
+
+    #[test]
+    fn parse_verdict_reads_json_inside_prose_and_fences() {
+        let answered = parse_verdict(
+            "Done reviewing.\n```json\n{\"verdict\":\"continue\",\"rationale\":\"Goal still open\",\
+             \"nextPrompt\":\"Finish the ledger\",\"findings\":[{\"title\":\"Missing edge\",\
+             \"severity\":\"warning\",\"detail\":\"Draft has no edge\"}]}\n```",
+            &profile("nudge"),
+        );
+        assert_eq!(answered.verdict, "continue");
+        assert_eq!(answered.rationale, "Goal still open");
+        assert_eq!(answered.next_prompt.as_deref(), Some("Finish the ledger"));
+        assert_eq!(answered.findings.len(), 1);
+        assert_eq!(answered.findings[0].severity, "warn");
+        assert_eq!(answered.findings[0].title, "Missing edge");
+        assert!(answered.findings[0].key.starts_with("llm-"));
+    }
+
+    #[test]
+    fn parse_verdict_malformed_answer_fails_closed_as_halt() {
+        let prose = "I think things look fine, keep going!";
+        let verdict = parse_verdict(prose, &profile("nudge"));
+        assert_eq!(verdict.verdict, "halt");
+        assert_eq!(verdict.rationale, prose);
+        assert_eq!(verdict.next_prompt, None);
+        assert_eq!(verdict.findings.len(), 1);
+        assert_eq!(verdict.findings[0].key, MALFORMED_VERDICT_KEY);
+        assert_eq!(verdict.findings[0].severity, "error");
+
+        let bad_verdict = parse_verdict("{\"verdict\":\"shipit\"}", &profile("nudge"));
+        assert_eq!(bad_verdict.verdict, "halt");
+        assert_eq!(bad_verdict.rationale, "{\"verdict\":\"shipit\"}");
+        assert_eq!(bad_verdict.findings[0].key, MALFORMED_VERDICT_KEY);
+    }
+
+    #[test]
+    fn parse_verdict_suppresses_prompts_for_audit_and_complete() {
+        let raw = "{\"verdict\":\"nudge\",\"rationale\":\"fix\",\"nextPrompt\":\"Do it\"}";
+        let audit = parse_verdict(raw, &profile("audit_only"));
+        assert_eq!(audit.verdict, "nudge");
+        assert_eq!(audit.next_prompt, None);
+
+        let complete = parse_verdict(
+            "{\"verdict\":\"complete\",\"rationale\":\"done\",\"nextPrompt\":\"No more\"}",
+            &profile("nudge"),
+        );
+        assert_eq!(complete.verdict, "complete");
+        assert_eq!(complete.next_prompt, None);
+    }
+
+    #[test]
+    fn parse_verdict_keys_unkeyed_findings_stably_and_drops_untitled() {
+        let raw = "{\"verdict\":\"nudge\",\"findings\":[{\"title\":\"Broken schema\",\
+                   \"severity\":\"high\"},{\"title\":\"Broken schema\"},{\"title\":\"\"},\
+                   {\"key\":\"custom\",\"title\":\"Dangling edge\",\"severity\":\"info\"}]}";
+        let first = parse_verdict(raw, &profile("nudge"));
+        let second = parse_verdict(raw, &profile("nudge"));
+        assert_eq!(first.findings.len(), 2);
+        assert_eq!(first.findings[0].key, second.findings[0].key);
+        assert_eq!(first.findings[0].severity, "error");
+        assert_eq!(first.findings[1].key, "custom");
+        assert_eq!(first.findings[1].severity, "info");
+    }
+
+    #[test]
+    fn combine_verdict_lets_deterministic_blockers_win() {
+        let deterministic = verdict_for(
+            &profile("nudge"),
+            &[finding(
+                "error",
+                "schema-empty:x".to_owned(),
+                "Empty".to_owned(),
+                "Add fields".to_owned(),
+            )],
+        );
+        let parsed = parse_verdict(
+            "{\"verdict\":\"continue\",\"rationale\":\"all good\",\"nextPrompt\":\"Go\"}",
+            &profile("nudge"),
+        );
+        let combined = combine_verdict(&profile("nudge"), &deterministic, &parsed);
+        assert_eq!(combined.verdict, "halt");
+        assert!(combined.rationale.contains("Empty schema") || combined.rationale.contains("fix"));
+        assert_eq!(combined.findings.len(), 1);
+        assert!(combined.next_prompt.is_some(), "halt still stages a digest");
+    }
+
+    #[test]
+    fn combine_verdict_keeps_model_nudge_with_staged_fallback_prompt() {
+        let deterministic = verdict_for(&profile("nudge"), &[]);
+        let parsed = parse_verdict(
+            "{\"verdict\":\"nudge\",\"rationale\":\"the goal has one open question\"}",
+            &profile("nudge"),
+        );
+        let combined = combine_verdict(&profile("nudge"), &deterministic, &parsed);
+        assert_eq!(combined.verdict, "nudge");
+        assert!(combined
+            .next_prompt
+            .as_deref()
+            .unwrap_or("")
+            .contains("Goal Conductor"));
+    }
+
+    #[test]
+    fn allowed_tools_fail_closed_on_empty_and_bad_json() {
+        let mut watcher = profile("nudge");
+        watcher.allowed_tools_json = "[]".to_owned();
+        assert_eq!(
+            resolve_allowed_tools(&watcher),
+            vec![NO_TOOLS_SENTINEL.to_owned()],
+            "explicitly empty must not admit the whole catalog"
+        );
+        watcher.allowed_tools_json = "not json".to_owned();
+        assert_eq!(
+            resolve_allowed_tools(&watcher).len(),
+            DEFAULT_WATCHER_TOOLS.len()
+        );
+        watcher.allowed_tools_json = "[\" goal.get \",\"goal.get\",\"annotation.list\"]".to_owned();
+        assert_eq!(
+            resolve_allowed_tools(&watcher),
+            vec!["goal.get".to_owned(), "annotation.list".to_owned()]
+        );
+    }
+
+    #[test]
+    fn auto_wake_requires_enabled_state_and_remaining_turns() {
+        let mut watcher = profile("nudge");
+        watcher.max_consecutive_turns = 2;
+        let mut state = WatcherScopeState {
+            project_scope_id: "p".to_owned(),
+            watcher_id: watcher.id.clone(),
+            enabled: true,
+            last_session_id: None,
+            consecutive_turns: 1,
+            last_finding: None,
+            updated_at: String::new(),
+        };
+        assert!(!auto_wake_allowed(&watcher, None));
+        assert!(auto_wake_allowed(&watcher, Some(&state)));
+        state.consecutive_turns = 2;
+        assert!(!auto_wake_allowed(&watcher, Some(&state)));
+        state.consecutive_turns = 0;
+        state.enabled = false;
+        assert!(!auto_wake_allowed(&watcher, Some(&state)));
+        state.enabled = true;
+        watcher.enabled = false;
+        assert!(!auto_wake_allowed(&watcher, Some(&state)));
+    }
+
+    #[test]
+    fn standing_instructions_carry_role_profile_rules_and_contract() {
+        let mut watcher = profile("nudge");
+        watcher.instructions = "Watch the goal until it is verified.".to_owned();
+        let text = standing_instructions(&watcher);
+        assert!(text.contains("Goal Conductor"));
+        assert!(text.contains("Watch the goal until it is verified."));
+        assert!(text.contains("\"verdict\""));
+        assert!(text.contains("malformed answer halts automatically"));
     }
 }

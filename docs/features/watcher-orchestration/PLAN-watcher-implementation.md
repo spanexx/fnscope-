@@ -95,7 +95,7 @@ watcher keeps the graph truthful and supplies presence signals.
   contract §28.1a/§53 updated, 94 store + 455 server tests pass at that commit
   (95 store tests after Phase 0.6).
 
-## Phase 2 - Watcher LLM wake, Built-in engine
+## Phase 2 - Watcher LLM wake, Built-in engine - DONE
 
 - Files: `crates/fnscope-server/src/watchers.rs` (run one turn through
   `agent::run` in `plan` mode with the profile engine/model/thinking and the
@@ -108,6 +108,11 @@ watcher keeps the graph truthful and supplies presence signals.
 - Gate: one wake per sealed final turn; `maxConsecutiveTurns` enforced; no wake
   on cancel/error; findings survive reload; a scripted-backend test plus a live
   browser check.
+- Implemented: deterministic `run_checks` first then bounded Built-in wake with
+  `plan`/`limited`/read-only/allowlist, persistent `watcher:<id>` assistant and
+  agent sessions, findings route, wake only on clean final, non-builtin/missing
+  backend fail closed, UI persisted findings and `nextPrompt`-only staging;
+  contract §53 updated, drift D-74 resolved.
 
 ## Phase 3 - OpenCode isolation
 

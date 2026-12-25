@@ -26,7 +26,7 @@ const LIST_HINT: &str =
     "Use: fnscope tool describe <name...> | fnscope tool call <name> --json '<json>|@file|-'";
 
 /// Longest tool summary in the compact list; keeps the full catalog under 3,000 chars.
-const SUMMARY_MAX: usize = 22;
+const SUMMARY_MAX: usize = 21;
 
 /// Longest description printed by `tool describe`.
 const DESCRIBE_MAX: usize = 240;

@@ -965,6 +965,17 @@ export interface WatcherFinding {
   detail: string;
 }
 
+/** One open finding from `GET /api/scopes/{id}/findings`. */
+export interface ScopeFinding extends WatcherFinding {
+  watcherId: string;
+  createdAt: string;
+}
+
+/** Body of `GET /api/scopes/{id}/findings`. */
+export interface ScopeFindingsResponse {
+  findings: ScopeFinding[];
+}
+
 /** One watcher profile as the server returns it (camelCase view). */
 export interface WatcherProfileView {
   id: string;

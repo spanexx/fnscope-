@@ -5,6 +5,7 @@
  * without a DOM.
  */
 import type {
+  ScopeFinding,
   WatcherFinding,
   WatcherMode,
   WatcherRunResponse,
@@ -114,51 +115,51 @@ export function findingSummary(findings: WatcherFinding[]): {
   return summary;
 }
 
-/** Most findings one digest lists; the summary line still reports the rest. */
-const DIGEST_FINDING_LIMIT = 3;
-
-/** `1 warning` vs `2 warnings`; the digest is read by a human. */
-function countLabel(count: number, singular: string): string {
-  return `${count} ${singular}${count === 1 ? '' : 's'}`;
-}
-
-/** Errors first, then warnings, then info; stable for equal severities. */
-function severityRank(severity: WatcherFinding['severity']): number {
-  if (severity === 'error') return 0;
-  if (severity === 'warn') return 1;
-  return 2;
+/**
+ * Whether the Stage action may fill the composer. Only a watcher-authored
+ * next prompt is stageable; complete and audit-only runs carry none, and the
+ * human still sends the staged text explicitly.
+ */
+export function canStageWatcherRun(run: WatcherRunResponse | undefined): boolean {
+  if (!run || run.verdict === 'complete') return false;
+  return Boolean((run.nextPrompt ?? '').trim());
 }
 
 /**
- * Text the Stage action puts in the composer. A watcher-authored next prompt
- * wins; otherwise the digest names the verdict, the rationale and the worst
- * findings so the human can still act. It is never sent automatically.
+ * Text the Stage action puts in the composer; empty when the run carries no
+ * next prompt. It is never sent automatically.
  */
 export function stagedWatcherPrompt(run: WatcherRunResponse): string {
-  const next = (run.nextPrompt ?? '').trim();
-  if (next) return next;
+  if (!canStageWatcherRun(run)) return '';
+  return (run.nextPrompt ?? '').trim();
+}
 
-  const rationale = (run.rationale ?? '').trim();
-  const label = watcherVerdictLabel(run.verdict);
-  const lines = [rationale ? `Watcher check \u00b7 ${label}: ${rationale}` : `Watcher check \u00b7 ${label}`];
+/** Groups persisted open findings by watcher for the supervisor strip. */
+export function groupFindingsByWatcher(
+  findings: ScopeFinding[]
+): Record<string, WatcherFinding[]> {
+  const grouped: Record<string, WatcherFinding[]> = {};
+  for (const finding of findings) {
+    const watcherId = finding.watcherId.trim();
+    if (!watcherId) continue;
+    const row: WatcherFinding = {
+      key: finding.key,
+      severity: finding.severity,
+      title: finding.title,
+      detail: finding.detail,
+    };
+    (grouped[watcherId] ??= []).push(row);
+  }
+  return grouped;
+}
 
-  const findings = [...(run.findings ?? [])].sort(
-    (left, right) =>
-      severityRank(left.severity) - severityRank(right.severity) ||
-      left.title.localeCompare(right.title)
-  );
-  const summary = findingSummary(findings);
-  if (summary.errors || summary.warnings || summary.infos) {
-    lines.push(
-      `Findings \u00b7 ${countLabel(summary.errors, 'error')}, ${countLabel(summary.warnings, 'warning')}, ${countLabel(summary.infos, 'info')}`
-    );
-  }
-  for (const finding of findings.slice(0, DIGEST_FINDING_LIMIT)) {
-    lines.push(
-      `- [${finding.severity}] ${finding.title}${finding.detail ? `: ${finding.detail}` : ''}`
-    );
-  }
-  return lines.join('\n');
+/** A fresh manual run wins over stored findings loaded before the run. */
+export function watcherDisplayFindings(
+  run: WatcherRunResponse | undefined,
+  stored: WatcherFinding[] | undefined
+): WatcherFinding[] {
+  if (run) return run.findings ?? [];
+  return stored ?? [];
 }
 
 /** Human label for one watcher mode. */

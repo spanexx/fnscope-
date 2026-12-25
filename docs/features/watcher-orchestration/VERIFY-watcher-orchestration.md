@@ -67,3 +67,30 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
 `ok: true` on loopback port 62460. `bash scripts/check-surfaces.sh` ->
 `SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources
 1b3d58185e06e744`. This delivery covers the whole stack (#63 -> #64 -> #66 -> #67).
+
+## Phase 2 evidence (feature/watcher-hardening, 2026-12-25)
+
+- `cargo test -p fnscope-store --lib delete_agent_session_by_owner_is_scoped_to_project_and_owner`
+  -> pass (owner and project scoping, idempotent missing row).
+- `cargo test -p fnscope-server --lib watcher_ -- --test-threads=1` -> 6 passed:
+  - `watcher_wakes_once_after_clean_final_and_findings_survive_reload`: one main turn
+    plus one watcher wake after clean final; standing instructions in the system slot;
+    human ask resets streak; `watcher:<id>` agent and assistant sessions persisted with
+    `complete` message; `GET /api/scopes/{id}/findings?watcher=` filters by watcher;
+    a fresh store handle reloads the same open findings.
+  - `watchers::tests::watcher_session_owner_is_namespaced_and_trimmed`.
+  - `watcher_turn_limit_blocks_automatic_wake_without_calling_model`: no model call at
+    cap, `watcher-turn-limit` error finding, streak not incremented.
+  - `watcher_blocked_engine_and_missing_model_fail_closed`: OpenCode profile and
+    missing backend return `halt` + `watcher-engine-blocked` /
+    `watcher-model-unavailable` with no model call and no session.
+  - `watcher_malformed_or_failed_turn_halts_and_reset_clears_sessions`: malformed reply
+    and provider error halt with typed findings; reset deletes the watcher's assistant
+    and agent sessions, clears state and leaves another watcher's session untouched.
+  - `watcher_wake_denies_mutating_tools_even_when_named_in_the_allowlist`: a write tool
+    attempt under plan/limited/read-only is denied, no file is written, and the turn
+    finishes with its verdict.
+- `ui` tests (run from a Windows temp copy with the repo's `node_modules`): 196 passed,
+  0 failed; `scripts/check-ui.mjs --source` pass; `dist/` rebuilt with stamp
+  `fafa8892729c75e4`.
+- Contract §53 updated; drift D-74 resolved; PLAN/IMPL updated.

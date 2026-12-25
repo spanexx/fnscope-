@@ -3128,21 +3128,41 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
   `POST .../run`, `POST .../reset`. Reset clears the scope state and deletes the persistent
   `watcher:<id>` assistant session for the project when one exists.
-- The run is deterministic and spends no model call: it checks empty schemas,
-  dangling schema relations, draft edges to unknown targets, unreviewed graph changes
-  and active annotations, stores findings in `open_findings`, enables the watcher for
-  the project and returns
+- `GET /api/scopes/{id}/findings` (optional `?watcher=<id>`) lists unresolved findings
+  newest first as `{ findings: [{ watcherId, key, severity, title, detail, createdAt }] }`.
+  Unknown scopes return 404; a server without a store returns an empty list.
+- The run always starts with zero-token deterministic checks (empty schemas, dangling
+  schema relations, draft edges to unknown targets, unreviewed graph changes, active
+  annotations). When a Built-in model backend is configured it then spends one bounded
+  LLM turn and returns
   `{ ok, verdict, rationale, nextPrompt?, findings: [{key,severity,title,detail}],
-  sessionId? }`. Verdict is `halt` with any error finding, `nudge` with any other
-  finding, else `complete`; `nextPrompt` is staged for the composer and is suppressed
-  for `audit_only` mode. Nothing is ever sent automatically.
+  sessionId? }`; without a backend, or on a non-`builtin` engine, the wake fails closed
+  as `halt` with a `watcher-model-unavailable` / `watcher-engine-blocked` finding and no
+  model call. Verdict is `halt` with any error finding (or a malformed model reply,
+  recorded as `watcher-malformed-verdict`), `nudge` with any other finding, else `complete`; `nextPrompt`
+  is staged for the composer and is suppressed for `audit_only` mode. Nothing is ever
+  sent automatically.
+- The LLM turn runs through `agent::run` in `plan` mode, `limited` access, hard
+  read-only and the profile allowlist (empty allowlist resolves to a no-tools sentinel
+  rather than "allow all"), in the persistent `watcher:<id>` session keyed by
+  `(scope_id, owner_key, engine_id)`, with standing instructions in the ambient system
+  slot. The mapped `watcher:<id>` `agent_sessions` row is created/updated, `session_id`
+  is returned and stored on the scope state, and reset deletes both its assistant and
+  agent sessions. A failed turn halts with a `watcher-turn-failed` finding and never wakes
+  again recursively.
+- A watcher is woken automatically only after a main turn seals clean with
+  `ScopeSealed { reason: "final" }`; cancellation, error, step limit and `session.idle`
+  never wake it. `maxConsecutiveTurns` bounds automatic wakes (a blocked wake records
+  `watcher-turn-limit` without calling the model and without counting a turn); human activity
+  resets the streak. Only `builtin` watchers can run; OpenCode watcher isolation is
+  deferred (D-75).
 - UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
   locked, reset session) and a supervisor strip with Run check now, verdict/findings
-  and Stage prompt.
-- The LLM watcher wake in an isolated persistent session, presence-aware countdown,
-  auto-continue dispatch and multi-watcher veto are the next item; the read-only
-  policy for that wake is plan mode plus limited access, with the session's hard
-  read-only flag and profile allowlist enforced by `ServerPermission` (§32).
+  loaded from `GET .../findings` so they survive reload, the `continue` verdict, and a
+  Stage action enabled only when a non-empty `nextPrompt` exists (`complete` and
+  `audit_only` never stage; nothing auto-sends).
+- Presence-aware countdown, auto-continue dispatch and multi-watcher veto are the next
+  phases.
 
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 

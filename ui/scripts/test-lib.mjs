@@ -272,8 +272,11 @@ const {
 const {
   MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
+  canStageWatcherRun,
   findingSummary,
+  groupFindingsByWatcher,
   stagedWatcherPrompt,
+  watcherDisplayFindings,
   watcherModeLabel,
   watcherVerdictLabel,
   watcherVerdictTone,
@@ -435,7 +438,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchAiSettings, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher, saveAiSettings } = await bundle(
+const { applyBlueprintPatch, fetchAiSettings, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher, saveAiSettings } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -6312,41 +6315,82 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   assert.deepEqual(findingSummary(findings), { errors: 2, warnings: 1, infos: 1 });
   assert.deepEqual(findingSummary([]), { errors: 0, warnings: 0, infos: 0 });
 
-  const digest = stagedWatcherPrompt({
+  // Only a watcher-authored next prompt is stageable; halt without nextPrompt stays put.
+  const haltRun = {
     ok: true,
     verdict: 'halt',
     rationale: 'Two blocking issues',
     findings,
-  });
-  const lines = digest.split('\n');
-  assert.equal(lines[0], 'Watcher check \u00b7 Halt: Two blocking issues');
-  assert.equal(lines[1], 'Findings \u00b7 2 errors, 1 warning, 1 info');
-  // Errors rank first and the digest caps at three finding lines.
-  assert.equal(lines.length, 5);
-  assert.equal(lines[2], '- [error] Dangling relation: Order -> Missing');
-  assert.equal(lines[3], '- [error] Unknown target: draft edge');
-  assert.equal(lines[4], '- [warn] Empty schema: Wallet has no fields');
-
+  };
+  assert.equal(canStageWatcherRun(haltRun), false);
+  assert.equal(stagedWatcherPrompt(haltRun), '');
+  assert.equal(canStageWatcherRun(undefined), false);
   assert.equal(
-    stagedWatcherPrompt({
-      ok: true,
-      verdict: 'nudge',
-      rationale: 'Tighten the relation',
-      nextPrompt: '  Fix the dangling relation first  ',
-      findings: [],
-    }),
-    'Fix the dangling relation first'
-  );
-  assert.equal(
-    stagedWatcherPrompt({
+    canStageWatcherRun({
       ok: true,
       verdict: 'complete',
-      rationale: '',
+      rationale: 'done',
+      nextPrompt: '  should not stage  ',
+      findings: [],
+    }),
+    false,
+    'complete never stages even if a prompt slipped through'
+  );
+  const nudgeRun = {
+    ok: true,
+    verdict: 'nudge',
+    rationale: 'Tighten the relation',
+    nextPrompt: '  Fix the dangling relation first  ',
+    findings: [],
+  };
+  assert.equal(canStageWatcherRun(nudgeRun), true);
+  assert.equal(stagedWatcherPrompt(nudgeRun), 'Fix the dangling relation first');
+  assert.equal(
+    canStageWatcherRun({
+      ok: true,
+      verdict: 'continue',
+      rationale: 'goal still open',
       nextPrompt: '   ',
       findings: [],
     }),
-    'Watcher check \u00b7 Complete'
+    false
   );
+
+  const scopeFindings = [
+    {
+      watcherId: 'w1',
+      key: 'k1',
+      severity: 'error',
+      title: 'Open error',
+      detail: 'fix me',
+      createdAt: '2026-12-25T00:00:00Z',
+    },
+    {
+      watcherId: 'w2',
+      key: 'k2',
+      severity: 'warn',
+      title: 'Other watcher',
+      detail: '',
+      createdAt: '2026-12-25T00:00:00Z',
+    },
+    {
+      watcherId: ' ',
+      key: 'k3',
+      severity: 'info',
+      title: 'Dropped',
+      detail: '',
+      createdAt: '',
+    },
+  ];
+  const grouped = groupFindingsByWatcher(scopeFindings);
+  assert.deepEqual(Object.keys(grouped).sort(), ['w1', 'w2']);
+  assert.deepEqual(grouped.w1, [
+    { key: 'k1', severity: 'error', title: 'Open error', detail: 'fix me' },
+  ]);
+  const stored = grouped.w1;
+  assert.deepEqual(watcherDisplayFindings(undefined, stored), stored);
+  assert.deepEqual(watcherDisplayFindings(undefined, undefined), []);
+  assert.deepEqual(watcherDisplayFindings(haltRun, stored), findings);
 
   // The default allowlist is read-only; a mutating tool can never be granted.
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.read_file'));
@@ -6408,6 +6452,20 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
         { key: '', title: 'drop' },
       ],
     },
+    {
+      findings: [
+        {
+          watcherId: 'w1',
+          key: 'k1',
+          severity: 'error',
+          title: 'Persisted finding',
+          detail: 'still open',
+          createdAt: '2026-12-25T00:00:00Z',
+        },
+        { watcherId: '', key: 'drop-no-watcher', severity: 'info', title: 'Drop' },
+        { watcherId: 'w1', key: '', severity: 'info', title: 'Drop no key' },
+      ],
+    },
   ];
   globalThis.fetch = async (url, init) => {
     calls.push([String(url), init?.method ?? 'GET']);
@@ -6438,10 +6496,19 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
       [['k1', 'info']]
     );
 
+    const findings = await fetchScopeFindings({ id: 'project-1', compatibility: false });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].watcherId, 'w1');
+    assert.equal(findings[0].key, 'k1');
+    assert.equal(findings[0].severity, 'error');
+    assert.equal(findings[0].title, 'Persisted finding');
+    assert.equal(findings[0].createdAt, '2026-12-25T00:00:00Z');
+
     assert.deepEqual(calls, [
       ['/api/watchers', 'GET'],
       ['/api/scopes/project-1/watchers', 'GET'],
       ['/api/scopes/project-1/watchers/w1/run', 'POST'],
+      ['/api/scopes/project-1/findings', 'GET'],
     ]);
   } finally {
     globalThis.fetch = original;

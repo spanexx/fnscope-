@@ -3973,6 +3973,20 @@ impl Store {
         Ok(stored)
     }
 
+    /// Deletes one project's agent session row for an owner key, when it exists.
+    pub fn delete_agent_session_by_owner(
+        &self,
+        project_scope_id: &str,
+        owner_key: &str,
+    ) -> Result<bool> {
+        let connection = self.lock();
+        let deleted = connection.execute(
+            "DELETE FROM agent_sessions WHERE project_scope_id = ?1 AND owner_key = ?2",
+            params![project_scope_id, owner_key],
+        )?;
+        Ok(deleted > 0)
+    }
+
     /// Lists a project's sessions with the main session first, then created_at ascending.
     pub fn list_agent_sessions(&self, project_scope_id: &str) -> Result<Vec<AgentSession>> {
         let connection = self.lock();
@@ -4226,6 +4240,58 @@ impl Store {
                  last_finding = NULL,
                  updated_at = excluded.updated_at",
             params![project_scope_id, watcher_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records one executed watcher turn in a project without changing enablement.
+    ///
+    /// Creates the state row enabled when it is absent; an existing row keeps its
+    /// enabled flag and only refreshes the mapped session, counter and last finding.
+    pub fn record_watcher_scope_run(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        last_session_id: Option<&str>,
+        consecutive_turns: i64,
+        last_finding: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "INSERT INTO watcher_scope_state
+                 (project_scope_id, watcher_id, enabled, last_session_id,
+                  consecutive_turns, last_finding, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_scope_id, watcher_id) DO UPDATE SET
+                 last_session_id = excluded.last_session_id,
+                 consecutive_turns = excluded.consecutive_turns,
+                 last_finding = excluded.last_finding,
+                 updated_at = excluded.updated_at",
+            params![
+                project_scope_id,
+                watcher_id,
+                last_session_id,
+                consecutive_turns,
+                last_finding,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Resets every watcher's consecutive-turn counter for one project.
+    ///
+    /// A human turn starts a fresh run streak, so `max_consecutive_turns` only
+    /// caps automatic continuations that happened without human activity.
+    pub fn reset_watcher_turns_for_project(&self, project_scope_id: &str) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "UPDATE watcher_scope_state
+             SET consecutive_turns = 0, updated_at = ?2
+             WHERE project_scope_id = ?1 AND consecutive_turns != 0",
+            params![project_scope_id, now],
         )?;
         Ok(())
     }
@@ -13940,6 +14006,150 @@ mod tests {
         assert_eq!(created.consecutive_turns, 0);
         assert_eq!(created.last_finding, None);
         assert!(!created.updated_at.is_empty());
+    }
+
+    #[test]
+    fn record_watcher_scope_run_tracks_session_counter_and_finding() {
+        let dir = TestDir::new("watcher-scope-record");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .record_watcher_scope_run(
+                "/projects/one",
+                "wat_a",
+                Some("fs_wat"),
+                2,
+                Some("nudge: fix"),
+            )
+            .expect("record new row");
+        let created = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get")
+            .expect("row");
+        assert!(
+            created.enabled,
+            "a recorded run implies the watcher is in use"
+        );
+        assert_eq!(created.last_session_id.as_deref(), Some("fs_wat"));
+        assert_eq!(created.consecutive_turns, 2);
+        assert_eq!(created.last_finding.as_deref(), Some("nudge: fix"));
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_a", false)
+            .expect("disable");
+        store
+            .record_watcher_scope_run(
+                "/projects/one",
+                "wat_a",
+                Some("fs_wat2"),
+                3,
+                Some("halt: broken"),
+            )
+            .expect("record existing row");
+        let updated = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get updated")
+            .expect("row");
+        assert!(
+            !updated.enabled,
+            "recording a run must not re-enable a disabled row"
+        );
+        assert_eq!(updated.last_session_id.as_deref(), Some("fs_wat2"));
+        assert_eq!(updated.consecutive_turns, 3);
+        assert_eq!(updated.last_finding.as_deref(), Some("halt: broken"));
+    }
+
+    #[test]
+    fn reset_watcher_turns_clears_only_one_project_and_keeps_sessions() {
+        let dir = TestDir::new("watcher-scope-turns");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .record_watcher_scope_run("/projects/one", "wat_a", Some("fs_a"), 4, Some("f"))
+            .expect("seed a");
+        store
+            .record_watcher_scope_run("/projects/one", "wat_b", Some("fs_b"), 2, Some("g"))
+            .expect("seed b");
+        store
+            .record_watcher_scope_run("/projects/two", "wat_a", Some("fs_c"), 5, Some("h"))
+            .expect("seed other project");
+
+        store
+            .reset_watcher_turns_for_project("/projects/one")
+            .expect("reset turns");
+        let a = store
+            .get_watcher_scope_state("/projects/one", "wat_a")
+            .expect("get a")
+            .expect("row a");
+        assert_eq!(a.consecutive_turns, 0);
+        assert_eq!(a.last_session_id.as_deref(), Some("fs_a"));
+        assert_eq!(a.last_finding.as_deref(), Some("f"));
+        assert!(a.enabled);
+        let other = store
+            .get_watcher_scope_state("/projects/two", "wat_a")
+            .expect("get other")
+            .expect("row other");
+        assert_eq!(
+            other.consecutive_turns, 5,
+            "another project keeps its counter"
+        );
+    }
+
+    #[test]
+    fn delete_agent_session_by_owner_is_scoped_to_project_and_owner() {
+        let dir = TestDir::new("watcher-delete-agent-session");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let row = |project: &str, owner: &str| AgentSession {
+            id: String::new(),
+            project_scope_id: project.to_owned(),
+            session_kind: "watcher".to_owned(),
+            parent_session_id: None,
+            parent_action_id: None,
+            owner_key: Some(owner.to_owned()),
+            engine_id: "builtin".to_owned(),
+            external_session_id: None,
+            event_scope_id: "s1".to_owned(),
+            label: "Watcher".to_owned(),
+            interaction_mode: "supervised".to_owned(),
+            model: None,
+            thinking: None,
+            status: "idle".to_owned(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let first = store
+            .register_agent_session(&row("/projects/one", "watcher:wat_a"))
+            .expect("first session");
+        let other_owner = store
+            .register_agent_session(&row("/projects/one", "watcher:wat_b"))
+            .expect("other owner");
+        let other_project = store
+            .register_agent_session(&row("/projects/two", "watcher:wat_a"))
+            .expect("other project");
+
+        assert_eq!(
+            store
+                .delete_agent_session_by_owner("/projects/one", "watcher:wat_a")
+                .expect("delete"),
+            true
+        );
+        assert!(store
+            .get_agent_session("/projects/one", &first.id)
+            .expect("read deleted")
+            .is_none());
+        assert!(store
+            .get_agent_session("/projects/one", &other_owner.id)
+            .expect("read other owner")
+            .is_some());
+        assert!(store
+            .get_agent_session("/projects/two", &other_project.id)
+            .expect("read other project")
+            .is_some());
+        assert_eq!(
+            store
+                .delete_agent_session_by_owner("/projects/one", "watcher:wat_a")
+                .expect("delete again"),
+            false,
+            "a missing row is not an error"
+        );
     }
 
     #[test]

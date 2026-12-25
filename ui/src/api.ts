@@ -49,6 +49,7 @@ import type {
   TerminalSessionView,
   TerminalStatus,
   ToolManifestEntry,
+  ScopeFinding,
   WatcherFinding,
   WatcherMode,
   WatcherProfileListResponse,
@@ -1307,6 +1308,41 @@ function normalizeWatcherFinding(raw: unknown): WatcherFinding | null {
   const severity: WatcherFinding['severity'] =
     raw.severity === 'error' ? 'error' : raw.severity === 'warn' ? 'warn' : 'info';
   return { key, severity, title, detail: asString(raw.detail) };
+}
+
+/** Keeps one persisted open finding; rows without a watcher, key or title drop. */
+function normalizeScopeFinding(raw: unknown): ScopeFinding | null {
+  const base = normalizeWatcherFinding(raw);
+  if (!base || !isRecord(raw)) return null;
+  const watcherId = asString(raw.watcherId).trim();
+  if (!watcherId) return null;
+  return {
+    ...base,
+    watcherId,
+    createdAt: asString(raw.createdAt),
+  };
+}
+
+/** Lists unresolved watcher findings for one project, optionally one watcher. */
+export async function fetchScopeFindings(
+  scope: ScopeDescriptor,
+  watcherId?: string,
+  signal?: AbortSignal
+): Promise<ScopeFinding[]> {
+  if (scope.compatibility) return [];
+  const query = watcherId ? `?watcher=${encodeURIComponent(watcherId)}` : '';
+  const url = `${SCOPES_URL}/${encodeURIComponent(scope.id)}/findings${query}`;
+  try {
+    const raw = await requestJson(url, { signal });
+    const entries = isRecord(raw) && Array.isArray(raw.findings) ? raw.findings : [];
+    return entries
+      .map(normalizeScopeFinding)
+      .filter((finding): finding is ScopeFinding => finding !== null);
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return [];
+    throw error;
+  }
 }
 
 /** Validates the run envelope so a malformed answer never stages as success. */

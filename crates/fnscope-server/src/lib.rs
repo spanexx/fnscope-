@@ -443,6 +443,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/watchers/{watcher_id}/reset",
             post(scoped_watcher_reset),
         )
+        .route("/api/scopes/{id}/findings", get(scoped_findings))
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
         .route(
             "/api/scopes/{id}/agent/tools/call",
@@ -3244,6 +3245,9 @@ async fn answer_in_scope(
         None => None,
     };
 
+    // A human ask starts a fresh watcher streak; only automatic continuations cap.
+    note_human_watcher_activity(state, &scope.id).await;
+
     // A reply quotes the archived message the user pointed at; the browser's
     // excerpt is only a fallback for the stateless/legacy path.
     let reply_excerpt = request.reply_to_seq.and_then(|seq| {
@@ -3391,21 +3395,26 @@ async fn answer_in_scope(
                     state.runs.end(&run_root, &run_scope, &cancel);
                 }
                 return match ran {
-                    Ok(Ok(result)) => Json(assistant::AssistantResponse {
-                        ok: true,
-                        answer: Some(result.answer),
-                        error: None,
-                        context: Some(summary),
-                        session_id: Some(archived.session_id.clone()),
-                        user_seq: Some(archived.user_seq),
-                        assistant_seq: Some(archived.assistant_seq),
-                        assistant_status: Some(result.status),
-                        wrote: result.wrote,
-                        model: result.model,
-                        usage: result.usage,
-                        duration_ms: Some(result.duration_ms),
-                    })
-                    .into_response(),
+                    Ok(Ok(result)) => {
+                        if result.reason == "final" {
+                            wake_watchers_after_final(&state, &scope, &result.answer).await;
+                        }
+                        Json(assistant::AssistantResponse {
+                            ok: true,
+                            answer: Some(result.answer),
+                            error: None,
+                            context: Some(summary),
+                            session_id: Some(archived.session_id.clone()),
+                            user_seq: Some(archived.user_seq),
+                            assistant_seq: Some(archived.assistant_seq),
+                            assistant_status: Some(result.status),
+                            wrote: result.wrote,
+                            model: result.model,
+                            usage: result.usage,
+                            duration_ms: Some(result.duration_ms),
+                        })
+                        .into_response()
+                    }
                     Ok(Err(error)) => assistant_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("OpenCode sidecar failed: {error}"),
@@ -3488,21 +3497,26 @@ async fn answer_in_scope(
                     state.runs.end(&run_root, &run_scope, &cancel);
                 }
                 return match ran {
-                    Ok(Ok(result)) => Json(assistant::AssistantResponse {
-                        ok: true,
-                        answer: Some(result.answer),
-                        error: None,
-                        context: Some(summary),
-                        session_id: Some(archived.session_id.clone()),
-                        user_seq: Some(archived.user_seq),
-                        assistant_seq: Some(archived.assistant_seq),
-                        assistant_status: Some(result.status),
-                        wrote: result.wrote,
-                        model: result.model,
-                        usage: result.usage,
-                        duration_ms: Some(result.duration_ms),
-                    })
-                    .into_response(),
+                    Ok(Ok(result)) => {
+                        if result.reason == "final" {
+                            wake_watchers_after_final(&state, &scope, &result.answer).await;
+                        }
+                        Json(assistant::AssistantResponse {
+                            ok: true,
+                            answer: Some(result.answer),
+                            error: None,
+                            context: Some(summary),
+                            session_id: Some(archived.session_id.clone()),
+                            user_seq: Some(archived.user_seq),
+                            assistant_seq: Some(archived.assistant_seq),
+                            assistant_status: Some(result.status),
+                            wrote: result.wrote,
+                            model: result.model,
+                            usage: result.usage,
+                            duration_ms: Some(result.duration_ms),
+                        })
+                        .into_response()
+                    }
                     Ok(Err(error)) => assistant_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("Agent engine `{engine_id}` failed: {error}"),
@@ -3557,21 +3571,26 @@ async fn answer_in_scope(
                 state.runs.end(&run_root, &run_scope, &cancel);
             }
             return match ran {
-                Ok(Ok(result)) => Json(assistant::AssistantResponse {
-                    ok: true,
-                    answer: Some(result.answer),
-                    error: None,
-                    context: Some(summary),
-                    session_id: Some(archived.session_id.clone()),
-                    user_seq: Some(archived.user_seq),
-                    assistant_seq: Some(archived.assistant_seq),
-                    assistant_status: Some(result.status),
-                    wrote: result.wrote,
-                    model: result.model,
-                    usage: result.usage,
-                    duration_ms: Some(result.duration_ms),
-                })
-                .into_response(),
+                Ok(Ok(result)) => {
+                    if result.reason == "final" {
+                        wake_watchers_after_final(&state, &scope, &result.answer).await;
+                    }
+                    Json(assistant::AssistantResponse {
+                        ok: true,
+                        answer: Some(result.answer),
+                        error: None,
+                        context: Some(summary),
+                        session_id: Some(archived.session_id.clone()),
+                        user_seq: Some(archived.user_seq),
+                        assistant_seq: Some(archived.assistant_seq),
+                        assistant_status: Some(result.status),
+                        wrote: result.wrote,
+                        model: result.model,
+                        usage: result.usage,
+                        duration_ms: Some(result.duration_ms),
+                    })
+                    .into_response()
+                }
                 Ok(Err(error)) => assistant_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("agent loop failed: {error}"),
@@ -3704,6 +3723,11 @@ async fn answer_in_scope(
 
     if let Some((status_code, message)) = failure {
         return assistant_error_archived(status_code, message, archived.as_ref(), status);
+    }
+
+    // The plain answer path is a clean final turn too; wake watchers after archiving.
+    if let Some(answer) = answer.as_deref() {
+        wake_watchers_after_final(&state, &scope, answer).await;
     }
 
     let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
@@ -4733,7 +4757,242 @@ async fn scoped_watcher_enable(
     }
 }
 
-/// POST /api/scopes/{id}/watchers/{watcher_id}/run - zero-token manual check.
+/// Effective Built-in backend and labels for one watcher profile.
+struct WatcherBackend {
+    /// Shared backend used by the bounded read-only turn.
+    backend: Arc<dyn assistant::AssistantBackend>,
+    /// Model label recorded on the watcher session row.
+    model: Option<String>,
+    /// Thinking label recorded on the watcher session row.
+    thinking: Option<String>,
+    /// Token ceiling copied into a new watcher session.
+    token_ceiling: i64,
+    /// Compaction mode copied into a new watcher session.
+    compaction_mode: String,
+}
+
+/// Why one watcher profile cannot take a Built-in wake turn right now.
+enum WatcherWakeBlock {
+    /// Requested engine is not the Built-in engine allowed in this phase.
+    Engine(String),
+    /// No Built-in backend is configured for the resolved model/settings.
+    Model,
+}
+
+/// Resolves the profile's effective engine and Built-in backend.
+///
+/// An empty profile engine follows the active engine; any non-Built-in engine
+/// stays blocked until per-session OpenCode isolation lands.
+fn resolve_watcher_backend(
+    state: &AppState,
+    profile: &fnscope_store::WatcherProfile,
+) -> Result<WatcherBackend, WatcherWakeBlock> {
+    let requested = profile.engine_id.trim();
+    let engine = if requested.is_empty() {
+        state.engines.active_id()
+    } else {
+        requested.to_owned()
+    };
+    if engine != "builtin" {
+        return Err(WatcherWakeBlock::Engine(engine));
+    }
+    let ai = state
+        .ai
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let override_model = profile
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let override_thinking = profile
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let model = override_model
+        .map(str::to_owned)
+        .unwrap_or_else(|| ai.settings.model.clone());
+    let thinking = override_thinking
+        .map(str::to_owned)
+        .unwrap_or_else(|| ai.settings.thinking.clone());
+    let backend: Option<Arc<dyn assistant::AssistantBackend>> =
+        if override_model.is_none() && override_thinking.is_none() {
+            ai.backend.clone()
+        } else {
+            assistant::OpenAiAssistant::from_provider(
+                &ai.settings.base_url,
+                &model,
+                ai.settings.api_key.as_deref(),
+            )
+            .map(|backend| backend.with_thinking(&thinking))
+            .map(|backend| Arc::new(backend) as Arc<dyn assistant::AssistantBackend>)
+        };
+    let Some(backend) = backend else {
+        return Err(WatcherWakeBlock::Model);
+    };
+    Ok(WatcherBackend {
+        backend,
+        model: (!model.trim().is_empty()).then_some(model),
+        thinking: (!thinking.trim().is_empty()).then_some(thinking),
+        token_ceiling: ai.settings.token_ceiling,
+        compaction_mode: ai.settings.compaction_mode.clone(),
+    })
+}
+
+/// Records a fail-closed blocked wake without running a model turn.
+async fn record_blocked_watcher_wake(
+    store: Arc<fnscope_store::Store>,
+    scope: ScopeConfig,
+    profile: fnscope_store::WatcherProfile,
+    key: &'static str,
+    title: &'static str,
+    rationale: String,
+) -> Result<watchers::WatcherRun, String> {
+    tokio::task::spawn_blocking(move || {
+        watchers::record_blocked_wake(&store, &scope, &profile, key, title, &rationale)
+    })
+    .await
+    .map_err(|error| format!("watcher task failed: {error}"))?
+    .map_err(|error| format!("watcher wake failed: {error}"))
+}
+
+/// Runs deterministic checks and one bounded Built-in watcher wake turn.
+async fn run_watcher_wake(
+    state: &AppState,
+    scope: &ScopeConfig,
+    profile: &fnscope_store::WatcherProfile,
+    trigger: watchers::WatcherTrigger,
+) -> Result<watchers::WatcherRun, String> {
+    if scope.project_root.is_none() {
+        return Err("watchers require a stored project scope".to_owned());
+    }
+    let Some(store) = state.registry.store() else {
+        return Err("the system store is unavailable".to_owned());
+    };
+    let resolved = match resolve_watcher_backend(state, profile) {
+        Ok(resolved) => resolved,
+        Err(WatcherWakeBlock::Engine(engine)) => {
+            let rationale = format!(
+                "Watcher engine `{engine}` is not available for read-only watcher runs in this \
+                 phase; select the Built-in engine."
+            );
+            return record_blocked_watcher_wake(
+                store,
+                scope.clone(),
+                profile.clone(),
+                watchers::ENGINE_BLOCKED_KEY,
+                "Watcher engine is blocked in this phase",
+                rationale,
+            )
+            .await;
+        }
+        Err(WatcherWakeBlock::Model) => {
+            let rationale =
+                "No Built-in model backend is configured; the watcher cannot form a verdict."
+                    .to_owned();
+            return record_blocked_watcher_wake(
+                store,
+                scope.clone(),
+                profile.clone(),
+                watchers::MODEL_UNAVAILABLE_KEY,
+                "Watcher model is not configured",
+                rationale,
+            )
+            .await;
+        }
+    };
+    let deps = watchers::WatcherWakeDeps {
+        store: Arc::clone(&store),
+        terminal: Arc::clone(&state.terminal),
+        runs: Arc::clone(&state.runs),
+        rescan: Some(Arc::clone(&state.rescan)),
+        ui: state.ui_bridge(),
+        backend: resolved.backend,
+        model: resolved.model,
+        thinking: resolved.thinking,
+        token_ceiling: resolved.token_ceiling,
+        compaction_mode: resolved.compaction_mode,
+    };
+    let scope = scope.clone();
+    let profile = profile.clone();
+    tokio::task::spawn_blocking(move || watchers::wake_watcher(&deps, &scope, &profile, trigger))
+        .await
+        .map_err(|error| format!("watcher task failed: {error}"))?
+        .map_err(|error| format!("watcher wake failed: {error}"))
+}
+
+/// A human ask starts a fresh watcher streak, so only automatic continuations cap.
+async fn note_human_watcher_activity(state: &AppState, project_scope: &str) {
+    let Some(store) = state.registry.store() else {
+        return;
+    };
+    let project_scope = project_scope.to_owned();
+    let _ =
+        tokio::task::spawn_blocking(move || store.reset_watcher_turns_for_project(&project_scope))
+            .await;
+}
+
+/// Wakes every enabled watcher for one project after a clean final seal, in order.
+async fn wake_watchers_after_final(state: &AppState, scope: &ScopeConfig, answer: &str) {
+    if scope.project_root.is_none() {
+        return;
+    }
+    let Some(store) = state.registry.store() else {
+        return;
+    };
+    let project_scope = scope.id.clone();
+    let store_for_list = Arc::clone(&store);
+    let project_for_list = project_scope.clone();
+    let listed = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(Vec<fnscope_store::WatcherProfile>, Vec<fnscope_store::WatcherScopeState>)> {
+            let profiles = store_for_list.list_watcher_profiles()?;
+            let states = store_for_list.list_watcher_scope_states(&project_for_list)?;
+            Ok((profiles, states))
+        },
+    )
+    .await;
+    let Ok(Ok((profiles, states))) = listed else {
+        return;
+    };
+    for profile in profiles {
+        if !profile.enabled {
+            continue;
+        }
+        let Some(row) = states.iter().find(|row| row.watcher_id == profile.id) else {
+            continue;
+        };
+        if !row.enabled {
+            continue;
+        }
+        if !watchers::auto_wake_allowed(&profile, Some(row)) {
+            let max_turns = profile.max_consecutive_turns.max(1);
+            if row.consecutive_turns >= max_turns {
+                let rationale = format!(
+                    "Watcher reached maxConsecutiveTurns ({max_turns}); automatic wake was blocked."
+                );
+                let _ = record_blocked_watcher_wake(
+                    Arc::clone(&store),
+                    scope.clone(),
+                    profile.clone(),
+                    watchers::TURN_LIMIT_KEY,
+                    "Watcher turn limit reached",
+                    rationale,
+                )
+                .await;
+            }
+            continue;
+        }
+        let trigger = watchers::WatcherTrigger::FinalSeal {
+            answer: answer.to_owned(),
+        };
+        if let Err(error) = run_watcher_wake(state, scope, &profile, trigger).await {
+            eprintln!("watcher `{}` wake failed: {error}", profile.id);
+        }
+    }
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/run - run checks and wake the watcher.
 async fn scoped_watcher_run(
     State(state): State<Arc<AppState>>,
     AxumPath((id, watcher_id)): AxumPath<(String, String)>,
@@ -4762,18 +5021,9 @@ async fn scoped_watcher_run(
             )
         }
     };
-    match tokio::task::spawn_blocking(move || watchers::run_manual_check(&store, &scope, &profile))
-        .await
-    {
-        Ok(Ok(run)) => Json(run).into_response(),
-        Ok(Err(error)) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("watcher check failed: {error}"),
-        ),
-        Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("watcher check task failed: {error}"),
-        ),
+    match run_watcher_wake(&state, &scope, &profile, watchers::WatcherTrigger::Manual).await {
+        Ok(run) => Json(run).into_response(),
+        Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
     }
 }
 
@@ -4798,6 +5048,8 @@ async fn scoped_watcher_reset(
         store.reset_watcher_scope_state(&project_scope, &watcher_id)?;
         // Reset forgets the persistent watcher conversation itself, not only its pointer.
         store.delete_assistant_session_for_owner(&session_scope, &owner)?;
+        // The session tree row is mapped to the same owner, so it goes too.
+        store.delete_agent_session_by_owner(&project_scope, &owner)?;
         Ok(())
     })
     .await
@@ -4810,6 +5062,67 @@ async fn scoped_watcher_reset(
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("watcher reset task failed: {error}"),
+        ),
+    }
+}
+
+/// Query for the project-wide open findings route.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FindingsQuery {
+    /// Optional watcher id filter; `watcher` is accepted as a short alias.
+    #[serde(default, alias = "watcher")]
+    watcher_id: Option<String>,
+}
+
+/// GET /api/scopes/{id}/findings - unresolved watcher findings for one project.
+async fn scoped_findings(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<FindingsQuery>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return Json(json!({ "findings": [] })).into_response();
+    };
+    let project_scope = scope.id.clone();
+    let watcher_id = query
+        .watcher_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let listed = tokio::task::spawn_blocking(move || {
+        store.list_open_findings(&project_scope, watcher_id.as_deref())
+    })
+    .await;
+    match listed {
+        Ok(Ok(rows)) => {
+            let findings: Vec<Value> = rows
+                .into_iter()
+                .map(|finding| {
+                    json!({
+                        "watcherId": finding.watcher_id,
+                        "key": finding.finding_key,
+                        "severity": finding.severity,
+                        "title": finding.title,
+                        "detail": finding.detail,
+                        "createdAt": finding.created_at,
+                    })
+                })
+                .collect();
+            Json(json!({ "findings": findings })).into_response()
+        }
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not list findings: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("findings task failed: {error}"),
         ),
     }
 }
@@ -10215,6 +10528,578 @@ mod tests {
         .await;
         assert_eq!(unknown_scope.status(), StatusCode::NOT_FOUND);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deterministic backend returning queued replies and recording every prompt.
+    struct ScriptedAssistant {
+        replies:
+            std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Result<String, String>>>>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl ScriptedAssistant {
+        fn new(
+            replies: Vec<Result<String, String>>,
+        ) -> (
+            Self,
+            std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Result<String, String>>>>,
+            std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        ) {
+            let replies = std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::from(replies),
+            ));
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    replies: std::sync::Arc::clone(&replies),
+                    calls: std::sync::Arc::clone(&calls),
+                },
+                replies,
+                calls,
+            )
+        }
+    }
+
+    impl assistant::AssistantBackend for ScriptedAssistant {
+        fn answer(
+            &self,
+            system: &str,
+            _history: &[assistant::AssistantMessage],
+            prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            self.calls
+                .lock()
+                .expect("call log")
+                .push((system.to_owned(), prompt.to_owned()));
+            self.replies
+                .lock()
+                .expect("reply queue")
+                .pop_front()
+                .unwrap_or_else(|| Err("no scripted reply left".to_owned()))
+        }
+    }
+
+    /// Backend that first attempts a mutation tool, then returns a final verdict.
+    struct ToolAttemptAssistant {
+        step: std::sync::atomic::AtomicUsize,
+        advertised: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ToolAttemptAssistant {
+        fn reply(&self, tools: &[Value]) -> assistant::BackendReply {
+            let rendered = serde_json::to_string(tools).unwrap_or_default();
+            self.advertised
+                .lock()
+                .expect("advertised log")
+                .push(rendered);
+            if self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                assistant::BackendReply::ToolCalls {
+                    reasoning: None,
+                    text: "Trying to edit.".to_owned(),
+                    calls: vec![assistant::NativeToolCall {
+                        id: "call-write".to_owned(),
+                        name: "workspace.write_file".to_owned(),
+                        arguments: json!({
+                            "path": "watcher-should-not-write.txt",
+                            "content": "mutated",
+                        }),
+                    }],
+                }
+            } else {
+                assistant::BackendReply::Text {
+                    text: "{\"verdict\":\"complete\",\"rationale\":\"nothing to do\",\
+                           \"findings\":[]}"
+                        .to_owned(),
+                    reasoning: None,
+                }
+            }
+        }
+    }
+
+    impl assistant::AssistantBackend for ToolAttemptAssistant {
+        fn answer(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+        ) -> Result<String, String> {
+            Err("native tool path expected".to_owned())
+        }
+
+        fn answer_with_tools_with_images(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+            tools: &[Value],
+            _images: &[String],
+        ) -> Result<assistant::BackendReply, String> {
+            Ok(self.reply(tools))
+        }
+
+        fn answer_with_tools_streaming_with_images(
+            &self,
+            _system: &str,
+            _history: &[assistant::AssistantMessage],
+            _prompt: &str,
+            _image: Option<&str>,
+            tools: &[Value],
+            _images: &[String],
+            _on_delta: &mut dyn FnMut(&str),
+        ) -> Result<assistant::BackendReply, String> {
+            Ok(self.reply(tools))
+        }
+    }
+
+    /// Builds one stored watcher profile for the watcher integration tests.
+    fn watcher_profile(
+        id: &str,
+        engine_id: &str,
+        mode: &str,
+        max_consecutive_turns: i64,
+    ) -> fnscope_store::WatcherProfile {
+        fnscope_store::WatcherProfile {
+            id: id.to_owned(),
+            name: format!("Watcher {id}"),
+            enabled: true,
+            engine_id: engine_id.to_owned(),
+            model: None,
+            thinking: None,
+            instructions: "Keep the goal on track.".to_owned(),
+            allowed_tools_json: "[]".to_owned(),
+            mode: mode.to_owned(),
+            countdown_seconds: 20,
+            presence_aware: true,
+            max_consecutive_turns,
+            session_policy: "persistent".to_owned(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    /// Stores a watcher profile and enables it for one project scope.
+    fn seed_watcher(
+        state: &Arc<AppState>,
+        project_scope: &str,
+        profile: &fnscope_store::WatcherProfile,
+    ) {
+        let store = state.registry.store().expect("store");
+        store
+            .create_watcher_profile(profile)
+            .expect("create watcher");
+        store
+            .set_watcher_scope_enabled(project_scope, &profile.id, true)
+            .expect("enable watcher");
+    }
+
+    /// Reads the JSON body for a GET request.
+    async fn get_json(app: Router, uri: &str) -> (StatusCode, Value) {
+        let response = call(
+            app,
+            Request::builder()
+                .uri(uri)
+                .body(Body::empty())
+                .expect("valid GET request"),
+        )
+        .await;
+        let status = response.status();
+        (status, body_json(response).await)
+    }
+
+    #[tokio::test]
+    async fn watcher_wakes_once_after_clean_final_and_findings_survive_reload() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            Ok("{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+                 \"nextPrompt\":\"Keep going\",\"findings\":[{\"key\":\"goal-open\",\
+                 \"severity\":\"warn\",\"title\":\"Goal still open\",\"detail\":\"Finish item two\"}]}"
+                .to_owned()),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let profile = watcher_profile("wat_goal", "builtin", "nudge", 5);
+        seed_watcher(&state, &scope_id, &profile);
+        // A human ask starts a fresh streak, so the previous count must reset.
+        store
+            .record_watcher_scope_run(&scope_id, "wat_goal", Some("stale"), 2, Some("old"))
+            .expect("seed previous turns");
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let recorded = calls.lock().expect("calls").clone();
+        assert_eq!(recorded.len(), 2, "one main turn and one watcher wake");
+        assert!(
+            recorded[1].0.contains("Watch supervisor role"),
+            "standing instructions belong in the ambient system slot: {}",
+            recorded[1].0
+        );
+        assert!(
+            recorded[1].1.contains("sealed clean") || recorded[1].1.contains("Watcher"),
+            "watcher question reaches the model: {}",
+            recorded[1].1
+        );
+
+        let row = store
+            .get_watcher_scope_state(&scope_id, "wat_goal")
+            .expect("state")
+            .expect("row");
+        assert_eq!(row.consecutive_turns, 1, "human turn reset the streak");
+        assert!(row
+            .last_finding
+            .as_deref()
+            .is_some_and(|text| text.contains("continue")));
+        let agent_session_id = row
+            .last_session_id
+            .clone()
+            .expect("watcher session recorded");
+        let agent_session = store
+            .get_agent_session(&scope_id, &agent_session_id)
+            .expect("agent session")
+            .expect("watcher row");
+        assert_eq!(agent_session.session_kind, "watcher");
+        assert_eq!(agent_session.owner_key.as_deref(), Some("watcher:wat_goal"));
+        assert_eq!(agent_session.status, "completed");
+
+        let scope = state.registry.scope(&scope_id).expect("scope");
+        let assistant_session = store
+            .get_assistant_session_for_owner(&session_scope_key(&scope), "watcher:wat_goal")
+            .expect("assistant session")
+            .expect("persistent watcher conversation");
+        let messages = store
+            .list_assistant_messages(&assistant_session.id, 20)
+            .expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].status, "complete");
+
+        let (status, findings) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/findings?watcher=wat_goal"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = findings["findings"].as_array().expect("findings array");
+        assert!(
+            rows.iter().all(|row| row["watcherId"] == "wat_goal"),
+            "the watcher filter must not leak another watcher's findings: {rows:?}"
+        );
+        let goal_open = rows
+            .iter()
+            .find(|row| row["key"] == "goal-open")
+            .expect("model finding persisted");
+        assert_eq!(goal_open["severity"], "warn");
+        assert_eq!(goal_open["title"], "Goal still open");
+        assert_eq!(goal_open["detail"], "Finish item two");
+
+        // A fresh handle to the same database still sees the open finding.
+        let reopened = fnscope_store::Store::open(dir.join("fnscope.db")).expect("reopen store");
+        let persisted = reopened
+            .list_open_findings(&scope_id, Some("wat_goal"))
+            .expect("persisted findings");
+        assert_eq!(
+            persisted.len(),
+            rows.len(),
+            "reload returns the same open finding set"
+        );
+        assert!(persisted
+            .iter()
+            .any(|finding| finding.finding_key == "goal-open"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_turn_limit_blocks_automatic_wake_without_calling_model() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let profile = watcher_profile("wat_cap", "builtin", "nudge", 1);
+        seed_watcher(&state, &scope_id, &profile);
+        store
+            .record_watcher_scope_run(&scope_id, "wat_cap", None, 1, Some("prior"))
+            .expect("seed turn cap");
+
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        wake_watchers_after_final(&state, &scope, "The turn sealed clean.").await;
+
+        assert!(
+            calls.lock().expect("calls").is_empty(),
+            "cap must block before any model spend"
+        );
+        let findings = store
+            .list_open_findings(&scope_id, Some("wat_cap"))
+            .expect("findings");
+        assert!(findings.iter().any(|finding| {
+            finding.finding_key == watchers::TURN_LIMIT_KEY && finding.severity == "error"
+        }));
+        let row = store
+            .get_watcher_scope_state(&scope_id, "wat_cap")
+            .expect("state")
+            .expect("row");
+        assert_eq!(
+            row.consecutive_turns, 1,
+            "a blocked wake must not count a turn"
+        );
+        assert!(row
+            .last_finding
+            .as_deref()
+            .is_some_and(|text| text.contains("maxConsecutiveTurns")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_blocked_engine_and_missing_model_fail_closed() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        seed_watcher(
+            &state,
+            &scope_id,
+            &watcher_profile("wat_engine", "opencode", "nudge", 5),
+        );
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_engine/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let run = body_json(response).await;
+        assert_eq!(run["verdict"], "halt");
+        assert!(run["rationale"]
+            .as_str()
+            .is_some_and(|text| text.contains("not available")));
+        assert!(run["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["key"] == watchers::ENGINE_BLOCKED_KEY));
+        assert!(calls.lock().expect("calls").is_empty());
+
+        let (missing_state, _missing_root, missing_dir) = assistant_store_state(None);
+        let missing_app = build_router(Arc::clone(&missing_state));
+        let missing_scope = missing_state.registry.default_scope();
+        seed_watcher(
+            &missing_state,
+            &missing_scope,
+            &watcher_profile("wat_model", "builtin", "nudge", 5),
+        );
+        let response = call(
+            missing_app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{missing_scope}/watchers/wat_model/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let run = body_json(response).await;
+        assert_eq!(run["verdict"], "halt");
+        assert!(run["rationale"]
+            .as_str()
+            .is_some_and(|text| text.contains("No Built-in model backend")));
+        assert!(run["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["key"] == watchers::MODEL_UNAVAILABLE_KEY));
+        let missing_store = missing_state.registry.store().expect("store");
+        let row = missing_store
+            .get_watcher_scope_state(&missing_scope, "wat_model")
+            .expect("state")
+            .expect("row");
+        assert_eq!(row.last_session_id, None, "no session when no turn ran");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&missing_dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_malformed_or_failed_turn_halts_and_reset_clears_sessions() {
+        let (assistant, _replies, _calls) = ScriptedAssistant::new(vec![
+            Ok("Everything looks fine, keep going!".to_owned()),
+            Err("provider is down".to_owned()),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        seed_watcher(
+            &state,
+            &scope_id,
+            &watcher_profile("wat_mal", "builtin", "nudge", 5),
+        );
+        seed_watcher(
+            &state,
+            &scope_id,
+            &watcher_profile("wat_fail", "builtin", "nudge", 5),
+        );
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_mal/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let malformed = body_json(response).await;
+        assert_eq!(malformed["verdict"], "halt");
+        assert!(malformed["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["key"] == watchers::MALFORMED_VERDICT_KEY));
+        let malformed_agent = malformed["sessionId"]
+            .as_str()
+            .expect("malformed run still records its session")
+            .to_owned();
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_fail/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let failed = body_json(response).await;
+        assert_eq!(failed["verdict"], "halt");
+        assert!(failed["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["key"] == watchers::TURN_FAILED_KEY));
+        let failed_agent = failed["sessionId"]
+            .as_str()
+            .expect("failed run records its agent session")
+            .to_owned();
+
+        let scope = state.registry.scope(&scope_id).expect("scope");
+        let session_key = session_scope_key(&scope);
+        assert!(store
+            .get_agent_session(&scope_id, &malformed_agent)
+            .expect("read")
+            .is_some());
+        assert!(store
+            .get_assistant_session_for_owner(&session_key, "watcher:wat_mal")
+            .expect("read")
+            .is_some());
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_mal/reset"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+        assert!(store
+            .get_agent_session(&scope_id, &malformed_agent)
+            .expect("read")
+            .is_none());
+        assert!(store
+            .get_assistant_session_for_owner(&session_key, "watcher:wat_mal")
+            .expect("read")
+            .is_none());
+        assert!(
+            store
+                .get_agent_session(&scope_id, &failed_agent)
+                .expect("read")
+                .is_some(),
+            "resetting one watcher must not delete another watcher's session"
+        );
+        let row = store
+            .get_watcher_scope_state(&scope_id, "wat_mal")
+            .expect("state")
+            .expect("row");
+        assert_eq!(row.last_session_id, None);
+        assert_eq!(row.consecutive_turns, 0);
+        let malformed_findings = store
+            .list_open_findings(&scope_id, Some("wat_mal"))
+            .expect("findings");
+        assert!(malformed_findings
+            .iter()
+            .any(|finding| finding.finding_key == watchers::MALFORMED_VERDICT_KEY));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_wake_denies_mutating_tools_even_when_named_in_the_allowlist() {
+        let concrete = Arc::new(ToolAttemptAssistant {
+            step: std::sync::atomic::AtomicUsize::new(0),
+            advertised: std::sync::Mutex::new(Vec::new()),
+        });
+        let backend: Arc<dyn assistant::AssistantBackend> = concrete.clone();
+        let (state, root, dir) = assistant_store_state(Some(backend));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let mut profile = watcher_profile("wat_ro", "builtin", "nudge", 5);
+        profile.allowed_tools_json =
+            json!(["workspace.write_file", "workspace.read_file"]).to_string();
+        seed_watcher(&state, &scope_id, &profile);
+
+        let response = call(
+            app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_ro/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let run = body_json(response).await;
+        assert_eq!(run["ok"], true);
+        assert_eq!(
+            run["verdict"], "complete",
+            "the backend reached its final verdict after the denied tool attempt: {run}"
+        );
+        assert!(
+            !std::path::Path::new(&root)
+                .join("watcher-should-not-write.txt")
+                .exists(),
+            "read-only watcher must never write a file"
+        );
+        let advertised = concrete.advertised.lock().expect("advertised").clone();
+        assert!(
+            advertised.len() >= 2,
+            "the backend was called before and after the denied tool: {advertised:?}"
+        );
+        let _ = store;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
