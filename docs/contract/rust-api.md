@@ -3443,3 +3443,63 @@ row's mode and full access (drift D-68). `fnscope code --script FILE | --json JS
 it posts one `code.run` through the dispatcher and prints the summary, script result and
 nested call log; no JavaScript runs in the CLI process.
 
+## 56. Saved provider profiles and model discovery (2026-12-24, additive)
+
+`ai.json` gains optional `profiles: Vec<ProviderProfile>` and `activeProfileId: String`
+(omitted when empty; older files load unchanged). API keys are never returned to the
+browser: every profile view exposes only `apiKeySet`, `apiKeyHint`, `loopback` and `active`.
+
+```rust
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: Option<String>, // never serialized to browser views
+    pub model: String,
+    pub thinking: String,
+    pub models: Vec<String>,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfileView {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key_set: bool,
+    pub api_key_hint: Option<String>,
+    pub loopback: bool,
+    pub model: String,
+    pub thinking: String,
+    pub models: Vec<String>,
+    pub active: bool,
+}
+```
+
+`AiSettingsView` adds `profiles: Vec<ProviderProfileView>` and `activeProfileId: String`.
+`save()` preserves `profiles` and `activeProfileId`, and keeps the active profile's
+`model`/`thinking` (and key when updated) synced when saving against the same endpoint.
+
+Routes (additive to §11):
+
+- `GET /api/ai/profiles` -> `{ profiles, activeProfileId }`.
+- `POST /api/ai/profiles` -> creates a profile (201 `{ profile, settings }`; 400 invalid).
+- `PUT /api/ai/profiles/{id}` -> updates a profile, reloading live settings when active
+  (200 `{ profile, settings }`; 404 unknown id; 400 invalid).
+- `DELETE /api/ai/profiles/{id}` -> deletes a profile without clearing the active fallback
+  config (200 `AiSettingsView`; 404 unknown id).
+- `POST /api/ai/profiles/{id}/activate` -> accepts optional `{ model?, thinking? }`, copies
+  the profile's endpoint/key/model live and reloads runtime (200 `AiSettingsView`).
+- `POST /api/ai/profiles/models` -> fetches OpenAI-compatible `/models` via
+  `agent::curated::fetch_provider_models` (6 s timeout) using `{ profileId?, baseUrl?,
+  apiKey? }`; blank/omitted key reuses the saved profile's key and persists fetched model
+  ids on that profile (200/502 `{ ok, models, profile?, error? }`).
+
+`GET /api/agent/catalog` merges the active profile's saved `models` under its name so
+offline or custom endpoints remain selectable in the picker.
+
+Desktop window lifecycle (Tauri shell): `list_panel_windows` and `focus_panel_window` are
+registered and allowlisted in `apps/desktop/src-tauri/permissions/app.toml`, and destroying
+a `fnscope-panel-*` native window emits `fnscope-panel-closed` with the panel id so the
+main shell docks orphaned panels back safely (drift D-70).
+

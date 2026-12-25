@@ -883,6 +883,40 @@ export interface HealthStatus {
 /** Where the effective AI settings came from. */
 export type AiSource = 'saved' | 'environment' | 'defaults';
 
+/** Masked view of one reusable OpenAI-compatible provider profile. */
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKeySet: boolean;
+  apiKeyHint: string | null;
+  loopback: boolean;
+  model: string;
+  thinking: string;
+  models: string[];
+  active: boolean;
+}
+
+/** Create/update payload for one provider profile. */
+export interface ProviderProfileUpdate {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  model: string;
+  thinking?: string;
+  models?: string[];
+  activate?: boolean;
+}
+
+/** Response from fetching `/models` for a saved or draft provider profile. */
+export interface ProviderModelsResult {
+  ok: boolean;
+  models: AgentModelOption[];
+  profile?: ProviderProfile;
+  error?: string;
+}
+
 /** Browser-safe AI settings; the key itself is never returned. */
 export interface AiSettings {
   configured: boolean;
@@ -922,6 +956,10 @@ export interface AiSettings {
   cliBinary?: string;
   /** Why the CLI binary is unavailable, when it is. */
   cliReason?: string | null;
+  /** Saved reusable provider profiles (keys masked). */
+  profiles?: ProviderProfile[];
+  /** Currently active provider profile id, empty when none is selected. */
+  activeProfileId?: string;
   error?: string;
 }
 

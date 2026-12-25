@@ -9,6 +9,8 @@ description = "Persisted UI state, the integrated terminal runner and the native
 commands.allow = [
   "load_ui_state",
   "save_ui_state",
+  "list_panel_windows",
+  "focus_panel_window",
   "terminal_run",
   "terminal_start",
   "terminal_poll",

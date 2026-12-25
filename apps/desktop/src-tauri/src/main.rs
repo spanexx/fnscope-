@@ -59,6 +59,32 @@ struct DesktopState {
 /// Persisted UI state file name under the app data directory.
 const UI_STATE_FILE: &str = "ui-state.json";
 
+/// Label prefix shared by all native detachable panel windows.
+const PANEL_WINDOW_PREFIX: &str = "fnscope-panel-";
+
+/// Lists currently open native detachable panel window labels.
+#[tauri::command]
+fn list_panel_windows(app: AppHandle) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| label.starts_with(PANEL_WINDOW_PREFIX))
+        .collect()
+}
+
+/// Focuses and unminimizes an open native detachable panel window.
+#[tauri::command]
+fn focus_panel_window(app: AppHandle, label: String) -> bool {
+    if !label.starts_with(PANEL_WINDOW_PREFIX) {
+        return false;
+    }
+    let Some(window) = app.get_webview_window(&label) else {
+        return false;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    window.set_focus().is_ok()
+}
+
 /// Absolute path of the persisted UI state; creates the parent directory.
 fn ui_state_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -245,6 +271,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             load_ui_state,
             save_ui_state,
+            list_panel_windows,
+            focus_panel_window,
             terminal_run,
             terminal_start,
             terminal_poll,
@@ -252,6 +280,17 @@ fn main() {
             terminal_complete,
             pick_folder
         ])
+        .on_window_event(|window, event| {
+            // Broadcast native destruction so the main shell docks a panel even
+            // when WebView2 skips beforeunload/BroadcastChannel during close.
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(panel_id) = window.label().strip_prefix(PANEL_WINDOW_PREFIX) {
+                    if matches!(panel_id, "assistant" | "terminal" | "inspector") {
+                        let _ = window.app_handle().emit("fnscope-panel-closed", panel_id);
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             // Compose the native IPC UI bridge at runtime: every frontend tool now
             // travels as Tauri events for this desktop process, with the same

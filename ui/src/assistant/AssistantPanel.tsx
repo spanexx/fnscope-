@@ -171,6 +171,7 @@ export default function AssistantPanel({
     aiSettings,
     catalog,
     saveModelChoice,
+    activateProfile,
     sessionId,
     turns,
     question,
@@ -2324,6 +2325,46 @@ export default function AssistantPanel({
                           onClick={() => setModelMenuOpen(false)}
                         />
                         <div className="absolute bottom-full left-0 z-50 mb-2 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line-strong bg-surface shadow-2xl">
+                          {aiSettings?.profiles?.length ? (
+                            <div className="flex items-center gap-1 overflow-x-auto border-b border-line bg-bg/70 px-2 py-1.5">
+                              {aiSettings.profiles.map((profile) => {
+                                const isActive =
+                                  profile.active ||
+                                  (aiSettings.activeProfileId
+                                    ? profile.id === aiSettings.activeProfileId
+                                    : false);
+                                return (
+                                  <button
+                                    key={profile.id}
+                                    type="button"
+                                    onClick={() => {
+                                      void activateProfile(profile.id, profile.model || undefined).catch(
+                                        (caught) => {
+                                          push(
+                                            caught instanceof Error
+                                              ? caught.message
+                                              : String(caught),
+                                            'error'
+                                          );
+                                        }
+                                      );
+                                    }}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors ${
+                                      isActive
+                                        ? 'border-accent/50 bg-accent/15 font-medium text-ink'
+                                        : 'border-line bg-surface text-muted hover:border-line-strong hover:text-ink'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${isActive ? 'bg-accent' : 'bg-faint'}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{profile.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : null}
                           <ModelBrowser
                             className="h-[300px] rounded-none border-0"
                             models={catalog?.models ?? []}

@@ -79,6 +79,119 @@ pub enum AiSource {
     Defaults,
 }
 
+/// One reusable OpenAI-compatible provider profile persisted in `ai.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    /// Stable profile identifier (`prof_<slug>` or suffixed for uniqueness).
+    pub id: String,
+    /// Human-readable label shown in the settings rail and composer switcher.
+    pub name: String,
+    /// OpenAI-compatible base URL, without `/chat/completions`.
+    #[serde(default)]
+    pub base_url: String,
+    /// Bearer token for this profile; never returned to the browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Default or last-selected model id for this profile.
+    #[serde(default)]
+    pub model: String,
+    /// Optional reasoning/thinking variant for this profile.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
+    /// Saved or discovered model ids associated with this profile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+impl ProviderProfile {
+    /// Browser-safe view; exposes only key presence and a masked tail hint.
+    pub fn view(&self, active_id: &str) -> ProviderProfileView {
+        let api_key_set = self
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty());
+        ProviderProfileView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base_url: self.base_url.clone(),
+            api_key_set,
+            api_key_hint: self.api_key.as_deref().map(key_hint),
+            loopback: is_loopback(&self.base_url),
+            model: self.model.clone(),
+            thinking: self.thinking.clone(),
+            models: self.models.clone(),
+            active: !active_id.is_empty() && active_id == self.id,
+        }
+    }
+}
+
+/// Masked representation of a saved provider profile returned to the browser.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfileView {
+    /// Stable profile identifier.
+    pub id: String,
+    /// Human-readable name.
+    pub name: String,
+    /// OpenAI-compatible base URL.
+    pub base_url: String,
+    /// Whether an API key is stored for this profile.
+    pub api_key_set: bool,
+    /// Short masked hint such as `…1234`.
+    pub api_key_hint: Option<String>,
+    /// True when the base URL points to a loopback host (key optional).
+    pub loopback: bool,
+    /// Default or last-selected model id.
+    pub model: String,
+    /// Optional thinking variant.
+    pub thinking: String,
+    /// Saved or fetched model ids for this profile.
+    pub models: Vec<String>,
+    /// True when this profile is currently active.
+    pub active: bool,
+}
+
+/// Create/update payload for one provider profile.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfileUpdate {
+    /// Human-readable profile name.
+    pub name: String,
+    /// OpenAI-compatible base URL.
+    pub base_url: String,
+    /// Optional new API key; blank preserves the stored key on update.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Explicitly remove the saved key for this profile.
+    #[serde(default)]
+    pub clear_api_key: bool,
+    /// Default or selected model id (may be empty before fetching models).
+    #[serde(default)]
+    pub model: String,
+    /// Optional thinking variant.
+    #[serde(default)]
+    pub thinking: Option<String>,
+    /// Saved/discovered model ids; omitted preserves the existing list.
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    /// When true, immediately activate this profile after saving.
+    #[serde(default)]
+    pub activate: bool,
+}
+
+/// Optional overrides when activating a saved provider profile.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivateProfileRequest {
+    /// Optional model id to select while activating this profile.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional thinking variant to apply while activating this profile.
+    #[serde(default)]
+    pub thinking: Option<String>,
+}
+
 /// Settings serialized to `ai.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +226,12 @@ pub struct SavedAiSettings {
     /// Tool interface: `mcp` (default), `cli`, `both` or `code`.
     #[serde(default = "default_tool_mode")]
     pub tool_mode: String,
+    /// Saved provider profiles reusable across models and sessions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ProviderProfile>,
+    /// Id of the currently active provider profile, when one is selected.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub active_profile_id: String,
 }
 
 impl Default for SavedAiSettings {
@@ -128,6 +247,8 @@ impl Default for SavedAiSettings {
             compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
             agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
             tool_mode: DEFAULT_TOOL_MODE.to_owned(),
+            profiles: Vec::new(),
+            active_profile_id: String::new(),
         }
     }
 }
@@ -155,6 +276,10 @@ pub struct AiSettings {
     pub agent_runtime: String,
     /// Effective tool interface: `mcp`, `cli`, `both` or `code`.
     pub tool_mode: String,
+    /// Saved provider profiles loaded from `ai.json`.
+    pub profiles: Vec<ProviderProfileView>,
+    /// Currently active provider profile id, empty when none is selected.
+    pub active_profile_id: String,
     /// Which layer supplied the values.
     pub source: AiSource,
 }
@@ -203,6 +328,8 @@ impl AiSettings {
             opencode_available: false,
             opencode_binary: String::new(),
             opencode_reason: None,
+            profiles: self.profiles.clone(),
+            active_profile_id: self.active_profile_id.clone(),
             source: self.source,
             error,
         }
@@ -257,6 +384,10 @@ pub struct AiSettingsView {
     /// Why OpenCode is unavailable, when it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode_reason: Option<String>,
+    /// Saved provider profiles (keys masked).
+    pub profiles: Vec<ProviderProfileView>,
+    /// Active provider profile id, empty when none is selected.
+    pub active_profile_id: String,
     /// Saved, environment or defaults.
     pub source: AiSource,
     /// A malformed config file, when one could not be read.
@@ -336,7 +467,34 @@ pub fn load_saved(path: &Path) -> Result<Option<SavedAiSettings>, String> {
     settings.token_ceiling = normalize_token_ceiling(settings.token_ceiling);
     settings.agent_runtime = normalize_agent_runtime(&settings.agent_runtime);
     settings.tool_mode = normalize_tool_mode(&settings.tool_mode);
+    settings.active_profile_id = settings.active_profile_id.trim().to_owned();
+    for profile in &mut settings.profiles {
+        profile.id = profile.id.trim().to_owned();
+        profile.name = profile.name.trim().to_owned();
+        profile.base_url = profile.base_url.trim().to_owned();
+        profile.model = profile.model.trim().to_owned();
+        profile.thinking = crate::agent::curated::normalize_thinking(&profile.thinking);
+        profile.api_key = profile
+            .api_key
+            .take()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty());
+        profile.models = normalize_profile_models(profile.models.drain(..));
+    }
     Ok(Some(settings))
+}
+
+/// Dedupes and trims saved model ids while keeping the caller's order.
+pub fn normalize_profile_models(models: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in models {
+        let model = raw.trim();
+        if !model.is_empty() && !out.iter().any(|existing: &String| existing == model) {
+            out.push(model.to_owned());
+        }
+    }
+    out.truncate(200);
+    out
 }
 
 /// Treats an unknown tool mode as MCP so old or hand-edited files load unchanged.
@@ -385,6 +543,20 @@ pub fn normalize_compaction_mode(compaction_mode: &str) -> String {
 /// Resolves saved settings first, then environment variables, then defaults.
 pub fn effective(path: &Path) -> Result<AiSettings, String> {
     if let Some(saved) = load_saved(path)? {
+        let active_profile_id = if saved
+            .profiles
+            .iter()
+            .any(|profile| profile.id == saved.active_profile_id)
+        {
+            saved.active_profile_id.clone()
+        } else {
+            String::new()
+        };
+        let profiles = saved
+            .profiles
+            .iter()
+            .map(|profile| profile.view(&active_profile_id))
+            .collect();
         return Ok(AiSettings {
             base_url: if saved.base_url.is_empty() {
                 DEFAULT_BASE_URL.to_owned()
@@ -404,6 +576,8 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
             compaction_mode: saved.compaction_mode,
             agent_runtime: saved.agent_runtime,
             tool_mode: saved.tool_mode,
+            profiles,
+            active_profile_id,
             source: AiSource::Saved,
         });
     }
@@ -436,6 +610,8 @@ pub fn effective(path: &Path) -> Result<AiSettings, String> {
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
         tool_mode: DEFAULT_TOOL_MODE.to_owned(),
+        profiles: Vec::new(),
+        active_profile_id: String::new(),
         source,
     })
 }
@@ -453,6 +629,8 @@ pub fn defaults() -> AiSettings {
         compaction_mode: DEFAULT_COMPACTION_MODE.to_owned(),
         agent_runtime: DEFAULT_AGENT_RUNTIME.to_owned(),
         tool_mode: DEFAULT_TOOL_MODE.to_owned(),
+        profiles: Vec::new(),
+        active_profile_id: String::new(),
         source: AiSource::Defaults,
     }
 }
@@ -563,19 +741,54 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
                     .and_then(|settings| settings.api_key.clone())
             })
     };
+    let mut profiles = existing
+        .as_ref()
+        .map(|settings| settings.profiles.clone())
+        .unwrap_or_default();
+    let active_profile_id = existing
+        .as_ref()
+        .map(|settings| settings.active_profile_id.clone())
+        .unwrap_or_default();
+    let next_base_url = update.base_url.trim().to_owned();
+    let next_model = update.model.trim().to_owned();
+    let next_thinking = update
+        .thinking
+        .as_deref()
+        .map(crate::agent::curated::normalize_thinking)
+        .unwrap_or(saved_thinking);
+    let next_model_source = update
+        .model_source
+        .as_deref()
+        .map(normalize_model_source)
+        .unwrap_or(saved_model_source);
+    // Keep the active profile's selected model in step when the composer or
+    // settings form saves a change against the same endpoint.
+    if !active_profile_id.is_empty() && next_model_source != "opencode" {
+        if let Some(profile) = profiles
+            .iter_mut()
+            .find(|profile| profile.id == active_profile_id)
+        {
+            if profile.base_url.trim_end_matches('/') == next_base_url.trim_end_matches('/') {
+                profile.model = next_model.clone();
+                profile.thinking = next_thinking.clone();
+                if update.clear_api_key {
+                    profile.api_key = None;
+                } else if let Some(key) = update
+                    .api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                {
+                    profile.api_key = Some(key.to_owned());
+                }
+            }
+        }
+    }
     let saved = SavedAiSettings {
-        base_url: update.base_url.trim().to_owned(),
-        model: update.model.trim().to_owned(),
-        thinking: update
-            .thinking
-            .as_deref()
-            .map(crate::agent::curated::normalize_thinking)
-            .unwrap_or(saved_thinking),
-        model_source: update
-            .model_source
-            .as_deref()
-            .map(normalize_model_source)
-            .unwrap_or(saved_model_source),
+        base_url: next_base_url,
+        model: next_model,
+        thinking: next_thinking,
+        model_source: next_model_source,
         api_key,
         enrich_scans: update.enrich_scans,
         token_ceiling: update.token_ceiling.unwrap_or(saved_token_ceiling),
@@ -595,11 +808,286 @@ pub fn save(path: &Path, update: AiSettingsUpdate) -> Result<AiSettings, String>
             .as_deref()
             .map(normalize_tool_mode)
             .unwrap_or(saved_tool_mode),
+        profiles,
+        active_profile_id,
     };
-    let bytes = serde_json::to_vec_pretty(&saved)
-        .map_err(|error| format!("could not encode AI settings: {error}"))?;
-    write_private(path, &bytes)?;
+    write_saved(path, &saved)?;
     effective(path)
+}
+
+/// Validates a provider profile payload before writing it to `ai.json`.
+pub fn validate_profile_update(update: &ProviderProfileUpdate) -> Result<(), String> {
+    if update.name.trim().is_empty() {
+        return Err("profile name is required".to_owned());
+    }
+    let base_url = update.base_url.trim();
+    if base_url.is_empty() {
+        return Err("base URL is required".to_owned());
+    }
+    let rest = base_url
+        .strip_prefix("http://")
+        .or_else(|| base_url.strip_prefix("https://"));
+    if rest.is_none() {
+        return Err("base URL must start with http:// or https://".to_owned());
+    }
+    if rest.is_some_and(|rest| {
+        rest.contains(char::is_whitespace) || host_of(base_url).is_none_or(str::is_empty)
+    }) {
+        return Err("base URL must name a host".to_owned());
+    }
+    if let Some(thinking) = update.thinking.as_deref() {
+        let trimmed = thinking.trim();
+        if !trimmed.is_empty() && crate::agent::curated::normalize_thinking(trimmed).is_empty() {
+            return Err(
+                "thinking must be empty or a short token such as low, medium or high".to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Builds a unique slugged id (`prof_<slug>`) for a newly created profile.
+fn make_profile_id(name: &str, existing: &[ProviderProfile]) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() {
+        "prof_provider".to_owned()
+    } else {
+        format!("prof_{}", &slug[..slug.len().min(32)])
+    };
+    if !existing.iter().any(|profile| profile.id == base) {
+        return base;
+    }
+    let mut counter = 2usize;
+    loop {
+        let candidate = format!("{base}-{counter}");
+        if !existing.iter().any(|profile| profile.id == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+/// Serializes and atomically persists `SavedAiSettings`.
+fn write_saved(path: &Path, saved: &SavedAiSettings) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(saved)
+        .map_err(|error| format!("could not encode AI settings: {error}"))?;
+    write_private(path, &bytes)
+}
+
+/// Creates or updates one saved provider profile and optionally activates it.
+pub fn upsert_profile(
+    path: &Path,
+    id: Option<&str>,
+    update: ProviderProfileUpdate,
+) -> Result<(ProviderProfileView, bool), String> {
+    validate_profile_update(&update)?;
+    let mut saved = load_saved(path)?.unwrap_or_default();
+    let requested_key = update
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned);
+    let mut should_reload = false;
+    let profile_id = if let Some(target_id) = id.map(str::trim).filter(|id| !id.is_empty()) {
+        let Some(profile) = saved
+            .profiles
+            .iter_mut()
+            .find(|entry| entry.id == target_id)
+        else {
+            return Err(format!("unknown provider profile: {target_id}"));
+        };
+        profile.name = update.name.trim().to_owned();
+        profile.base_url = update.base_url.trim().to_owned();
+        profile.model = update.model.trim().to_owned();
+        if let Some(thinking) = update.thinking.as_deref() {
+            profile.thinking = crate::agent::curated::normalize_thinking(thinking);
+        }
+        if update.clear_api_key {
+            profile.api_key = None;
+        } else if requested_key.is_some() {
+            profile.api_key = requested_key;
+        }
+        if let Some(models) = update.models {
+            profile.models = normalize_profile_models(models);
+        }
+        target_id.to_owned()
+    } else {
+        let new_id = make_profile_id(&update.name, &saved.profiles);
+        let models = update
+            .models
+            .map(normalize_profile_models)
+            .unwrap_or_default();
+        saved.profiles.push(ProviderProfile {
+            id: new_id.clone(),
+            name: update.name.trim().to_owned(),
+            base_url: update.base_url.trim().to_owned(),
+            api_key: if update.clear_api_key {
+                None
+            } else {
+                requested_key
+            },
+            model: update.model.trim().to_owned(),
+            thinking: update
+                .thinking
+                .as_deref()
+                .map(crate::agent::curated::normalize_thinking)
+                .unwrap_or_default(),
+            models,
+        });
+        new_id
+    };
+
+    if update.activate || saved.active_profile_id == profile_id {
+        if let Some(profile) = saved.profiles.iter().find(|entry| entry.id == profile_id) {
+            saved.active_profile_id = profile.id.clone();
+            saved.base_url = profile.base_url.clone();
+            saved.api_key = profile.api_key.clone();
+            if !profile.model.is_empty() {
+                saved.model = profile.model.clone();
+            }
+            saved.thinking = profile.thinking.clone();
+            saved.model_source = "provider".to_owned();
+            should_reload = true;
+        }
+    }
+    write_saved(path, &saved)?;
+    let view = saved
+        .profiles
+        .iter()
+        .find(|entry| entry.id == profile_id)
+        .map(|entry| entry.view(&saved.active_profile_id))
+        .ok_or_else(|| "saved provider profile missing".to_owned())?;
+    Ok((view, should_reload))
+}
+
+/// Deletes a saved provider profile without erasing the active fallback config.
+pub fn delete_profile(path: &Path, id: &str) -> Result<AiSettings, String> {
+    let target = id.trim();
+    let mut saved =
+        load_saved(path)?.ok_or_else(|| format!("unknown provider profile: {target}"))?;
+    let before = saved.profiles.len();
+    saved.profiles.retain(|profile| profile.id != target);
+    if saved.profiles.len() == before {
+        return Err(format!("unknown provider profile: {target}"));
+    }
+    if saved.active_profile_id == target {
+        saved.active_profile_id.clear();
+    }
+    write_saved(path, &saved)?;
+    effective(path)
+}
+
+/// Activates a saved provider profile, copying its endpoint, key and model live.
+pub fn activate_profile(
+    path: &Path,
+    id: &str,
+    request: ActivateProfileRequest,
+) -> Result<AiSettings, String> {
+    let target = id.trim();
+    let mut saved =
+        load_saved(path)?.ok_or_else(|| format!("unknown provider profile: {target}"))?;
+    let Some(profile) = saved.profiles.iter_mut().find(|entry| entry.id == target) else {
+        return Err(format!("unknown provider profile: {target}"));
+    };
+    if let Some(model) = request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        profile.model = model.to_owned();
+    }
+    if let Some(thinking) = request.thinking.as_deref() {
+        let trimmed = thinking.trim();
+        if !trimmed.is_empty() && crate::agent::curated::normalize_thinking(trimmed).is_empty() {
+            return Err(
+                "thinking must be empty or a short token such as low, medium or high".to_owned(),
+            );
+        }
+        profile.thinking = crate::agent::curated::normalize_thinking(trimmed);
+    }
+    saved.active_profile_id = profile.id.clone();
+    saved.base_url = profile.base_url.clone();
+    saved.api_key = profile.api_key.clone();
+    if !profile.model.is_empty() {
+        saved.model = profile.model.clone();
+    } else if saved.model.is_empty() {
+        saved.model = DEFAULT_MODEL.to_owned();
+    }
+    saved.thinking = profile.thinking.clone();
+    saved.model_source = "provider".to_owned();
+    write_saved(path, &saved)?;
+    effective(path)
+}
+
+/// Persists the fetched model list on a saved profile when it exists.
+pub fn save_profile_models(
+    path: &Path,
+    id: &str,
+    models: Vec<String>,
+) -> Result<Option<ProviderProfileView>, String> {
+    let target = id.trim();
+    let Some(mut saved) = load_saved(path)? else {
+        return Ok(None);
+    };
+    let Some(profile) = saved.profiles.iter_mut().find(|entry| entry.id == target) else {
+        return Ok(None);
+    };
+    profile.models = normalize_profile_models(models);
+    write_saved(path, &saved)?;
+    Ok(saved
+        .profiles
+        .iter()
+        .find(|entry| entry.id == target)
+        .map(|entry| entry.view(&saved.active_profile_id)))
+}
+
+/// Resolves the URL and key for a model-fetch request without leaking stored keys.
+pub fn resolve_profile_endpoint(
+    path: &Path,
+    profile_id: Option<&str>,
+    base_url: Option<&str>,
+    api_key: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    let saved = load_saved(path)?.unwrap_or_default();
+    let stored = profile_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|id| saved.profiles.iter().find(|entry| entry.id == id));
+    let resolved_url = base_url
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .or_else(|| stored.map(|profile| profile.base_url.clone()))
+        .ok_or_else(|| "base URL is required".to_owned())?;
+    let rest = resolved_url
+        .strip_prefix("http://")
+        .or_else(|| resolved_url.strip_prefix("https://"));
+    if rest.is_none()
+        || rest.is_some_and(|rest| {
+            rest.contains(char::is_whitespace) || host_of(&resolved_url).is_none_or(str::is_empty)
+        })
+    {
+        return Err("base URL must start with http:// or https:// and name a host".to_owned());
+    }
+    let resolved_key = api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .or_else(|| stored.and_then(|profile| profile.api_key.clone()));
+    Ok((resolved_url, resolved_key))
 }
 
 /// Removes the browser-saved file so environment/defaults apply again.
@@ -1051,5 +1539,114 @@ mod tests {
         assert!(!is_vision_model("deepseek-v4.1-flash"));
         assert!(!is_vision_model("llama-3.1-70b"));
         assert!(!is_vision_model(""));
+    }
+
+    #[test]
+    fn provider_profiles_round_trip_mask_keys_and_activate() {
+        let path = temp_path();
+        let (openai, reload_first) = upsert_profile(
+            &path,
+            None,
+            ProviderProfileUpdate {
+                name: "OpenAI Work".to_owned(),
+                base_url: "https://api.openai.com/v1".to_owned(),
+                api_key: Some("sk-secret-1234".to_owned()),
+                clear_api_key: false,
+                model: "gpt-4o-mini".to_owned(),
+                thinking: Some("low".to_owned()),
+                models: Some(vec![
+                    "gpt-4o-mini".to_owned(),
+                    "gpt-4o".to_owned(),
+                    "gpt-4o-mini".to_owned(),
+                ]),
+                activate: true,
+            },
+        )
+        .expect("create openai profile");
+        assert!(reload_first);
+        assert!(openai.active);
+        assert!(openai.api_key_set);
+        assert_eq!(openai.api_key_hint.as_deref(), Some("…1234"));
+        assert_eq!(openai.models, vec!["gpt-4o-mini", "gpt-4o"]);
+
+        let (ollama, reload_second) = upsert_profile(
+            &path,
+            None,
+            ProviderProfileUpdate {
+                name: "Local Ollama".to_owned(),
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                api_key: None,
+                clear_api_key: false,
+                model: "qwen2.5-coder".to_owned(),
+                thinking: None,
+                models: Some(vec!["qwen2.5-coder".to_owned(), "llama3.2".to_owned()]),
+                activate: false,
+            },
+        )
+        .expect("create ollama profile");
+        assert!(!reload_second);
+        assert!(!ollama.active);
+        assert!(ollama.loopback);
+        assert!(!ollama.api_key_set);
+
+        // Updating without an API key preserves the stored key.
+        let (updated, reloaded) = upsert_profile(
+            &path,
+            Some(&openai.id),
+            ProviderProfileUpdate {
+                name: "OpenAI Prod".to_owned(),
+                base_url: "https://api.openai.com/v1".to_owned(),
+                api_key: Some("   ".to_owned()),
+                clear_api_key: false,
+                model: "gpt-4o".to_owned(),
+                thinking: Some("high".to_owned()),
+                models: None,
+                activate: false,
+            },
+        )
+        .expect("update active profile");
+        assert!(reloaded);
+        assert!(updated.api_key_set);
+        assert_eq!(updated.api_key_hint.as_deref(), Some("…1234"));
+        assert_eq!(updated.models, vec!["gpt-4o-mini", "gpt-4o"]);
+
+        // Switching to Ollama updates effective settings without losing OpenAI's key.
+        let switched = activate_profile(
+            &path,
+            &ollama.id,
+            ActivateProfileRequest {
+                model: Some("llama3.2".to_owned()),
+                thinking: None,
+            },
+        )
+        .expect("activate ollama");
+        assert_eq!(switched.active_profile_id, ollama.id);
+        assert_eq!(switched.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(switched.model, "llama3.2");
+        assert_eq!(switched.api_key, None);
+        assert_eq!(switched.profiles.len(), 2);
+        let openai_after = switched
+            .profiles
+            .iter()
+            .find(|p| p.id == openai.id)
+            .expect("openai still saved");
+        assert!(openai_after.api_key_set);
+        assert!(!openai_after.active);
+
+        // Deleting a profile removes it from the list.
+        let after_delete = delete_profile(&path, &ollama.id).expect("delete ollama");
+        assert!(after_delete.active_profile_id.is_empty());
+        assert_eq!(after_delete.profiles.len(), 1);
+
+        // Resolving endpoint reuses stored key when omitted.
+        let (url, key) = resolve_profile_endpoint(&path, Some(&openai.id), None, None)
+            .expect("resolve openai endpoint");
+        assert_eq!(url, "https://api.openai.com/v1");
+        assert_eq!(key.as_deref(), Some("sk-secret-1234"));
+
+        // Serialized view must never contain the raw key.
+        let json = serde_json::to_string(&after_delete.view(None)).expect("serialize view");
+        assert!(!json.contains("sk-secret-1234"));
+        let _ = fs::remove_file(&path);
     }
 }

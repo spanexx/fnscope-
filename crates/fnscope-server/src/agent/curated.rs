@@ -574,6 +574,66 @@ pub fn opencode_variants(provider_json: Option<&Value>, model: &str) -> Vec<Stri
     out
 }
 
+/// Fetches OpenAI-compatible `/models` entries from one provider endpoint.
+pub fn fetch_provider_models(
+    base_url: &str,
+    api_key: Option<&str>,
+    timeout: Duration,
+) -> Result<Vec<ModelOption>, String> {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    if trimmed_base.is_empty() {
+        return Err("base URL is required".to_owned());
+    }
+    let url = format!("{trimmed_base}/models");
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut request = agent.get(&url);
+    if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
+        request = request.header("Authorization", &format!("Bearer {key}"));
+    }
+    let mut response = request
+        .call()
+        .map_err(|error| format!("could not reach {url}: {error}"))?;
+    let status = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| format!("could not read {url}: {error}"))?;
+    if status != 200 {
+        let preview: String = text.trim().chars().take(180).collect();
+        return Err(if preview.is_empty() {
+            format!("{url} returned HTTP {status}")
+        } else {
+            format!("{url} returned HTTP {status}: {preview}")
+        });
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{url} returned invalid JSON: {error}"))?;
+    let provider_group = provider_host(trimmed_base);
+    let mut models = Vec::new();
+    for (id, mut thinking) in parse_provider_models(&value) {
+        let id = id.trim();
+        if id.is_empty() || models.iter().any(|seen: &ModelOption| seen.id == id) {
+            continue;
+        }
+        sort_variants(&mut thinking);
+        models.push(ModelOption {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            provider: provider_group.clone(),
+            source: "provider".to_owned(),
+            free: false,
+            vision: is_vision_model(id),
+            thinking,
+        });
+    }
+    models.truncate(200);
+    Ok(models)
+}
+
 /// Builds model options from OpenCode CLI models, provider `/models` and the saved model.
 pub fn model_options(
     base_url: &str,
@@ -583,29 +643,16 @@ pub fn model_options(
     opencode_cli: &[ModelOption],
     fallback_source: &str,
 ) -> Vec<ModelOption> {
-    let mut parsed: Vec<(String, Vec<String>)> = Vec::new();
     let trimmed_base = base_url.trim().trim_end_matches('/');
-    if !trimmed_base.is_empty() {
-        let url = format!("{trimmed_base}/models");
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(2)))
-            .http_status_as_error(false)
-            .build();
-        let agent = ureq::Agent::new_with_config(config);
-        let mut request = agent.get(&url);
-        if let Some(key) = api_key.map(str::trim).filter(|key| !key.is_empty()) {
-            request = request.header("Authorization", &format!("Bearer {key}"));
-        }
-        if let Ok(mut response) = request.call() {
-            if response.status().as_u16() == 200 {
-                if let Ok(text) = response.body_mut().read_to_string() {
-                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        parsed = parse_provider_models(&value);
-                    }
-                }
-            }
-        }
-    }
+    let parsed: Vec<(String, Vec<String>)> = if trimmed_base.is_empty() {
+        Vec::new()
+    } else {
+        fetch_provider_models(trimmed_base, api_key, Duration::from_secs(2))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.id, entry.thinking))
+            .collect()
+    };
     let provider_group = provider_host(trimmed_base);
     let fallback = fallback_model.trim();
     let mut options: Vec<ModelOption> = Vec::new();

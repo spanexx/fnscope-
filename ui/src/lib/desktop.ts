@@ -50,6 +50,69 @@ export async function desktopInvoke<T = unknown>(
 }
 
 /**
+ * Lists live native detachable panel window labels (`fnscope-panel-*`).
+ * Returns an empty list in the browser lane or on older desktop binaries.
+ */
+export async function listPanelWindows(): Promise<string[]> {
+  if (!isDesktopShell()) return [];
+  try {
+    const labels = await desktopInvoke<unknown>('list_panel_windows');
+    if (!Array.isArray(labels)) return [];
+    return labels.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Brings an existing native panel window to the front, unminimizing if needed.
+ * Returns false in the browser lane or when the window is no longer open.
+ */
+export async function focusPanelWindow(label: string): Promise<boolean> {
+  if (!isDesktopShell()) return false;
+  try {
+    return (await desktopInvoke<boolean>('focus_panel_window', { label })) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Subscribes to native `fnscope-panel-closed` events emitted when a popped-out
+ * panel window is destroyed. Returns an unsubscribe callback.
+ */
+export async function listenPanelClosed(
+  onClosed: (panelId: string) => void
+): Promise<() => void> {
+  if (!isDesktopShell()) return () => {};
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: {
+      transformCallback?: (cb: (event: { payload?: unknown }) => void) => number;
+    };
+  };
+  const internals = bridge();
+  const transform = win.__TAURI_INTERNALS__?.transformCallback;
+  if (!internals || typeof transform !== 'function') return () => {};
+  try {
+    const handler = transform((event) => {
+      if (typeof event?.payload === 'string' && event.payload) onClosed(event.payload);
+    });
+    const eventId = (await internals.invoke('plugin:event|listen', {
+      event: 'fnscope-panel-closed',
+      target: { kind: 'Any' },
+      handler,
+    })) as number;
+    return () => {
+      void internals
+        .invoke('plugin:event|unlisten', { event: 'fnscope-panel-closed', eventId })
+        .catch(() => {});
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+/**
  * Open one native panel window on the same loopback origin. The caller supplies
  * the full URL so the pop-out can carry its panel id and current focus.
  */

@@ -91,6 +91,10 @@ const {
 const { normalizeWorkspaceMessage, normalizeWorkspaceSnapshot } = await bundle(
   'src/lib/panelSync.ts',
   'panel-sync'
+);
+const { panelIdFromWindowLabel, panelWindowLabel, reconcilePanelModes } = await bundle(
+  'src/lib/panelRecovery.ts',
+  'panel-recovery'
 );const {
   boundaryTrail,
   moduleOfFile,
@@ -357,6 +361,13 @@ const { aiStatusPill, isLoopbackBaseUrl, maskedKeyPlaceholder } = await bundle(
   'src/ai/status.ts',
   'ai-status'
 );
+const {
+  PROVIDER_PRESETS,
+  findActiveProfile,
+  mergeProfileModels,
+  profileKeyLabel,
+  providerHostLabel,
+} = await bundle('src/ai/profiles.ts', 'ai-profiles');
 const {
   TOOL_MODES,
   TOOL_MODE_HELP,
@@ -5783,6 +5794,63 @@ test('ui state restores panels or falls back to the docked defaults', () => {
   assert.equal(restored.panels.assistant.mode, 'docked');
   const fallback = normalizeUiState({});
   assert.equal(fallback.panels.assistant.mode, 'docked');
+});
+
+test('orphaned native panel windows recover to docked without touching live ones', () => {
+  const saved = {
+    assistant: { mode: 'window', bounds: { x: 10, y: 20, width: 420, height: 600 } },
+    terminal: { mode: 'window', bounds: { x: 30, y: 40, width: 700, height: 320 } },
+    inspector: { mode: 'floating', bounds: { x: 50, y: 60, width: 480, height: 640 } },
+  };
+  assert.equal(panelWindowLabel('assistant'), 'fnscope-panel-assistant');
+  assert.equal(panelIdFromWindowLabel('fnscope-panel-terminal'), 'terminal');
+  assert.equal(panelIdFromWindowLabel('main'), null);
+
+  // Only terminal still has a live native window; assistant must dock back.
+  const reconciled = reconcilePanelModes(saved, ['fnscope-panel-terminal']);
+  assert.equal(reconciled.changed, true);
+  assert.deepEqual(reconciled.recoveredIds, ['assistant']);
+  assert.equal(reconciled.panels.assistant.mode, 'docked');
+  assert.equal(reconciled.panels.terminal.mode, 'window');
+  assert.equal(reconciled.panels.inspector.mode, 'floating');
+
+  // Re-checking with no live windows recovers terminal too.
+  const afterCrash = reconcilePanelModes(reconciled.panels, []);
+  assert.equal(afterCrash.changed, true);
+  assert.deepEqual(afterCrash.recoveredIds, ['terminal']);
+  assert.equal(afterCrash.panels.terminal.mode, 'docked');
+  assert.equal(afterCrash.panels.inspector.mode, 'floating');
+  assert.equal(reconcilePanelModes(afterCrash.panels, []).changed, false);
+});
+
+test('provider profile helpers format hosts, mask keys and merge models cleanly', () => {
+  assert.ok(PROVIDER_PRESETS.length >= 3);
+  assert.equal(providerHostLabel('https://api.openai.com/v1'), 'api.openai.com');
+  assert.equal(providerHostLabel('http://127.0.0.1:11434/v1'), '127.0.0.1:11434');
+  assert.equal(providerHostLabel(''), 'No endpoint');
+  assert.equal(
+    profileKeyLabel({ apiKeySet: true, apiKeyHint: '…1234', loopback: false }),
+    'Key …1234'
+  );
+  assert.equal(
+    profileKeyLabel({ apiKeySet: false, apiKeyHint: null, loopback: true }),
+    'Local · no key'
+  );
+  assert.equal(
+    profileKeyLabel({ apiKeySet: false, apiKeyHint: null, loopback: false }),
+    'No key'
+  );
+  assert.deepEqual(
+    mergeProfileModels(['gpt-4o-mini', 'gpt-4o'], [' gpt-4o ', 'o3-mini', '']),
+    ['gpt-4o-mini', 'gpt-4o', 'o3-mini']
+  );
+  const profiles = [
+    { id: 'prof_a', name: 'A', baseUrl: 'http://127.0.0.1:11434/v1', apiKeySet: false, apiKeyHint: null, loopback: true, model: 'm1', thinking: '', models: [], active: false },
+    { id: 'prof_b', name: 'B', baseUrl: 'https://api.openai.com/v1', apiKeySet: true, apiKeyHint: '…9999', loopback: false, model: 'gpt-4o', thinking: '', models: ['gpt-4o'], active: true },
+  ];
+  assert.equal(findActiveProfile(profiles, 'prof_a')?.id, 'prof_a');
+  assert.equal(findActiveProfile(profiles, '')?.id, 'prof_b');
+  assert.equal(findActiveProfile([], ''), null);
 });
 
 test('model picker filters, groups, and filters sources by engine', () => {
