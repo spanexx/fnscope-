@@ -237,4 +237,9 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   longer repeats a truncated last-finding line.
 - Checks: `npm --prefix ui test` -> 217 passed, 0 failed (source contract asserts the
   conditional tab classes); `bash ui/build.sh` -> stamp `6e5dabe18e30f854`;
-  `npm --prefix ui run check` -> `UI_CHECK_OK (194 source files)`.
+  `npm --prefix ui run check` -> `UI_CHECK_OK (194 source files)`;
+  `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+- Delivery: commit `8fa5022`; Desktop workflow run `51972807773` built Windows CLI and
+  Windows desktop artifacts; WSL CLI, Windows CLI and Tauri NSIS bundle installed; desktop
+  `/api/health` reports `ui_hash: 6e5dabe18e30f854`; `bash scripts/check-surfaces.sh` ->
+  `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop.
