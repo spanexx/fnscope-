@@ -4,6 +4,7 @@
 //! ships the registry; adapters live in `fnscope-server`.
 
 use crate::tool::ToolContent;
+use crate::tool_names::wire_tool_name;
 use serde_json::{json, Value};
 
 /// One tool advertised to the model.
@@ -40,12 +41,12 @@ impl ToolSpec {
         }
     }
 
-    /// OpenAI-compatible tool definition.
+    /// OpenAI-compatible tool definition with a provider-safe function name.
     pub fn to_openai(&self) -> Value {
         json!({
             "type": "function",
             "function": {
-                "name": self.name,
+                "name": wire_tool_name(&self.name),
                 "description": self.description,
                 "parameters": self.parameters,
             }
@@ -356,6 +357,18 @@ mod tests {
         assert!(result.ok);
         assert_eq!(result.summary, "echoed hello");
         assert!(!result.simulated);
+    }
+
+    #[test]
+    fn openai_tool_definitions_use_provider_safe_names() {
+        let spec = ToolSpec::object("code.run", "Run a script", &[]);
+        assert_eq!(spec.to_openai()["function"]["name"], "code_run");
+        let dotted = ToolSpec::object("workspace.read_file", "Read a file", &[]);
+        assert_eq!(
+            dotted.to_openai()["function"]["name"],
+            "workspace_read_file"
+        );
+        assert_eq!(dotted.name, "workspace.read_file");
     }
 
     #[test]

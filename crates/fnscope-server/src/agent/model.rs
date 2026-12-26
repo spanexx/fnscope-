@@ -6,6 +6,7 @@
 use crate::assistant::{
     AssistantBackend, AssistantMessage, BackendReply, TurnUsage, NATIVE_MESSAGES_UNSUPPORTED,
 };
+use fnscope_agent::tool_names::{resolve_tool_name, wire_tool_name};
 use fnscope_agent::{AgentModel, ModelReply, ToolCall, ToolContent, ToolSpec, TranscriptMessage};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -178,7 +179,7 @@ impl AgentModel for FenceModel {
             Ok(_) => self.record_step(started, "ok", None),
             Err(error) => self.record_step(started, "error", Some(error)),
         }
-        self.interpret(result?)
+        self.interpret(canonical_reply(result?, advertised))
     }
 
     fn complete_streaming(
@@ -230,7 +231,7 @@ impl AgentModel for FenceModel {
             Ok(_) => self.record_step(started, "ok", None),
             Err(error) => self.record_step(started, "error", Some(error)),
         }
-        self.interpret(result?)
+        self.interpret(canonical_reply(result?, advertised))
     }
 
     fn set_mode(&mut self, mode: &str) {
@@ -426,7 +427,7 @@ impl FenceModel {
                                     "id": call.id,
                                     "type": "function",
                                     "function": {
-                                        "name": call.name,
+                                        "name": wire_tool_name(&call.name),
                                         "arguments": serde_json::to_string(&call.args)
                                             .unwrap_or_else(|_| "{}".to_owned()),
                                     },
@@ -521,6 +522,19 @@ impl FenceModel {
             }
         }
     }
+}
+
+/// Maps provider-safe wire tool names back to canonical advertised names.
+fn canonical_reply(mut reply: BackendReply, advertised: &[ToolSpec]) -> BackendReply {
+    if let BackendReply::ToolCalls { calls, .. } = &mut reply {
+        let known: Vec<String> = advertised.iter().map(|spec| spec.name.clone()).collect();
+        for call in calls {
+            if let Some(name) = resolve_tool_name(&call.name, &known) {
+                call.name = name;
+            }
+        }
+    }
+    reply
 }
 
 /// True when this turn advertises the single Code Mode tool.
@@ -1030,6 +1044,84 @@ mod tests {
             .filter(|message| message["role"] == "assistant")
             .count();
         assert_eq!(assistants, 1, "one assistant turn, no duplicate push");
+    }
+
+    #[test]
+    fn native_messages_replay_dotted_tool_names_in_wire_safe_form() {
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "code.run".to_owned(),
+            args: serde_json::json!({ "code": "return 1" }),
+        };
+        let transcript = vec![
+            TranscriptMessage::user("go"),
+            TranscriptMessage::assistant_with_calls("", vec![call.clone()]),
+            TranscriptMessage::tool_for(&call, "code.run: ok -> 1"),
+        ];
+        let advertised = vec![ToolSpec::object("code.run", "Run a script", &[])];
+        let messages = native_model().native_messages(&transcript, &advertised, &advertised, &[]);
+        assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "code_run");
+    }
+
+    #[test]
+    fn provider_tool_names_are_wire_safe_and_map_back_to_canonical() {
+        struct WireBackend {
+            seen: Arc<Mutex<Vec<serde_json::Value>>>,
+        }
+        impl AssistantBackend for WireBackend {
+            fn answer(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+            ) -> Result<String, String> {
+                Err("unused".to_owned())
+            }
+
+            fn answer_with_tools(
+                &self,
+                _system: &str,
+                _history: &[AssistantMessage],
+                _prompt: &str,
+                _image: Option<&str>,
+                tools: &[serde_json::Value],
+            ) -> Result<BackendReply, String> {
+                *self.seen.lock().expect("seen lock") = tools.to_vec();
+                Ok(BackendReply::ToolCalls {
+                    text: String::new(),
+                    reasoning: None,
+                    calls: vec![crate::assistant::NativeToolCall {
+                        id: "call-1".to_owned(),
+                        name: "code_run".to_owned(),
+                        arguments: serde_json::json!({ "code": "return 1" }),
+                    }],
+                })
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut model = FenceModel::new(
+            Arc::new(WireBackend {
+                seen: Arc::clone(&seen),
+            }),
+            "sys".to_owned(),
+            Vec::new(),
+            "ctx".to_owned(),
+            None,
+            Arc::new(Mutex::new(TurnUsage::default())),
+        );
+        let advertised = vec![ToolSpec::object("code.run", "Run a script", &[])];
+        let reply = model
+            .complete(&[TranscriptMessage::user("go")], &advertised, &advertised)
+            .expect("reply");
+        let tools = seen.lock().expect("seen lock");
+        assert_eq!(tools[0]["function"]["name"], "code_run");
+        match reply {
+            ModelReply::ToolCalls { calls, .. } => {
+                assert_eq!(calls[0].name, "code.run");
+            }
+            other => panic!("expected tool calls, got {other:?}"),
+        }
     }
 
     #[test]

@@ -1819,6 +1819,13 @@ arguments passed validation; §37 replaces that deferral with `UiBridgeTransport
 `fnscope-actions` fallback entirely: only native tool calls reach the validator, dispatcher and
 observation log. A provider without native tool calling receives plain prose only.
 
+Provider-facing function names are wire-safe: `ToolSpec::to_openai` and native replay of assistant
+tool calls render canonical dotted names through `tool_names::wire_tool_name` (characters outside
+`[A-Za-z0-9_-]` become `_`, so `code.run` is sent as `code_run`; strict OpenAI-compatible providers
+reject dots with HTTP 400). The canonical name stays in the registry, transcript, discovery, MCP
+and this contract; `FenceModel` maps returned call names back through `resolve_tool_name` against
+the advertised list before the controller sees them, so both `code_run` and `code.run` dispatch.
+
 ## 32. Suspended permissions and plan/build modes (2026-12-11, additive to 0.16.4)
 
 `AssistantRequest` gains `mode` (`plan` or `build`, default `build`). The scope stores the mode;
@@ -3305,7 +3312,9 @@ suffix match (`upsertDraft` -> `blueprint.upsertDraft`); unique whole-name case-
 match. Ambiguous or unknown input returns `None`. The resolver is used by the live
 `DiscoverHandler` for `tools.discover`, by `discover_schemas`, and by MCP dispatch in
 `mcp_bridge::call_tool` (helper `mcp::resolve_registry_tool_name`). `tools/list` advertises
-only canonical names.
+only canonical names. `tool_names::wire_tool_name` is the inverse for provider transport: it
+replaces characters outside `[A-Za-z0-9_-]` with `_`, and `resolve_tool_name` maps the wire name
+back (`code_run` -> `code.run`).
 
 ### Assistant token headline
 
