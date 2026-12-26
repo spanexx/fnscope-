@@ -202,6 +202,11 @@ fn run_arm(
         cancel: fnscope_agent::CancelToken::new(),
         tool_transport: Some(transport.to_owned()),
         engine,
+        read_only: false,
+        allowed_tools: Vec::new(),
+        watcher_id: None,
+        parent_session_id: None,
+        parent_action_id: None,
         rescan: None,
     };
     let scope_id = format!("s{}", placeholder.seq);

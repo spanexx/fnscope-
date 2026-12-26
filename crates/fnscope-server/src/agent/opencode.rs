@@ -741,8 +741,10 @@ impl OpencodeManager {
 
     /// Returns the live sidecar for a project scope, spawning it on first use.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn ensure_sidecar(
         &self,
+        sidecar_key: &str,
         project_scope_id: &str,
         root: &Path,
         mcp_base_url: &str,
@@ -751,16 +753,27 @@ impl OpencodeManager {
         turn_mode: &str,
         access: &str,
         store_path: Option<&Path>,
+        watcher: Option<(&str, &[String])>,
     ) -> anyhow::Result<Arc<Sidecar>> {
         let binary = self.binary_path()?;
-        let config_json = opencode_config_json(project_scope_id, mcp_base_url, provider, tool_mode);
+        let config_json = match watcher {
+            Some((watcher_id, allowed_tools)) => opencode_watcher_config_json(
+                project_scope_id,
+                mcp_base_url,
+                provider,
+                tool_mode,
+                allowed_tools,
+                watcher_id,
+            ),
+            None => opencode_config_json(project_scope_id, mcp_base_url, provider, tool_mode),
+        };
         let mut sidecars = self
             .sidecars
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tracer = self.active_tracer(project_scope_id);
+        let tracer = self.active_tracer(sidecar_key);
         let env_key = turn_env(tool_mode, turn_mode, access, store_path);
-        if let Some(sidecar) = sidecars.get(project_scope_id) {
+        if let Some(sidecar) = sidecars.get(sidecar_key) {
             if sidecar.is_alive()
                 && sidecar.config_json == config_json
                 && sidecar.turn_env == env_key
@@ -789,10 +802,11 @@ impl OpencodeManager {
                     })),
                 );
             }
-            sidecars.remove(project_scope_id);
+            sidecars.remove(sidecar_key);
         }
         let spawned = spawn_sidecar(
             &binary,
+            sidecar_key,
             project_scope_id,
             root,
             mcp_base_url,
@@ -805,7 +819,7 @@ impl OpencodeManager {
             tracer.as_deref(),
         )?;
         let sidecar = Arc::new(spawned);
-        sidecars.insert(project_scope_id.to_owned(), Arc::clone(&sidecar));
+        sidecars.insert(sidecar_key.to_owned(), Arc::clone(&sidecar));
         Ok(sidecar)
     }
 
@@ -910,6 +924,12 @@ pub struct OpencodeTurnInput {
     pub provider: Option<OpencodeProvider>,
     /// Optional reasoning/thinking variant selected in AI settings.
     pub thinking: Option<String>,
+    /// Watcher id for an isolated read-only watcher turn; `None` for the main session.
+    pub watcher_id: Option<String>,
+    /// Watcher allowlist limiting the fnscope tools available to this turn.
+    pub allowed_tools: Vec<String>,
+    /// Hard read-only flag for watcher turns; enforced by both config and MCP policy.
+    pub read_only: bool,
     /// Cooperative stop flag shared with the server run registry.
     pub cancel: CancelToken,
     /// Coordinator that syncs external edits into SQLite before invalidation.
@@ -985,6 +1005,51 @@ fn opencode_permission_config() -> Value {
     Value::Object(rules)
 }
 
+/// OpenCode permission rules for an isolated watcher sidecar.
+///
+/// The main session starts `*: allow` and asks on every mutating tool. A
+/// watcher sidecar is deny-by-default: only read-only native tools and the
+/// watcher's own non-mutating fnscope allowlist are allowed, so bypassing the
+/// MCP policy still cannot edit or run a shell.
+fn opencode_watcher_permission_config(tool_mode: &str, allowed_tools: &[String]) -> Value {
+    let mut rules = serde_json::Map::new();
+    rules.insert("*".to_owned(), json!("deny"));
+    for native in ["read", "glob", "grep", "list", "ls"] {
+        rules.insert(native.to_owned(), json!("allow"));
+    }
+    for native in [
+        "bash",
+        "edit",
+        "write",
+        "patch",
+        "webfetch",
+        "task",
+        "todowrite",
+    ] {
+        rules.insert(native.to_owned(), json!("deny"));
+    }
+    if tool_mode == "code" {
+        // Code Mode's nested calls are still bounded by the MCP watcher policy.
+        rules.insert("fnscope_code_run".to_owned(), json!("allow"));
+    } else {
+        for tool in allowed_tools {
+            let trimmed = tool.trim();
+            if trimmed.is_empty() || trimmed == "__watcher_no_tools__" {
+                continue;
+            }
+            if tool_is_mutating(trimmed, &Value::Null) {
+                continue;
+            }
+            let normalized = trimmed
+                .strip_prefix("fnscope_")
+                .unwrap_or(trimmed)
+                .replace('.', "_");
+            rules.insert(format!("fnscope_{normalized}"), json!("allow"));
+        }
+    }
+    Value::Object(rules)
+}
+
 /// Builds the generated per-scope OpenCode config JSON.
 ///
 /// CLI mode omits `mcp.fnscope` entirely so no fnscope tool schema is advertised
@@ -996,14 +1061,56 @@ fn opencode_config_value(
     provider: Option<&OpencodeProvider>,
     tool_mode: &str,
 ) -> Value {
-    let mcp_url = format!(
+    opencode_config_with(
+        project_scope_id,
+        mcp_base_url,
+        provider,
+        tool_mode,
+        opencode_permission_config(),
+        None,
+    )
+}
+
+/// Builds the isolated deny-by-default config for one watcher sidecar.
+fn opencode_watcher_config_value(
+    project_scope_id: &str,
+    mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+    tool_mode: &str,
+    allowed_tools: &[String],
+    watcher_id: &str,
+) -> Value {
+    opencode_config_with(
+        project_scope_id,
+        mcp_base_url,
+        provider,
+        tool_mode,
+        opencode_watcher_permission_config(tool_mode, allowed_tools),
+        Some(watcher_id),
+    )
+}
+
+/// Shared builder for main and watcher OpenCode configs.
+fn opencode_config_with(
+    project_scope_id: &str,
+    mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+    tool_mode: &str,
+    permission: Value,
+    watcher_id: Option<&str>,
+) -> Value {
+    let mut mcp_url = format!(
         "{}/api/scopes/{}/agent/mcp",
         mcp_base_url.trim_end_matches('/'),
         project_scope_id
     );
+    if let Some(watcher_id) = watcher_id {
+        mcp_url.push_str("?watcher=");
+        mcp_url.push_str(watcher_id.trim());
+    }
     let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
-        "permission": opencode_permission_config(),
+        "permission": permission,
     });
     if tool_mode != "cli" {
         config["mcp"] = json!({
@@ -1058,6 +1165,26 @@ fn opencode_config_json(
     .unwrap_or_else(|_| "{}".to_owned())
 }
 
+/// Serializes the isolated watcher OpenCode config with its scoped MCP URL attached.
+fn opencode_watcher_config_json(
+    project_scope_id: &str,
+    mcp_base_url: &str,
+    provider: Option<&OpencodeProvider>,
+    tool_mode: &str,
+    allowed_tools: &[String],
+    watcher_id: &str,
+) -> String {
+    serde_json::to_string_pretty(&opencode_watcher_config_value(
+        project_scope_id,
+        mcp_base_url,
+        provider,
+        tool_mode,
+        allowed_tools,
+        watcher_id,
+    ))
+    .unwrap_or_else(|_| "{}".to_owned())
+}
+
 /// Builds the command line for one sidecar process, handling `.cmd` shims on Windows.
 fn sidecar_command(bin: &Path, port: u16) -> Command {
     let mut command = if cfg!(windows)
@@ -1085,8 +1212,10 @@ fn sidecar_command(bin: &Path, port: u16) -> Command {
 
 /// Spawns one OpenCode server and waits until its health endpoint answers.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn spawn_sidecar(
     binary: &Path,
+    sidecar_key: &str,
     project_scope_id: &str,
     root: &Path,
     mcp_base_url: &str,
@@ -1101,7 +1230,7 @@ fn spawn_sidecar(
     let port = free_port()?;
     let directory = env::temp_dir()
         .join(SIDECAR_TEMP_DIR)
-        .join(sanitize_component(project_scope_id));
+        .join(sanitize_component(sidecar_key));
     fs::create_dir_all(&directory)?;
     let config_path = directory.join("opencode.json");
     let log_path = directory.join("opencode.log");
@@ -1437,6 +1566,11 @@ fn opencode_engine_id(tool_mode: &str) -> &'static str {
         "code" => "opencode-code",
         _ => "opencode",
     }
+}
+
+/// Map key isolating one watcher's OpenCode sidecar and tracer from the main session.
+pub fn watcher_scope_key(project_scope_id: &str, watcher_id: &str) -> String {
+    format!("{}#watcher:{}", project_scope_id.trim(), watcher_id.trim())
 }
 
 /// Loads the durable OpenCode session for this conversation or creates one.
@@ -2693,6 +2827,11 @@ pub fn run_turn(
 ) -> anyhow::Result<AgentTurnResult> {
     let started = Instant::now();
     let scope_id = format!("s{}", input.assistant_seq);
+    let trace_key = input
+        .watcher_id
+        .as_deref()
+        .map(|watcher_id| watcher_scope_key(&input.project_scope_id, watcher_id))
+        .unwrap_or_else(|| input.project_scope_id.clone());
     input.store.open_agent_scope(
         &scope_id,
         &input.session_id,
@@ -2705,7 +2844,7 @@ pub fn run_turn(
         Arc::clone(&input.store),
         input.session_id.clone(),
         scope_id.clone(),
-        Some(trace_log_path(&input.project_scope_id)),
+        Some(trace_log_path(&trace_key)),
     ));
     tracer.record(
         "turn.start",
@@ -2727,6 +2866,7 @@ pub fn run_turn(
             "cliBinary": resolve_fnscope_binary().map(|path| path.to_string_lossy().into_owned()),
             "assistantSessionId": input.session_id,
             "projectScopeId": input.project_scope_id,
+            "watcherId": input.watcher_id,
             "assistantSeq": input.assistant_seq,
             "root": input.root.to_string_lossy(),
             "mcpBaseUrl": input.mcp_base_url,
@@ -2734,7 +2874,7 @@ pub fn run_turn(
             "contextChars": input.context.chars().count(),
         })),
     );
-    manager.set_active_tracer(&input.project_scope_id, Arc::clone(&tracer));
+    manager.set_active_tracer(&trace_key, Arc::clone(&tracer));
     let mut emitter = Emitter::with_tracer(
         Arc::clone(&input.store),
         input.session_id.clone(),
@@ -2749,7 +2889,7 @@ pub fn run_turn(
     });
 
     let result = run_sidecar_turn(manager, &input, &mut emitter);
-    manager.clear_active_tracer(&input.project_scope_id);
+    manager.clear_active_tracer(&trace_key);
     let (reason, answer, turn_usage) = match result {
         Ok(done) => {
             let (reason, answer, usage) = done;
@@ -3153,13 +3293,27 @@ fn handle_permission_event(
         name: policy_name.clone(),
         args: args.clone(),
     };
-    let mut gate = ServerPermission::for_session(
-        execution_scope,
-        &input.mode,
-        &input.access,
-        Arc::clone(&input.store),
-        &input.session_id,
-    );
+    let mut gate = if input.watcher_id.is_some() {
+        // Watcher sidecars have no human approval channel: apply the watcher's
+        // hard read-only + allowlist policy and reject any unexpected ask at once.
+        ServerPermission::for_session_with_headless(
+            execution_scope,
+            &input.mode,
+            &input.access,
+            Arc::clone(&input.store),
+            &input.session_id,
+            true,
+        )
+        .with_policy(&input.allowed_tools, input.read_only)
+    } else {
+        ServerPermission::for_session(
+            execution_scope,
+            &input.mode,
+            &input.access,
+            Arc::clone(&input.store),
+            &input.session_id,
+        )
+    };
     let effect = gate.check(&call);
     trace_record(
         tracer,
@@ -3361,14 +3515,34 @@ fn run_sidecar_turn(
     };
     let started = Instant::now();
     let execution_scope = emitter.scope_id.clone();
-    let tool_mode = manager.tool_mode();
+    // Watchers always use the MCP bridge (or Code Mode when the host is in
+    // Code Mode) so no CLI transport can bypass the watcher MCP policy.
+    let tool_mode = if input.watcher_id.is_some() {
+        if manager.tool_mode() == "code" {
+            "code".to_owned()
+        } else {
+            "mcp".to_owned()
+        }
+    } else {
+        manager.tool_mode()
+    };
     // Code Mode is MCP-shaped: it needs no fnscope CLI binary, only the server.
     if !matches!(tool_mode.as_str(), "mcp" | "code") && resolve_fnscope_binary().is_none() {
         anyhow::bail!(
             "CLI tool mode needs the fnscope CLI, but no fnscope binary was found next to this executable or on PATH"
         );
     }
+    let sidecar_key = input
+        .watcher_id
+        .as_deref()
+        .map(|watcher_id| watcher_scope_key(&input.project_scope_id, watcher_id))
+        .unwrap_or_else(|| input.project_scope_id.clone());
+    let watcher_policy = input
+        .watcher_id
+        .as_deref()
+        .map(|watcher_id| (watcher_id, input.allowed_tools.as_slice()));
     let sidecar = manager.ensure_sidecar(
+        &sidecar_key,
         &input.project_scope_id,
         &input.root,
         &input.mcp_base_url,
@@ -3377,6 +3551,7 @@ fn run_sidecar_turn(
         &input.mode,
         &input.access,
         Some(input.store.path()),
+        watcher_policy,
     )?;
     let client = OpenCodeClient::new(sidecar.base_url.clone());
     if let Ok((status, catalog)) = client.get_json("/provider") {
@@ -4717,6 +4892,79 @@ mod tests {
     }
 
     #[test]
+    fn watcher_opencode_config_is_deny_by_default_and_main_still_asks() {
+        let allowed = vec![
+            "workspace.read_file".to_owned(),
+            "workspace.list_dir".to_owned(),
+            // Even if a mutating tool slips into the saved allowlist, the
+            // deny-by-default watcher config must not allow it.
+            "workspace.write_file".to_owned(),
+        ];
+        let watcher = opencode_watcher_config_value(
+            "project-1",
+            "http://127.0.0.1:1234",
+            None,
+            "mcp",
+            &allowed,
+            "wat_1",
+        );
+        assert_eq!(watcher["permission"]["*"], "deny");
+        assert_eq!(watcher["permission"]["bash"], "deny");
+        assert_eq!(watcher["permission"]["edit"], "deny");
+        assert_eq!(watcher["permission"]["write"], "deny");
+        assert_eq!(watcher["permission"]["patch"], "deny");
+        assert_eq!(watcher["permission"]["task"], "deny");
+        assert_eq!(watcher["permission"]["read"], "allow");
+        assert_eq!(
+            watcher["permission"]["fnscope_workspace_read_file"],
+            "allow"
+        );
+        assert_eq!(watcher["permission"]["fnscope_workspace_list_dir"], "allow");
+        assert!(
+            watcher["permission"]
+                .get("fnscope_workspace_write_file")
+                .is_none(),
+            "mutating tools must not be allowed: {watcher}"
+        );
+        assert_eq!(
+            watcher["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp?watcher=wat_1"
+        );
+
+        // Main session keeps its existing ask-per-mutation policy and URL.
+        let main = opencode_config_value("project-1", "http://127.0.0.1:1234", None, "mcp");
+        assert_eq!(main["permission"]["*"], "allow");
+        assert_eq!(main["permission"]["bash"], "ask");
+        assert_eq!(
+            main["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp"
+        );
+
+        let code = opencode_watcher_config_value(
+            "project-1",
+            "http://127.0.0.1:1234",
+            None,
+            "code",
+            &allowed,
+            "wat_1",
+        );
+        assert_eq!(code["permission"]["*"], "deny");
+        assert_eq!(code["permission"]["fnscope_code_run"], "allow");
+        assert!(code["permission"]
+            .get("fnscope_workspace_write_file")
+            .is_none());
+        assert_eq!(
+            code["mcp"]["fnscope"]["url"],
+            "http://127.0.0.1:1234/api/scopes/project-1/agent/mcp?watcher=wat_1"
+        );
+
+        // The no-tools sentinel admits nothing beyond native reads.
+        let none = opencode_watcher_permission_config("mcp", &["__watcher_no_tools__".to_owned()]);
+        assert_eq!(none["*"], "deny");
+        assert!(none.get("fnscope___watcher_no_tools__").is_none());
+    }
+
+    #[test]
     fn limited_opencode_ask_fails_closed_without_a_live_ui() {
         let _lock = stream::test_sse_lock();
         let (root, store) = temp_store("permission-unavailable");
@@ -4799,6 +5047,9 @@ mod tests {
             context: String::new(),
             provider: None,
             thinking: None,
+            watcher_id: None,
+            allowed_tools: Vec::new(),
+            read_only: false,
             cancel: CancelToken::new(),
             rescan,
         };
@@ -4836,6 +5087,190 @@ mod tests {
         assert!(
             events.iter().all(|event| event.kind != "PermissionAsked"),
             "no unanswerable prompt is recorded"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn watcher_opencode_permission_bridge_denies_bash_even_in_build_mode() {
+        let _lock = stream::test_sse_lock();
+        let (root, store) = temp_store("watcher-permission");
+        let store = Arc::new(store);
+        let session = store
+            .get_or_create_assistant_session(&root.to_string_lossy())
+            .expect("session");
+        let config = crate::workspace::WorkspaceConfig {
+            scopes: vec![crate::workspace::ScopeConfig {
+                id: "s1".to_owned(),
+                label: "OpenCode watcher test".to_owned(),
+                note: String::new(),
+                scan_root: root.clone(),
+                display_root: ".".to_owned(),
+                manifest_path: root.join("fnscope.json"),
+                project_root: None,
+                default_function_id: None,
+                invoke_mode: None,
+            }],
+            default_scope: "s1".to_owned(),
+            bind: "127.0.0.1:0".parse().expect("addr"),
+            invoke_mode: crate::InvokeMode::Simulate,
+            watch: false,
+            db_path: None,
+        };
+        let registry = Arc::new(crate::workspace::ScopeRegistry::new(config));
+        let rescan = crate::rescan::RescanCoordinator::new(Some(Arc::clone(&store)), registry);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let (sender, receiver) = mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let read = socket.read(&mut buffer).expect("read request");
+                if read == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&data);
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= head + 4 + length {
+                        let _ = sender.send(text[head + 4..head + 4 + length].to_owned());
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+        let client = OpenCodeClient::new(format!("http://127.0.0.1:{port}"));
+        let input = OpencodeTurnInput {
+            store: Arc::clone(&store),
+            session_id: session.id.clone(),
+            assistant_seq: 1,
+            project_scope_id: "project-1".to_owned(),
+            mcp_base_url: "http://127.0.0.1:1".to_owned(),
+            root: root.clone(),
+            // Even in build/full the watcher policy stays read-only.
+            mode: "build".to_owned(),
+            access: "full".to_owned(),
+            question: String::new(),
+            context: String::new(),
+            provider: None,
+            thinking: None,
+            watcher_id: Some("wat_isolated".to_owned()),
+            allowed_tools: vec!["workspace.read_file".to_owned()],
+            read_only: true,
+            cancel: CancelToken::new(),
+            rescan,
+        };
+        let mut emitter = Emitter::new(Arc::clone(&store), session.id.clone(), "s1".to_owned());
+        let mut handled = HashSet::new();
+        let event = json!({
+            "type": "permission.asked",
+            "properties": { "id": "req_wat", "permission": "bash", "patterns": ["rm -rf project"] }
+        });
+        let started = Instant::now();
+        handle_permission_event(
+            &event,
+            &client,
+            &input,
+            "s1",
+            started + Duration::from_secs(600),
+            &mut handled,
+            &mut emitter,
+            None,
+        );
+        let body = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("permission reply");
+        server.join().expect("mock server");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "watcher denial must not wait for the approval deadline"
+        );
+        let reply: Value = serde_json::from_str(&body).expect("reply json");
+        assert_eq!(reply["reply"], "reject", "{body}");
+        assert_eq!(
+            reply["message"], "fnscope policy denies this action",
+            "{body}"
+        );
+
+        // Unknown non-mutation asks fail closed immediately (no UI can answer).
+        let (sender2, receiver2) = mpsc::channel::<String>();
+        let listener2 = TcpListener::bind("127.0.0.1:0").expect("listener2");
+        let port2 = listener2.local_addr().expect("addr2").port();
+        let server2 = std::thread::spawn(move || {
+            let (mut socket, _) = listener2.accept().expect("accept2");
+            let mut data = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let read = socket.read(&mut buffer).expect("read2");
+                if read == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&data);
+                if let Some(head) = text.find("\r\n\r\n") {
+                    let length = text[..head]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= head + 4 + length {
+                        let _ = sender2.send(text[head + 4..head + 4 + length].to_owned());
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+        let client2 = OpenCodeClient::new(format!("http://127.0.0.1:{port2}"));
+        let mut handled2 = HashSet::new();
+        let ask = json!({
+            "type": "permission.asked",
+            "properties": { "id": "req_wat_ask", "permission": "webfetch", "patterns": ["https://example.com"] }
+        });
+        let started2 = Instant::now();
+        handle_permission_event(
+            &ask,
+            &client2,
+            &input,
+            "s1",
+            started2 + Duration::from_secs(600),
+            &mut handled2,
+            &mut emitter,
+            None,
+        );
+        let body2 = receiver2
+            .recv_timeout(Duration::from_secs(5))
+            .expect("permission reply 2");
+        server2.join().expect("mock server 2");
+        assert!(
+            started2.elapsed() < Duration::from_secs(2),
+            "watcher ask must fail closed instead of hanging"
+        );
+        let reply2: Value = serde_json::from_str(&body2).expect("reply2 json");
+        assert_eq!(reply2["reply"], "reject", "{body2}");
+        assert_eq!(
+            reply2["message"], "fnscope policy denies this action",
+            "{body2}"
         );
         let _ = fs::remove_dir_all(&root);
     }

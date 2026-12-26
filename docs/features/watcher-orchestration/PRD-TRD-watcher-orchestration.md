@@ -97,7 +97,8 @@ the project.
   composer.
 - Pure helpers in `ui/src/assistant/watcher.ts` for verdict labels and staging.
 
-## Non-goals
+## Non-goals (delivered later, 2026-12-26)
 
-- Automatic countdown and auto-continue dispatch (Phase 5).
-- Multi-watcher veto and NDJSON watcher parity (Phase 6).
+- Automatic countdown and auto-continue dispatch (Phase 4), multi-watcher veto and
+  NDJSON watcher parity (Phase 5), and OpenCode watcher isolation (Phase 3 Option B)
+  were out of scope for the initial Built-in watcher item and are now implemented.

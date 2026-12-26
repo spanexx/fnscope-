@@ -4,6 +4,7 @@
 //! backend is configured, the same run wakes one plan-mode turn in the
 //! watcher's own persistent session and parses its JSON verdict.
 
+use crate::agent::engine::{EngineRegistry, ExternalTurnInput};
 use crate::agent::runs::AgentRuns;
 use crate::agent::ui_bridge::UiBridgeTransport;
 use crate::assistant::AssistantBackend;
@@ -15,7 +16,7 @@ use fnscope_store::{AgentSession, OpenFinding, Store, WatcherProfile, WatcherSco
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,6 +117,42 @@ pub enum WatcherTrigger {
     },
 }
 
+/// Engine adapter that executes one bounded watcher turn.
+pub enum WatcherEngine {
+    /// Built-in loop with a resolved model backend.
+    Builtin {
+        /// Shared backend used by the bounded read-only turn.
+        backend: Arc<dyn AssistantBackend>,
+    },
+    /// External NDJSON adapter that declared read-only policy support.
+    External {
+        /// Engine registry that owns the resolved adapter.
+        registry: Arc<EngineRegistry>,
+        /// Stable adapter id from the watcher profile.
+        engine_id: String,
+    },
+    /// Isolated OpenCode sidecar bound to this watcher's deny-by-default policy.
+    Opencode {
+        /// Manager that owns the per-watcher sidecar and tracer.
+        manager: Arc<crate::agent::opencode::OpencodeManager>,
+        /// Provider settings projected into the watcher sidecar config.
+        provider: Option<crate::agent::opencode::OpencodeProvider>,
+        /// Resolved thinking variant for this watcher turn.
+        thinking: Option<String>,
+    },
+}
+
+impl WatcherEngine {
+    /// Stable engine id recorded on the mapped agent session row.
+    pub fn engine_id(&self) -> &str {
+        match self {
+            WatcherEngine::Builtin { .. } => "builtin",
+            WatcherEngine::External { engine_id, .. } => engine_id.as_str(),
+            WatcherEngine::Opencode { .. } => "opencode",
+        }
+    }
+}
+
 /// Runtime services one watcher wake needs that the store does not own.
 pub struct WatcherWakeDeps {
     /// Shared store that owns the watcher session and findings.
@@ -124,12 +161,14 @@ pub struct WatcherWakeDeps {
     pub terminal: Arc<SessionRegistry>,
     /// Live-turn registry so a project delete can cancel the wake.
     pub runs: Arc<AgentRuns>,
-    /// Single-flight coordinator used if a future tool ever mutates.
-    pub rescan: Option<Arc<RescanCoordinator>>,
+    /// Single-flight coordinator used to sync any external edit before sealing.
+    pub rescan: Arc<RescanCoordinator>,
     /// Runtime-composed UI transport, when an embedding installed one.
     pub ui: Option<Arc<dyn UiBridgeTransport>>,
-    /// Effective Built-in model backend for this profile.
-    pub backend: Arc<dyn AssistantBackend>,
+    /// Engine adapter used to form the verdict.
+    pub engine: WatcherEngine,
+    /// Local fnscope server base URL hosting MCP for external adapters.
+    pub mcp_base_url: String,
     /// Effective model label recorded on the mapped agent session row.
     pub model: Option<String>,
     /// Effective thinking label recorded on the mapped agent session row.
@@ -901,7 +940,8 @@ pub fn wake_watcher(
         ceiling,
     );
     // Standing instructions live in the ambient system slot, stable across turns.
-    let system = format!("{}\n\n{}", layers.system, standing_instructions(profile));
+    let standing = standing_instructions(profile);
+    let system = format!("{}\n\n{}", layers.system, standing);
     let now = chrono::Utc::now().to_rfc3339();
     let agent_session = deps.store.register_agent_session(&AgentSession {
         id: String::new(),
@@ -910,7 +950,7 @@ pub fn wake_watcher(
         parent_session_id: None,
         parent_action_id: None,
         owner_key: Some(owner),
-        engine_id: "builtin".to_owned(),
+        engine_id: deps.engine.engine_id().to_owned(),
         external_session_id: None,
         event_scope_id: format!("s{}", placeholder.seq),
         label: profile.name.clone(),
@@ -928,28 +968,91 @@ pub fn wake_watcher(
     } else {
         deps.runs.begin(&run_root, &run_scope)
     };
-    let input = crate::agent::run::TurnInput {
-        store: Arc::clone(&deps.store),
-        session_id: session.id.clone(),
-        assistant_seq: placeholder.seq,
-        scan_root: scope.scan_root.clone(),
-        terminal: Arc::clone(&deps.terminal),
-        mode: "plan".to_owned(),
-        access: "limited".to_owned(),
-        allowed_tools: resolve_allowed_tools(profile),
-        read_only: true,
-        tool_mode: "code".to_owned(),
-        backend: Arc::clone(&deps.backend),
-        system,
-        history: layers.history,
-        context,
-        question: question.clone(),
-        image: None,
-        cancel: cancel.clone(),
-        rescan: deps.rescan.clone(),
-        project_scope_id: scope.id.clone(),
+    let allowed_tools = resolve_allowed_tools(profile);
+    let ran = match &deps.engine {
+        WatcherEngine::Builtin { backend } => {
+            let input = crate::agent::run::TurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: session.id.clone(),
+                assistant_seq: placeholder.seq,
+                scan_root: scope.scan_root.clone(),
+                terminal: Arc::clone(&deps.terminal),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                allowed_tools: allowed_tools.clone(),
+                read_only: true,
+                tool_mode: "code".to_owned(),
+                backend: Arc::clone(backend),
+                system,
+                history: layers.history,
+                context,
+                question: question.clone(),
+                image: None,
+                cancel: cancel.clone(),
+                rescan: Some(Arc::clone(&deps.rescan)),
+                project_scope_id: scope.id.clone(),
+            };
+            crate::agent::run::run_turn_with_ui(input, deps.ui.clone())
+        }
+        WatcherEngine::External {
+            registry,
+            engine_id,
+        } => {
+            let Some(engine) = registry.external(engine_id) else {
+                return Err(anyhow::anyhow!(
+                    "watcher engine `{engine_id}` is not registered"
+                ));
+            };
+            let input = ExternalTurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: session.id.clone(),
+                assistant_seq: placeholder.seq,
+                project_scope_id: scope.id.clone(),
+                mcp_base_url: deps.mcp_base_url.clone(),
+                root: PathBuf::from(root),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                question: question.clone(),
+                context: format!("{context}\n\n{standing}"),
+                cancel: cancel.clone(),
+                tool_transport: None,
+                engine: &engine,
+                read_only: true,
+                allowed_tools: allowed_tools.clone(),
+                watcher_id: Some(profile.id.clone()),
+                parent_session_id: None,
+                parent_action_id: None,
+                rescan: Some(Arc::clone(&deps.rescan)),
+            };
+            crate::agent::engine::run_external_turn(registry, input)
+        }
+        WatcherEngine::Opencode {
+            manager,
+            provider,
+            thinking,
+        } => {
+            let input = crate::agent::opencode::OpencodeTurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: session.id.clone(),
+                assistant_seq: placeholder.seq,
+                project_scope_id: scope.id.clone(),
+                mcp_base_url: deps.mcp_base_url.clone(),
+                root: PathBuf::from(root),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                question: question.clone(),
+                context: format!("{context}\n\n{standing}"),
+                provider: provider.clone(),
+                thinking: thinking.clone(),
+                watcher_id: Some(profile.id.clone()),
+                allowed_tools,
+                read_only: true,
+                cancel: cancel.clone(),
+                rescan: Arc::clone(&deps.rescan),
+            };
+            crate::agent::opencode::run_turn(manager, input)
+        }
     };
-    let ran = crate::agent::run::run_turn_with_ui(input, deps.ui.clone());
     if !run_root.is_empty() {
         deps.runs.end(&run_root, &run_scope, &cancel);
     }
@@ -997,7 +1100,14 @@ pub fn wake_watcher(
         None,
     )?;
     let parsed = if result.reason == "final" {
-        parse_verdict(&result.answer, profile)
+        if result.wrote {
+            failed_turn_verdict(
+                "read_only_violation",
+                "The watcher engine reported a workspace write during a read-only turn; its verdict was refused.",
+            )
+        } else {
+            parse_verdict(&result.answer, profile)
+        }
     } else {
         failed_turn_verdict(
             result.reason,

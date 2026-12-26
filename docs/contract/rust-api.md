@@ -3151,12 +3151,13 @@ pub struct StopView { reason, message, at }
   Unknown scopes return 404; a server without a store returns an empty list.
 - The run always starts with zero-token deterministic checks (empty schemas, dangling
   schema relations, draft edges to unknown targets, unreviewed graph changes, active
-  annotations). When a Built-in model backend is configured it then spends one bounded
-  LLM turn and returns
+  annotations). Built-in, OpenCode and compliant external adapters then spend one bounded
+  LLM turn and return
   `{ ok, verdict, rationale, nextPrompt?, findings: [{key,severity,title,detail}],
-  sessionId? }`; without a backend, or on a non-`builtin` engine, the wake fails closed
-  as `halt` with a `watcher-model-unavailable` / `watcher-engine-blocked` finding and no
-  model call. Verdict is `halt` with any error finding (or a malformed model reply,
+  sessionId? }`; without a Built-in backend, or on an unregistered/incapable engine, the
+  wake fails closed as `halt` with a `watcher-model-unavailable` /
+  `watcher-engine-blocked` finding and no model call. Verdict is `halt` with any error
+  finding (or a malformed model reply,
   recorded as `watcher-malformed-verdict`), `nudge` with any other finding, else `complete`; `nextPrompt`
   is staged for the composer and is suppressed for `audit_only` mode. Nothing is ever
   sent automatically.
@@ -3168,12 +3169,37 @@ pub struct StopView { reason, message, at }
   is returned and stored on the scope state, and reset deletes both its assistant and
   agent sessions. A failed turn halts with a `watcher-turn-failed` finding and never wakes
   again recursively.
+- External NDJSON adapters declare `EngineCapabilities.readOnly` (`readOnly` in the manifest
+  `capabilities` object; serde default false). A watcher on an external engine is allowed only
+  when that capability is true and the command resolves; otherwise the wake fails closed with
+  `watcher-engine-blocked` before the adapter is spawned. The turn request line gains
+  `readOnly`, `allowedTools`, `parentSessionId` and `parentActionId`, and the adapter's
+  `mcpUrl` carries `?watcher=<id>` so fnscope-side MCP policy is enforced independently of
+  the adapter. An adapter turn that reports a workspace write during a read-only watcher run
+  is refused as `watcher-turn-failed` instead of accepting its verdict.
+- OpenCode watchers (Phase 3 Option B): each watcher gets its own sidecar and temp
+  key (`watcher_scope_key(project_scope_id, watcher_id)`) with a generated config whose
+  permission map is deny-by-default (`*: deny`, native reads allowed, bash/edit/write/
+  patch/webfetch/task denied, only the watcher's non-mutating allowlisted `fnscope_*`
+  tools allowed; Code Mode allows only `fnscope_code_run`, whose nested calls stay
+  bounded by the MCP watcher policy). Its MCP URL carries `?watcher=<id>`, the sidecar
+  never uses CLI tool mode, and an unexpected permission event is checked with the
+  watcher's hard read-only + allowlist policy in headless mode, so it rejects at once
+  instead of waiting for an approval. Main-session OpenCode config is unchanged
+  (`*: allow` with asks per mutating tool). `EngineCapabilities.readOnly` is true for
+  Built-in and OpenCode and opt-in via the manifest for external adapters.
+- Watcher MCP policy: `GET .../agent/tools`, `POST .../agent/tools/call` and the MCP route
+  accept `?watcher=<id>`; when present the bridge context is forced to that profile's
+  `plan`/`limited`, hard read-only and resolved allowlist policy (and the watcher's assistant
+  session) regardless of the request body's mode/access.
 - A watcher is woken automatically only after a main turn seals clean with
   `ScopeSealed { reason: "final" }`; cancellation, error, step limit and `session.idle`
   never wake it. `maxConsecutiveTurns` bounds automatic wakes (a blocked wake records
   `watcher-turn-limit` without calling the model and without counting a turn); human activity
-  resets the streak. Only `builtin` watchers can run; OpenCode watcher isolation is
-  deferred (D-75).
+  resets the streak. Built-in, OpenCode and compliant external adapters run in order.
+  Multi-watcher cycles are sequential and
+  deterministic (`watcher_profiles` ordered by `created_at ASC, id ASC`), and every verdict
+  for one seal is collected before any countdown or veto decision.
 - Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
   first. Any `halt` vetoes every auto-continue from that seal and records a `halt` stop
   notice for each affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
@@ -3204,8 +3230,8 @@ pub struct StopView { reason, message, at }
   side tasks sticker, not in a duplicate panel above the composer. Turns with a
   `watcher:<id>` origin show a Watcher badge in the thread, and archived watcher turns
   merge into a live SSE placeholder once final.
-- Multi-watcher cycles and NDJSON watcher parity (Phase 5) remain the next phases;
-  OpenCode isolation Option B remains blocked on D-75.
+- OpenCode isolation Option B (D-75) and Phase 5 multi-watcher ordering and external
+  NDJSON watcher parity are implemented.
 
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 

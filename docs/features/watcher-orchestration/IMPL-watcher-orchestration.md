@@ -112,6 +112,34 @@ Contract: `docs/contract/rust-api.md` §53
       notice/draft payload tests.
 - [x] Contract §53 and PLAN/PRD-TRD/VERIFY updated.
 
+## Phase 5 — multi-watcher + external NDJSON parity (2026-12-26)
+- [x] `EngineCapabilities.readOnly` on the manifest (`readOnly`), true for Built-in and
+      OpenCode, opt-in for external adapters.
+- [x] `ExternalTurnInput`/request line adds `readOnly`, `allowedTools`,
+      `parentSessionId`, `parentActionId`; watcher turns bind `mcpUrl` to
+      `?watcher=<id>`.
+- [x] `WatcherWakeDeps` carries `WatcherEngine` (Built-in / External / OpenCode) and
+      registers the real engine id on `agent_sessions`; non-compliant adapters fail
+      closed before spawn; watcher writes are refused.
+- [x] `?watcher=<id>` on MCP/tools routes forces plan/limited, hard read-only,
+      allowlist and the watcher session server-side.
+- [x] Multi-watcher order pinned by `created_at ASC, id ASC` and tested; halt vetoes
+      all auto-continues from the same seal.
+- [x] Tests: deterministic order, external request policy, non-compliant refusal,
+      watcher MCP allowlist/read-only.
+
+## Phase 3 Option B — isolated OpenCode watchers (2026-12-26)
+- [x] Per-watcher sidecar/temp/tracer keyed by `watcher_scope_key`; generated config
+      is deny-by-default (`*: deny`; native reads allowed; mutation tools denied; only
+      non-mutating allowlisted `fnscope_*` or `fnscope_code_run` in Code Mode) and its
+      MCP URL carries `?watcher=<id>`. Main-session config stays `*: allow` with asks.
+- [x] Watcher OpenCode turns never use CLI tool mode; unexpected permission events use
+      a headless `ServerPermission` with the watcher read-only + allowlist policy so
+      they reject immediately (no 600 s approval hang).
+- [x] Tests: `watcher_opencode_config_is_deny_by_default_and_main_still_asks`,
+      `watcher_opencode_permission_bridge_denies_bash_even_in_build_mode`; D-75
+      resolved; contract §53 updated.
+
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.
 - [x] Phase 4 gates re-run on 2026-12-26: `cargo fmt --all -- --check`, `cargo test

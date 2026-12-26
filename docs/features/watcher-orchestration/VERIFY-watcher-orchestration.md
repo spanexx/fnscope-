@@ -172,3 +172,35 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   returns `{"ok":true,"paused":0}`. `bash scripts/check-surfaces.sh` ->
   `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop at UI sources
   `1bde23e03cbefd14`.
+
+## Phase 5 + Phase 3 Option B evidence (feature/watcher-hardening, 2026-12-26)
+
+- Phase 5 multi-watcher ordering: `watchers_wake_in_deterministic_profile_order`
+  seeds two enabled watchers with reversed insertion order and proves the scan follows
+  `created_at ASC, id ASC` (first created watcher's turn runs before the second).
+- Phase 5 NDJSON parity: `EngineCapabilities.readOnly` (serde `readOnly`) added to the
+  manifest protocol; `ExternalTurnInput`/request line carries `readOnly`, `allowedTools`,
+  `parentSessionId`, `parentActionId` and watcher-bound `mcpUrl?watcher=<id>`.
+  `external_adapter_watcher_requires_read_only_manifest_and_passes_policy` proves a
+  compliant manifest runs a watcher with the policy fields and a non-compliant manifest
+  (no `readOnly`) is refused with `watcher-engine-blocked` before the adapter spawns;
+  external adapter turns in watcher mode pass read-only policy and verify request fields.
+  A watcher turn reporting a workspace write is refused (`read_only_violation`) instead
+  of accepting its verdict.
+- Phase 3 Option B OpenCode isolation:
+  `watcher_opencode_config_is_deny_by_default_and_main_still_asks` proves watcher
+  sidecar configs use `*: deny`, deny bash/edit/write/patch/task, allow only native reads
+  and the non-mutating allowlisted `fnscope_*` tools (never a mutating tool even if listed),
+  bind the MCP URL to `?watcher=<id>`, allow only `fnscope_code_run` in Code Mode, and
+  leave the main session's `*: allow` + ask-per-mutation config unchanged.
+  `watcher_opencode_permission_bridge_denies_bash_even_in_build_mode` proves unexpected
+  watcher permission events (bash, webfetch) are rejected immediately via the headless
+  watcher policy even in build/full, with no 600 s approval hang.
+  `watcher_mcp_query_enforces_read_only_allowlist` proves server-side `?watcher=<id>`
+  policy denies a write and allows an allowlisted read independent of the request body.
+- Full gates: `cargo fmt --all -- --check` pass; `cargo test --workspace --
+  --test-threads=1` -> 1051 passed, 0 failed (store 99, server 481, parser 185,
+  CLI 107 + 1, agent 75, core 50, nodepath 7, runner 12, runner-node 34);
+  `npm --prefix ui test` -> 212 passed, 0 failed; `npm --prefix ui run check` ->
+  `UI_CHECK_OK (192 source files)`; `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+- Contract §53, PLAN/PRD-TRD/IMPL/VERIFY updated; D-75 resolved with test trail.

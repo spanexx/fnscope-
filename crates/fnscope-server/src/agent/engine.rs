@@ -50,6 +50,8 @@ pub struct EngineCapabilities {
     pub resume: bool,
     /// Can spawn and report sub-agent sessions this engine exposes.
     pub subagents: bool,
+    /// Honours the read-only + allowed-tools policy handed to watcher turns.
+    pub read_only: bool,
 }
 
 impl Default for EngineCapabilities {
@@ -62,6 +64,7 @@ impl Default for EngineCapabilities {
             images: false,
             resume: true,
             subagents: false,
+            read_only: false,
         }
     }
 }
@@ -425,6 +428,7 @@ impl EngineRegistry {
                     images: true,
                     resume: true,
                     subagents: false,
+                    read_only: true,
                 },
             },
             EngineDescriptor {
@@ -447,6 +451,7 @@ impl EngineRegistry {
                     images: false,
                     resume: true,
                     subagents: true,
+                    read_only: true,
                 },
             },
         ];
@@ -596,6 +601,16 @@ pub struct ExternalTurnInput<'a> {
     pub tool_transport: Option<String>,
     /// Registered adapter.
     pub engine: &'a ExternalEngine,
+    /// Hard read-only flag for watcher turns; the adapter must declare `readOnly`.
+    pub read_only: bool,
+    /// Allowed tool names handed to a watcher turn; empty lets the adapter use its defaults.
+    pub allowed_tools: Vec<String>,
+    /// Watcher id when this turn belongs to a watcher; binds the MCP URL to its read-only policy.
+    pub watcher_id: Option<String>,
+    /// Parent session id reported to the adapter, when the turn is a child.
+    pub parent_session_id: Option<String>,
+    /// Parent action id reported to the adapter, when the turn is a child.
+    pub parent_action_id: Option<String>,
     /// Coordinator that syncs external edits before sealing; tests may omit it.
     pub(crate) rescan: Option<Arc<crate::rescan::RescanCoordinator>>,
 }
@@ -835,11 +850,24 @@ fn drive_external_adapter(
         anyhow::anyhow!("engine command `{}` was not found", engine.manifest.command)
     })?;
     let scope_id = format!("s{}", input.assistant_seq);
-    let mcp_url = format!(
-        "{}/api/scopes/{}/agent/mcp",
-        input.mcp_base_url.trim_end_matches('/'),
-        input.project_scope_id
-    );
+    let mcp_url = match input
+        .watcher_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(watcher_id) => format!(
+            "{}/api/scopes/{}/agent/mcp?watcher={}",
+            input.mcp_base_url.trim_end_matches('/'),
+            input.project_scope_id,
+            watcher_id
+        ),
+        None => format!(
+            "{}/api/scopes/{}/agent/mcp",
+            input.mcp_base_url.trim_end_matches('/'),
+            input.project_scope_id
+        ),
+    };
     let tool_transport = input
         .tool_transport
         .as_deref()
@@ -902,6 +930,10 @@ fn drive_external_adapter(
         "mcpUrl": mcp_url,
         "toolTransport": tool_transport,
         "cliCommand": env::var("FNSCOPE_CLI_COMMAND").unwrap_or_else(|_| "fnscope".to_owned()),
+        "readOnly": input.read_only,
+        "allowedTools": input.allowed_tools,
+        "parentSessionId": input.parent_session_id,
+        "parentActionId": input.parent_action_id,
     });
     if let Some(mut stdin) = child.stdin.take() {
         let line = format!("{}\n", request);
@@ -1157,6 +1189,7 @@ impl EngineDriver for BuiltinDriver {
                 images: true,
                 resume: true,
                 subagents: false,
+                read_only: true,
             },
         }
     }
@@ -1290,6 +1323,7 @@ mod tests {
         fs::write(
             &script,
             r#"#!/bin/sh
+echo started > /tmp/adapter_started.txt
 read line
 case "$line" in
   *'"system":"You are fnscope'*'Mode: build'*) ;;
@@ -1298,6 +1332,14 @@ esac
 case "$line" in
   *'"toolTransport":"mcp"'*) ;;
   *) printf '%s\n' '{"type":"error","message":"missing tool transport"}'; exit 0;;
+esac
+case "$line" in
+  *'"allowedTools":[]'*) ;;
+  *) printf '%s\n' '{"type":"error","message":"missing allowedTools"}'; exit 0;;
+esac
+case "$line" in
+  *'"parentActionId":null'*'"parentSessionId":null'*'"readOnly":false'*) ;;
+  *) printf '%s\n' '{"type":"error","message":"missing watcher policy fields"}'; exit 0;;
 esac
 printf '%s\n' '{"type":"trace","stage":"adapter.start","message":"adapter saw turn"}'
 printf '%s\n' '{"type":"session","id":"thread_42"}'
@@ -1353,6 +1395,11 @@ printf '%s\n' '{"type":"final","content":"external done"}'
                 cancel: fnscope_agent::CancelToken::new(),
                 tool_transport: None,
                 engine: &engine,
+                read_only: false,
+                allowed_tools: Vec::new(),
+                watcher_id: None,
+                parent_session_id: None,
+                parent_action_id: None,
                 rescan: None,
             },
         )

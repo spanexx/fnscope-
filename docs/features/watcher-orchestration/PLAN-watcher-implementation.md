@@ -1,7 +1,7 @@
 # Watcher implementation plan (detailed)
 
-Status: Phases 0.1-0.6 and 1 complete on `feature/watcher-hardening` (2026-12-24);
-Phase 2 (Built-in watcher LLM wake) is next.
+Status: Phases 0.1-0.6 and 1-5 complete on `feature/watcher-hardening` (2026-12-26);
+Phase 6 (docs, surfaces) is the remaining delivery step.
 Base: operator brief 2026-12-23 + read-only audit of `main` `76f0559`, v0.20.0, schema 27.
 Decisions locked 2026-12-24: agents create annotation notes and move only their own
 active notes between `open` and `in_progress`; default watcher surface Built-in + Code
@@ -120,7 +120,18 @@ watcher keeps the graph truthful and supplies presence signals.
 - Option B: a second sidecar per watcher session with its own generated config
   and permission map; per-session deny instead of `*: allow`.
 - Gate: a watcher on OpenCode cannot edit/bash even when the main session can;
-  no 600 s approval hang with no UI.
+  no 600 s approval timeout.
+- Implemented 2026-12-26 (Option B): each watcher sidecar is keyed by
+  `watcher_scope_key(project_scope_id, watcher_id)` and gets a deny-by-default config
+  (`*: deny`, native reads allowed, bash/edit/write/patch/webfetch/task denied, only
+  non-mutating allowlisted `fnscope_*` tools allowed; Code Mode allows only
+  `fnscope_code_run`) with its MCP URL bound to `?watcher=<id>`. CLI tool mode is
+  never used for watcher sidecars. Unexpected OpenCode permission events are checked
+  by a headless `ServerPermission` with the watcher's read-only + allowlist policy, so
+  they reject immediately instead of waiting for approval; the MCP bridge also forces
+  the same policy server-side. Unit tests assert the deny-by-default config, unchanged
+  main-session ask policy, MCP allowlist denial, and fast rejection of bash/unknown
+  permissions; D-75 resolved.
 
 ## Phase 4 - Presence + auto-continuation (schema 29)
 
@@ -150,6 +161,15 @@ watcher keeps the graph truthful and supplies presence signals.
 - Gate: veto ordering tested; an external adapter that ignores read-only is
   refused; watcher profile editor exposes engine/model/thinking/instructions/
   allowedTools/mode/countdown.
+- Implemented 2026-12-26: `EngineCapabilities.readOnly` is declared by Built-in,
+  OpenCode and opt-in external manifests; `ExternalTurnInput`/request lines carry
+  `readOnly`, `allowedTools`, `parentSessionId`, `parentActionId` and watcher-bound
+  `mcpUrl?watcher=`. `WatcherWakeDeps.engine` selects Built-in, compliant external or
+  isolated OpenCode, registers the real engine id on `agent_sessions`, enforces
+  read-only refusal on any reported write, and runs profiles sequentially in
+  `created_at ASC, id ASC` order before countdown/veto decisions. Tests cover
+  deterministic wake order, external protocol fields, refusal of non-readOnly adapters,
+  and `?watcher=` MCP allowlist/read-only policy.
 
 ## Phase 6 - Docs, drift, surfaces
 

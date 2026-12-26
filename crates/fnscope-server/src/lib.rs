@@ -2325,10 +2325,22 @@ struct AgentToolCallRequest {
     access: Option<String>,
 }
 
+/// Optional watcher id carried by the MCP routes' query string.
+#[derive(Default, Deserialize)]
+struct AgentMcpQuery {
+    /// Watcher profile whose read-only policy bounds this tool surface.
+    #[serde(default)]
+    watcher: Option<String>,
+}
+
 /// Builds the native-tool bridge context for one registered project scope.
+///
+/// When `watcher` is present the context is forced to that watcher's plan-mode,
+/// read-only, allowlisted policy regardless of the caller's own headers or body.
 fn mcp_context(
     state: &AppState,
     scope: &ScopeConfig,
+    watcher: Option<&str>,
 ) -> Result<agent::mcp_bridge::McpContext, Response> {
     let Some(store) = state.registry.store() else {
         return Err(error_response(
@@ -2336,20 +2348,63 @@ fn mcp_context(
             "the system store is unavailable".to_owned(),
         ));
     };
-    let tracer = state
-        .engines
-        .active_tracer(&scope.id)
+    let watcher = watcher.map(str::trim).filter(|value| !value.is_empty());
+    let watcher_key = watcher.map(|id| agent::opencode::watcher_scope_key(&scope.id, id));
+    let tracer = watcher_key
+        .as_deref()
+        .and_then(|key| state.opencode.active_tracer(key))
+        .or_else(|| state.engines.active_tracer(&scope.id))
         .or_else(|| state.opencode.active_tracer(&scope.id));
     let tool_scope_id = tracer
         .as_ref()
         .map(|tracer| tracer.scope_id().to_owned())
         .unwrap_or_else(|| scope.id.clone());
-    let session_id = store
+    let main_session_id = store
         .get_assistant_session(&session_scope_key(&scope))
         .ok()
         .flatten()
         .map(|session| session.id)
         .unwrap_or_default();
+    let mut session_id = main_session_id.clone();
+    let mut mode = store
+        .get_agent_scope(&main_session_id, &tool_scope_id)
+        .ok()
+        .flatten()
+        .map(|scope| scope.mode)
+        .unwrap_or_else(|| "build".to_owned());
+    let mut access = "full".to_owned();
+    let mut allowed_tools = Vec::new();
+    let mut read_only = false;
+    if let Some(watcher_id) = watcher {
+        let profile = store
+            .get_watcher_profile(watcher_id)
+            .map_err(|error| {
+                error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not load the watcher policy: {error}"),
+                )
+            })?
+            .ok_or_else(|| {
+                error_response(
+                    StatusCode::NOT_FOUND,
+                    format!("unknown watcher: {watcher_id}"),
+                )
+            })?;
+        if let Some(session) = store
+            .get_assistant_session_for_owner(
+                &session_scope_key(&scope),
+                &watchers::session_owner(watcher_id),
+            )
+            .ok()
+            .flatten()
+        {
+            session_id = session.id;
+        }
+        mode = "plan".to_owned();
+        access = "limited".to_owned();
+        allowed_tools = watchers::resolve_allowed_tools(&profile);
+        read_only = true;
+    }
     let ui: Arc<dyn agent::ui_bridge::UiBridgeTransport> = state.ui_bridge().unwrap_or_else(|| {
         Arc::new(agent::ui_bridge::SseUiBridge::new(
             Arc::clone(&store),
@@ -2357,14 +2412,6 @@ fn mcp_context(
             tool_scope_id.clone(),
         ))
     });
-    // The MCP JSON-RPC route carries no turn policy. A live turn's scope row
-    // knows its mode; access is never persisted, so it defaults to full.
-    let mode = store
-        .get_agent_scope(&session_id, &tool_scope_id)
-        .ok()
-        .flatten()
-        .map(|scope| scope.mode)
-        .unwrap_or_else(|| "build".to_owned());
     Ok(agent::mcp_bridge::McpContext {
         scope_id: scope.id.clone(),
         tool_scope_id,
@@ -2375,9 +2422,9 @@ fn mcp_context(
         tool_mode: state.opencode.tool_mode(),
         session_id,
         mode,
-        access: "full".to_owned(),
-        allowed_tools: Vec::new(),
-        read_only: false,
+        access,
+        allowed_tools,
+        read_only,
         rescan: Some(Arc::clone(&state.rescan)),
     })
 }
@@ -2386,6 +2433,7 @@ fn mcp_context(
 async fn scoped_agent_tools(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AgentMcpQuery>,
 ) -> Response {
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
@@ -2393,7 +2441,7 @@ async fn scoped_agent_tools(
     let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
     };
-    let ctx = match mcp_context(&state, &scope) {
+    let ctx = match mcp_context(&state, &scope, query.watcher.as_deref()) {
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
@@ -2411,6 +2459,7 @@ async fn scoped_agent_tools(
 async fn scoped_agent_tool_call(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AgentMcpQuery>,
     Json(request): Json<AgentToolCallRequest>,
 ) -> Response {
     if !is_valid_scope_id(&id) {
@@ -2419,7 +2468,7 @@ async fn scoped_agent_tool_call(
     let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
     };
-    let ctx = match mcp_context(&state, &scope) {
+    let ctx = match mcp_context(&state, &scope, query.watcher.as_deref()) {
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
@@ -2497,6 +2546,7 @@ async fn scoped_agent_tool_call(
 async fn scoped_agent_mcp(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<AgentMcpQuery>,
     Json(body): Json<Value>,
 ) -> Response {
     if !is_valid_scope_id(&id) {
@@ -2505,7 +2555,7 @@ async fn scoped_agent_mcp(
     let Some(scope) = state.registry.scope(&id) else {
         return unknown_scope(&id);
     };
-    let ctx = match mcp_context(&state, &scope) {
+    let ctx = match mcp_context(&state, &scope, query.watcher.as_deref()) {
         Ok(ctx) => ctx,
         Err(response) => return response,
     };
@@ -3659,6 +3709,9 @@ async fn answer_in_scope(
                         api_key: provider_api_key,
                     }),
                     thinking: (!thinking.trim().is_empty()).then_some(thinking.clone()),
+                    watcher_id: None,
+                    allowed_tools: Vec::new(),
+                    read_only: false,
                     cancel: cancel.clone(),
                     rescan: Arc::clone(&state.rescan),
                 };
@@ -3764,6 +3817,11 @@ async fn answer_in_scope(
                         cancel: cancel_for_engine,
                         tool_transport: None,
                         engine: &engine,
+                        read_only: false,
+                        allowed_tools: Vec::new(),
+                        watcher_id: None,
+                        parent_session_id: None,
+                        parent_action_id: None,
                         rescan: Some(rescan_for_engine),
                     };
                     agent::engine::run_external_turn(&registry, input)
@@ -5079,10 +5137,10 @@ async fn scoped_watcher_enable(
     }
 }
 
-/// Effective Built-in backend and labels for one watcher profile.
+/// Effective engine and labels for one watcher wake.
 struct WatcherBackend {
-    /// Shared backend used by the bounded read-only turn.
-    backend: Arc<dyn assistant::AssistantBackend>,
+    /// Adapter that executes the bounded read-only turn.
+    engine: watchers::WatcherEngine,
     /// Model label recorded on the watcher session row.
     model: Option<String>,
     /// Thinking label recorded on the watcher session row.
@@ -5093,18 +5151,24 @@ struct WatcherBackend {
     compaction_mode: String,
 }
 
-/// Why one watcher profile cannot take a Built-in wake turn right now.
+/// Why one watcher profile cannot take a safe wake turn right now.
 enum WatcherWakeBlock {
-    /// Requested engine is not the Built-in engine allowed in this phase.
-    Engine(String),
+    /// Requested engine is not usable for read-only watcher turns.
+    Engine {
+        /// Engine id requested by the profile or active preference.
+        engine: String,
+        /// Human-readable reason the engine is refused.
+        reason: String,
+    },
     /// No Built-in backend is configured for the resolved model/settings.
     Model,
 }
 
-/// Resolves the profile's effective engine and Built-in backend.
+/// Resolves the profile's effective engine and backend, failing closed.
 ///
-/// An empty profile engine follows the active engine; any non-Built-in engine
-/// stays blocked until per-session OpenCode isolation lands.
+/// Built-in is always allowed. External NDJSON adapters are allowed only when
+/// the manifest declares `capabilities.readOnly`; OpenCode watchers stay blocked
+/// until their isolated sidecar lands (Phase 3 Option B).
 fn resolve_watcher_backend(
     state: &AppState,
     profile: &fnscope_store::WatcherProfile,
@@ -5115,9 +5179,6 @@ fn resolve_watcher_backend(
     } else {
         requested.to_owned()
     };
-    if engine != "builtin" {
-        return Err(WatcherWakeBlock::Engine(engine));
-    }
     let ai = state
         .ai
         .read()
@@ -5138,6 +5199,70 @@ fn resolve_watcher_backend(
     let thinking = override_thinking
         .map(str::to_owned)
         .unwrap_or_else(|| ai.settings.thinking.clone());
+    let token_ceiling = ai.settings.token_ceiling;
+    let compaction_mode = ai.settings.compaction_mode.clone();
+    if engine == "opencode" {
+        if !state.opencode.binary_available() {
+            return Err(WatcherWakeBlock::Engine {
+                engine,
+                reason: "the OpenCode binary is not available.".to_owned(),
+            });
+        }
+        let provider = Some(agent::opencode::OpencodeProvider {
+            base_url: ai.settings.base_url.clone(),
+            model: model.clone(),
+            model_source: ai.settings.model_source.clone(),
+            api_key: ai.settings.request_key(),
+        });
+        return Ok(WatcherBackend {
+            engine: watchers::WatcherEngine::Opencode {
+                manager: Arc::clone(&state.opencode),
+                provider,
+                thinking: (!thinking.trim().is_empty()).then_some(thinking),
+            },
+            model: override_model.map(str::to_owned).or_else(|| {
+                (!ai.settings.model.trim().is_empty()).then(|| ai.settings.model.clone())
+            }),
+            thinking: override_thinking.map(str::to_owned).or_else(|| {
+                (!ai.settings.thinking.trim().is_empty()).then(|| ai.settings.thinking.clone())
+            }),
+            token_ceiling,
+            compaction_mode,
+        });
+    }
+    if engine != "builtin" {
+        let Some(adapter) = state.engines.external(&engine) else {
+            return Err(WatcherWakeBlock::Engine {
+                engine,
+                reason: "the adapter is not registered.".to_owned(),
+            });
+        };
+        if adapter.resolved.is_none() {
+            return Err(WatcherWakeBlock::Engine {
+                engine,
+                reason: "the adapter command is not available.".to_owned(),
+            });
+        }
+        if !adapter.manifest.capabilities.read_only {
+            return Err(WatcherWakeBlock::Engine {
+                engine,
+                reason: "the adapter did not declare the readOnly capability, so it is refused."
+                    .to_owned(),
+            });
+        }
+        return Ok(WatcherBackend {
+            engine: watchers::WatcherEngine::External {
+                registry: Arc::clone(&state.engines),
+                engine_id: engine,
+            },
+            model: override_model.map(str::to_owned).or_else(|| {
+                (!ai.settings.model.trim().is_empty()).then(|| ai.settings.model.clone())
+            }),
+            thinking: (!thinking.trim().is_empty()).then_some(thinking),
+            token_ceiling,
+            compaction_mode,
+        });
+    }
     let backend: Option<Arc<dyn assistant::AssistantBackend>> =
         if override_model.is_none() && override_thinking.is_none() {
             ai.backend.clone()
@@ -5154,11 +5279,11 @@ fn resolve_watcher_backend(
         return Err(WatcherWakeBlock::Model);
     };
     Ok(WatcherBackend {
-        backend,
+        engine: watchers::WatcherEngine::Builtin { backend },
         model: (!model.trim().is_empty()).then_some(model),
         thinking: (!thinking.trim().is_empty()).then_some(thinking),
-        token_ceiling: ai.settings.token_ceiling,
-        compaction_mode: ai.settings.compaction_mode.clone(),
+        token_ceiling,
+        compaction_mode,
     })
 }
 
@@ -5194,11 +5319,8 @@ async fn run_watcher_wake(
     };
     let resolved = match resolve_watcher_backend(state, profile) {
         Ok(resolved) => resolved,
-        Err(WatcherWakeBlock::Engine(engine)) => {
-            let rationale = format!(
-                "Watcher engine `{engine}` is not available for read-only watcher runs in this \
-                 phase; select the Built-in engine."
-            );
+        Err(WatcherWakeBlock::Engine { engine, reason }) => {
+            let rationale = format!("Watcher engine `{engine}` cannot run safely: {reason}");
             return record_blocked_watcher_wake(
                 store,
                 scope.clone(),
@@ -5228,9 +5350,10 @@ async fn run_watcher_wake(
         store: Arc::clone(&store),
         terminal: Arc::clone(&state.terminal),
         runs: Arc::clone(&state.runs),
-        rescan: Some(Arc::clone(&state.rescan)),
+        rescan: Arc::clone(&state.rescan),
         ui: state.ui_bridge(),
-        backend: resolved.backend,
+        engine: resolved.engine,
+        mcp_base_url: format!("http://127.0.0.1:{}", state.bind.port()),
         model: resolved.model,
         thinking: resolved.thinking,
         token_ceiling: resolved.token_ceiling,
@@ -11938,6 +12061,259 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watchers_wake_in_deterministic_profile_order() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            Ok(
+                "{\"verdict\":\"complete\",\"rationale\":\"first done\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+            Ok(
+                "{\"verdict\":\"complete\",\"rationale\":\"second done\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let mut first = watcher_profile("z_first", "builtin", "audit_only", 5);
+        first.name = "Order First".to_owned();
+        first.created_at = "2026-01-01T00:00:00Z".to_owned();
+        first.updated_at = first.created_at.clone();
+        let mut second = watcher_profile("a_second", "builtin", "audit_only", 5);
+        second.name = "Order Second".to_owned();
+        second.created_at = "2026-01-02T00:00:00Z".to_owned();
+        second.updated_at = second.created_at.clone();
+        // Insert the later watcher first; ordering must follow created_at, then id.
+        seed_watcher(&state, &scope_id, &second);
+        seed_watcher(&state, &scope_id, &first);
+        let store = state.registry.store().expect("store");
+        let ids: Vec<String> = store
+            .list_watcher_profiles()
+            .expect("profiles")
+            .into_iter()
+            .map(|profile| profile.id)
+            .collect();
+        assert_eq!(ids, vec!["z_first".to_owned(), "a_second".to_owned()]);
+
+        let response = call(
+            app,
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+        let recorded = calls.lock().expect("calls").clone();
+        assert_eq!(recorded.len(), 3, "main turn plus two watcher wakes");
+        assert!(recorded[1].0.contains("Order First"), "{:?}", recorded[1].0);
+        assert!(
+            recorded[2].0.contains("Order Second"),
+            "{:?}",
+            recorded[2].0
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_adapter_watcher_requires_read_only_manifest_and_passes_policy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (assistant, _replies, _calls) =
+            ScriptedAssistant::new(vec![Ok("Main answer done.".to_owned())]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let engines = state.engines.engines_dir().to_path_buf();
+        std::fs::create_dir_all(&engines).expect("engines dir");
+        let script = dir.join("watcher-adapter.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+read line
+case "$line" in
+  *'"readOnly":true'*) ;;
+  *) printf '%s\n' '{"type":"final","content":"{\"verdict\":\"halt\",\"rationale\":\"bad readOnly\",\"findings\":[]}"}'; exit 0;;
+esac
+case "$line" in
+  *'"allowedTools":["workspace.read_file"]'*) ;;
+  *) printf '%s\n' '{"type":"final","content":"{\"verdict\":\"halt\",\"rationale\":\"bad allowedTools\",\"findings\":[]}"}'; exit 0;;
+esac
+case "$line" in
+  *'"mcpUrl":"http://127.0.0.1:'*'?watcher=wat_ext"'*) ;;
+  *) printf '%s\n' '{"type":"final","content":"{\"verdict\":\"halt\",\"rationale\":\"bad mcpUrl\",\"findings\":[]}"}'; exit 0;;
+esac
+printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\":\"all good\",\"findings\":[]}"}'
+"#,
+        )
+        .expect("write adapter");
+        let mut permissions = std::fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+        std::fs::write(
+            engines.join("mock_ext.json"),
+            json!({
+                "id": "mock_ext",
+                "name": "Mock Read-only Adapter",
+                "command": script.to_string_lossy(),
+                "args": [],
+                "protocol": "fnscope-agent-v1",
+                "capabilities": { "readOnly": true }
+            })
+            .to_string(),
+        )
+        .expect("write compliant manifest");
+        let marker = dir.join("noncompliant-ran");
+        let bad_script = dir.join("bad-adapter.sh");
+        std::fs::write(
+            &bad_script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nprintf '%s\\n' '{{\"type\":\"final\",\"content\":\"{{\\\"verdict\\\":\\\"complete\\\",\\\"rationale\\\":\\\"ran\\\",\\\"findings\\\":[]}}\"}}'\n",
+                marker.display()
+            ),
+        )
+        .expect("write bad adapter");
+        let mut permissions = std::fs::metadata(&bad_script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&bad_script, permissions).expect("chmod bad");
+        std::fs::write(
+            engines.join("mock_no_ro.json"),
+            json!({
+                "id": "mock_no_ro",
+                "name": "Mock Ignoring Read-only",
+                "command": bad_script.to_string_lossy(),
+                "args": [],
+                "protocol": "fnscope-agent-v1"
+            })
+            .to_string(),
+        )
+        .expect("write noncompliant manifest");
+        state.engines.refresh_manifests();
+
+        let mut compliant = watcher_profile("wat_ext", "mock_ext", "audit_only", 5);
+        compliant.allowed_tools_json = json!(["workspace.read_file"]).to_string();
+        seed_watcher(&state, &scope_id, &compliant);
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_ext/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let run = body_json(response).await;
+        assert_eq!(run["verdict"], "complete", "{run}");
+        assert_eq!(run["rationale"], "all good", "{run}");
+        let session_id = run["sessionId"].as_str().expect("watcher session id");
+        let store = state.registry.store().expect("store");
+        let sessions = store
+            .list_agent_sessions(&scope_id)
+            .expect("agent sessions");
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session.id == session_id && session.engine_id == "mock_ext"),
+            "watcher session records the external engine id: {sessions:?}"
+        );
+
+        let noncompliant = watcher_profile("wat_no_ro", "mock_no_ro", "audit_only", 5);
+        seed_watcher(&state, &scope_id, &noncompliant);
+        let response = call(
+            app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_no_ro/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let blocked = body_json(response).await;
+        assert_eq!(blocked["verdict"], "halt", "{blocked}");
+        assert!(blocked["rationale"]
+            .as_str()
+            .is_some_and(|text| text.contains("readOnly")));
+        assert!(blocked["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .any(|finding| finding["key"] == watchers::ENGINE_BLOCKED_KEY));
+        assert!(
+            !marker.exists(),
+            "an adapter without readOnly support must not be spawned"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_mcp_query_enforces_read_only_allowlist() {
+        let (assistant, _replies, _calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let mut profile = watcher_profile("wat_mcp_policy", "builtin", "audit_only", 5);
+        profile.allowed_tools_json = json!(["workspace.list_dir"]).to_string();
+        seed_watcher(&state, &scope_id, &profile);
+
+        let denied = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/agent/mcp?watcher=wat_mcp_policy"),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "workspace.write_file",
+                        "arguments": { "path": "watcher-write.txt", "content": "bad" }
+                    }
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::OK);
+        let denied = body_json(denied).await;
+        assert_eq!(denied["result"]["isError"], true, "{denied}");
+        let scope = state.registry.scope(&scope_id).expect("scope");
+        assert!(!std::path::Path::new(&scope.scan_root)
+            .join("watcher-write.txt")
+            .exists());
+
+        let allowed = call(
+            app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/agent/mcp?watcher=wat_mcp_policy"),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "workspace.list_dir",
+                        "arguments": { "path": "." }
+                    }
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed = body_json(allowed).await;
+        assert_eq!(allowed["result"]["isError"], false, "{allowed}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn watcher_blocked_engine_and_missing_model_fail_closed() {
         let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
         let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
@@ -11946,7 +12322,7 @@ mod tests {
         seed_watcher(
             &state,
             &scope_id,
-            &watcher_profile("wat_engine", "opencode", "nudge", 5),
+            &watcher_profile("wat_engine", "missing_engine", "nudge", 5),
         );
 
         let response = call(
@@ -11963,7 +12339,7 @@ mod tests {
         assert_eq!(run["verdict"], "halt");
         assert!(run["rationale"]
             .as_str()
-            .is_some_and(|text| text.contains("not available")));
+            .is_some_and(|text| text.contains("not registered")));
         assert!(run["findings"]
             .as_array()
             .expect("findings")
