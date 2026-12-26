@@ -258,3 +258,23 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   -> 217 passed, 0 failed; `bash ui/build.sh` -> stamp `fe07d50fb314fd43`;
   `npm --prefix ui run check` -> `UI_CHECK_OK (194 source files)`;
   `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+
+- Full workspace gate: `cargo fmt --all -- --check`; first full
+  `cargo test --workspace -- --test-threads=1` hit two unrelated Node-launcher
+  timeouts under concurrent build load (`runner::node::tests::unknown_constructor_key_is_named`
+  timed out after 5 s; `agent::tools::workspace::tests::a_stateful_typescript_sequence_runs_live_when_node_supports_stripping`
+  reported Windows `node.exe` did not answer `--version`); both passed individually,
+  and the full suite then passed with the Linux Node 24 override:
+  `FNSCOPE_NODE=<zed-node-24> cargo test --workspace -- --test-threads=1` ->
+  1057 passed, 0 failed (store 99, server 485, parser 185, agent 77 + 1, CLI 107 + 1,
+  core 50 + 7, enrich 12, model 34).
+- Delivery: commit `788da82`; Desktop workflow run `51979630741` built
+  `Package Windows CLI` and `Package Windows x64` successfully (the run is marked
+  failure because the unrelated macOS Apple Silicon job was cancelled). WSL CLI
+  reinstalled (`cargo install --path crates/fnscope-cli --locked --force --root ~/.local`),
+  Windows CLI installed from `cli-windows-x64`, Tauri NSIS installed from
+  `desktop-windows-x64`; browser server restarted on port `4310` reports
+  `ui_hash: fe07d50fb314fd43`; reopened desktop pid `14236` port `55235` reports
+  `ok: true`, `version: 0.20.0`, `ui_hash: fe07d50fb314fd43`;
+  `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for all four surfaces;
+  `bash scripts/check-culture.sh` -> `CULTURE_OK`.
