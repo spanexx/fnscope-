@@ -114,15 +114,28 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   absent fields stay unchanged.
 - UI tests: `npm --prefix ui test` -> 212 passed, 0 failed (includes sticker summary/run
   notice and draft clear-payload assertions); `npm --prefix ui run check` ->
-  `UI_CHECK_OK`; `bash ui/build.sh` pass.
+  `UI_CHECK_OK (192 source files)`; `bash ui/build.sh` pass; UI source stamp
+  `0aa5e85b3d7d28cf`.
+- Full workspace: `cargo test --workspace -- --test-threads=1` -> 1046 passed, 0 failed
+  (store 99, server 476, parser 185, CLI 107 + 1, agent 75, core 50 + scan 7, enrich 12,
+  model 34); `cargo fmt --all -- --check` and `bash scripts/check-culture.sh` pass.
 - Store/server tests:
   `cargo test -p fnscope-store --lib watcher_profile_round_trips_and_updates_partially`
   -> pass with the clear-override assertions;
   `cargo test -p fnscope-server --lib watcher_profile_update_sets_and_clears_model_overrides`
   -> pass (set model-a/high, partial update model-b keeps high, empty model/thinking
   clears both to null).
-- Browser/desktop verification: see ledger entry 139 for the installed surface stamps and
-  `/api/health` check.
+- Surface delivery: Desktop workflow run `51890059838` built Windows jobs successfully
+  (`Package Windows CLI`, `Package Windows x64`); WSL CLI reinstalled with
+  `cargo install --path crates/fnscope-cli --locked --force --root ~/.local`; Windows CLI
+  installed from `cli-windows-x64`; Tauri NSIS bundle installed from
+  `desktop-windows-x64` and reopened (pid `24020`, loopback port `51120`). Desktop
+  `/api/health` reports `ok: true`, `version: 0.20.0`, `ui_hash: 0aa5e85b3d7d28cf`; a
+  live API probe on the desktop server created a temporary watcher with
+  `model: probe-model`, `thinking: high`, cleared both with blank PUT fields (both
+  returned null), and deleted it, leaving the existing `watch-me` profile untouched.
+  `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for browser, WSL CLI, Windows CLI and
+  Tauri desktop at UI sources `0aa5e85b3d7d28cf`.
 
 ## Phase 4 evidence (feature/watcher-hardening, 2026-12-26)
 
