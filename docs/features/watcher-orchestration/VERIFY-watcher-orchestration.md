@@ -121,3 +121,12 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   activity/countdown routes and payloads); `npm --prefix ui run check` and
   `bash ui/build.sh` pass; contract §53 updated; PLAN/IMPL updated; `check-culture.sh`
   `CULTURE_OK`.
+- Surface delivery: Desktop workflow run `51885629939` (head `921b1b7`) succeeded. WSL CLI
+  reinstalled with `cargo install --path crates/fnscope-cli --locked --force --root
+  ~/.local`; Windows CLI installed from `cli-windows-x64`; Tauri NSIS bundle installed
+  from `desktop-windows-x64` and reopened (pid `5420`, loopback port `61196`). Desktop
+  `/api/health` reports `ok: true`, `version: 0.20.0`, `ui_hash:
+  1bde23e03cbefd14`; `POST /api/scopes/project-aa4316ec85a1a5c7/assistant/activity`
+  returns `{"ok":true,"paused":0}`. `bash scripts/check-surfaces.sh` ->
+  `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop at UI sources
+  `1bde23e03cbefd14`.
