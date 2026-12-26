@@ -193,6 +193,7 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
       ...(typeof message.durationMs === 'number' && message.durationMs > 0
         ? { durationMs: message.durationMs }
         : {}),
+      ...(message.origin ? { origin: message.origin } : {}),
       ...(actions.length ? { actions } : {}),
       ...(message.role === 'user' && message.replyToSeq
         ? {
@@ -205,6 +206,86 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
     });
   }
   return { turns, nextId, focusSeq };
+}
+
+/**
+ * Reconciles archived turns over the rendered conversation. A live SSE
+ * placeholder takes the durable final content, metadata and origin once the
+ * server archives it; watcher-authored user turns missing locally are inserted
+ * in sequence order. Human optimistic turns without a seq are left alone.
+ */
+export function mergeArchivedTurns(
+  previous: Turn[],
+  archived: Turn[],
+  allocateId: () => number
+): Turn[] {
+  const byKey = new Map<string, Turn>();
+  for (const turn of archived) {
+    if (typeof turn.seq !== 'number') continue;
+    byKey.set(`${turn.seq}:${turn.role}`, turn);
+  }
+  const present = new Set<string>();
+  let changed = false;
+  let next = previous.map((turn) => {
+    if (typeof turn.seq !== 'number') return turn;
+    const key = `${turn.seq}:${turn.role}`;
+    present.add(key);
+    const source = byKey.get(key);
+    if (!source) return turn;
+    const merged: Turn = { ...turn };
+    let turnChanged = false;
+    if (source.origin && merged.origin !== source.origin) {
+      merged.origin = source.origin;
+      turnChanged = true;
+    }
+    const placeholder =
+      merged.role === 'assistant' &&
+      !merged.content.trim() &&
+      (merged.status === 'streaming' || merged.status === undefined);
+    const archiveFinal = source.status !== undefined && source.status !== 'streaming';
+    const streaming = merged.status === 'streaming';
+    if (placeholder || (streaming && archiveFinal)) {
+      if (source.content && source.content !== merged.content) {
+        merged.content = source.content;
+        turnChanged = true;
+      }
+      if (archiveFinal) {
+        if (source.status && source.status !== merged.status) {
+          merged.status = source.status;
+          turnChanged = true;
+        }
+        if (source.actions?.length) {
+          merged.actions = source.actions;
+          turnChanged = true;
+        }
+        if (source.model !== undefined) merged.model = source.model;
+        if (source.usage !== undefined) merged.usage = source.usage;
+        if (source.durationMs !== undefined) merged.durationMs = source.durationMs;
+      }
+    }
+    if (!turnChanged) return turn;
+    changed = true;
+    return merged;
+  });
+
+  for (const turn of [...archived].sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0))) {
+    const seq = turn.seq;
+    if (typeof seq !== 'number') continue;
+    const key = `${seq}:${turn.role}`;
+    if (present.has(key)) continue;
+    // Only watcher-authored user rows arrive without a local ask; assistant
+    // rows may be the missing durable half of any turn.
+    if (turn.role === 'user' && !turn.origin) continue;
+    present.add(key);
+    const addition: Turn = { ...turn, id: allocateId() };
+    const before = next.findIndex((existing) =>
+      typeof existing.seq === 'number' ? existing.seq > seq : true
+    );
+    if (before === -1) next = [...next, addition];
+    else next = [...next.slice(0, before), addition, ...next.slice(before)];
+    changed = true;
+  }
+  return changed ? next : previous;
 }
 
 /**

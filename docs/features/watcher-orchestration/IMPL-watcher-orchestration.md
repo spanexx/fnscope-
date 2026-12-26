@@ -71,5 +71,31 @@ Contract: `docs/contract/rust-api.md` §53
 - Later phases (not this item): OpenCode isolation (Phase 3), presence-aware countdown,
       auto-continue dispatch (Phase 4), multi-watcher veto and NDJSON parity (Phase 5).
 
+## Phase 4 — presence + auto-continuation (schema 29)
+- [x] Store schema 29 adds nullable `assistant_messages.origin`; `AssistantMessage.origin`,
+  `AssistantRequest.origin`, `AssistantMessageView.origin` and
+  `set_assistant_origin(session_id, seq, origin)` stamp user and assistant rows of one turn.
+- [x] `WatcherPresence` in-memory countdowns keyed by `(scope, watcher)`; after a clean
+  final seal all verdicts are collected, any `halt` vetoes auto-continue and records
+  `halt` stops for the other watchers, otherwise eligible `auto_continue` watchers
+  schedule a presence-aware countdown task.
+- [x] Countdown task polls presence every 250 ms; pause/resume/cancel/take_over controls
+  and `/assistant/activity` pings; when it reaches zero it dispatches through the normal
+  assistant route with `origin: "watcher:<id>"`; watcher-origin turns do not reset the
+  streak or preempt other countdowns; every stop records a `stop` notice.
+- [x] UI polls scope watchers while open, renders countdown bars (Pause/Resume/Cancel/Take
+  over), stop notices, Watcher origin badges, sends throttled composer activity pings,
+  and reconciles archived watcher turns into live placeholders (`mergeArchivedTurns`).
+- [x] Tests: store `assistant_origin_is_optional_and_stamped_per_message` and schema 28->29
+  migration; server `watcher_auto_continue_dispatches_with_origin_after_countdown`,
+  `watcher_countdown_pauses_on_activity_and_controls_stop_it`,
+  `watcher_halt_vetoes_other_auto_continue_countdowns`; UI origin/hydration/merge,
+  countdown/stop/origin helpers, API normalization and route tests.
+- [x] Contract §53 updated.
+
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.
+- [x] Phase 4 gates re-run on 2026-12-26: `cargo fmt --all -- --check`, `cargo test
+      --workspace -- --test-threads=1` (1045 passed, 0 failed), `npm --prefix ui test`
+      (212 passed), `npm --prefix ui run check` (`UI_CHECK_OK (190 source files)`),
+      `bash ui/build.sh`, `bash scripts/check-culture.sh` (`CULTURE_OK`).

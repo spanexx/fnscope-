@@ -30,7 +30,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 28;
+pub const STORE_SCHEMA_VERSION: i64 = 29;
 
 /// Owner key of the human's primary assistant session in a project.
 pub const MAIN_SESSION_OWNER: &str = "main";
@@ -218,6 +218,8 @@ pub struct AssistantMessage {
     pub usage_json: Option<String>,
     /// Wall time the engine spent on this turn in milliseconds.
     pub duration_ms: Option<i64>,
+    /// Who authored the turn when not the human, e.g. `watcher:<profile_id>`.
+    pub origin: Option<String>,
 }
 
 /// One session in a project's session tree: the main assistant, a sub-agent or a watcher.
@@ -810,6 +812,7 @@ impl Store {
                 model TEXT,
                 usage_json TEXT,
                 duration_ms INTEGER,
+                origin TEXT,
                 UNIQUE(session_id, seq)
             );
             CREATE INDEX IF NOT EXISTS assistant_messages_session_seq
@@ -1260,6 +1263,11 @@ impl Store {
                 "assistant_messages",
                 "duration_ms",
                 "ALTER TABLE assistant_messages ADD COLUMN duration_ms INTEGER",
+            ),
+            (
+                "assistant_messages",
+                "origin",
+                "ALTER TABLE assistant_messages ADD COLUMN origin TEXT",
             ),
         ] {
             let exists = connection
@@ -3324,7 +3332,33 @@ impl Store {
             model: None,
             usage_json: None,
             duration_ms: None,
+            origin: None,
         })
+    }
+
+    /// Stamps one archived message with the author when it was not the human.
+    pub fn set_assistant_origin(
+        &self,
+        session_id: &str,
+        seq: i64,
+        origin: Option<&str>,
+    ) -> Result<()> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE assistant_messages
+             SET origin = ?3
+             WHERE session_id = ?1 AND seq = ?2",
+            params![session_id, seq, origin],
+        )?;
+        if changed == 0 {
+            bail!(
+                "unknown assistant message: {} in {session_id}",
+                message_ref(seq)
+            );
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Records which `#mN` a user turn replies to, with a frozen excerpt.
@@ -3436,7 +3470,7 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                     reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                    created_at
+                    created_at, origin
              FROM assistant_messages
              WHERE session_id = ?1
              ORDER BY seq ASC
@@ -3503,7 +3537,7 @@ impl Store {
             let mut statement = connection.prepare(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                         reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                        created_at
+                        created_at, origin
                  FROM assistant_messages
                  WHERE session_id = ?1 AND LOWER(content) LIKE ?2 ESCAPE '\\'
                  ORDER BY seq ASC
@@ -3753,7 +3787,7 @@ impl Store {
             .query_row(
                 "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                         reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                        created_at
+                        created_at, origin
                  FROM assistant_messages WHERE session_id = ?1 AND seq = ?2",
                 params![session_id, seq],
                 map_assistant_message,
@@ -8577,6 +8611,7 @@ fn map_assistant_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssistantM
         usage_json: row.get(11)?,
         duration_ms: row.get(12)?,
         created_at: row.get(13)?,
+        origin: row.get(14)?,
     })
 }
 
@@ -8724,7 +8759,7 @@ fn select_assistant_range(
     let mut statement = connection.prepare(
         "SELECT id, session_id, seq, role, content, status, actions_json, source_msg_id,
                 reply_to_seq, reply_snippet, model, usage_json, duration_ms,
-                created_at
+                created_at, origin
          FROM assistant_messages
          WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3
          ORDER BY seq ASC",
@@ -14297,7 +14332,68 @@ mod tests {
     }
 
     #[test]
-    fn schema_28_migrates_v27_rows_to_main_and_allows_watcher_coexistence() {
+    fn assistant_origin_is_optional_and_stamped_per_message() {
+        let dir = TestDir::new("assistant-origin");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let session = store
+            .get_or_create_assistant_session("/projects/origin")
+            .expect("session");
+        let user = store
+            .append_assistant_message(&session.id, "user", "Keep going", "complete", None, None)
+            .expect("user");
+        let assistant = store
+            .append_assistant_message(
+                &session.id,
+                "assistant",
+                "Auto continued",
+                "complete",
+                None,
+                Some(&user.id),
+            )
+            .expect("assistant");
+        assert_eq!(user.origin, None, "human turns carry no origin stamp");
+        assert_eq!(assistant.origin, None);
+
+        store
+            .set_assistant_origin(&session.id, user.seq, Some("watcher:wat_auto"))
+            .expect("stamp user");
+        store
+            .set_assistant_origin(&session.id, assistant.seq, Some("watcher:wat_auto"))
+            .expect("stamp assistant");
+        let listed = store
+            .list_assistant_messages(&session.id, 10)
+            .expect("archive");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|message| message.origin.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("watcher:wat_auto"), Some("watcher:wat_auto")]
+        );
+        let got = store
+            .get_assistant_message(&session.id, assistant.seq)
+            .expect("get")
+            .expect("row");
+        assert_eq!(got.origin.as_deref(), Some("watcher:wat_auto"));
+
+        store
+            .set_assistant_origin(&session.id, user.seq, None)
+            .expect("clear origin");
+        let cleared = store
+            .get_assistant_message(&session.id, user.seq)
+            .expect("get")
+            .expect("row");
+        assert_eq!(cleared.origin, None);
+        assert!(
+            store
+                .set_assistant_origin(&session.id, 99, Some("watcher:missing"))
+                .is_err(),
+            "an unknown message seq must not be silently accepted"
+        );
+    }
+
+    #[test]
+    fn schema_29_migrates_v27_rows_to_main_and_allows_watcher_coexistence() {
         let dir = TestDir::new("schema-28-owner-migration");
         let path = dir.path().join("fnscope.db");
         {
@@ -14398,7 +14494,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate v27 store");
-        assert_eq!(STORE_SCHEMA_VERSION, 28);
+        assert_eq!(STORE_SCHEMA_VERSION, 29);
         let version: String = store
             .lock()
             .query_row(
@@ -14407,7 +14503,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "28");
+        assert_eq!(version, "29");
 
         let main = store
             .get_assistant_session("/legacy/project")

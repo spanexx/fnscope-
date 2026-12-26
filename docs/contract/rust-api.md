@@ -3097,11 +3097,16 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
   so the following watcher work can extend it deliberately); Step ids are positional
   `step-N` (1-based) in this tree.
 
-## 53. Persistent read-only watchers (Phase 4) (2026-12-19, additive)
+## 53. Persistent read-only watchers (Phase 4: presence, countdown, auto-continue) (2026-12-19, additive)
 
 Store schema 27 adds three tables; profiles are global, state and findings are per project.
 Schema 28 adds `assistant_sessions.owner_key` with unique `(scope_id, owner_key)` (§28.1a) so
-the persistent watcher session can coexist with the human `main` session:
+the persistent watcher session can coexist with the human `main` session. Schema 29 adds
+nullable `assistant_messages.origin` (`watcher:<id>` for turns dispatched by a watcher;
+`NULL` for human turns), carried through `AssistantMessage.origin`,
+`AssistantRequest.origin` and `AssistantMessageView.origin` (omitted when `None`), and
+`set_assistant_origin(session_id, seq, origin)` stamps both the user and assistant rows of
+one turn.
 
 ```rust
 pub struct WatcherProfile { id, name, enabled, engine_id, model, thinking,
@@ -3111,6 +3116,8 @@ pub struct WatcherScopeState { project_scope_id, watcher_id, enabled,
     last_session_id, consecutive_turns, last_finding, updated_at }
 pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
     title, detail, created_at, resolved_at }
+pub struct CountdownView { watcher_id, state, remaining_seconds, total_seconds, prompt }
+pub struct StopView { reason, message, at }
 ```
 
 - `watcher_profiles(id PK)`, `watcher_scope_state(project_scope_id, watcher_id PK)`,
@@ -3121,13 +3128,21 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   `delete_watcher_profile`, `set_watcher_scope_enabled`,
   `reset_watcher_scope_state`, `list_watcher_scope_states`, `get_watcher_scope_state`,
   `upsert_open_findings` (by key, reopens), `list_open_findings` (open only, optional
-  watcher filter), `resolve_open_finding`.
+  watcher filter), `resolve_open_finding`; schema 29 also
+  `set_assistant_origin(session_id, seq, origin)`.
 - HTTP: `GET|POST /api/watchers`, `PUT|DELETE /api/watchers/{id}`,
   `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
-  consecutiveTurns, lastFinding? }] }`),
+  consecutiveTurns, lastFinding?, countdown?, stop? }] }`), where
+  `countdown = { watcherId, state: "running" | "paused", remainingSeconds, totalSeconds,
+  prompt }` and `stop = { reason, message, at }`,
   `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
-  `POST .../run`, `POST .../reset`. Reset clears the scope state and deletes the persistent
-  `watcher:<id>` assistant session for the project when one exists.
+  `POST .../run`, `POST .../reset`,
+  `POST /api/scopes/{id}/watchers/{watcher_id}/countdown` `{action: "pause" | "resume" |
+  "cancel" | "take_over"}` -> `{ok, countdown?}` for pause/resume, `{ok, prompt}` for
+  take_over (404 when no active countdown, 400 on an unknown action), and
+  `POST /api/scopes/{id}/assistant/activity` `{kind?: "typing" | "focus" | "send" | "edit"}`
+  -> `{ok, paused}` (number of countdowns paused). Reset clears the scope state and deletes
+  the persistent `watcher:<id>` assistant session for the project when one exists.
 - `GET /api/scopes/{id}/findings` (optional `?watcher=<id>`) lists unresolved findings
   newest first as `{ findings: [{ watcherId, key, severity, title, detail, createdAt }] }`.
   Unknown scopes return 404; a server without a store returns an empty list.
@@ -3156,13 +3171,30 @@ pub struct OpenFinding { project_scope_id, watcher_id, finding_key, severity,
   `watcher-turn-limit` without calling the model and without counting a turn); human activity
   resets the streak. Only `builtin` watchers can run; OpenCode watcher isolation is
   deferred (D-75).
+- Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
+  first. Any `halt` vetoes every auto-continue from that seal and records a `halt` stop
+  notice for each affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
+  non-empty `nextPrompt`, and a still-allowed streak schedules an in-memory countdown
+  (`countdown_seconds` clamped to 3600) keyed by `(scope, watcher)`. The countdown task
+  polls presence every 250 ms; when it reaches zero it dispatches the prompt through the
+  normal assistant route with `origin: "watcher:<id>"`, so both archived rows carry that
+  origin. Watcher-origin turns do not reset the streak or preempt other countdowns, so
+  the cap applies; human turns reset the streak and cancel pending countdowns (`human`).
+  `presenceAware` countdowns pause on `/assistant/activity`. Every stop (halt, activity,
+  paused, cancelled, take_over, human, turn_limit, dispatch_failed, disabled) records a
+  `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
+  Countdowns are ephemeral: a server restart leaves no automatic turn behind.
 - UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
   locked, reset session) and a supervisor strip with Run check now, verdict/findings
   loaded from `GET .../findings` so they survive reload, the `continue` verdict, and a
   Stage action enabled only when a non-empty `nextPrompt` exists (`complete` and
-  `audit_only` never stage; nothing auto-sends).
-- Presence-aware countdown, auto-continue dispatch and multi-watcher veto are the next
-  phases.
+  `audit_only` never stage). The strip polls while open, renders the live countdown bar
+  with Pause/Resume, Cancel and Take over (Take over fills the composer), renders stop
+  notices, and pings `/assistant/activity` on composer focus/typing/send. Turns with a
+  `watcher:<id>` origin show a Watcher badge in the thread, and archived watcher turns
+  merge into a live SSE placeholder once final.
+- Multi-watcher cycles and NDJSON watcher parity (Phase 5) remain the next phases;
+  OpenCode isolation Option B remains blocked on D-75.
 
 ## 54. Token quick wins: bounded goal payloads, compact echoes, tool-name resolution (2026-12-19, additive)
 

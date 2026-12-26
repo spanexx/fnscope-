@@ -21,6 +21,7 @@ import {
   Mic,
   MicOff,
   PictureInPicture2,
+  Pause,
   Play,
   Reply,
   Settings2,
@@ -39,6 +40,7 @@ import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
 import {
+  controlScopeWatcherCountdown,
   fetchAgentSessionEvents,
   fetchAgentSessions,
   fetchAssistantEngine,
@@ -46,6 +48,7 @@ import {
   fetchScopeFindings,
   fetchScopeTrace,
   fetchScopeWatchers,
+  postAssistantActivity,
   runScopeWatcher,
 } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
@@ -74,9 +77,14 @@ import {
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
 import {
   canStageWatcherRun,
+  countdownClock,
   groupFindingsByWatcher,
   stagedWatcherPrompt,
+  watcherCountdownPercent,
   watcherDisplayFindings,
+  watcherOriginLabel,
+  watcherStopLabel,
+  watcherStopTone,
   watcherVerdictLabel,
   watcherVerdictTone,
 } from './watcher';
@@ -86,6 +94,7 @@ import type {
   AgentSessionView,
   AgentTraceEntry,
   AssistantEngineInfo,
+  WatcherCountdownAction,
   WatcherFinding,
   WatcherRunResponse,
   WatcherScopeView,
@@ -245,6 +254,10 @@ export default function AssistantPanel({
   const [watcherFindings, setWatcherFindings] = useState<Record<string, WatcherFinding[]>>({});
   const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
   const [watcherError, setWatcherError] = useState<string | null>(null);
+  /** Countdown control in flight, keyed `<watcherId>:<action>`. */
+  const [watcherControl, setWatcherControl] = useState<string | null>(null);
+  /** Throttle typing pings so keystrokes do not flood the activity route. */
+  const activityPingAt = useRef(0);
 
   const modeBadge = toolModeBadge(aiSettings?.toolMode);
 
@@ -372,6 +385,69 @@ export default function AssistantPanel({
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId]);
+
+  // Countdowns, stop notices and auto-continue outcomes are live project state;
+  // poll while the drawer is open so the strip animates without a reload.
+  useEffect(() => {
+    if (!open || !scope || scope.compatibility) return undefined;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      fetchScopeWatchers(scope, controller.signal)
+        .then((rows) => {
+          if (!controller.signal.aborted) setWatcherRows(rows);
+        })
+        .catch(() => undefined);
+    }, 1000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId]);
+
+  /** Reports human composer activity so presence-aware countdowns pause. */
+  const pingWatcherActivity = (kind: 'typing' | 'focus' | 'send' | 'edit') => {
+    if (!scope || scope.compatibility) return;
+    const now = Date.now();
+    if (kind === 'typing' && now - activityPingAt.current < 1500) return;
+    activityPingAt.current = now;
+    void postAssistantActivity(scope, kind)
+      .then((paused) => {
+        if (paused > 0) {
+          return fetchScopeWatchers(scope)
+            .then((rows) => setWatcherRows(rows))
+            .catch(() => undefined);
+        }
+        return undefined;
+      })
+      .catch(() => {
+        // Presence ping is best-effort; the countdown still fires on schedule.
+      });
+  };
+
+  /** Applies one human countdown action and refreshes the strip. */
+  const controlWatcherCountdown = async (
+    watcher: WatcherScopeView,
+    action: WatcherCountdownAction
+  ) => {
+    if (!scope || scope.compatibility || watcherControl) return;
+    const id = watcher.profile.id;
+    setWatcherControl(`${id}:${action}`);
+    setWatcherError(null);
+    try {
+      const result = await controlScopeWatcherCountdown(scope, id, action);
+      if (action === 'take_over' && result.prompt) {
+        setQuestion(result.prompt);
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      }
+      const rows = await fetchScopeWatchers(scope).catch(() => null);
+      if (rows) setWatcherRows(rows);
+    } catch (caught) {
+      setWatcherError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setWatcherControl(null);
+    }
+  };
 
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
   const engineName =
@@ -610,6 +686,8 @@ export default function AssistantPanel({
     ? sessionSiblings(sessions, viewingSession.id)
     : [];
   const composerLabel = composerContextLabel(fn);
+  const watcherNames: Record<string, string> = {};
+  for (const row of watcherRows) watcherNames[row.profile.id] = row.profile.name;
   const latestSeq = latestArchivedSeq(turns);
   const canSend = configured !== false && question.trim().length > 0;
   const scopeText = fn ? `${fn.name}() \u00b7 ${scope?.label ?? ''}` : scope?.label ?? '';
@@ -1412,6 +1490,93 @@ export default function AssistantPanel({
                     Stage
                   </button>
                 </div>
+                {row.countdown ? (
+                  <div
+                    data-watcher-countdown={row.countdown.watcherId}
+                    data-countdown-state={row.countdown.state}
+                    className="mt-1 rounded border border-accent/30 bg-accent/[0.05] px-2 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="shrink-0 font-mono text-[10px] font-medium text-accent"
+                        title={`${row.countdown.remainingSeconds}s of ${row.countdown.totalSeconds}s left`}
+                      >
+                        {countdownClock(row.countdown.remainingSeconds)}
+                      </span>
+                      <span
+                        className="min-w-0 flex-1 truncate text-[10.5px] text-muted"
+                        title={row.countdown.prompt}
+                      >
+                        {row.countdown.state === 'paused' ? 'Paused' : 'Auto-continue'}
+                        {row.countdown.state === 'paused' ? ' \u00b7 ' : ': '}
+                        {row.countdown.prompt}
+                      </span>
+                      <button
+                        type="button"
+                        data-countdown-action={row.countdown.state === 'paused' ? 'resume' : 'pause'}
+                        onClick={() =>
+                          void controlWatcherCountdown(
+                            row,
+                            row.countdown?.state === 'paused' ? 'resume' : 'pause'
+                          )
+                        }
+                        disabled={watcherControl !== null}
+                        title={
+                          row.countdown.state === 'paused'
+                            ? 'Resume the countdown'
+                            : 'Freeze the countdown until resumed'
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {row.countdown.state === 'paused' ? (
+                          <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                        ) : (
+                          <Pause className="h-2.5 w-2.5" aria-hidden="true" />
+                        )}
+                        {row.countdown.state === 'paused' ? 'Resume' : 'Pause'}
+                      </button>
+                      <button
+                        type="button"
+                        data-countdown-action="cancel"
+                        onClick={() => void controlWatcherCountdown(row, 'cancel')}
+                        disabled={watcherControl !== null}
+                        title="Cancel automatic continuation"
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-err/40 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <X className="h-2.5 w-2.5" aria-hidden="true" />
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        data-countdown-action="take_over"
+                        onClick={() => void controlWatcherCountdown(row, 'take_over')}
+                        disabled={watcherControl !== null}
+                        title="Stop the countdown and put the prompt in the composer"
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Take over
+                      </button>
+                    </div>
+                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-line/60">
+                      <div
+                        className="h-full rounded-full bg-accent transition-[width] duration-500"
+                        style={{ width: `${watcherCountdownPercent(row.countdown)}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                {row.stop ? (
+                  <div
+                    data-watcher-stop={row.stop.reason}
+                    role="status"
+                    className="mt-1 flex min-w-0 items-start gap-1.5 rounded border border-warn/35 bg-warn/10 px-2 py-1 text-[10.5px] leading-4"
+                  >
+                    <Badge tone={watcherStopTone(row.stop.reason)}>
+                      {watcherStopLabel(row.stop.reason)}
+                    </Badge>
+                    <span className="min-w-0 break-words text-muted">{row.stop.message}</span>
+                  </div>
+                ) : null}
                 {run || findings.length ? (
                   <div
                     data-watcher-verdict
@@ -1863,7 +2028,18 @@ export default function AssistantPanel({
                   flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
                 }`}
               >
-                <span className="sr-only">You asked</span>
+                {watcherOriginLabel(turn.origin, watcherNames) ? (
+                  <div className="mb-1">
+                    <span
+                      data-watcher-origin={turn.origin}
+                      className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+                    >
+                      {watcherOriginLabel(turn.origin, watcherNames)}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="sr-only">You asked</span>
+                )}
                 {turn.replyTo ? (
                   <p
                     data-reply-ref={turn.replyTo.seq}
@@ -1917,6 +2093,15 @@ export default function AssistantPanel({
                       >
                         <div className="mb-1 flex min-w-0 items-center gap-1.5">
                           <OperatorMark size={12} className="shrink-0 text-accent" />
+                          {watcherOriginLabel(turn.origin, watcherNames) ? (
+                            <span
+                              data-watcher-origin={turn.origin}
+                              className="min-w-0 truncate rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+                              title={watcherOriginLabel(turn.origin, watcherNames) ?? undefined}
+                            >
+                              {watcherOriginLabel(turn.origin, watcherNames)}
+                            </span>
+                          ) : null}
                           <span className="ml-auto flex shrink-0 items-center gap-1.5">
                             {renderSeqRef(turn)}
                             {turn.context &&
@@ -2211,8 +2396,15 @@ export default function AssistantPanel({
           <AssistantComposer
             variant="docked"
             value={question}
-            onChange={setQuestion}
-            onSubmit={() => void ask(question)}
+            onChange={(next) => {
+              setQuestion(next);
+              pingWatcherActivity('typing');
+            }}
+            onSubmit={() => {
+              pingWatcherActivity('send');
+              void ask(question);
+            }}
+            onFocus={() => pingWatcherActivity('focus')}
             placeholder={
               configured === false
                 ? 'Configure a model backend first'

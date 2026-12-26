@@ -53,6 +53,9 @@ import type {
   TerminalStatus,
   ToolManifestEntry,
   ScopeFinding,
+  WatcherCountdown,
+  WatcherCountdownAction,
+  WatcherCountdownResponse,
   WatcherFinding,
   WatcherMode,
   WatcherProfileListResponse,
@@ -61,6 +64,7 @@ import type {
   WatcherRunResponse,
   WatcherScopeListResponse,
   WatcherScopeView,
+  WatcherStop,
   WatcherVerdict,
 } from './lib/types';
 import { normalizeDraftRecord } from './lib/drafts';
@@ -1149,6 +1153,29 @@ export function cancelAssistantTurnOnUnload(scope: ScopeDescriptor): void {
   }
 }
 
+/**
+ * Reports human typing/focus so presence-aware watcher countdowns pause.
+ * Returns how many pending countdowns paused; failures stay non-fatal.
+ */
+export async function postAssistantActivity(
+  scope: ScopeDescriptor,
+  kind: 'typing' | 'focus' | 'send' | 'edit',
+  signal?: AbortSignal
+): Promise<number> {
+  if (scope.compatibility) return 0;
+  const raw = await requestJsonDetailed(`${assistantUrl(scope)}/activity`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind }),
+    signal,
+  });
+  if (!isRecord(raw)) return 0;
+  const paused = raw.paused;
+  return typeof paused === 'number' && Number.isFinite(paused)
+    ? Math.max(0, Math.trunc(paused))
+    : 0;
+}
+
 /** URL of one scope's archive; compatibility scopes have no server-side session. */
 function assistantSessionUrl(scope: ScopeDescriptor): string {
   if (scope.compatibility) {
@@ -1381,6 +1408,30 @@ function normalizeWatcherProfile(raw: unknown): WatcherProfileView | null {
   };
 }
 
+/** Keeps one pending auto-continue countdown; a row without a prompt drops. */
+function normalizeWatcherCountdown(raw: unknown): WatcherCountdown | undefined {
+  if (!isRecord(raw)) return undefined;
+  const watcherId = asString(raw.watcherId).trim();
+  const prompt = asString(raw.prompt);
+  if (!watcherId || !prompt.trim()) return undefined;
+  return {
+    watcherId,
+    state: raw.state === 'paused' ? 'paused' : 'running',
+    remainingSeconds: Math.max(0, Math.trunc(asNumber(raw.remainingSeconds, 0))),
+    totalSeconds: Math.max(0, Math.trunc(asNumber(raw.totalSeconds, 0))),
+    prompt,
+  };
+}
+
+/** Keeps one stop notice; without a reason or message there is nothing to wake to. */
+function normalizeWatcherStop(raw: unknown): WatcherStop | undefined {
+  if (!isRecord(raw)) return undefined;
+  const reason = asString(raw.reason).trim();
+  const message = asString(raw.message).trim();
+  if (!reason || !message) return undefined;
+  return { reason, message, at: asString(raw.at) };
+}
+
 /** Joins one profile with this project's state; a bad profile drops the row. */
 function normalizeWatcherScopeView(raw: unknown): WatcherScopeView | null {
   if (!isRecord(raw)) return null;
@@ -1388,12 +1439,16 @@ function normalizeWatcherScopeView(raw: unknown): WatcherScopeView | null {
   if (!profile) return null;
   const lastSessionId = optionalWatcherString(raw.lastSessionId);
   const lastFinding = optionalWatcherString(raw.lastFinding);
+  const countdown = normalizeWatcherCountdown(raw.countdown);
+  const stop = normalizeWatcherStop(raw.stop);
   return {
     profile,
     enabled: raw.enabled === true,
     ...(lastSessionId ? { lastSessionId } : {}),
     consecutiveTurns: asNumber(raw.consecutiveTurns, 0),
     ...(lastFinding ? { lastFinding } : {}),
+    ...(countdown ? { countdown } : {}),
+    ...(stop ? { stop } : {}),
   };
 }
 
@@ -1592,6 +1647,32 @@ export async function runScopeWatcher(
   return normalizeWatcherRun(raw, url);
 }
 
+/** Pauses, resumes, cancels or takes over one pending auto-continue countdown. */
+export async function controlScopeWatcherCountdown(
+  scope: ScopeDescriptor,
+  id: string,
+  action: WatcherCountdownAction,
+  signal?: AbortSignal
+): Promise<WatcherCountdownResponse> {
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(id)}/countdown`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+    signal,
+  });
+  if (!isRecord(raw) || typeof raw.ok !== 'boolean') {
+    throw new SyntaxError(`${url} did not return a countdown response`);
+  }
+  const countdown = normalizeWatcherCountdown(raw.countdown);
+  const prompt = optionalWatcherString(raw.prompt);
+  return {
+    ok: raw.ok,
+    ...(countdown ? { countdown } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
+}
+
 /** Clears the watcher's mapped session for this project. */
 export async function resetScopeWatcher(
   scope: ScopeDescriptor,
@@ -1783,6 +1864,7 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
   const model = asString(raw.model).trim();
   const durationMs = asNumber(raw.durationMs, 0);
   const usage = normalizeAssistantUsage(raw.usage);
+  const origin = asString(raw.origin).trim();
   return {
     id,
     seq,
@@ -1798,6 +1880,7 @@ function normalizeAssistantArchiveMessage(raw: unknown): AssistantArchiveMessage
     ...(model ? { model } : {}),
     ...(usage ? { usage } : {}),
     ...(durationMs > 0 ? { durationMs } : {}),
+    ...(origin ? { origin } : {}),
     createdAt: asString(raw.createdAt),
   };
 }

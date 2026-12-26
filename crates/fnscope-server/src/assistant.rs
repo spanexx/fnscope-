@@ -40,7 +40,7 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 /// One chat turn sent by the browser.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     /// `user` or `assistant`.
@@ -50,7 +50,7 @@ pub struct AssistantMessage {
 }
 
 /// Request body of the assistant route.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantRequest {
     /// Selected function id; empty asks a scope-level operator question.
@@ -100,6 +100,9 @@ pub struct AssistantRequest {
     /// Session this prompt targets; read-only sessions are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_session_id: Option<String>,
+    /// Author stamp when the turn was not typed by the human, e.g. `watcher:<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// Canvas view ids accepted in a browser screen snapshot.
@@ -466,6 +469,9 @@ pub struct AssistantMessageView {
     /// Wall time in milliseconds, when captured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// Non-human author stamp such as `watcher:<id>`, present only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Creation instant.
     pub created_at: String,
 }
@@ -516,6 +522,7 @@ impl From<&fnscope_store::AssistantMessage> for AssistantMessageView {
                 .as_deref()
                 .and_then(|json| serde_json::from_str(json).ok()),
             duration_ms: message.duration_ms,
+            origin: message.origin.clone(),
             created_at: message.created_at.clone(),
         }
     }

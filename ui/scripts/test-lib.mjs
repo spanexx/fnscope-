@@ -218,6 +218,7 @@ const {
   engineDisplayName,
   engineManagesOwnContext,
   hydrateConversation,
+  mergeArchivedTurns,
   normalizeThinking,
   thinkingOptions,
   insertMessageRef,
@@ -279,16 +280,22 @@ const {
   WATCHER_MODES,
   canStageWatcherRun,
   countAllowedWatcherTools,
+  countdownClock,
   findingSummary,
   groupFindingsByWatcher,
   sanitizeWatcherTools,
   stagedWatcherPrompt,
   toggleWatcherNamespace,
   toggleWatcherTool,
+  watcherCountdownPercent,
   watcherDisplayFindings,
   watcherModeDimsSchedule,
   watcherModeLabel,
   watcherNamespaceAllowed,
+  watcherOriginId,
+  watcherOriginLabel,
+  watcherStopLabel,
+  watcherStopTone,
   watcherToolGroups,
   watcherVerdictLabel,
   watcherVerdictTone,
@@ -491,7 +498,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, fetchAiSettings, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, runScopeWatcher, saveAiSettings } = await bundle(
+const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -933,6 +940,90 @@ test('hydration keeps an in-progress streaming turn so pending approvals survive
       [6, 'assistant', 'streaming'],
     ]
   );
+});
+
+test('watcher turns hydrate with origin and reconcile into a live placeholder', () => {
+  const view = {
+    id: 'as1',
+    scopeId: 'project-aa4316ec85a1a5c7',
+    createdAt: '',
+    updatedAt: '',
+    compactionMode: 'deterministic',
+    tokenCeiling: 50000,
+    focusSeq: 0,
+    cultureNotes: '',
+  };
+  const hydrated = hydrateConversation({
+    session: view,
+    messages: [
+      {
+        id: 'am2',
+        seq: 2,
+        ref: 'm2',
+        role: 'user',
+        content: 'Keep going',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        createdAt: '',
+      },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'assistant',
+        content: 'Auto continued.',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        model: 'auto',
+        createdAt: '',
+      },
+    ],
+  });
+  assert.equal(hydrated.turns[0].origin, 'watcher:wat_auto');
+  assert.equal(hydrated.turns[1].origin, 'watcher:wat_auto');
+
+  // SSE created an empty streaming placeholder for m3; the watcher's user m2
+  // is archived without any local optimistic ask.
+  const previous = [
+    { id: 7, role: 'assistant', content: '', status: 'streaming', seq: 3, events: [] },
+    { id: 8, role: 'user', content: 'local draft ask' },
+  ];
+  let nextId = 20;
+  const merged = mergeArchivedTurns(previous, hydrated.turns, () => ++nextId);
+  assert.equal(nextId, 21, 'the inserted watcher turn gets a fresh local id');
+  assert.deepEqual(
+    merged.map((turn) => [turn.id, turn.seq, turn.role, turn.status]),
+    [
+      [21, 2, 'user', 'complete'],
+      [7, 3, 'assistant', 'complete'],
+      [8, undefined, 'user', undefined],
+    ]
+  );
+  assert.equal(merged[0].origin, 'watcher:wat_auto');
+  assert.equal(merged[1].origin, 'watcher:wat_auto');
+  assert.equal(merged[1].content, 'Auto continued.');
+  assert.equal(merged[1].model, 'auto');
+  assert.deepEqual(merged[1].events, []);
+  assert.equal(merged[2].content, 'local draft ask', 'optimistic local turns survive');
+  assert.equal(merged[2].origin, undefined);
+
+  // A human archived user row never duplicates an optimistic human turn.
+  const humanArchived = hydrateConversation({
+    session: view,
+    messages: [
+      { id: 'am4', seq: 4, ref: 'm4', role: 'user', content: 'hello', status: 'complete', createdAt: '' },
+    ],
+  }).turns;
+  const withOptimistic = [{ id: 1, role: 'user', content: 'hello' }];
+  const unchanged = mergeArchivedTurns(withOptimistic, humanArchived, () => {
+    throw new Error('no id should be allocated');
+  });
+  assert.equal(unchanged, withOptimistic);
+
+  // An already-reconciled conversation is returned untouched.
+  const same = mergeArchivedTurns(hydrated.turns, hydrated.turns, () => 1);
+  assert.equal(same, hydrated.turns);
+  assert.equal(same[0].origin, 'watcher:wat_auto');
 });
 
 test('pending permissions list unresolved approvals and disappear after a reply', () => {
@@ -6517,9 +6608,56 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   }
 });
 
+test('watcher countdown, stop and origin helpers drive the presence strip', () => {
+  assert.equal(watcherOriginId('watcher:wat_auto'), 'wat_auto');
+  assert.equal(watcherOriginId('watcher: wat_auto '), 'wat_auto');
+  assert.equal(watcherOriginId('Watcher:W1'), 'W1');
+  assert.equal(watcherOriginId('watcher:'), null);
+  assert.equal(watcherOriginId('human'), null);
+  assert.equal(watcherOriginId(undefined), null);
+
+  assert.equal(
+    watcherOriginLabel('watcher:wat_auto', { wat_auto: ' Nightly ' }),
+    'Watcher \u00b7 Nightly'
+  );
+  assert.equal(watcherOriginLabel('watcher:wat_auto', {}), 'Watcher wat_auto');
+  assert.equal(watcherOriginLabel('watcher:wat_auto', { wat_auto: '   ' }), 'Watcher wat_auto');
+  assert.equal(watcherOriginLabel(undefined), null);
+
+  assert.equal(countdownClock(0), '0:00');
+  assert.equal(countdownClock(5), '0:05');
+  assert.equal(countdownClock(65), '1:05');
+  assert.equal(countdownClock(0.2), '0:01');
+  assert.equal(countdownClock(-5), '0:00');
+  assert.equal(countdownClock(Number.NaN), '0:00');
+
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 15, totalSeconds: 30 }), 50);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 60, totalSeconds: 30 }), 100);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 0, totalSeconds: 30 }), 0);
+  assert.equal(watcherCountdownPercent({ remainingSeconds: 5, totalSeconds: 0 }), 0);
+
+  assert.equal(watcherStopLabel('halt'), 'Halted');
+  assert.equal(watcherStopLabel('activity'), 'Paused by activity');
+  assert.equal(watcherStopLabel('paused'), 'Paused');
+  assert.equal(watcherStopLabel('cancelled'), 'Cancelled');
+  assert.equal(watcherStopLabel('take_over'), 'Taken over');
+  assert.equal(watcherStopLabel('human'), 'Human turn');
+  assert.equal(watcherStopLabel('turn_limit'), 'Turn limit');
+  assert.equal(watcherStopLabel('dispatch_failed'), 'Dispatch failed');
+  assert.equal(watcherStopLabel('disabled'), 'Disabled');
+  assert.equal(watcherStopLabel('mystery'), 'Stopped');
+
+  assert.equal(watcherStopTone('halt'), 'err');
+  assert.equal(watcherStopTone('dispatch_failed'), 'err');
+  assert.equal(watcherStopTone('turn_limit'), 'err');
+  assert.equal(watcherStopTone('activity'), 'warn');
+  assert.equal(watcherStopTone('cancelled'), 'warn');
+});
+
 test('watcher API drops malformed rows and keeps scope routes', async () => {
   const original = globalThis.fetch;
   const calls = [];
+  const bodies = [];
   const payloads = [
     {
       watchers: [
@@ -6549,6 +6687,24 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
           enabled: true,
           consecutiveTurns: 2,
           lastFinding: ' Empty schema ',
+          countdown: {
+            watcherId: 'w1',
+            state: 'paused',
+            remainingSeconds: 9,
+            totalSeconds: 20,
+            prompt: ' Keep going ',
+          },
+          stop: {
+            reason: 'activity',
+            message: ' Countdown paused: human activity. ',
+            at: '2026-12-25T00:00:00Z',
+          },
+        },
+        {
+          profile: { id: 'w2', name: 'Malformed countdown' },
+          enabled: false,
+          countdown: { watcherId: 'w2', state: 'running', remainingSeconds: 1, totalSeconds: 10, prompt: '  ' },
+          stop: { reason: ' ', message: 'missing reason' },
         },
         { profile: null, enabled: true },
       ],
@@ -6576,9 +6732,55 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
         { watcherId: 'w1', key: '', severity: 'info', title: 'Drop no key' },
       ],
     },
+    { ok: true, paused: 2 },
+    {
+      ok: true,
+      countdown: {
+        watcherId: 'w1',
+        state: 'paused',
+        remainingSeconds: 9,
+        totalSeconds: 20,
+        prompt: 'Keep going',
+      },
+    },
+    { ok: true, prompt: ' Keep going ' },
+    {
+      session: {
+        id: 'as1',
+        scopeId: 'project-1',
+        createdAt: '',
+        updatedAt: '',
+        compactionMode: 'deterministic',
+        tokenCeiling: 200000,
+        focusSeq: 0,
+        cultureNotes: '',
+      },
+      messages: [
+        {
+          id: 'am1',
+          seq: 1,
+          ref: 'm1',
+          role: 'user',
+          content: 'Keep going',
+          status: 'complete',
+          origin: ' watcher:w1 ',
+          createdAt: '',
+        },
+        {
+          id: 'am2',
+          seq: 2,
+          ref: 'm2',
+          role: 'assistant',
+          content: 'Auto continued.',
+          status: 'complete',
+          createdAt: '',
+        },
+      ],
+    },
   ];
   globalThis.fetch = async (url, init) => {
     calls.push([String(url), init?.method ?? 'GET']);
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
     const next = payloads.shift();
     return new Response(JSON.stringify(next), {
       status: 200,
@@ -6593,10 +6795,25 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
     assert.equal(profiles[0].mode, 'audit_only');
 
     const rows = await fetchScopeWatchers({ id: 'project-1', compatibility: false });
-    assert.equal(rows.length, 1);
+    assert.equal(rows.length, 2);
     assert.equal(rows[0].profile.id, 'w1');
     assert.equal(rows[0].lastFinding, 'Empty schema');
     assert.equal(rows[0].consecutiveTurns, 2);
+    assert.deepEqual(rows[0].countdown, {
+      watcherId: 'w1',
+      state: 'paused',
+      remainingSeconds: 9,
+      totalSeconds: 20,
+      prompt: ' Keep going ',
+    });
+    assert.deepEqual(rows[0].stop, {
+      reason: 'activity',
+      message: 'Countdown paused: human activity.',
+      at: '2026-12-25T00:00:00Z',
+    });
+    assert.equal(rows[1].profile.id, 'w2');
+    assert.equal(rows[1].countdown, undefined, 'a prompt-less countdown is dropped');
+    assert.equal(rows[1].stop, undefined, 'a reason-less stop notice is dropped');
 
     const run = await runScopeWatcher({ id: 'project-1', compatibility: false }, 'w1');
     assert.equal(run.verdict, 'halt', 'a malformed verdict falls back to halt');
@@ -6614,12 +6831,56 @@ test('watcher API drops malformed rows and keeps scope routes', async () => {
     assert.equal(findings[0].title, 'Persisted finding');
     assert.equal(findings[0].createdAt, '2026-12-25T00:00:00Z');
 
+    const paused = await postAssistantActivity(
+      { id: 'project-1', compatibility: false },
+      'typing'
+    );
+    assert.equal(paused, 2);
+    const controlled = await controlScopeWatcherCountdown(
+      { id: 'project-1', compatibility: false },
+      'w1',
+      'pause'
+    );
+    assert.equal(controlled.ok, true);
+    assert.equal(controlled.countdown.state, 'paused');
+    assert.equal(controlled.prompt, undefined);
+    const taken = await controlScopeWatcherCountdown(
+      { id: 'project-1', compatibility: false },
+      'w1',
+      'take_over'
+    );
+    assert.equal(taken.ok, true);
+    assert.equal(taken.prompt, 'Keep going');
+    assert.equal(taken.countdown, undefined);
+
+    const session = await fetchAssistantSession({ id: 'project-1', compatibility: false });
+    assert.equal(session.messages[0].origin, 'watcher:w1');
+    assert.equal(session.messages[1].origin, undefined);
+
     assert.deepEqual(calls, [
       ['/api/watchers', 'GET'],
       ['/api/scopes/project-1/watchers', 'GET'],
       ['/api/scopes/project-1/watchers/w1/run', 'POST'],
       ['/api/scopes/project-1/findings', 'GET'],
+      ['/api/scopes/project-1/assistant/activity', 'POST'],
+      ['/api/scopes/project-1/watchers/w1/countdown', 'POST'],
+      ['/api/scopes/project-1/watchers/w1/countdown', 'POST'],
+      ['/api/scopes/project-1/assistant/session', 'GET'],
     ]);
+    assert.deepEqual(
+      bodies,
+      [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { kind: 'typing' },
+        { action: 'pause' },
+        { action: 'take_over' },
+        undefined,
+      ],
+      'activity and countdown posts carry the exact server body'
+    );
   } finally {
     globalThis.fetch = original;
   }

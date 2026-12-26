@@ -85,6 +85,8 @@ export interface AssistantComposerProps {
   formLabel?: string;
   /** Closes the model picker and opens AI Settings, optionally on a specific tab. */
   onOpenSettings?: (tab?: 'model' | 'provider') => void;
+  /** Reports human composer focus so presence-aware watcher countdowns pause. */
+  onFocus?: () => void;
 }
 
 /** Shared clean composer card for the Assistant drawer and Live Operator HUD. */
@@ -104,6 +106,7 @@ export default function AssistantComposer({
   sendIcon = 'arrow',
   formLabel = 'Assistant composer',
   onOpenSettings,
+  onFocus,
 }: AssistantComposerProps) {
   const assistant = useAssistant();
   const { push } = useToast();
@@ -664,6 +667,7 @@ export default function AssistantComposer({
           ref={fieldRef}
           value={value}
           onChange={handleChange}
+          onFocus={onFocus}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (modelMenuOpen) {

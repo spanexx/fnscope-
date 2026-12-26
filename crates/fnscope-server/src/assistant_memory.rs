@@ -883,6 +883,7 @@ mod tests {
             model: None,
             usage_json: None,
             duration_ms: None,
+            origin: None,
         }
     }
 

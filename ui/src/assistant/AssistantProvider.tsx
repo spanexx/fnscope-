@@ -38,7 +38,7 @@ import {
   spokenSummary,
   type ActionChip,
 } from './actions';
-import { hydrateConversation, stripActiveContext } from './session';
+import { hydrateConversation, mergeArchivedTurns, stripActiveContext } from './session';
 import { getUiState } from '../state/uiState';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
 import {
@@ -107,6 +107,8 @@ export interface Turn {
   usage?: AssistantUsage;
   /** Wall time the engine spent on this turn in milliseconds. */
   durationMs?: number;
+  /** Non-human author stamp such as `watcher:<id>`, when the server set one. */
+  origin?: string;
   /** Durable or projected agent events for this turn's Execution Scope. */
   events?: AgentEventView[];
   /** Events of child scopes, keyed by `s<parent>.<k>`. */
@@ -493,36 +495,35 @@ export function AssistantProvider({
         try {
           const session = await fetchAssistantSession(scope);
           const hydrated = hydrateConversation(session);
-          const missing = hydrated.turns.filter(
-            (turn) =>
+          const localAssistantSeqs = new Set(
+            turnsRef.current
+              .filter(
+                (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
+              )
+              .map((turn) => turn.seq as number)
+          );
+          for (const turn of hydrated.turns) {
+            if (
               turn.role === 'assistant' &&
               typeof turn.seq === 'number' &&
-              !ids.has(`s${turn.seq}`)
-          );
-          if (missing.length) {
-            for (const turn of missing) ids.add(`s${turn.seq}`);
-            setTurns((previous) => {
-              const existing = new Set(
-                previous
-                  .filter((turn) => turn.role === 'assistant' && typeof turn.seq === 'number')
-                  .map((turn) => turn.seq)
-              );
-              const additions: Turn[] = [];
-              for (const turn of missing) {
-                if (existing.has(turn.seq)) continue;
-                const scopeKey = `s${turn.seq}`;
-                const id = ++turnSeq.current;
-                liveTurnIds.current.set(scopeKey, id);
-                additions.push({
-                  ...turn,
-                  id,
-                  status: turn.status ?? 'streaming',
-                  events: [],
-                });
-              }
-              return additions.length ? [...previous, ...additions] : previous;
-            });
+              !localAssistantSeqs.has(turn.seq)
+            ) {
+              ids.add(`s${turn.seq}`);
+            }
           }
+          setTurns((previous) => {
+            const merged = mergeArchivedTurns(
+              previous,
+              hydrated.turns,
+              () => ++turnSeq.current
+            );
+            for (const turn of merged) {
+              if (turn.role === 'assistant' && typeof turn.seq === 'number') {
+                liveTurnIds.current.set(`s${turn.seq}`, turn.id);
+              }
+            }
+            return merged;
+          });
         } catch {
           // An older server has no session route; SSE and the post-ask fetch remain.
         }
@@ -694,6 +695,11 @@ export function AssistantProvider({
         if (event.kind === 'WorkspaceInvalidated') {
           window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
         }
+        if (event.kind === 'ScopeSealed') {
+          // The archived turn is durable once the scope sealed; reconcile the
+          // placeholder (including watcher-origin user rows) from the session.
+          void refreshKnownScopesRef.current(true);
+        }
         if (event.kind === 'FocusChanged') {
           const focus = scopeFocus([event]);
           setAgentFocus(focus);
@@ -773,13 +779,19 @@ export function AssistantProvider({
 
   // While a turn is in flight keep syncing durable rows, so an SSE lag or a
   // stalled HTTP response still surfaces every persisted thought and tool call.
+  // A watcher-dispatched turn has no local ask, so keep syncing while any
+  // assistant turn is still streaming too.
+  const hasStreamingTurn = useMemo(
+    () => turns.some((turn) => turn.role === 'assistant' && turn.status === 'streaming'),
+    [turns]
+  );
   useEffect(() => {
-    if (!busy || !scope || scope.compatibility) return undefined;
+    if ((!busy && !hasStreamingTurn) || !scope || scope.compatibility) return undefined;
     const timer = window.setInterval(() => {
       void refreshKnownScopesRef.current(true);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [busy, scope]);
+  }, [busy, hasStreamingTurn, scope]);
 
   // Capability is probed even while both assistant surfaces are closed: the HUD
   // must know whether it can show a setup message or a composer before it opens.

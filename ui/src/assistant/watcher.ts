@@ -6,6 +6,7 @@
  */
 import type {
   ScopeFinding,
+  WatcherCountdown,
   WatcherFinding,
   WatcherMode,
   WatcherRunResponse,
@@ -288,4 +289,77 @@ export function toggleWatcherTool(
   if (picked.includes(tool)) return picked.filter((entry) => entry !== tool);
   const wanted = new Set([...picked, tool]);
   return catalog.filter((entry) => wanted.has(entry));
+}
+
+/** Watcher id behind a `watcher:<id>` origin stamp, or null for human turns. */
+export function watcherOriginId(origin: string | undefined): string | null {
+  const trimmed = (origin ?? '').trim();
+  const prefix = 'watcher:';
+  if (!trimmed.toLowerCase().startsWith(prefix)) return null;
+  const id = trimmed.slice(prefix.length).trim();
+  return id || null;
+}
+
+/** Badge text for a watcher-authored turn; named when the profile is known. */
+export function watcherOriginLabel(
+  origin: string | undefined,
+  names: Readonly<Record<string, string | undefined>> = {}
+): string | null {
+  const id = watcherOriginId(origin);
+  if (!id) return null;
+  const name = (names[id] ?? '').trim();
+  return name ? `Watcher \u00b7 ${name}` : `Watcher ${id}`;
+}
+
+/** Whole-second countdown as `m:ss`, clamped to zero. */
+export function countdownClock(remainingSeconds: number): string {
+  const total = Number.isFinite(remainingSeconds)
+    ? Math.max(0, Math.ceil(remainingSeconds))
+    : 0;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Fraction of a countdown still remaining, as a whole percent in 0..100. */
+export function watcherCountdownPercent(
+  countdown: Pick<WatcherCountdown, 'remainingSeconds' | 'totalSeconds'>
+): number {
+  const total = Math.max(0, countdown.totalSeconds);
+  if (total === 0) return 0;
+  const remaining = Math.max(0, Math.min(countdown.remainingSeconds, total));
+  return Math.round((remaining / total) * 100);
+}
+
+/** Human label for why a pending auto-continue stopped. */
+export function watcherStopLabel(reason: string): string {
+  switch (reason.trim()) {
+    case 'halt':
+      return 'Halted';
+    case 'activity':
+      return 'Paused by activity';
+    case 'paused':
+      return 'Paused';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'take_over':
+      return 'Taken over';
+    case 'human':
+      return 'Human turn';
+    case 'turn_limit':
+      return 'Turn limit';
+    case 'dispatch_failed':
+      return 'Dispatch failed';
+    case 'disabled':
+      return 'Disabled';
+    default:
+      return 'Stopped';
+  }
+}
+
+/** Tone for a stop notice: halts and failures read as errors, the rest warn. */
+export function watcherStopTone(reason: string): 'err' | 'warn' {
+  return reason === 'halt' || reason === 'dispatch_failed' || reason === 'turn_limit'
+    ? 'err'
+    : 'warn';
 }

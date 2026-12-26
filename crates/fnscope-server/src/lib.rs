@@ -130,6 +130,8 @@ pub(crate) struct AppState {
     engines: Arc<agent::engine::EngineRegistry>,
     /// Single-flight rescan coordinator shared by every graph-changing trigger.
     rescan: Arc<rescan::RescanCoordinator>,
+    /// Human presence clock and pending auto-continue countdowns per project.
+    watcher_presence: Arc<watchers::WatcherPresence>,
 }
 
 /// Runtime AI state; saving settings replaces it without restarting the server.
@@ -175,6 +177,7 @@ impl AppState {
             opencode,
             engines,
             rescan,
+            watcher_presence: Arc::new(watchers::WatcherPresence::new()),
         }
     }
 
@@ -376,6 +379,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/scopes/{id}/invoke/stream", post(scoped_invoke_stream))
         .route("/api/scopes/{id}/assistant", post(scoped_assistant))
         .route(
+            "/api/scopes/{id}/assistant/activity",
+            post(scoped_assistant_activity),
+        )
+        .route(
             "/api/scopes/{id}/assistant/cancel",
             post(cancel_scoped_assistant),
         )
@@ -442,6 +449,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/scopes/{id}/watchers/{watcher_id}/reset",
             post(scoped_watcher_reset),
+        )
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/countdown",
+            post(scoped_watcher_countdown),
         )
         .route("/api/scopes/{id}/findings", get(scoped_findings))
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
@@ -3159,12 +3170,43 @@ async fn scoped_assistant(
     answer_in_scope(&state, &id, request).await
 }
 
+/// Body of `POST /api/scopes/{id}/assistant/activity`.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantActivityBody {
+    /// typing | focus | send | edit; omitted or unknown reads as typing.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// POST /api/scopes/{id}/assistant/activity - human presence ping that pauses countdowns.
+async fn scoped_assistant_activity(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<AssistantActivityBody>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let kind = body
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| matches!(*value, "typing" | "focus" | "send" | "edit"))
+        .unwrap_or("typing");
+    let paused = state.watcher_presence.activity(&scope.id, kind);
+    Json(json!({ "ok": true, "paused": paused })).into_response()
+}
+
 /// Sends the bounded selected-function context to the configured backend.
 ///
 /// The question is appended last so the fixed system prompt and supplied facts
 /// stay together; nothing outside the selected neighbourhood reaches the model.
 async fn answer_in_scope(
-    state: &AppState,
+    state: &Arc<AppState>,
     scope_id: &str,
     request: assistant::AssistantRequest,
 ) -> Response {
@@ -3207,6 +3249,10 @@ async fn answer_in_scope(
         Ok(question) => question,
         Err(message) => return assistant_error(StatusCode::BAD_REQUEST, message),
     };
+    let origin = normalize_assistant_origin(request.origin.as_deref());
+    let watcher_origin = origin
+        .as_deref()
+        .is_some_and(|value| value.starts_with("watcher:"));
     let mode = match request.mode.trim() {
         "" | "build" => "build",
         "plan" => "plan",
@@ -3434,6 +3480,7 @@ async fn answer_in_scope(
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(|text| clip_text(text, 400));
+            let origin_for_archive = origin.clone();
             match tokio::task::spawn_blocking(move || {
                 persist_ask_start(
                     &store,
@@ -3444,6 +3491,7 @@ async fn answer_in_scope(
                     &question,
                     reply_to_seq,
                     reply_snippet.as_deref(),
+                    origin_for_archive.as_deref(),
                 )
             })
             .await
@@ -3466,8 +3514,15 @@ async fn answer_in_scope(
         None => None,
     };
 
-    // A human ask starts a fresh watcher streak; only automatic continuations cap.
-    note_human_watcher_activity(state, &scope.id).await;
+    if watcher_origin {
+        // Automatic continuations keep the streak so maxConsecutiveTurns bounds them.
+    } else {
+        // A human ask starts a fresh watcher streak and preempts any countdown.
+        note_human_watcher_activity(state, &scope.id).await;
+        state
+            .watcher_presence
+            .human_preempt(&scope.id, "Stopped: the human sent a turn.");
+    }
 
     // A reply quotes the archived message the user pointed at; the browser's
     // excerpt is only a fallback for the stateless/legacy path.
@@ -3618,7 +3673,7 @@ async fn answer_in_scope(
                 return match ran {
                     Ok(Ok(result)) => {
                         if result.reason == "final" {
-                            wake_watchers_after_final(&state, &scope, &result.answer).await;
+                            wake_watchers_after_final(state, &scope, &result.answer).await;
                         }
                         Json(assistant::AssistantResponse {
                             ok: true,
@@ -3720,7 +3775,7 @@ async fn answer_in_scope(
                 return match ran {
                     Ok(Ok(result)) => {
                         if result.reason == "final" {
-                            wake_watchers_after_final(&state, &scope, &result.answer).await;
+                            wake_watchers_after_final(state, &scope, &result.answer).await;
                         }
                         Json(assistant::AssistantResponse {
                             ok: true,
@@ -3794,7 +3849,7 @@ async fn answer_in_scope(
             return match ran {
                 Ok(Ok(result)) => {
                     if result.reason == "final" {
-                        wake_watchers_after_final(&state, &scope, &result.answer).await;
+                        wake_watchers_after_final(state, &scope, &result.answer).await;
                     }
                     Json(assistant::AssistantResponse {
                         ok: true,
@@ -3948,7 +4003,7 @@ async fn answer_in_scope(
 
     // The plain answer path is a clean final turn too; wake watchers after archiving.
     if let Some(answer) = answer.as_deref() {
-        wake_watchers_after_final(&state, &scope, answer).await;
+        wake_watchers_after_final(state, &scope, answer).await;
     }
 
     let (session_id, user_seq, assistant_seq, assistant_status) = match archived.as_ref() {
@@ -4059,6 +4114,15 @@ fn legacy_history(history: &[assistant::AssistantMessage]) -> Vec<assistant::Ass
         .collect()
 }
 
+/// Trims and bounds an optional non-human author stamp (`watcher:<id>`).
+fn normalize_assistant_origin(raw: Option<&str>) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(clip_text(text, 80))
+}
+
 /// Session key for one scope: the canonical project root, or the registry id.
 fn session_scope_key(scope: &ScopeConfig) -> String {
     scope
@@ -4089,6 +4153,7 @@ fn persist_ask_start(
     question: &str,
     reply_to_seq: Option<i64>,
     reply_snippet: Option<&str>,
+    origin: Option<&str>,
 ) -> anyhow::Result<ArchivedAsk> {
     let session = store.get_or_create_assistant_session_with_defaults(
         scope_key,
@@ -4122,6 +4187,12 @@ fn persist_ask_start(
         None,
         Some(&user.id),
     )?;
+    if let Some(origin) = origin {
+        // Stamp both halves of the turn so the archive and UI can mark it as
+        // watcher-authored even after a reload.
+        store.set_assistant_origin(&session.id, user.seq, Some(origin))?;
+        store.set_assistant_origin(&session.id, assistant.seq, Some(origin))?;
+    }
     // One navigable tree row per project: the orchestrator row follows the newest
     // turn's scope, so the drawer can always open the live session.
     let now = chrono::Utc::now().to_rfc3339();
@@ -4909,6 +4980,7 @@ async fn scoped_watchers(
     let Some(store) = state.registry.store() else {
         return Json(json!({ "watchers": [] })).into_response();
     };
+    let presence_key = scope.id.clone();
     let project_scope = scope.id.clone();
     let listed = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
         let profiles = store.list_watcher_profiles()?;
@@ -4923,7 +4995,26 @@ async fn scoped_watchers(
     })
     .await;
     match listed {
-        Ok(Ok(rows)) => Json(json!({ "watchers": rows })).into_response(),
+        Ok(Ok(mut rows)) => {
+            let (countdowns, stops) = state.watcher_presence.snapshot(&presence_key);
+            for row in &mut rows {
+                let Some(id) = row
+                    .get("profile")
+                    .and_then(|profile| profile.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if let Some(countdown) = countdowns.get(&id) {
+                    row["countdown"] = json!(countdown);
+                }
+                if let Some(stop) = stops.get(&id) {
+                    row["stop"] = json!(stop);
+                }
+            }
+            Json(json!({ "watchers": rows })).into_response()
+        }
         Ok(Err(error)) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("could not list project watchers: {error}"),
@@ -4961,6 +5052,14 @@ async fn scoped_watcher_enable(
     };
     let project_scope = scope.id.clone();
     let enabled = body.enabled;
+    if !enabled && state.watcher_presence.cancel(&scope.id, &watcher_id) {
+        state.watcher_presence.record_stop(
+            &scope.id,
+            &watcher_id,
+            "disabled",
+            "Auto-continue stopped: the watcher was disabled for this project.",
+        );
+    }
     match tokio::task::spawn_blocking(move || {
         store.set_watcher_scope_enabled(&project_scope, &watcher_id, enabled)
     })
@@ -5155,7 +5254,10 @@ async fn note_human_watcher_activity(state: &AppState, project_scope: &str) {
 }
 
 /// Wakes every enabled watcher for one project after a clean final seal, in order.
-async fn wake_watchers_after_final(state: &AppState, scope: &ScopeConfig, answer: &str) {
+///
+/// All verdicts for one seal are collected before any countdown starts, so a single
+/// `halt` vetoes every auto-continue from the same seal.
+async fn wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, answer: &str) {
     if scope.project_root.is_none() {
         return;
     }
@@ -5176,6 +5278,8 @@ async fn wake_watchers_after_final(state: &AppState, scope: &ScopeConfig, answer
     let Ok(Ok((profiles, states))) = listed else {
         return;
     };
+    let mut results: Vec<(fnscope_store::WatcherProfile, watchers::WatcherRun)> = Vec::new();
+    let mut halt_actor: Option<(String, String)> = None;
     for profile in profiles {
         if !profile.enabled {
             continue;
@@ -5192,6 +5296,12 @@ async fn wake_watchers_after_final(state: &AppState, scope: &ScopeConfig, answer
                 let rationale = format!(
                     "Watcher reached maxConsecutiveTurns ({max_turns}); automatic wake was blocked."
                 );
+                state.watcher_presence.record_stop(
+                    &project_scope,
+                    &profile.id,
+                    "turn_limit",
+                    &rationale,
+                );
                 let _ = record_blocked_watcher_wake(
                     Arc::clone(&store),
                     scope.clone(),
@@ -5207,9 +5317,300 @@ async fn wake_watchers_after_final(state: &AppState, scope: &ScopeConfig, answer
         let trigger = watchers::WatcherTrigger::FinalSeal {
             answer: answer.to_owned(),
         };
-        if let Err(error) = run_watcher_wake(state, scope, &profile, trigger).await {
-            eprintln!("watcher `{}` wake failed: {error}", profile.id);
+        match run_watcher_wake(state, scope, &profile, trigger).await {
+            Ok(run) => {
+                if run.verdict == "halt" && halt_actor.is_none() {
+                    let label = if profile.name.trim().is_empty() {
+                        profile.id.clone()
+                    } else {
+                        profile.name.trim().to_owned()
+                    };
+                    halt_actor = Some((profile.id.clone(), label));
+                }
+                results.push((profile, run));
+            }
+            Err(error) => eprintln!("watcher `{}` wake failed: {error}", profile.id),
         }
+    }
+    if let Some((actor_id, actor_label)) = halt_actor {
+        state
+            .watcher_presence
+            .halt(&project_scope, &actor_id, &actor_label);
+        for (profile, run) in &results {
+            if profile.id == actor_id
+                || profile.mode != "auto_continue"
+                || run.verdict != "continue"
+                || !run
+                    .next_prompt
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+            {
+                continue;
+            }
+            // A halt vetoes every auto-continue from the same seal; each
+            // vetoed watcher still wakes the human with its own stop notice.
+            state.watcher_presence.record_stop(
+                &project_scope,
+                &profile.id,
+                "halt",
+                &format!("Auto-continue vetoed: `{actor_label}` halted."),
+            );
+        }
+        return;
+    }
+    for (profile, run) in results {
+        if profile.mode != "auto_continue" || run.verdict != "continue" {
+            continue;
+        }
+        let Some(prompt) = run
+            .next_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        // Re-read the state after the wake: it counted as one turn toward the cap.
+        let store_for_state = Arc::clone(&store);
+        let project_for_state = project_scope.clone();
+        let watcher_for_state = profile.id.clone();
+        let row = tokio::task::spawn_blocking(move || {
+            store_for_state.get_watcher_scope_state(&project_for_state, &watcher_for_state)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+        if !watchers::auto_wake_allowed(&profile, row.as_ref()) {
+            let max_turns = profile.max_consecutive_turns.max(1);
+            let rationale = format!(
+                "Watcher reached maxConsecutiveTurns ({max_turns}); auto-continue was blocked."
+            );
+            state.watcher_presence.record_stop(
+                &project_scope,
+                &profile.id,
+                "turn_limit",
+                &rationale,
+            );
+            let _ = record_blocked_watcher_wake(
+                Arc::clone(&store),
+                scope.clone(),
+                profile.clone(),
+                watchers::TURN_LIMIT_KEY,
+                "Watcher turn limit reached",
+                rationale,
+            )
+            .await;
+            continue;
+        }
+        let token = state.watcher_presence.schedule(
+            &project_scope,
+            &profile,
+            &prompt,
+            profile.countdown_seconds,
+        );
+        spawn_watcher_countdown(
+            Arc::clone(state),
+            project_scope.clone(),
+            profile.id.clone(),
+            token,
+        );
+    }
+}
+
+/// Drives one pending countdown task until it fires, is paused, or is cancelled.
+fn spawn_watcher_countdown(
+    state: Arc<AppState>,
+    project_scope: String,
+    watcher_id: String,
+    token: u64,
+) {
+    tokio::spawn(async move {
+        loop {
+            match state
+                .watcher_presence
+                .poll(&project_scope, &watcher_id, token)
+            {
+                watchers::CountdownPoll::Gone => break,
+                watchers::CountdownPoll::Paused => {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        watchers::COUNTDOWN_POLL_MS,
+                    ))
+                    .await;
+                }
+                watchers::CountdownPoll::Waiting(remaining) => {
+                    let cap = std::time::Duration::from_millis(watchers::COUNTDOWN_POLL_MS);
+                    let floor = std::time::Duration::from_millis(10);
+                    tokio::time::sleep(remaining.min(cap).max(floor)).await;
+                }
+                watchers::CountdownPoll::Ready(prompt) => {
+                    dispatch_watcher_auto_continue(&state, &project_scope, &watcher_id, &prompt)
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Submits one watcher's pending prompt through the normal assistant route.
+async fn dispatch_watcher_auto_continue(
+    state: &Arc<AppState>,
+    project_scope: &str,
+    watcher_id: &str,
+    prompt: &str,
+) {
+    let Some(scope) = state.registry.scope(project_scope) else {
+        return;
+    };
+    let Some(store) = state.registry.store() else {
+        return;
+    };
+    let profile = match store.get_watcher_profile(watcher_id) {
+        Ok(Some(profile)) => profile,
+        _ => {
+            state.watcher_presence.record_stop(
+                project_scope,
+                watcher_id,
+                "disabled",
+                "Auto-continue stopped: the watcher no longer exists.",
+            );
+            return;
+        }
+    };
+    if !profile.enabled || profile.mode != "auto_continue" {
+        state.watcher_presence.record_stop(
+            project_scope,
+            watcher_id,
+            "disabled",
+            "Auto-continue stopped: the watcher is disabled or no longer in auto-continue mode.",
+        );
+        return;
+    }
+    let store_for_state = Arc::clone(&store);
+    let project_for_state = project_scope.to_owned();
+    let watcher_for_state = watcher_id.to_owned();
+    let row = tokio::task::spawn_blocking(move || {
+        store_for_state.get_watcher_scope_state(&project_for_state, &watcher_for_state)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    if !watchers::auto_wake_allowed(&profile, row.as_ref()) {
+        let max_turns = profile.max_consecutive_turns.max(1);
+        let rationale = format!(
+            "Watcher reached maxConsecutiveTurns ({max_turns}); auto-continue was stopped."
+        );
+        state
+            .watcher_presence
+            .record_stop(project_scope, watcher_id, "turn_limit", &rationale);
+        let _ = record_blocked_watcher_wake(
+            Arc::clone(&store),
+            scope.clone(),
+            profile.clone(),
+            watchers::TURN_LIMIT_KEY,
+            "Watcher turn limit reached",
+            rationale,
+        )
+        .await;
+        return;
+    }
+    let request = assistant::AssistantRequest {
+        question: prompt.to_owned(),
+        agent_loop: true,
+        mode: "build".to_owned(),
+        access: "full".to_owned(),
+        origin: Some(watchers::session_owner(watcher_id)),
+        ..Default::default()
+    };
+    let response = answer_in_scope(state, project_scope, request).await;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&body);
+        let rationale = format!(
+            "Watcher auto-continue dispatch failed ({status}): {}",
+            clip_text(text.trim(), 240)
+        );
+        state.watcher_presence.record_stop(
+            project_scope,
+            watcher_id,
+            "dispatch_failed",
+            &rationale,
+        );
+        let _ = record_blocked_watcher_wake(
+            Arc::clone(&store),
+            scope.clone(),
+            profile.clone(),
+            watchers::DISPATCH_FAILED_KEY,
+            "Auto-continue dispatch failed",
+            rationale,
+        )
+        .await;
+    }
+}
+
+/// Body of `POST /api/scopes/{id}/watchers/{watcher_id}/countdown`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatcherCountdownBody {
+    /// pause | resume | cancel | take_over.
+    #[serde(default)]
+    action: String,
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/countdown - human control.
+async fn scoped_watcher_countdown(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+    Json(body): Json<WatcherCountdownBody>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    match body.action.trim() {
+        "pause" => match state.watcher_presence.pause(&scope.id, &watcher_id) {
+            Some(countdown) => Json(json!({ "ok": true, "countdown": countdown })).into_response(),
+            None => error_response(
+                StatusCode::NOT_FOUND,
+                format!("no active countdown for watcher: {watcher_id}"),
+            ),
+        },
+        "resume" => match state.watcher_presence.resume(&scope.id, &watcher_id) {
+            Some(countdown) => Json(json!({ "ok": true, "countdown": countdown })).into_response(),
+            None => error_response(
+                StatusCode::NOT_FOUND,
+                format!("no paused countdown for watcher: {watcher_id}"),
+            ),
+        },
+        "cancel" => {
+            if state.watcher_presence.cancel(&scope.id, &watcher_id) {
+                Json(json!({ "ok": true })).into_response()
+            } else {
+                error_response(
+                    StatusCode::NOT_FOUND,
+                    format!("no active countdown for watcher: {watcher_id}"),
+                )
+            }
+        }
+        "take_over" => match state.watcher_presence.take_over(&scope.id, &watcher_id) {
+            Some(prompt) => Json(json!({ "ok": true, "prompt": prompt })).into_response(),
+            None => error_response(
+                StatusCode::NOT_FOUND,
+                format!("no active countdown for watcher: {watcher_id}"),
+            ),
+        },
+        other => error_response(
+            StatusCode::BAD_REQUEST,
+            format!("unknown countdown action: {other}"),
+        ),
     }
 }
 
@@ -5243,7 +5644,11 @@ async fn scoped_watcher_run(
         }
     };
     match run_watcher_wake(&state, &scope, &profile, watchers::WatcherTrigger::Manual).await {
-        Ok(run) => Json(run).into_response(),
+        Ok(run) => {
+            // A fresh manual run replaces any stale stop notice.
+            state.watcher_presence.clear_stop(&scope.id, &watcher_id);
+            Json(run).into_response()
+        }
         Err(message) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
     }
 }
@@ -5265,6 +5670,8 @@ async fn scoped_watcher_reset(
     let project_scope = scope.id.clone();
     let session_scope = crate::session_scope_key(&scope);
     let owner = watchers::session_owner(&watcher_id);
+    state.watcher_presence.cancel(&scope.id, &watcher_id);
+    state.watcher_presence.clear_stop(&scope.id, &watcher_id);
     match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         store.reset_watcher_scope_state(&project_scope, &watcher_id)?;
         // Reset forgets the persistent watcher conversation itself, not only its pointer.
@@ -11170,6 +11577,360 @@ mod tests {
             .last_finding
             .as_deref()
             .is_some_and(|text| text.contains("maxConsecutiveTurns")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_auto_continue_dispatches_with_origin_after_countdown() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            Ok(
+                "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+                 \"nextPrompt\":\"Keep going\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+            Ok("Auto continued.".to_owned()),
+            Ok(
+                "{\"verdict\":\"complete\",\"rationale\":\"Goal complete\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let mut profile = watcher_profile("wat_auto", "builtin", "auto_continue", 5);
+        profile.countdown_seconds = 0;
+        seed_watcher(&state, &scope_id, &profile);
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let session_key = session_scope_key(&scope);
+        let main_id = store
+            .get_assistant_session(&session_key)
+            .expect("session")
+            .expect("main session")
+            .id;
+        let mut messages = Vec::new();
+        let mut turns;
+        for _ in 0..250 {
+            messages = store
+                .list_assistant_messages(&main_id, 20)
+                .expect("messages");
+            let calls_now = calls.lock().expect("calls").len();
+            turns = store
+                .get_watcher_scope_state(&scope_id, "wat_auto")
+                .expect("state")
+                .map(|row| row.consecutive_turns)
+                .unwrap_or(0);
+            if messages.len() == 4
+                && messages[3].status == "complete"
+                && calls_now == 4
+                && turns == 2
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            messages.len(),
+            4,
+            "auto-continue adds one user and one assistant turn"
+        );
+        let recorded = calls.lock().expect("calls").clone();
+        assert_eq!(
+            recorded.len(),
+            4,
+            "main answer, watcher wake, auto-continue answer, follow-up wake"
+        );
+        assert!(
+            recorded[2].1.contains("Keep going"),
+            "auto-continue sends nextPrompt through the normal answer path: {}",
+            recorded[2].1
+        );
+        assert_eq!(messages[2].role, "user");
+        assert_eq!(messages[2].content, "Keep going");
+        assert_eq!(messages[2].origin.as_deref(), Some("watcher:wat_auto"));
+        assert_eq!(messages[3].role, "assistant");
+        assert_eq!(messages[3].content, "Auto continued.");
+        assert_eq!(messages[3].origin.as_deref(), Some("watcher:wat_auto"));
+        assert_eq!(
+            messages[0].origin, None,
+            "the human turn has no origin stamp"
+        );
+        assert_eq!(messages[1].origin, None);
+
+        let row = store
+            .get_watcher_scope_state(&scope_id, "wat_auto")
+            .expect("state")
+            .expect("row");
+        assert_eq!(
+            row.consecutive_turns, 2,
+            "watcher-origin continuations keep the streak so the cap can fire"
+        );
+        assert!(row
+            .last_finding
+            .as_deref()
+            .is_some_and(|text| text.contains("complete")));
+
+        let (status, watchers) =
+            get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = watchers["watchers"].as_array().expect("watchers");
+        assert!(
+            rows[0].get("countdown").is_none(),
+            "countdown cleared after dispatch"
+        );
+        assert!(rows[0].get("stop").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
+        let continue_reply = Ok(
+            "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+             \"nextPrompt\":\"Keep going\",\"findings\":[]}"
+                .to_owned(),
+        );
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            continue_reply.clone(),
+            continue_reply,
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        for id in ["wat_a", "wat_b"] {
+            let mut profile = watcher_profile(id, "builtin", "auto_continue", 5);
+            profile.countdown_seconds = 30;
+            seed_watcher(&state, &scope_id, &profile);
+        }
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let (status, listed) =
+            get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = listed["watchers"].as_array().expect("watchers");
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["countdown"]["state"], "running");
+            assert_eq!(row["countdown"]["totalSeconds"], 30);
+            assert_eq!(row["countdown"]["prompt"], "Keep going");
+            let remaining = row["countdown"]["remainingSeconds"]
+                .as_i64()
+                .expect("remaining seconds");
+            assert!(remaining > 0 && remaining <= 30);
+            assert!(row.get("stop").is_none());
+        }
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/assistant/activity"),
+                json!({ "kind": "typing" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let pong = body_json(response).await;
+        assert_eq!(pong["ok"], true);
+        assert_eq!(pong["paused"], 2, "activity pauses both running countdowns");
+
+        let (_, paused) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        let rows = paused["watchers"].as_array().expect("watchers");
+        let mut frozen = None;
+        for row in rows {
+            assert_eq!(row["countdown"]["state"], "paused");
+            assert_eq!(row["stop"]["reason"], "activity");
+            let remaining = row["countdown"]["remainingSeconds"]
+                .as_i64()
+                .expect("remaining seconds");
+            assert!(remaining > 0 && remaining <= 30);
+            frozen = Some(remaining);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let (_, still) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        assert_eq!(
+            still["watchers"][0]["countdown"]["remainingSeconds"].as_i64(),
+            frozen,
+            "a paused countdown keeps its frozen remaining time"
+        );
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_a/countdown"),
+                json!({ "action": "resume" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let resumed = body_json(response).await;
+        assert_eq!(resumed["countdown"]["state"], "running");
+        assert!(
+            resumed["countdown"]["remainingSeconds"]
+                .as_i64()
+                .unwrap_or(0)
+                > 0
+        );
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_a/countdown"),
+                json!({ "action": "take_over" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let taken = body_json(response).await;
+        assert_eq!(taken["ok"], true);
+        assert_eq!(taken["prompt"], "Keep going");
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_b/countdown"),
+                json!({ "action": "cancel" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let (_, after) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        for row in after["watchers"].as_array().expect("watchers") {
+            let id = row["profile"]["id"].as_str().expect("id");
+            assert!(row.get("countdown").is_none(), "{id} countdown is cleared");
+            let expected = if id == "wat_a" {
+                "take_over"
+            } else {
+                "cancelled"
+            };
+            assert_eq!(row["stop"]["reason"], expected, "{id} wakes the human");
+            assert!(!row["stop"]["message"].as_str().unwrap_or("").is_empty());
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert_eq!(
+            calls.lock().expect("calls").len(),
+            3,
+            "paused, taken-over and cancelled countdowns never dispatch"
+        );
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/assistant/activity"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(body_json(response).await["paused"], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_halt_vetoes_other_auto_continue_countdowns() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            Ok(
+                "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\
+                 \"nextPrompt\":\"Keep going\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+            Ok("{\"verdict\":\"halt\",\"rationale\":\"Blocking problem\",\
+                 \"nextPrompt\":\"Should never run\",\"findings\":[]}"
+                .to_owned()),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        for id in ["wat_continue", "wat_halt"] {
+            let mut profile = watcher_profile(id, "builtin", "auto_continue", 5);
+            profile.countdown_seconds = 0;
+            seed_watcher(&state, &scope_id, &profile);
+        }
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let (_, listed) = get_json(app.clone(), &format!("/api/scopes/{scope_id}/watchers")).await;
+        let rows = listed["watchers"].as_array().expect("watchers");
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!(
+                row.get("countdown").is_none(),
+                "halt vetoes every countdown"
+            );
+            assert_eq!(row["stop"]["reason"], "halt");
+            assert!(!row["stop"]["message"].as_str().unwrap_or("").is_empty());
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert_eq!(
+            calls.lock().expect("calls").len(),
+            3,
+            "a halt from the same seal prevents any auto-continue dispatch"
+        );
+        let scope = state.registry.scope(&scope_id).expect("scope");
+        let main_id = store
+            .get_assistant_session(&session_scope_key(&scope))
+            .expect("session")
+            .expect("main session")
+            .id;
+        let messages = store
+            .list_assistant_messages(&main_id, 20)
+            .expect("messages");
+        assert_eq!(
+            messages.len(),
+            2,
+            "only the human turn and its answer exist"
+        );
+        assert!(messages.iter().all(|message| message.origin.is_none()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

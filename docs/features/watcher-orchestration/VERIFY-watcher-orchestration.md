@@ -94,3 +94,30 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   0 failed; `scripts/check-ui.mjs --source` pass; `dist/` rebuilt with stamp
   `fafa8892729c75e4`.
 - Contract §53 updated; drift D-74 resolved; PLAN/IMPL updated.
+
+## Phase 4 evidence (feature/watcher-hardening, 2026-12-26)
+
+- Store (`cargo test -p fnscope-store -- --test-threads=1`): 99 passed, 0 failed.
+  Schema 29 adds optional `assistant_messages.origin`, `set_assistant_origin` stamps both
+  rows of a turn, and v27 migration still reaches schema 29.
+- Server (`cargo test -p fnscope-server -- --test-threads=1`): 475 passed, 0 failed.
+  - `watcher_auto_continue_dispatches_with_origin_after_countdown`: a clean final main
+    turn schedules an auto-continue countdown; on zero it dispatches through the normal
+    assistant route and persists `origin: "watcher:<id>"` on the watcher user and
+    assistant rows.
+  - `watcher_countdown_pauses_on_activity_and_controls_stop_it`: `POST
+    /assistant/activity` pauses a presence-aware countdown and records the `activity`
+    stop; manual pause/resume, cancel and take over control it; the stop notice is
+    returned by `GET /api/scopes/{id}/watchers`.
+  - `watcher_halt_vetoes_other_auto_continue_countdowns`: a watcher verdict `halt`
+    blocks every auto-continue from the same seal and records `halt` stops.
+- Full gates: `cargo fmt --all -- --check`; `cargo test --workspace --
+  --test-threads=1` -> 1045 passed, 0 failed (store 99, server 475, parser 185,
+  agent 75, CLI 1 + 107, core 50, nodepath 12, runner 34, others 7);
+  `npm --prefix ui test` -> 212 passed; `npm --prefix ui run check` ->
+  `UI_CHECK_OK (190 source files)`; `bash ui/build.sh` pass.
+- UI: `npm --prefix ui test` -> 212 passed, 0 failed (origin normalization/hydration,
+  `mergeArchivedTurns`, countdown clock/percent, stop labels/tones, watcher origin labels,
+  activity/countdown routes and payloads); `npm --prefix ui run check` and
+  `bash ui/build.sh` pass; contract §53 updated; PLAN/IMPL updated; `check-culture.sh`
+  `CULTURE_OK`.
