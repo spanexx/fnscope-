@@ -5,6 +5,7 @@
  * without a DOM.
  */
 import type {
+  AssistantMessageStatus,
   ScopeFinding,
   WatcherCountdown,
   WatcherFinding,
@@ -386,6 +387,54 @@ export function watcherStickerSummary(rows: readonly WatcherScopeView[]): {
     alert,
     tone: alert ? 'err' : active ? 'active' : enabled > 0 ? 'ok' : 'idle',
   };
+}
+
+/**
+ * Watcher the sticker opens: a running countdown wins, then a stop notice, then
+ * the first enabled profile, then the first row. Returning null means no profiles.
+ */
+export function watcherStickerTargetId(
+  rows: readonly WatcherScopeView[]
+): string | null {
+  const running = rows.find((row) => row.countdown?.state === 'running');
+  if (running) return running.profile.id;
+  const stopped = rows.find((row) => Boolean(row.stop));
+  if (stopped) return stopped.profile.id;
+  const enabled = rows.find((row) => row.enabled);
+  if (enabled) return enabled.profile.id;
+  return rows[0]?.profile.id ?? null;
+}
+
+/** Human label for a persisted transcript message's lifecycle. */
+export function watcherMessageStatusLabel(status: AssistantMessageStatus): string {
+  switch (status) {
+    case 'streaming':
+      return 'Streaming';
+    case 'awaiting_confirmation':
+      return 'Awaiting confirmation';
+    case 'interrupted':
+      return 'Interrupted';
+    case 'complete':
+    default:
+      return 'Complete';
+  }
+}
+
+/** Badge tone for a transcript message; only an interrupted turn is an error. */
+export function watcherMessageStatusTone(
+  status: AssistantMessageStatus
+): 'neutral' | 'accent' | 'warn' | 'err' {
+  switch (status) {
+    case 'streaming':
+      return 'accent';
+    case 'awaiting_confirmation':
+      return 'warn';
+    case 'interrupted':
+      return 'err';
+    case 'complete':
+    default:
+      return 'neutral';
+  }
 }
 
 /**

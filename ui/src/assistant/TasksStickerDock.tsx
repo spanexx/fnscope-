@@ -10,11 +10,21 @@ import { latestTasks } from './scopes';
 export default function TasksStickerDock({
   panelOpen,
   panelWidth,
+  inline = false,
 }: {
   panelOpen: boolean;
   panelWidth: number;
+  /** Render inside a floating or pop-out assistant panel. */
+  inline?: boolean;
 }) {
   const { turns } = useAssistant();
   const tasks = useMemo(() => latestTasks(turns), [turns]);
-  return <TasksSticker tasks={tasks} panelOpen={panelOpen} panelWidth={panelWidth} />;
+  return (
+    <TasksSticker
+      tasks={tasks}
+      panelOpen={panelOpen}
+      panelWidth={panelWidth}
+      inline={inline}
+    />
+  );
 }

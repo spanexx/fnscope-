@@ -140,6 +140,37 @@ Contract: `docs/contract/rust-api.md` §53
       `watcher_opencode_permission_bridge_denies_bash_even_in_build_mode`; D-75
       resolved; contract §53 updated.
 
+## Phase 7 — Watchers management dialog + sticker placement (2026-12-26)
+- [x] Backend: `WatcherTrigger::HumanChat`, shared bounded read-only turn path for
+      `wake_watcher`/`chat_watcher`, unstamped human chat vs `watcher:<id>` wake origin,
+      failed/success status on the mapped `agent_sessions` row, chat resets streak and
+      preempts that watcher's countdown without verdict/findings/scope-state writes.
+- [x] Routes: `GET .../watchers/{id}/session` camelCase `{watcherId, session, messages,
+      agentSession}` (empty/null before first turn, unknown watcher 404);
+      `POST .../watchers/{id}/chat` `{message}` returns refreshed session + `{ok:true}`;
+      `scoped_agent_session_events` resolves owner (`main`/`watcher:<id>`/`subagent:<id>`).
+- [x] UI API/types: `WatcherSessionResponse`, `WatcherChatResponse`,
+      `fetchWatcherSession`, `sendWatcherChat`; shared normalizer with assistant/archive
+      validation and compatibility-mode handling.
+- [x] Extracted `ui/src/ai/WatcherProfileEditor.tsx` with all runtime engine choices,
+      inherited active-engine default, model/reasoning, schedule/tools/instructions and no
+      stale D-75 non-built-in gating.
+- [x] Added `ui/src/ai/WatchersDialog.tsx` workspace modal (profile rail, New watcher,
+      enable, Run check now, Reset session, Open in assistant, countdown controls,
+      Session/Profile tabs kept mounted, findings/staged prompt, read-only transcript,
+      direct chat composer, polling and `fnscope:watcher-run` refresh).
+- [x] AI Settings → Watchers shortcuts to the dialog (`onOpenWatchers`, fallback button);
+      removed `WatcherSettings.tsx`.
+- [x] Compact `WatcherSticker` + `WatcherStickerDock` target-selecting click-through tab;
+      compact inline/edge sticker layout shared by `TasksSticker` and both docks; App and
+      `AssistantPanel` inline `stickers` wiring plus `fnscope:open-session`.
+- [x] Tests: UI helpers/API/source contract in `ui/scripts/test-lib.mjs`; server session/
+      chat/owner-event coverage (`watcher_session_chat_is_read_only_unstamped_and_events_resolve_owner`).
+- [x] Docs: contract §53, PLAN, IMPL, VERIFY; drift D-89 records the unresolved cross-window
+      `fnscope:open-session` hand-off when the assistant is popped out.
+- [ ] Orchestrator gates pending: full Rust workspace tests/fmt, culture, three-surface
+      rebuild and `scripts/check-surfaces.sh` (UI tests/check/build already green).
+
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.
 - [x] Phase 4 gates re-run on 2026-12-26: `cargo fmt --all -- --check`, `cargo test

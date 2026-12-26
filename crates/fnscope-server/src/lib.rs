@@ -454,6 +454,14 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
             "/api/scopes/{id}/watchers/{watcher_id}/countdown",
             post(scoped_watcher_countdown),
         )
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/session",
+            get(scoped_watcher_session),
+        )
+        .route(
+            "/api/scopes/{id}/watchers/{watcher_id}/chat",
+            post(scoped_watcher_chat),
+        )
         .route("/api/scopes/{id}/findings", get(scoped_findings))
         .route("/api/scopes/{id}/agent/tools", get(scoped_agent_tools))
         .route(
@@ -4503,11 +4511,19 @@ async fn scoped_agent_session_events(
     let session_id = session_id.trim().to_owned();
     let loaded = tokio::task::spawn_blocking(
         move || -> anyhow::Result<agent::store::ScopeEventsResponse> {
-            let Some(session) = store.get_assistant_session(&key)? else {
-                anyhow::bail!("no assistant session for this project");
-            };
             let Some(target) = store.get_agent_session(&project_scope, &session_id)? else {
                 anyhow::bail!("unknown session: {session_id}");
+            };
+            // Each owner has its own assistant conversation; main, watcher and subagent
+            // events must resolve against the owner session, not always the main one.
+            let owner = target.owner_key.as_deref().unwrap_or("main");
+            let session = if owner == "main" {
+                store.get_assistant_session(&key)?
+            } else {
+                store.get_assistant_session_for_owner(&key, owner)?
+            };
+            let Some(session) = session else {
+                anyhow::bail!("no assistant session for owner: {owner}");
             };
             agent::store::load_scope_events(&store, &session.id, &target.event_scope_id, 0)
         },
@@ -5166,9 +5182,9 @@ enum WatcherWakeBlock {
 
 /// Resolves the profile's effective engine and backend, failing closed.
 ///
-/// Built-in is always allowed. External NDJSON adapters are allowed only when
-/// the manifest declares `capabilities.readOnly`; OpenCode watchers stay blocked
-/// until their isolated sidecar lands (Phase 3 Option B).
+/// Built-in, isolated OpenCode sidecars and external NDJSON adapters that declare
+/// `capabilities.readOnly` are allowed; missing binaries, manifests or backends fail
+/// closed before any model turn runs.
 fn resolve_watcher_backend(
     state: &AppState,
     profile: &fnscope_store::WatcherProfile,
@@ -5365,6 +5381,84 @@ async fn run_watcher_wake(
         .await
         .map_err(|error| format!("watcher task failed: {error}"))?
         .map_err(|error| format!("watcher wake failed: {error}"))
+}
+
+/// Runs one bounded read-only human chat turn without touching findings or scope state.
+async fn run_watcher_chat(
+    state: &AppState,
+    scope: &ScopeConfig,
+    profile: &fnscope_store::WatcherProfile,
+    message: &str,
+) -> Result<(), String> {
+    if scope.project_root.is_none() {
+        return Err("watchers require a stored project scope".to_owned());
+    }
+    let Some(store) = state.registry.store() else {
+        return Err("the system store is unavailable".to_owned());
+    };
+    let resolved = match resolve_watcher_backend(state, profile) {
+        Ok(resolved) => resolved,
+        Err(WatcherWakeBlock::Engine { engine, reason }) => {
+            return Err(format!(
+                "Watcher engine `{engine}` cannot reply safely: {reason}"
+            ))
+        }
+        Err(WatcherWakeBlock::Model) => {
+            return Err(
+                "No Built-in model backend is configured; the watcher cannot reply.".to_owned(),
+            )
+        }
+    };
+    let deps = watchers::WatcherWakeDeps {
+        store: Arc::clone(&store),
+        terminal: Arc::clone(&state.terminal),
+        runs: Arc::clone(&state.runs),
+        rescan: Arc::clone(&state.rescan),
+        ui: state.ui_bridge(),
+        engine: resolved.engine,
+        mcp_base_url: format!("http://127.0.0.1:{}", state.bind.port()),
+        model: resolved.model,
+        thinking: resolved.thinking,
+        token_ceiling: resolved.token_ceiling,
+        compaction_mode: resolved.compaction_mode,
+    };
+    let scope = scope.clone();
+    let profile = profile.clone();
+    let message = message.to_owned();
+    tokio::task::spawn_blocking(move || watchers::chat_watcher(&deps, &scope, &profile, &message))
+        .await
+        .map_err(|error| format!("watcher chat task failed: {error}"))?
+        .map(|_answer| ())
+        .map_err(|error| format!("watcher chat failed: {error}"))
+}
+
+/// Serializes one watcher's session metadata, transcript and mapped agent row.
+fn watcher_session_payload(
+    store: &fnscope_store::Store,
+    scope: &ScopeConfig,
+    watcher_id: &str,
+) -> anyhow::Result<Value> {
+    let owner = watchers::session_owner(watcher_id);
+    let key = session_scope_key(scope);
+    let session = store.get_assistant_session_for_owner(&key, &owner)?;
+    let messages = match &session {
+        Some(session) => store.list_assistant_messages(&session.id, MAX_SESSION_MESSAGES)?,
+        None => Vec::new(),
+    };
+    let agent_session = store
+        .list_agent_sessions(&scope.id)?
+        .into_iter()
+        .find(|row| row.owner_key.as_deref() == Some(owner.as_str()));
+    let session_view: Option<assistant::AssistantSessionView> = session.as_ref().map(Into::into);
+    let message_views: Vec<assistant::AssistantMessageView> =
+        messages.iter().map(Into::into).collect();
+    let agent_view: Option<AgentSessionView> = agent_session.map(Into::into);
+    Ok(json!({
+        "watcherId": watcher_id,
+        "session": session_view,
+        "messages": message_views,
+        "agentSession": agent_view,
+    }))
 }
 
 /// A human ask starts a fresh watcher streak, so only automatic continuations cap.
@@ -5735,6 +5829,126 @@ async fn scoped_watcher_countdown(
         other => error_response(
             StatusCode::BAD_REQUEST,
             format!("unknown countdown action: {other}"),
+        ),
+    }
+}
+
+/// Body of the direct watcher chat route.
+#[derive(Deserialize)]
+struct WatcherChatBody {
+    /// Direct human message; normalized like an assistant question.
+    #[serde(default)]
+    message: String,
+}
+
+/// GET /api/scopes/{id}/watchers/{watcher_id}/session - transcript and mapped session.
+async fn scoped_watcher_session(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    match store.get_watcher_profile(&watcher_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                format!("unknown watcher: {watcher_id}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not load the watcher: {error}"),
+            )
+        }
+    }
+    let payload_scope = scope;
+    let payload_watcher = watcher_id;
+    let loaded = tokio::task::spawn_blocking(move || {
+        watcher_session_payload(&store, &payload_scope, &payload_watcher)
+    })
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read the watcher session: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher session task failed: {error}"),
+        ),
+    }
+}
+
+/// POST /api/scopes/{id}/watchers/{watcher_id}/chat - direct read-only chat turn.
+async fn scoped_watcher_chat(
+    State(state): State<Arc<AppState>>,
+    AxumPath((id, watcher_id)): AxumPath<(String, String)>,
+    Json(body): Json<WatcherChatBody>,
+) -> Response {
+    if !is_valid_scope_id(&id) {
+        return unknown_scope(&id);
+    }
+    let Some(scope) = state.registry.scope(&id) else {
+        return unknown_scope(&id);
+    };
+    let Some(store) = state.registry.store() else {
+        return unknown_scope(&id);
+    };
+    let profile = match store.get_watcher_profile(&watcher_id) {
+        Ok(Some(profile)) => profile,
+        Ok(None) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                format!("unknown watcher: {watcher_id}"),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not load the watcher: {error}"),
+            )
+        }
+    };
+    let message = match assistant::normalize_question(&body.message) {
+        Ok(message) => message,
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, message),
+    };
+    // A direct human message is human presence: it starts a fresh streak and stops
+    // any pending countdown rather than racing it.
+    note_human_watcher_activity(&state, &scope.id).await;
+    state
+        .watcher_presence
+        .human_preempt(&scope.id, "Stopped: the human sent a message to a watcher.");
+    if let Err(message) = run_watcher_chat(&state, &scope, &profile, &message).await {
+        return error_response(StatusCode::INTERNAL_SERVER_ERROR, message);
+    }
+    let payload_scope = scope;
+    let payload_watcher = watcher_id;
+    let loaded = tokio::task::spawn_blocking(move || {
+        let mut payload = watcher_session_payload(&store, &payload_scope, &payload_watcher)?;
+        payload["ok"] = json!(true);
+        Ok::<Value, anyhow::Error>(payload)
+    })
+    .await;
+    match loaded {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(error)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not read the watcher session: {error}"),
+        ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("watcher session task failed: {error}"),
         ),
     }
 }
@@ -11628,6 +11842,8 @@ mod tests {
             .expect("messages");
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].status, "complete");
+        assert_eq!(messages[0].origin.as_deref(), Some("watcher:wat_goal"));
+        assert_eq!(messages[1].origin.as_deref(), Some("watcher:wat_goal"));
 
         let (status, findings) = get_json(
             app.clone(),
@@ -12609,6 +12825,203 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
             "the backend was called before and after the denied tool: {advertised:?}"
         );
         let _ = store;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_session_chat_is_read_only_unstamped_and_events_resolve_owner() {
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Read-only chat reply.".to_owned()),
+            Err("provider is down".to_owned()),
+            Ok(
+                "{\"verdict\":\"continue\",\"rationale\":\"Still working\",\"findings\":[]}"
+                    .to_owned(),
+            ),
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let profile = watcher_profile("wat_chat", "builtin", "nudge", 5);
+        seed_watcher(&state, &scope_id, &profile);
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let session_key = session_scope_key(&scope);
+
+        let (status, empty) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/watchers/wat_chat/session"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(empty["watcherId"], "wat_chat");
+        assert!(empty["session"].is_null());
+        assert_eq!(empty["messages"].as_array().expect("messages").len(), 0);
+        assert!(empty["agentSession"].is_null());
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_chat/chat"),
+                json!({ "message": "  What is left?  " }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let chat = body_json(response).await;
+        assert_eq!(chat["ok"], true);
+        assert_eq!(chat["watcherId"], "wat_chat");
+        let messages = chat["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "What is left?");
+        assert!(
+            messages[0].get("origin").is_none(),
+            "direct human chat is unstamped"
+        );
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], "Read-only chat reply.");
+        assert!(
+            messages[1].get("origin").is_none(),
+            "direct chat replies stay unstamped"
+        );
+        assert_eq!(chat["agentSession"]["status"], "completed");
+        let chat_agent_id = chat["agentSession"]["id"]
+            .as_str()
+            .expect("agent session id")
+            .to_owned();
+        let chat_assistant_id = chat["session"]["id"]
+            .as_str()
+            .expect("assistant session id")
+            .to_owned();
+
+        let recorded = calls.lock().expect("calls").clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(
+            recorded[0].0.contains("Watcher chat role"),
+            "direct chat uses the read-only chat system prompt: {}",
+            recorded[0].0
+        );
+        assert!(
+            !recorded[0].0.contains("Verdict response contract"),
+            "direct chat must not request a JSON verdict"
+        );
+        assert!(
+            recorded[0].1.contains("What is left?"),
+            "direct chat question reaches the model: {}",
+            recorded[0].1
+        );
+
+        let watcher_session = store
+            .get_assistant_session_for_owner(&session_key, "watcher:wat_chat")
+            .expect("read")
+            .expect("watcher session");
+        assert_eq!(watcher_session.id, chat_assistant_id);
+        let state_row = store
+            .get_watcher_scope_state(&scope_id, "wat_chat")
+            .expect("state")
+            .expect("row");
+        assert_eq!(
+            state_row.consecutive_turns, 0,
+            "direct chat does not count as a watcher turn"
+        );
+        assert_eq!(state_row.last_session_id, None);
+        assert!(store
+            .list_open_findings(&scope_id, Some("wat_chat"))
+            .expect("findings")
+            .is_empty());
+
+        // The events route must read the owner's conversation, not the main session.
+        store
+            .append_agent_event(
+                &chat_assistant_id,
+                "s2",
+                "Observation",
+                None,
+                r#"{"note":"watcher-only"}"#,
+            )
+            .expect("append watcher event");
+        let (status, events) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/sessions/{chat_agent_id}/events"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(events["scope"]["sessionId"], chat_assistant_id);
+        assert!(events["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .any(|event| event["payload"]["note"] == "watcher-only"));
+
+        // A failed chat turn interrupts its placeholder, marks the mapped row failed and
+        // still leaves watcher findings/state untouched.
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_chat/chat"),
+                json!({ "message": "Fail please" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, failed) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/watchers/wat_chat/session"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let messages = failed["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[2]["content"], "Fail please");
+        assert!(messages[2].get("origin").is_none());
+        assert_eq!(messages[3]["status"], "interrupted");
+        assert!(!messages[3]["content"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty());
+        assert!(messages[3].get("origin").is_none());
+        assert_eq!(failed["agentSession"]["status"], "failed");
+        assert!(store
+            .list_open_findings(&scope_id, Some("wat_chat"))
+            .expect("findings")
+            .is_empty());
+        assert_eq!(
+            store
+                .get_watcher_scope_state(&scope_id, "wat_chat")
+                .expect("state")
+                .expect("row")
+                .consecutive_turns,
+            0
+        );
+
+        // Automatic watcher wakes keep the owner origin and share the same transcript.
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_chat/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let run = body_json(response).await;
+        assert_eq!(run["verdict"], "continue");
+        let (status, after_run) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/watchers/wat_chat/session"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let messages = after_run["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 6);
+        assert_eq!(messages[4]["origin"], "watcher:wat_chat");
+        assert_eq!(messages[5]["origin"], "watcher:wat_chat");
+        assert_eq!(after_run["agentSession"]["status"], "completed");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

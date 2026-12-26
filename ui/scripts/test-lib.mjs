@@ -291,17 +291,24 @@ const {
   watcherDisplayFindings,
   watcherModeDimsSchedule,
   watcherModeLabel,
+  watcherMessageStatusLabel,
+  watcherMessageStatusTone,
   watcherNamespaceAllowed,
   watcherOriginId,
   watcherOriginLabel,
   watcherRunNotice,
   watcherStickerSummary,
+  watcherStickerTargetId,
   watcherStopLabel,
   watcherStopTone,
   watcherToolGroups,
   watcherVerdictLabel,
   watcherVerdictTone,
 } = await bundle('src/assistant/watcher.ts', 'assistant-watcher');
+const { stickerPlacementLayout } = await bundle(
+  'src/assistant/stickerPlacement.ts',
+  'sticker-placement'
+);
 const {
   CONTEXT_REF_LIMIT,
   QUESTION_CHAR_COUNTER_THRESHOLD,
@@ -442,6 +449,7 @@ const {
   watcherDraftDirty,
   watcherDraftFromProfile,
   watcherDraftPayload,
+  watcherEngineChoices,
   wholeNumber,
 } = await bundle('src/ai/watcherDraft.ts', 'ai-watcher-draft');
 const { breadcrumbBadge, hasBreadcrumbDetail } = await bundle(
@@ -500,7 +508,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings } = await bundle(
+const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -7457,4 +7465,319 @@ test('composer model popover markup is single-column, opaque and shared by both 
   assert.match(app, /onOpenSettings=\{openAiSettings\}/);
   assert.match(app, /initialTab=\{aiSettingsTab\}/);
   assert.match(dialog, /\}, \[open, initialTab\]\);/);
+});
+
+test('watcher sticker target and transcript badges prefer active work', () => {
+  const row = (id, patch = {}) => ({
+    profile: { id, name: id },
+    enabled: false,
+    consecutiveTurns: 0,
+    ...patch,
+  });
+
+  assert.equal(watcherStickerTargetId([]), null);
+  assert.equal(
+    watcherStickerTargetId([row('disabled'), row('enabled', { enabled: true })]),
+    'enabled'
+  );
+  assert.equal(
+    watcherStickerTargetId([
+      row('enabled', { enabled: true }),
+      row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+    ]),
+    'stopped'
+  );
+  assert.equal(
+    watcherStickerTargetId([
+      row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+      row('running', {
+        countdown: { watcherId: 'running', state: 'running', remainingSeconds: 5, totalSeconds: 10 },
+      }),
+    ]),
+    'running'
+  );
+  assert.equal(watcherStickerTargetId([row('first'), row('second')]), 'first');
+
+  assert.equal(watcherMessageStatusLabel('streaming'), 'Streaming');
+  assert.equal(watcherMessageStatusLabel('awaiting_confirmation'), 'Awaiting confirmation');
+  assert.equal(watcherMessageStatusLabel('interrupted'), 'Interrupted');
+  assert.equal(watcherMessageStatusLabel('complete'), 'Complete');
+
+  assert.equal(watcherMessageStatusTone('streaming'), 'accent');
+  assert.equal(watcherMessageStatusTone('awaiting_confirmation'), 'warn');
+  assert.equal(watcherMessageStatusTone('interrupted'), 'err');
+  assert.equal(watcherMessageStatusTone('complete'), 'neutral');
+});
+
+test('watcher engine choices surface every runtime and disable unavailable ones', () => {
+  const engines = {
+    active: 'opencode',
+    engines: [
+      { id: 'builtin', name: 'Built-in', available: true, active: false, reason: null },
+      { id: 'opencode', name: 'OpenCode', available: true, active: true, reason: null },
+      { id: 'claude', name: 'Claude', available: false, active: false, reason: ' Not installed ' },
+    ],
+  };
+  const choices = watcherEngineChoices(engines, '');
+  assert.deepEqual(
+    choices.map((choice) => [choice.id, choice.label, choice.disabled]),
+    [
+      ['builtin', 'Built-in', false],
+      ['', 'Active engine (OpenCode)', false],
+      ['opencode', 'OpenCode', false],
+      ['claude', 'Claude', true],
+    ]
+  );
+  assert.equal(choices[3].note, 'Not installed');
+
+  const selected = watcherEngineChoices(engines, 'claude');
+  assert.equal(selected.length, 4, 'a listed unavailable choice is not duplicated');
+  assert.equal(selected[3].disabled, true);
+
+  const ghost = watcherEngineChoices(engines, 'ghost');
+  const ghostChoice = ghost[ghost.length - 1];
+  assert.equal(ghostChoice.id, 'ghost');
+  assert.equal(ghostChoice.label, 'ghost');
+  assert.equal(ghostChoice.disabled, true);
+  assert.equal(ghostChoice.note, 'Not available on this machine');
+
+  const fallback = watcherEngineChoices(null, '');
+  assert.deepEqual(
+    fallback.map((choice) => [choice.id, choice.label]),
+    [
+      ['builtin', 'Built-in'],
+      ['', 'Active engine'],
+    ]
+  );
+  const unavailableActive = watcherEngineChoices(
+    {
+      active: 'broken',
+      engines: [
+        { id: 'broken', name: 'Broken', available: false, active: true, reason: ' Offline ' },
+      ],
+    },
+    'broken'
+  );
+  assert.equal(unavailableActive[1].label, 'Active engine (Broken)');
+  assert.equal(unavailableActive[2].note, 'Offline');
+  assert.equal(unavailableActive[2].disabled, true);
+});
+
+test('sticker placement keeps edge geometry outside and inline geometry inside panels', () => {
+  const inline = stickerPlacementLayout({ inline: true, panelOpen: true, panelWidth: 320 });
+  assert.equal(inline.placement, 'inline');
+  assert.match(inline.rootClass, /flex-row-reverse/);
+  assert.equal(inline.panelClass, 'ml-1');
+  assert.match(inline.buttonClass, /rounded-r-md/);
+  assert.equal(inline.style, undefined);
+
+  const docked = stickerPlacementLayout({ inline: false, panelOpen: true, panelWidth: 320 });
+  assert.equal(docked.placement, 'edge');
+  assert.deepEqual(docked.style, { right: 320 });
+  assert.equal(docked.panelClass, 'mr-1');
+  assert.equal(docked.rootClass.includes('right-0'), false);
+  assert.match(docked.buttonClass, /rounded-l-md/);
+
+  const closed = stickerPlacementLayout({ inline: false, panelOpen: false, panelWidth: 320 });
+  assert.equal(closed.placement, 'edge');
+  assert.equal(closed.style, undefined);
+  assert.match(closed.rootClass, /right-0/);
+  assert.match(closed.buttonClass, /rounded-l-md/);
+});
+
+test('watcher session and chat API validate payloads and trim requests', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  const bodies = [];
+  const payloads = [
+    { watcherId: ' w1 ', session: null, messages: [], agentSession: null },
+    {
+      ok: true,
+      watcherId: 'w1',
+      session: {
+        id: 'as1',
+        scopeId: 'project-1',
+        createdAt: '',
+        updatedAt: '',
+        compactionMode: 'deterministic',
+        tokenCeiling: 200000,
+        focusSeq: 0,
+        cultureNotes: '',
+      },
+      messages: [
+        {
+          id: 'm2',
+          seq: 2,
+          ref: 'r2',
+          role: 'assistant',
+          content: 'later',
+          status: 'streaming',
+          createdAt: '',
+        },
+        { id: '', seq: 9, role: 'user', status: 'complete' },
+        {
+          id: 'm1',
+          seq: 1,
+          ref: 'r1',
+          role: 'user',
+          content: ' earlier ',
+          status: 'complete',
+          origin: ' human ',
+          createdAt: '',
+        },
+      ],
+      agentSession: {
+        id: 'ags1',
+        projectScopeId: 'project-1',
+        sessionKind: 'watcher',
+        parentSessionId: null,
+        parentActionId: null,
+        ownerKey: 'watcher:w1',
+        engineId: 'opencode',
+        externalSessionId: null,
+        eventScopeId: 'project-1',
+        label: 'Watcher',
+        interactionMode: 'read_only',
+        model: null,
+        thinking: null,
+        status: 'idle',
+        createdAt: '',
+        updatedAt: '',
+      },
+    },
+    { watcherId: 'w1', session: {}, messages: [] },
+    { watcherId: 'w1', messages: [] },
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), init?.method ?? 'GET']);
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+    const next = payloads.shift();
+    return new Response(JSON.stringify(next), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const scope = { id: 'project-1', compatibility: false };
+
+    const empty = await fetchWatcherSession(scope, ' w1 ');
+    assert.equal(empty.watcherId, 'w1');
+    assert.equal(empty.session, null);
+    assert.equal(empty.agentSession, null);
+    assert.deepEqual(empty.messages, []);
+
+    const chat = await sendWatcherChat(scope, ' w1 ', '  hello  ');
+    assert.equal(chat.ok, true);
+    assert.equal(chat.session.id, 'as1');
+    assert.equal(chat.agentSession.ownerKey, 'watcher:w1');
+    assert.deepEqual(
+      chat.messages.map((message) => message.seq),
+      [1, 2]
+    );
+    assert.equal(chat.messages[0].content, ' earlier ');
+    assert.equal(chat.messages[0].origin, 'human');
+    assert.equal(chat.messages[1].status, 'streaming');
+
+    assert.deepEqual(calls, [
+      ['/api/scopes/project-1/watchers/w1/session', 'GET'],
+      ['/api/scopes/project-1/watchers/w1/chat', 'POST'],
+    ]);
+    assert.deepEqual(bodies, [undefined, { message: 'hello' }]);
+
+    await assert.rejects(() => fetchWatcherSession(scope, 'w1'), /malformed watcher session/);
+    await assert.rejects(() => sendWatcherChat(scope, 'w1', 'again'), /watcher chat response/);
+
+    await assert.rejects(() => fetchWatcherSession(scope, '  '), /watcher id is required/);
+    await assert.rejects(() => sendWatcherChat(scope, 'w1', '   '), /watcher message is required/);
+    const compat = await fetchWatcherSession({ id: 'project-1', compatibility: true }, 'w1');
+    assert.deepEqual(compat, {
+      watcherId: 'w1',
+      session: null,
+      messages: [],
+      agentSession: null,
+    });
+    await assert.rejects(
+      () => sendWatcherChat({ id: 'project-1', compatibility: true }, 'w1', 'hi'),
+      /compatibility mode/
+    );
+    assert.equal(calls.length, 4);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('watcher workspace dialog, editor and sticker placement follow the locked contract', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const app = read('src/App.tsx');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const dialog = read('src/ai/WatchersDialog.tsx');
+  const editor = read('src/ai/WatcherProfileEditor.tsx');
+  const settings = read('src/ai/AiSettingsDialog.tsx');
+  const aiIndex = read('src/ai/index.ts');
+  const sticker = read('src/assistant/WatcherSticker.tsx');
+  const watcherDock = read('src/assistant/WatcherStickerDock.tsx');
+  const tasks = read('src/assistant/TasksSticker.tsx');
+  const tasksDock = read('src/assistant/TasksStickerDock.tsx');
+
+  // The workspace dialog owns transcript/chat/findings/control routes and keeps panes mounted.
+  assert.match(dialog, /fetchWatcherSession\(scope, selectedId/);
+  assert.match(dialog, /sendWatcherChat\(scope, selectedId/);
+  assert.match(dialog, /fetchScopeWatchers\(scope/);
+  assert.match(dialog, /fetchScopeFindings\(scope/);
+  assert.match(dialog, /resetScopeWatcher\(scope/);
+  assert.match(dialog, /runScopeWatcher\(scope/);
+  assert.match(dialog, /data-watcher-dialog/);
+  assert.match(dialog, /data-watcher-transcript/);
+  assert.match(dialog, /data-watcher-chat/);
+  assert.match(dialog, /fnscope:open-session/);
+  assert.match(dialog, /hidden=\{tab !== 'session'\}/);
+  assert.match(dialog, /hidden=\{!creating && tab !== 'profile'\}/);
+  assert.match(dialog, /<WatcherProfileEditor/);
+  assert.equal(dialog.includes('WatcherSettings'), false);
+
+  // The editor exposes every engine choice and drops the stale built-in-only gate.
+  assert.match(editor, /watcherEngineChoices\(engines, draft\.engineId\)/);
+  assert.match(
+    editor,
+    /Watcher turns stay read-only on the selected engine and fail closed\./
+  );
+  assert.equal(editor.includes('D-75'), false);
+  assert.equal(editor.includes('Only Built-in'), false);
+
+  // AI Settings only shortcuts into the manager instead of owning a duplicate pane.
+  assert.match(settings, /onOpenWatchers\?: \(watcherId\?: string\) => void/);
+  assert.match(settings, /onOpenWatchers\(\)/);
+  assert.match(settings, /Open Watchers/);
+  assert.equal(settings.includes('WatcherSettings'), false);
+  assert.match(aiIndex, /export \{ default as WatchersDialog \} from '\.\/WatchersDialog'/);
+
+  // App owns dialog state and renders floating/pop-out stickers inside the assistant surface.
+  assert.match(app, /const \[watchersOpen, setWatchersOpen\] = useState\(false\)/);
+  assert.match(app, /<WatchersDialog/);
+  assert.match(app, /onOpenWatchers=\{openWatchersDialog\}/);
+  assert.match(app, /stickers=\{inlineAssistantStickers\}/);
+  assert.match(app, /!PANEL_WINDOW && scope && panels\.assistant\.mode === 'docked'/);
+  assert.match(app, /PANEL_WINDOW === 'assistant'/);
+
+  // The panel carries inline stickers and listens for open-session requests.
+  assert.match(panel, /stickers\?: React\.ReactNode/);
+  assert.match(
+    panel,
+    /className="relative flex h-full w-full flex-col overflow-hidden bg-surface"/
+  );
+  assert.match(panel, /\{stickers\}/);
+  assert.match(panel, /window\.addEventListener\('fnscope:open-session', onOpenSession\)/);
+
+  // Both compact stickers share placement geometry and docks forward inline mode.
+  assert.match(sticker, /stickerPlacementLayout/);
+  assert.match(sticker, /data-watcher-sticker-placement=\{layout\.placement\}/);
+  assert.match(sticker, /data-watcher-sticker-target=\{watcherStickerTargetId\(rows\) \?\? ''\}/);
+  assert.equal(sticker.includes('onOpenAssistant'), false);
+  assert.equal(sticker.includes('WatcherSettings'), false);
+  assert.match(watcherDock, /<WatcherSticker/);
+  assert.match(watcherDock, /inline=\{inline\}/);
+  assert.match(tasks, /stickerPlacementLayout/);
+  assert.match(tasks, /data-tasks-sticker-placement=\{layout\.placement\}/);
+  assert.match(tasksDock, /<TasksSticker/);
+  assert.match(tasksDock, /inline=\{inline\}/);
 });

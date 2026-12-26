@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Sparkles, Square, X } from 'lucide-react';
 import type { ScopeTask } from './agentEvents';
+import { stickerPlacementLayout } from './stickerPlacement';
 
 /**
  * Persistent tasks sticker: a compact tab on the assistant panel's left edge
@@ -14,10 +15,13 @@ export default function TasksSticker({
   tasks,
   panelOpen,
   panelWidth = 0,
+  inline = false,
 }: {
   tasks: readonly ScopeTask[];
   panelOpen: boolean;
   panelWidth?: number;
+  /** Render inside a floating or pop-out assistant panel. */
+  inline?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -35,21 +39,23 @@ export default function TasksSticker({
   }, [expanded]);
 
   if (!tasks.length) return null;
-  // Collapsed, the sticker is the whole surface: never any task text. When the
-  // panel is open the tab sits flush on its left edge (right offset = width);
-  // otherwise it docks to the viewport's right edge.
+  const layout = stickerPlacementLayout({ inline, panelOpen, panelWidth });
+  // Collapsed, the sticker is the whole surface: never any task text. Edge
+  // placement docks to the panel's outer edge (or viewport right); inline
+  // placement pins it inside a floating or pop-out panel's left edge.
   return (
     <div
       ref={rootRef}
       data-tasks-sticker={panelOpen ? 'docked' : 'floating'}
-      style={panelOpen ? { right: panelWidth } : undefined}
-      className={`fixed top-24 z-30 flex items-start ${panelOpen ? '' : 'right-0'}`}
+      data-tasks-sticker-placement={layout.placement}
+      style={layout.style}
+      className={`${layout.rootClass} top-24`}
     >
       {expanded ? (
         <section
           id="tasks-sticker-list"
           aria-label="Current tasks"
-          className="mr-1 w-64 rounded-lg border border-line bg-panel/95 shadow-lg backdrop-blur"
+          className={`${layout.panelClass} w-64 rounded-lg border border-line bg-panel/95 shadow-lg backdrop-blur`}
         >
           <div className="flex items-center gap-1.5 border-b border-line/70 px-2 py-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
@@ -104,7 +110,7 @@ export default function TasksSticker({
         aria-controls="tasks-sticker-list"
         aria-label={expanded ? 'Hide tasks' : 'Show tasks'}
         title={`${done}/${tasks.length} tasks`}
-        className="inline-flex shrink-0 items-center gap-1 rounded-l-md border border-r-0 border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        className={`${layout.buttonClass} inline-flex shrink-0 items-center gap-1 border border-line bg-panel/95 px-1.5 py-1 text-[10px] font-medium uppercase tracking-[0.06em] text-muted shadow-md backdrop-blur transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50`}
       >
         <Sparkles className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
         <span>Tasks</span>

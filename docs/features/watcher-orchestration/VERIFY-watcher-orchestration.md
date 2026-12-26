@@ -204,3 +204,24 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   `npm --prefix ui test` -> 212 passed, 0 failed; `npm --prefix ui run check` ->
   `UI_CHECK_OK (192 source files)`; `bash scripts/check-culture.sh` -> `CULTURE_OK`.
 - Contract §53, PLAN/PRD-TRD/IMPL/VERIFY updated; D-75 resolved with test trail.
+
+## Phase 7 evidence (Watchers workspace + sticker placement, 2026-12-26)
+
+- UI: `npm --prefix ui test` -> 217 passed, 0 failed. New tests cover watcher sticker
+  target priority and transcript badge labels/tones, `watcherEngineChoices` (built-in,
+  inherited active, available/disabled/missing engines), `stickerPlacementLayout`
+  (inline panel vs edge docked/closed), `fetchWatcherSession`/`sendWatcherChat` payload
+  normalization, redirect/URL/body trimming and malformed/compatibility errors, plus
+  source contracts for `WatchersDialog`, `WatcherProfileEditor`, `AiSettingsDialog`,
+  App/AssistantPanel wiring and both sticker docks.
+- UI checks: `npm --prefix ui run check:source` -> `UI_CHECK_OK (194 source files,
+  source only)`; `bash ui/build.sh` rebuilt `ui/dist`; `npm --prefix ui run check` ->
+  `UI_CHECK_OK (194 source files)`.
+- Backend/server test coverage is in place for the session/chat/owner-event contract
+  (`watcher_session_chat_is_read_only_unstamped_and_events_resolve_owner` and related
+  watcher suites); this slice did not rerun cargo — the orchestrator owns the full
+  Rust workspace gates and three-surface rebuild.
+- Contract §53, PLAN, IMPL and `sessions/.last-handoff` updated. Drift D-89 remains
+  **Open**: `fnscope:open-session` is dispatched/listened to on `window`, so the
+  hand-off works in docked/floating surfaces but cannot cross from the main-window
+  Watchers dialog into a separate popped-out assistant webview.

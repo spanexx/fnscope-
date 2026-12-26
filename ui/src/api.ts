@@ -53,6 +53,7 @@ import type {
   TerminalStatus,
   ToolManifestEntry,
   ScopeFinding,
+  WatcherChatResponse,
   WatcherCountdown,
   WatcherCountdownAction,
   WatcherCountdownResponse,
@@ -64,6 +65,7 @@ import type {
   WatcherRunResponse,
   WatcherScopeListResponse,
   WatcherScopeView,
+  WatcherSessionResponse,
   WatcherStop,
   WatcherVerdict,
 } from './lib/types';
@@ -1683,6 +1685,85 @@ export async function resetScopeWatcher(
     method: 'POST',
     signal,
   });
+}
+
+/** Validates one watcher transcript, reusing the assistant session normalizers. */
+function normalizeWatcherSessionPayload(
+  raw: unknown,
+  url: string
+): WatcherSessionResponse {
+  if (!isRecord(raw) || typeof raw.watcherId !== 'string') {
+    throw new SyntaxError(`${url} did not return a watcher session`);
+  }
+  const watcherId = raw.watcherId.trim();
+  if (!watcherId || !Array.isArray(raw.messages)) {
+    throw new SyntaxError(`${url} did not return a watcher session`);
+  }
+  let session: AssistantSessionView | null = null;
+  if (raw.session !== null && raw.session !== undefined) {
+    session = normalizeAssistantSessionView(raw.session);
+    if (!session) {
+      throw new SyntaxError(`${url} returned a malformed watcher session`);
+    }
+  }
+  let agentSession: AgentSessionView | null = null;
+  if (raw.agentSession !== null && raw.agentSession !== undefined) {
+    agentSession = normalizeAgentSession(raw.agentSession);
+    if (!agentSession) {
+      throw new SyntaxError(`${url} returned a malformed watcher agent session`);
+    }
+  }
+  const messages = raw.messages
+    .map(normalizeAssistantArchiveMessage)
+    .filter((message): message is AssistantArchiveMessage => message !== null)
+    .sort((left, right) => left.seq - right.seq);
+  return { watcherId, session, messages, agentSession };
+}
+
+/** Loads one watcher's owner session transcript and mapped agent session row. */
+export async function fetchWatcherSession(
+  scope: ScopeDescriptor,
+  watcherId: string,
+  signal?: AbortSignal
+): Promise<WatcherSessionResponse> {
+  const watcher = watcherId.trim();
+  if (!watcher) throw new Error('watcher id is required');
+  if (scope.compatibility) {
+    return { watcherId: watcher, session: null, messages: [], agentSession: null };
+  }
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(watcher)}/session`;
+  return normalizeWatcherSessionPayload(
+    await requestJsonDetailed(url, { signal }),
+    url
+  );
+}
+
+/** Sends one bounded read-only human chat turn in the watcher's own session. */
+export async function sendWatcherChat(
+  scope: ScopeDescriptor,
+  watcherId: string,
+  message: string,
+  signal?: AbortSignal
+): Promise<WatcherChatResponse> {
+  const watcher = watcherId.trim();
+  if (!watcher) throw new Error('watcher id is required');
+  if (scope.compatibility) {
+    throw new Error('watchers are unavailable in compatibility mode');
+  }
+  const question = message.trim();
+  if (!question) throw new Error('watcher message is required');
+  const url = `${scopeWatchersUrl(scope)}/${encodeURIComponent(watcher)}/chat`;
+  const raw = await requestJsonDetailed(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: question }),
+    signal,
+  });
+  const payload = normalizeWatcherSessionPayload(raw, url);
+  if (!isRecord(raw) || raw.ok !== true) {
+    throw new SyntaxError(`${url} did not return a watcher chat response`);
+  }
+  return { ...payload, ok: true };
 }
 
 /** Lists installed agent engines and the active operating-system selection. */

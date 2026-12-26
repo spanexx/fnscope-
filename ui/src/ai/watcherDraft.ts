@@ -6,7 +6,12 @@ import {
   READ_ONLY_WATCHER_TOOLS,
   sanitizeWatcherTools,
 } from '../assistant/watcher';
-import type { WatcherMode, WatcherProfileUpdate, WatcherProfileView } from '../lib/types';
+import type {
+  AgentEnginesResponse,
+  WatcherMode,
+  WatcherProfileUpdate,
+  WatcherProfileView,
+} from '../lib/types';
 
 /** One editable watcher profile; counts stay text so half-typed values survive. */
 export interface WatcherDraft {
@@ -90,6 +95,63 @@ function draftKey(draft: WatcherDraft): string {
     ...payload,
     allowedTools: [...(payload.allowedTools ?? [])].sort(),
   });
+}
+
+/** One selectable supervisor engine, including built-in and inherited runtimes. */
+export interface WatcherEngineChoice {
+  id: string;
+  label: string;
+  note: string;
+  disabled: boolean;
+}
+
+/**
+ * Engine options for the profile editor. Every available runtime is selectable
+ * now that watcher turns enforce read-only on each backend and fail closed.
+ */
+export function watcherEngineChoices(
+  engines: AgentEnginesResponse | null,
+  draftEngineId: string
+): WatcherEngineChoice[] {
+  const activeEngine = engines?.engines.find((engine) => engine.active);
+  const selected = draftEngineId.trim();
+  const choices: WatcherEngineChoice[] = [
+    {
+      id: 'builtin',
+      label: 'Built-in',
+      note: "fnscope's local agent loop",
+      disabled: false,
+    },
+    {
+      id: '',
+      label: activeEngine ? `Active engine (${activeEngine.name})` : 'Active engine',
+      note: 'Follows the active assistant runtime',
+      disabled: false,
+    },
+  ];
+  for (const engine of engines?.engines ?? []) {
+    if (engine.id === 'builtin') continue;
+    choices.push({
+      id: engine.id,
+      label: engine.name,
+      note: engine.available
+        ? 'Read-only watcher turns on this engine'
+        : engine.reason?.trim() || 'Unavailable on this machine',
+      disabled: !engine.available,
+    });
+  }
+  if (selected && !choices.some((choice) => choice.id === selected)) {
+    const extra = engines?.engines.find((engine) => engine.id === selected);
+    choices.push({
+      id: selected,
+      label: extra?.name ?? selected,
+      note: extra?.available
+        ? 'Read-only watcher turns on this engine'
+        : extra?.reason?.trim() || 'Not available on this machine',
+      disabled: !extra?.available,
+    });
+  }
+  return choices;
 }
 
 /** True when the editor differs from its saved baseline (or blank new draft). */

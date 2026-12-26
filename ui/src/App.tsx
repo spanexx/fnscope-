@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
-import { AiSettingsDialog } from './ai';
+import { AiSettingsDialog, WatchersDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import TasksStickerDock from './assistant/TasksStickerDock';
 import WatcherStickerDock from './assistant/WatcherStickerDock';
@@ -325,6 +325,8 @@ function WorkspaceApp() {
     useInvocationVisual();
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
   const [aiSettingsTab, setAiSettingsTab] = useState<'model' | 'provider'>('model');
+  const [watchersOpen, setWatchersOpen] = useState(false);
+  const [watchersInitialId, setWatchersInitialId] = useState<string | null>(null);
   const [aiRevision, setAiRevision] = useState(0);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -922,8 +924,18 @@ function WorkspaceApp() {
     []
   );
   const openAiSettings = useCallback((tab: 'model' | 'provider' = 'model') => {
+    setWatchersOpen(false);
+    setWatchersInitialId(null);
     setAiSettingsTab(tab);
     setAiSettingsOpen(true);
+  }, []);
+  /** Opens the dedicated watcher workspace, optionally on one profile. */
+  const openWatchersDialog = useCallback((watcherId?: string | null) => {
+    const id = typeof watcherId === 'string' ? watcherId.trim() : '';
+    setWatchersInitialId(id || null);
+    setAiSettingsOpen(false);
+    setGoalOpen(false);
+    setWatchersOpen(true);
   }, []);
   const openNewProject = useCallback(() => {
     setNewProjectDraft(null);
@@ -979,14 +991,22 @@ function WorkspaceApp() {
     if (draftEditor) setDraftRefreshKey((key) => key + 1);
     setDraftEditor(null);
     setAssistantHighlightSeq(seq);
-    // Sending from the Goal workspace modal must reveal the assistant, not leave
-    // it behind the dialog.
+    // Sending from the Goal or Watchers workspace modal must reveal the
+    // assistant, not leave it behind the dialog.
     setGoalOpen(false);
+    setWatchersOpen(false);
+    setWatchersInitialId(null);
     void ensurePanelReachable('assistant').then((outcome) => {
       if (outcome === 'docked') setAssistantOpen(true);
     });
   }, [schemaEditor, draftEditor, ensurePanelReachable]);
   const openAssistant = useCallback(() => openAssistantAt(null), [openAssistantAt]);
+  /** Watchers workspace hand-off: close the dialog, then reveal the assistant. */
+  const openAssistantFromWatchers = useCallback(() => {
+    setWatchersOpen(false);
+    setWatchersInitialId(null);
+    openAssistant();
+  }, [openAssistant]);
   const toggleAssistant = useCallback(() => {
     if (getUiState().panels.assistant.mode === 'window') {
       void ensurePanelReachable('assistant').then((outcome) => {
@@ -2829,6 +2849,20 @@ function WorkspaceApp() {
   const panelDocked = (panelId: PanelId) =>
     !PANEL_WINDOW ? panels[panelId].mode === 'docked' : PANEL_WINDOW === panelId;
 
+  const inlineAssistantStickers =
+    PANEL_WINDOW === 'assistant' ||
+    (!PANEL_WINDOW && panels.assistant.mode === 'floating') ? (
+      <>
+        <TasksStickerDock inline panelOpen panelWidth={ui.assistantWidth} />
+        <WatcherStickerDock
+          inline
+          panelOpen
+          panelWidth={ui.assistantWidth}
+          onOpenWatchers={openWatchersDialog}
+        />
+      </>
+    ) : undefined;
+
   const assistantContent =
     scope && graph ? (
       <AssistantPanel
@@ -2850,6 +2884,7 @@ function WorkspaceApp() {
         onFloat={() => setPanelMode('assistant', 'floating')}
         onPopOut={() => void popOutPanel('assistant')}
         canPopOut={canPopOut}
+        stickers={inlineAssistantStickers}
       />
     ) : null;
 
@@ -3265,7 +3300,21 @@ function WorkspaceApp() {
         onSaved={aiSettingsSaved}
         scope={scope}
         initialTab={aiSettingsTab}
+        onOpenWatchers={openWatchersDialog}
       />
+      {scope && !scope.compatibility ? (
+        <WatchersDialog
+          key={scope.id}
+          open={watchersOpen}
+          scope={scope}
+          initialWatcherId={watchersInitialId}
+          onClose={() => {
+            setWatchersOpen(false);
+            setWatchersInitialId(null);
+          }}
+          onOpenAssistant={openAssistantFromWatchers}
+        />
+      ) : null}
       <NewProjectDialog
         open={newProjectOpen}
         onClose={() => {
@@ -3320,13 +3369,15 @@ function WorkspaceApp() {
       ) : null}
       </>
       </AnnotationsProvider>
-      {scope ? <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} /> : null}
-      {scope ? (
-        <WatcherStickerDock
-          panelOpen={assistantOpen}
-          panelWidth={ui.assistantWidth}
-          onOpenAssistant={openAssistant}
-        />
+      {!PANEL_WINDOW && scope && panels.assistant.mode === 'docked' ? (
+        <>
+          <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} />
+          <WatcherStickerDock
+            panelOpen={assistantOpen}
+            panelWidth={ui.assistantWidth}
+            onOpenWatchers={openWatchersDialog}
+          />
+        </>
       ) : null}
       </AssistantProvider>
     </AssistantActionsProvider>

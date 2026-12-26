@@ -101,6 +101,8 @@ export interface AssistantPanelProps {
   /** Open the assistant in a native window (Tauri only). */
   onPopOut?: () => void;
   canPopOut?: boolean;
+  /** Inline stickers rendered inside floating and pop-out panels. */
+  stickers?: React.ReactNode;
 }
 
 const MAX_INCLUDED = 3;
@@ -135,6 +137,7 @@ export default function AssistantPanel({
   onFloat,
   onPopOut,
   canPopOut = false,
+  stickers,
 }: AssistantPanelProps) {
   const { push } = useToast();
   const {
@@ -272,11 +275,23 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeId, sessionId, turns.length, busy]);
 
-  // The session tree is drawer state: reload it on open and on every project
-  // switch, and drop a selection that belonged to the previous project.
+  // A project switch drops the previous selection; closing the drawer does too,
+  // but opening it preserves an `fnscope:open-session` target set while closed.
   useEffect(() => {
     setViewingSessionId(null);
     setSessionsOpen(false);
+  }, [scopeId]);
+
+  useEffect(() => {
+    if (!open) {
+      setViewingSessionId(null);
+      setSessionsOpen(false);
+    }
+  }, [open]);
+
+  // The session tree is drawer state: reload it on open and on every project
+  // switch, without clearing a session selected by the watcher workspace.
+  useEffect(() => {
     if (!open || !scope || scope.compatibility) {
       setSessions([]);
       return undefined;
@@ -293,6 +308,30 @@ export default function AssistantPanel({
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId]);
+
+  // Watcher workspace hand-off: refresh the tree, collapse the strip, then
+  // select the mapped agent session. Active even while the drawer is closed.
+  useEffect(() => {
+    if (!scope || scope.compatibility) return undefined;
+    const onOpenSession = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
+      const sessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : '';
+      if (!sessionId) return;
+      fetchAgentSessions(scope)
+        .then((rows) => {
+          setSessions(rows);
+          setSessionsOpen(false);
+          if (rows.some((row) => row.id === sessionId)) setViewingSessionId(sessionId);
+        })
+        .catch(() => {
+          setSessionsOpen(false);
+          setViewingSessionId(sessionId);
+        });
+    };
+    window.addEventListener('fnscope:open-session', onOpenSession);
+    return () => window.removeEventListener('fnscope:open-session', onOpenSession);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scopeId, scope?.compatibility]);
 
   // A manual run from the external sticker can add a watcher session; refresh
   // the open session tree without reloading the conversation.
@@ -1303,7 +1342,7 @@ export default function AssistantPanel({
     <section
       id="fnscope-assistant-panel"
       aria-label="fnscope assistant"
-      className="flex h-full w-full flex-col overflow-hidden bg-surface"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-surface"
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -1311,6 +1350,7 @@ export default function AssistantPanel({
         }
       }}
     >
+        {stickers}
         <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
           {/* The mark alone identifies the assistant; the pill names the scope. */}
           <span

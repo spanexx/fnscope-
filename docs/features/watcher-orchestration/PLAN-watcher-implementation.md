@@ -204,3 +204,110 @@ bash docs/features/watcher-orchestration/simulate.sh   # when the pack has one
    resettable per `(project, watcher)`.
 5. ~~Findings route: `GET /api/scopes/{id}/findings` (recommended).~~ Locked.
 6. Wake trigger: `ScopeSealed{final}` + optional `GraphChanged` (recommended).
+
+## Phase 7 — Watchers management dialog + sticker placement (2026-12-26)
+
+Locked decisions (from `sessions/.last-handoff`; supersede decision 3 above, direct
+read-only chat in a watcher session is now allowed):
+
+1. Watcher management home is a workspace dialog modeled on `GoalDialog`, opened from
+   AI Settings → Watchers and from the watcher sticker.
+2. The dialog is the full manager: watcher list, countdown/run controls, read-only
+   session transcript, direct human chat, Reset session, Open in assistant, and full
+   profile CRUD (name, instructions, tools, model, reasoning).
+3. Direct chat dispatches a bounded read-only turn in the watcher's own session:
+   human and assistant chat rows stay unstamped (`origin` absent); automatic watcher
+   wake turns keep `watcher:<id>` origin.
+4. Assistant docked: stickers stay on the panel's outside-left edge as today. Assistant
+   floated or popped out: stickers render inside the assistant panel pinned to its
+   inner edge, and the pop-out window owns its stickers. The main window renders no
+   abandoned duplicate docks.
+5. `WatcherSticker` is a compact click-through tab that opens the dialog scoped to the
+   most relevant watcher (running countdown row → stopped row → first enabled row →
+   first row). `TasksSticker` keeps its popover.
+
+### Backend
+
+- [x] `watchers.rs`: add `WatcherTrigger::HumanChat { message }` and a shared bounded
+      read-only turn helper used by `wake_watcher` and a new `chat_watcher` (same
+      engine selection, plan/limited policy, allowlist, tool mode, session owner and
+      persistent transcript; chat gets a read-only chat system prompt and never parses
+      a verdict, persists findings or updates watcher scope state).
+- [x] `wake_watcher` stamps `watcher:<id>` origin on both its user prompt and assistant
+      reply rows; `chat_watcher` leaves both human chat rows unstamped.
+- [x] Failed chat turns interrupt the placeholder, mark the mapped `agent_sessions` row
+      `failed` and return an error; successful turns update that row's status.
+- [x] `POST /api/scopes/{id}/watchers/{watcher_id}/chat` `{message}` runs the bounded
+      read-only chat in a spawn-blocking task and returns the refreshed watcher session
+      payload. It must not call `answer_in_scope` with `target_session_id` (supervised
+      sessions are rejected as read-only there).
+- [x] `GET /api/scopes/{id}/watchers/{watcher_id}/session` returns camelCase
+      `{watcherId, session, messages, agentSession}` for the `watcher:<id>` owner
+      session keyed by `session_scope_key(scope)`; empty arrays/null when no session
+      exists yet; unknown watcher is 404.
+- [x] Fix `scoped_agent_session_events` to resolve the assistant session from the
+      session's `owner_key` (`main`, `watcher:<id>`, `subagent:<id>`) instead of always
+      reading the main assistant session before loading events for `event_scope_id`.
+- [x] Chat resets the watcher's human-activity streak and preempts that watcher's
+      countdown before running, so a human conversation cannot race an auto-continue.
+
+### UI
+
+- [x] `ui/src/api.ts` + `ui/src/lib/types.ts`: add `WatcherSessionResponse` and
+      `WatcherChatResponse` types, a shared normalizer reusing the assistant session
+      and archive-message normalizers, `fetchWatcherSession(scope, watcherId)` and
+      `sendWatcherChat(scope, watcherId, message)`.
+- [x] Extract the watcher profile form from `ui/src/ai/WatcherSettings.tsx` into
+      `ui/src/ai/WatcherProfileEditor.tsx` (parent owns profile list, selection and
+      lifecycle; editor owns dirty draft, validation, save, delete, revert and notices).
+      Remove stale non-builtin engine disabling now that OpenCode and compliant
+      external watcher engines are implemented; update the stale
+      `resolve_watcher_backend` doc comment.
+- [x] Add `ui/src/ai/WatchersDialog.tsx`: `GoalDialog`-style modal with left watcher
+      list + New watcher, right header controls (enable switch, Run check now, Reset
+      session, Open in assistant), countdown controls (Pause/Resume/Cancel/Take over),
+      Session/Profile tabs, transcript with origin/status badges and composer, findings
+      and staged prompt card with Stage in composer. Poll scope watchers while open and
+      refresh transcript on selection, run, chat and `fnscope:watcher-run`; dispatch
+      `fnscope:watcher-run` after runs, stage prompts through `useAssistant().setQuestion`
+      and open/close the assistant/dialog as appropriate; `fnscope:open-session`
+      `{sessionId}` opens the assistant panel on that session.
+- [x] `AiSettingsDialog`: add `onOpenWatchers?: (watcherId?: string) => void`; the
+      Watchers nav item closes settings and opens the dialog (fallback button when the
+      callback is absent); remove `WatcherSettings` import/usage.
+- [x] `ui/src/assistant/WatcherStickerDock.tsx` + `WatcherSticker.tsx`: reduce to a
+      compact clickable sticker (poll scope watchers for dot/countdown summary) that
+      calls `onOpenWatchers` with the most relevant watcher id; move run/countdown/
+      findings/staging actions into the dialog.
+- [x] `AssistantPanel`: add `stickers?: React.ReactNode`, make the panel root
+      `relative`, render inline stickers at the inner edge, and listen for
+      `fnscope:open-session` (`{sessionId}`) to refresh sessions and select the session
+      viewer; session viewer must show watcher tool events from the fixed events route.
+- [x] `TasksStickerDock`/`TasksSticker`: add `inline` placement with right-opening
+      popover; keep external outside-left placement when docked.
+- [x] `App.tsx`: add `watchersOpen`/`watchersInitialId` + `openWatchersDialog`; render
+      `WatchersDialog`; pass inline stickers via `assistantContent` when
+      `PANEL_WINDOW === 'assistant'` or the assistant panel is floating; render App-level
+      docks only when `!PANEL_WINDOW && assistant mode === 'docked'` to stop duplicates.
+
+### Tests and docs
+
+- [x] Server tests: watcher session transcript + chat route (human turn unstamped,
+      watcher wake stamped, verdict/findings untouched by chat, read-only/allowlist
+      enforced, reset clears transcript), owner-aware `scoped_agent_session_events`
+      for main/watcher/subagent, stale comment/engine gate check.
+- [x] UI tests: watcher session/chat API normalization and URL/body validation; sticker
+      click-through target selection; inline sticker placement rules; watcher editor
+      engine choices; dialog helpers (countdown/status/origin/staging) in
+      `ui/scripts/test-lib.mjs`.
+- [x] Update `docs/contract/rust-api.md` §53 for the new routes, chat read-only semantics
+      and origin rules; update IMPL/VERIFY and `.reports/goal-build-fnscope.md`; record
+      any drift found in `docs/drift.md`.
+- [ ] Gates: `cargo fmt --all -- --check`; scoped server/store tests then
+      `cargo test --workspace -- --test-threads=1`; `npm --prefix ui test`;
+      `npm --prefix ui run check`; `bash scripts/check-culture.sh`; rebuild all three
+      surfaces and finish with `bash scripts/check-surfaces.sh`.
+      UI side already green on this slice: `npm --prefix ui test` (217 passed),
+      `npm --prefix ui run check:source` / `check` (`UI_CHECK_OK`, 194 files),
+      `bash ui/build.sh`; Rust workspace gates and surface delivery remain for the
+      orchestrator.

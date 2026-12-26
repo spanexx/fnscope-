@@ -65,7 +65,6 @@ import {
 import { useFocusTrap } from '../state/useFocusTrap';
 import ModelCombobox from './ModelCombobox';
 import ProviderProfilesPanel from './ProviderProfilesPanel';
-import WatcherSettings from './WatcherSettings';
 import { variantLabel } from './models';
 import { findActiveProfile, providerHostLabel } from './profiles';
 import {
@@ -99,6 +98,8 @@ interface AiSettingsDialogProps {
   scope?: ScopeDescriptor | null;
   /** Tab shown when the dialog opens; defaults to Model & Runtime. */
   initialTab?: SettingsTab;
+  /** Closes settings and opens the dedicated Watchers workspace dialog. */
+  onOpenWatchers?: (watcherId?: string) => void;
 }
 
 type SettingsTab = 'model' | 'provider' | 'agents' | 'memory' | 'watchers';
@@ -170,6 +171,7 @@ export default function AiSettingsDialog({
   onSaved,
   scope = null,
   initialTab = 'model',
+  onOpenWatchers,
 }: AiSettingsDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<SettingsTab>('model');
@@ -310,7 +312,7 @@ export default function AiSettingsDialog({
   const profiles = settings?.profiles ?? [];
   const activeProfile = findActiveProfile(profiles, settings?.activeProfileId);
   const currentNav = NAV_ITEMS.find((entry) => entry.id === tab) ?? NAV_ITEMS[0];
-  const tabOwnsFooter = tab === 'provider' || tab === 'watchers';
+  const tabOwnsFooter = tab === 'provider';
   const modelDirty = modelBaseline ? modelTabDirty(modelDraft, modelBaseline) : false;
 
   const runtimeOptions = runtimeOptionsFor(engines);
@@ -1025,6 +1027,12 @@ export default function AiSettingsDialog({
                   aria-selected={active}
                   aria-controls={`fnscope-ai-panel-${entry.id}`}
                   onClick={() => {
+                    if (entry.id === 'watchers' && onOpenWatchers) {
+                      setError(null);
+                      setNotice(null);
+                      onOpenWatchers();
+                      return;
+                    }
                     setTab(entry.id);
                     setError(null);
                     setNotice(null);
@@ -1080,11 +1088,32 @@ export default function AiSettingsDialog({
                 onSaved={onSaved}
               />
             ) : tab === 'watchers' ? (
-              <WatcherSettings
-                scope={scope}
-                assistantModel={settings?.model ?? ''}
-                assistantThinking={settings?.thinking ?? ''}
-              />
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                  <TabIntro title="Watchers" description={currentNav.description} />
+                  <p className="text-[12.5px] leading-5 text-muted">
+                    Watcher profiles, transcripts and countdown controls live in the dedicated
+                    Watchers workspace.
+                  </p>
+                  <div className="mt-3">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={!onOpenWatchers}
+                      onClick={() => onOpenWatchers?.()}
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      Open Watchers
+                    </Button>
+                  </div>
+                  {!onOpenWatchers ? (
+                    <p className="mt-2 text-[11.5px] leading-4 text-muted">
+                      Use the assistant sticker or a watcher link to open the workspace.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             ) : (
               <>
                 <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

@@ -3153,6 +3153,22 @@ pub struct StopView { reason, message, at }
   `POST /api/scopes/{id}/assistant/activity` `{kind?: "typing" | "focus" | "send" | "edit"}`
   -> `{ok, paused}` (number of countdowns paused). Reset clears the scope state and deletes
   the persistent `watcher:<id>` assistant session for the project when one exists.
+- `GET /api/scopes/{id}/watchers/{watcher_id}/session` returns camelCase
+  `{ watcherId, session, messages, agentSession }` for the `watcher:<id>` owner session
+  keyed by `session_scope_key(scope)`: `session` and `agentSession` are `null` and
+  `messages` is `[]` when no session exists yet, and an unknown watcher is 404.
+  `scoped_agent_session_events` resolves the target assistant session from the session
+  row's `owner_key` (`main`, `watcher:<id>`, `subagent:<id>`) before loading events for
+  its `event_scope_id`.
+- `POST /api/scopes/{id}/watchers/{watcher_id}/chat` `{ message }` runs one bounded
+  read-only human chat turn in the watcher's own persistent `watcher:<id>` session (same
+  engine selection, plan/limited read-only policy, allowlist, tool mode and transcript)
+  and returns the refreshed session payload plus `{ ok: true }`. Human chat user and
+  assistant rows stay unstamped (`origin` absent); automatic wake rows keep
+  `watcher:<id>` origin. Chat resets that watcher's human-activity streak and preempts
+  its countdown before running, and never parses a verdict, persists findings or updates
+  watcher scope state. A failed turn interrupts the placeholder, marks the mapped
+  `agent_sessions` row `failed` and returns an error; a successful turn updates that row.
 - `GET /api/scopes/{id}/findings` (optional `?watcher=<id>`) lists unresolved findings
   newest first as `{ findings: [{ watcherId, key, severity, title, detail, createdAt }] }`.
   Unknown scopes return 404; a server without a store returns an empty list.
@@ -3220,23 +3236,30 @@ pub struct StopView { reason, message, at }
   paused, cancelled, take_over, human, turn_limit, dispatch_failed, disabled) records a
   `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
   Countdowns are ephemeral: a server restart leaves no automatic turn behind.
-- UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
-  locked, model picker over the Built-in provider catalog with an inherited
-  "assistant model" default, reasoning picker with an inherited default, "Use assistant
-  model" clearing both overrides, reset session) and a watcher sticker mounted beside
-  the assistant panel outside the drawer next to the tasks sticker. The sticker stays
-  visible when the panel is closed and expands to the live supervisor rows with Run
-  check now, verdict/findings loaded from `GET .../findings` so they survive reload,
-  the `continue` verdict, and a Stage action enabled only when a non-empty `nextPrompt`
-  exists (`complete` and `audit_only` never stage). It polls while mounted, renders the
-  live countdown bar with Pause/Resume, Cancel and Take over (Take over fills the
-  composer and reveals the panel), renders stop notices and finding details, and pings
-  `/assistant/activity` on composer focus/typing/send. The manual run notice keeps its
-  fail-closed headline and appends the first error finding detail when present, and
-  manual checks refresh the open panel's session tree. Tasks likewise live only in the
-  side tasks sticker, not in a duplicate panel above the composer. Turns with a
-  `watcher:<id>` origin show a Watcher badge in the thread, and archived watcher turns
-  merge into a live SSE placeholder once final.
+- UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from
+  AI Settings → Watchers and from the compact watcher sticker. It lists profiles with a
+  New watcher flow, enable switch, Run check now, Reset session, Open in assistant,
+  countdown controls (Pause/Resume/Cancel/Take over), findings, a staged-prompt Stage
+  action (enabled only when a non-empty `nextPrompt` exists; `complete` and `audit_only`
+  never stage) and a direct human chat composer backed by `POST .../chat`. Session and
+  Profile panes stay mounted while hidden; the Profile tab extracts
+  `WatcherProfileEditor` (name, instructions, tools, model, reasoning, supervisor engine)
+  and exposes Built-in, the inherited active engine and every available runtime while
+  disabling unavailable ones. Session transcript polls and refreshes on selection, run
+  and chat, with origin/status badges; manual runs dispatch `fnscope:watcher-run` and
+  `fnscope:open-session` `{sessionId}` opens the assistant on that session. The compact
+  `WatcherSticker` polls scope watchers for its summary dot and opens the dialog on the
+  most relevant profile (running countdown → stop notice → first enabled → first row);
+  run/countdown/findings/staging controls live in the dialog. `AssistantPanel` accepts
+  inline `stickers` and pins them inside the panel's left edge when floating or popped
+  out (the pop-out window owns its stickers); docked stickers stay on the panel's outer
+  edge beside the compact `TasksSticker`, whose popover opens right while inline, and
+  the main window renders no abandoned duplicate docks. The manual run notice keeps its
+  fail-closed headline and appends the first error finding detail when present; composer
+  focus/typing/send still pings `/assistant/activity`, and tasks live only in the tasks
+  sticker, not above the composer. Turns with a `watcher:<id>` origin show a Watcher
+  badge in the thread, and archived watcher turns merge into a live SSE placeholder
+  once final.
 - OpenCode isolation Option B (D-75) and Phase 5 multi-watcher ordering and external
   NDJSON watcher parity are implemented.
 

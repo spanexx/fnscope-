@@ -115,6 +115,11 @@ pub enum WatcherTrigger {
         /// Final orchestrator answer, passed as bounded untrusted context.
         answer: String,
     },
+    /// A direct human message in the watcher's own read-only session.
+    HumanChat {
+        /// Normalized human chat message; also the archived question.
+        message: String,
+    },
 }
 
 /// Engine adapter that executes one bounded watcher turn.
@@ -589,6 +594,29 @@ pub fn standing_instructions(profile: &WatcherProfile) -> String {
     )
 }
 
+/// Ambient system block for direct human chat: same read-only watcher identity, no verdict.
+pub fn chat_standing_instructions(profile: &WatcherProfile) -> String {
+    let name = if profile.name.trim().is_empty() {
+        "Watcher"
+    } else {
+        profile.name.trim()
+    };
+    let body = if profile.instructions.trim().is_empty() {
+        "No extra standing instructions were configured."
+    } else {
+        profile.instructions.trim()
+    };
+    format!(
+        "## Watcher chat role\n\n\
+         You are the read-only watcher `{name}`. The human is messaging you directly in your \
+         own persistent watcher session. Answer their question helpfully; use your allowed \
+         read-only tools when you need to inspect the project. You cannot edit files, schemas, \
+         drafts, goals, plans or annotations; never claim to have changed anything.\n\n\
+         Do not return a JSON verdict unless the human explicitly asks for one; reply in prose.\n\n\
+         Standing instructions:\n{body}"
+    )
+}
+
 /// Profile tool names with fail-closed defaults: bad JSON falls back to the read-only set,
 /// and an explicitly empty list denies every tool instead of admitting the whole catalog.
 pub fn resolve_allowed_tools(profile: &WatcherProfile) -> Vec<String> {
@@ -801,6 +829,12 @@ fn build_watcher_context(
                 context.push('\n');
             }
         }
+        WatcherTrigger::HumanChat { .. } => {
+            context.push_str(
+                "Trigger: a human sent a direct message in this watcher session. Answer them; \
+                 do not emit a JSON verdict.\n",
+            );
+        }
     }
     context.push_str("\nDeterministic check findings (zero-token, always included):\n");
     if deterministic.is_empty() {
@@ -856,6 +890,7 @@ fn watcher_question(trigger: &WatcherTrigger) -> String {
              JSON verdict."
                 .to_owned()
         }
+        WatcherTrigger::HumanChat { message } => message.clone(),
     }
 }
 
@@ -872,6 +907,126 @@ fn failed_turn_verdict(reason: &str, detail: &str) -> WatcherVerdict {
             detail.to_owned(),
         )],
     }
+}
+
+/// Inputs for one bounded read-only watcher engine turn.
+struct WatcherEngineTurnInput {
+    session_id: String,
+    assistant_seq: i64,
+    question: String,
+    system: String,
+    standing: String,
+    history: Vec<crate::assistant::AssistantMessage>,
+    context: String,
+    allowed_tools: Vec<String>,
+}
+
+/// Executes one bounded read-only watcher turn on the resolved watcher engine.
+fn run_watcher_engine(
+    deps: &WatcherWakeDeps,
+    scope: &ScopeConfig,
+    profile: &WatcherProfile,
+    root: &str,
+    input: WatcherEngineTurnInput,
+) -> anyhow::Result<crate::agent::run::AgentTurnResult> {
+    let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
+    let run_scope = format!("watcher:{}:s{}", profile.id, input.assistant_seq);
+    let cancel = if run_root.is_empty() {
+        fnscope_agent::CancelToken::new()
+    } else {
+        deps.runs.begin(&run_root, &run_scope)
+    };
+    let ran = match &deps.engine {
+        WatcherEngine::Builtin { backend } => {
+            let input = crate::agent::run::TurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: input.session_id,
+                assistant_seq: input.assistant_seq,
+                scan_root: scope.scan_root.clone(),
+                terminal: Arc::clone(&deps.terminal),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                allowed_tools: input.allowed_tools,
+                read_only: true,
+                tool_mode: "code".to_owned(),
+                backend: Arc::clone(backend),
+                system: format!("{}\n\n{}", input.system, input.standing),
+                history: input.history,
+                context: input.context,
+                question: input.question,
+                image: None,
+                cancel: cancel.clone(),
+                rescan: Some(Arc::clone(&deps.rescan)),
+                project_scope_id: scope.id.clone(),
+            };
+            crate::agent::run::run_turn_with_ui(input, deps.ui.clone())
+        }
+        WatcherEngine::External {
+            registry,
+            engine_id,
+        } => {
+            let Some(engine) = registry.external(engine_id) else {
+                if !run_root.is_empty() {
+                    deps.runs.end(&run_root, &run_scope, &cancel);
+                }
+                return Err(anyhow::anyhow!(
+                    "watcher engine `{engine_id}` is not registered"
+                ));
+            };
+            let input = ExternalTurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: input.session_id,
+                assistant_seq: input.assistant_seq,
+                project_scope_id: scope.id.clone(),
+                mcp_base_url: deps.mcp_base_url.clone(),
+                root: PathBuf::from(root),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                question: input.question,
+                context: format!("{}\n\n{}", input.context, input.standing),
+                cancel: cancel.clone(),
+                tool_transport: None,
+                engine: &engine,
+                read_only: true,
+                allowed_tools: input.allowed_tools,
+                watcher_id: Some(profile.id.clone()),
+                parent_session_id: None,
+                parent_action_id: None,
+                rescan: Some(Arc::clone(&deps.rescan)),
+            };
+            crate::agent::engine::run_external_turn(registry, input)
+        }
+        WatcherEngine::Opencode {
+            manager,
+            provider,
+            thinking,
+        } => {
+            let input = crate::agent::opencode::OpencodeTurnInput {
+                store: Arc::clone(&deps.store),
+                session_id: input.session_id,
+                assistant_seq: input.assistant_seq,
+                project_scope_id: scope.id.clone(),
+                mcp_base_url: deps.mcp_base_url.clone(),
+                root: PathBuf::from(root),
+                mode: "plan".to_owned(),
+                access: "limited".to_owned(),
+                question: input.question,
+                context: format!("{}\n\n{}", input.context, input.standing),
+                provider: provider.clone(),
+                thinking: thinking.clone(),
+                watcher_id: Some(profile.id.clone()),
+                allowed_tools: input.allowed_tools,
+                read_only: true,
+                cancel: cancel.clone(),
+                rescan: Arc::clone(&deps.rescan),
+            };
+            crate::agent::opencode::run_turn(manager, input)
+        }
+    };
+    if !run_root.is_empty() {
+        deps.runs.end(&run_root, &run_scope, &cancel);
+    }
+    ran
 }
 
 /// Runs deterministic checks and one bounded read-only Built-in turn in the watcher session.
@@ -923,6 +1078,11 @@ pub fn wake_watcher(
         None,
         Some(&user.id),
     )?;
+    // Automatic wake turns are watcher-authored, so both rows carry the owner stamp.
+    deps.store
+        .set_assistant_origin(&session.id, user.seq, Some(&owner))?;
+    deps.store
+        .set_assistant_origin(&session.id, placeholder.seq, Some(&owner))?;
     let messages = deps
         .store
         .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
@@ -941,7 +1101,6 @@ pub fn wake_watcher(
     );
     // Standing instructions live in the ambient system slot, stable across turns.
     let standing = standing_instructions(profile);
-    let system = format!("{}\n\n{}", layers.system, standing);
     let now = chrono::Utc::now().to_rfc3339();
     let agent_session = deps.store.register_agent_session(&AgentSession {
         id: String::new(),
@@ -961,101 +1120,23 @@ pub fn wake_watcher(
         created_at: now.clone(),
         updated_at: now,
     })?;
-    let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
-    let run_scope = format!("watcher:{}:s{}", profile.id, placeholder.seq);
-    let cancel = if run_root.is_empty() {
-        fnscope_agent::CancelToken::new()
-    } else {
-        deps.runs.begin(&run_root, &run_scope)
-    };
     let allowed_tools = resolve_allowed_tools(profile);
-    let ran = match &deps.engine {
-        WatcherEngine::Builtin { backend } => {
-            let input = crate::agent::run::TurnInput {
-                store: Arc::clone(&deps.store),
-                session_id: session.id.clone(),
-                assistant_seq: placeholder.seq,
-                scan_root: scope.scan_root.clone(),
-                terminal: Arc::clone(&deps.terminal),
-                mode: "plan".to_owned(),
-                access: "limited".to_owned(),
-                allowed_tools: allowed_tools.clone(),
-                read_only: true,
-                tool_mode: "code".to_owned(),
-                backend: Arc::clone(backend),
-                system,
-                history: layers.history,
-                context,
-                question: question.clone(),
-                image: None,
-                cancel: cancel.clone(),
-                rescan: Some(Arc::clone(&deps.rescan)),
-                project_scope_id: scope.id.clone(),
-            };
-            crate::agent::run::run_turn_with_ui(input, deps.ui.clone())
-        }
-        WatcherEngine::External {
-            registry,
-            engine_id,
-        } => {
-            let Some(engine) = registry.external(engine_id) else {
-                return Err(anyhow::anyhow!(
-                    "watcher engine `{engine_id}` is not registered"
-                ));
-            };
-            let input = ExternalTurnInput {
-                store: Arc::clone(&deps.store),
-                session_id: session.id.clone(),
-                assistant_seq: placeholder.seq,
-                project_scope_id: scope.id.clone(),
-                mcp_base_url: deps.mcp_base_url.clone(),
-                root: PathBuf::from(root),
-                mode: "plan".to_owned(),
-                access: "limited".to_owned(),
-                question: question.clone(),
-                context: format!("{context}\n\n{standing}"),
-                cancel: cancel.clone(),
-                tool_transport: None,
-                engine: &engine,
-                read_only: true,
-                allowed_tools: allowed_tools.clone(),
-                watcher_id: Some(profile.id.clone()),
-                parent_session_id: None,
-                parent_action_id: None,
-                rescan: Some(Arc::clone(&deps.rescan)),
-            };
-            crate::agent::engine::run_external_turn(registry, input)
-        }
-        WatcherEngine::Opencode {
-            manager,
-            provider,
-            thinking,
-        } => {
-            let input = crate::agent::opencode::OpencodeTurnInput {
-                store: Arc::clone(&deps.store),
-                session_id: session.id.clone(),
-                assistant_seq: placeholder.seq,
-                project_scope_id: scope.id.clone(),
-                mcp_base_url: deps.mcp_base_url.clone(),
-                root: PathBuf::from(root),
-                mode: "plan".to_owned(),
-                access: "limited".to_owned(),
-                question: question.clone(),
-                context: format!("{context}\n\n{standing}"),
-                provider: provider.clone(),
-                thinking: thinking.clone(),
-                watcher_id: Some(profile.id.clone()),
-                allowed_tools,
-                read_only: true,
-                cancel: cancel.clone(),
-                rescan: Arc::clone(&deps.rescan),
-            };
-            crate::agent::opencode::run_turn(manager, input)
-        }
-    };
-    if !run_root.is_empty() {
-        deps.runs.end(&run_root, &run_scope, &cancel);
-    }
+    let ran = run_watcher_engine(
+        deps,
+        scope,
+        profile,
+        root,
+        WatcherEngineTurnInput {
+            session_id: session.id.clone(),
+            assistant_seq: placeholder.seq,
+            question: question.clone(),
+            system: layers.system,
+            standing,
+            history: layers.history,
+            context,
+            allowed_tools,
+        },
+    );
     let result = match ran {
         Ok(result) => result,
         Err(error) => {
@@ -1125,6 +1206,173 @@ pub fn wake_watcher(
         &parsed,
         Some(&agent_session.id),
     )
+}
+
+/// Runs one bounded read-only human chat turn in the watcher's own session.
+///
+/// Chat rows stay unstamped (human-initiated); no verdict is parsed, no finding is
+/// stored and the watcher's scope state is left untouched.
+pub fn chat_watcher(
+    deps: &WatcherWakeDeps,
+    scope: &ScopeConfig,
+    profile: &WatcherProfile,
+    message: &str,
+) -> anyhow::Result<String> {
+    let Some(root) = scope.project_root.as_deref() else {
+        anyhow::bail!("watchers require a stored project scope");
+    };
+    let root_path = Path::new(root);
+    let deterministic_findings = run_checks(&deps.store, root_path, profile)?;
+    let trigger = WatcherTrigger::HumanChat {
+        message: message.to_owned(),
+    };
+    let context = build_watcher_context(
+        &deps.store,
+        scope,
+        root_path,
+        profile,
+        &trigger,
+        &deterministic_findings,
+    );
+    let session_key = crate::session_scope_key(scope);
+    let owner = session_owner(&profile.id);
+    let session = deps
+        .store
+        .get_or_create_assistant_session_for_owner_with_defaults(
+            &session_key,
+            &owner,
+            deps.token_ceiling,
+            &deps.compaction_mode,
+        )?;
+    let user = deps.store.append_assistant_message(
+        &session.id,
+        "user",
+        message,
+        "complete",
+        None,
+        None,
+    )?;
+    let placeholder = deps.store.append_assistant_message(
+        &session.id,
+        "assistant",
+        "",
+        "streaming",
+        None,
+        Some(&user.id),
+    )?;
+    let messages = deps
+        .store
+        .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
+    let ceiling = session.token_ceiling.max(1) as usize;
+    let layers = assistant_memory::build_layers(
+        &session,
+        &messages,
+        &session.culture_notes,
+        &[],
+        &context,
+        &[],
+        None,
+        message,
+        user.seq,
+        ceiling,
+    );
+    let standing = chat_standing_instructions(profile);
+    let now = chrono::Utc::now().to_rfc3339();
+    let agent_session = deps.store.register_agent_session(&AgentSession {
+        id: String::new(),
+        project_scope_id: scope.id.clone(),
+        session_kind: "watcher".to_owned(),
+        parent_session_id: None,
+        parent_action_id: None,
+        owner_key: Some(owner),
+        engine_id: deps.engine.engine_id().to_owned(),
+        external_session_id: None,
+        event_scope_id: format!("s{}", placeholder.seq),
+        label: profile.name.clone(),
+        interaction_mode: "supervised".to_owned(),
+        model: deps.model.clone(),
+        thinking: deps.thinking.clone(),
+        status: "running".to_owned(),
+        created_at: now.clone(),
+        updated_at: now,
+    })?;
+    let ran = run_watcher_engine(
+        deps,
+        scope,
+        profile,
+        root,
+        WatcherEngineTurnInput {
+            session_id: session.id.clone(),
+            assistant_seq: placeholder.seq,
+            question: message.to_owned(),
+            system: layers.system,
+            standing,
+            history: layers.history,
+            context,
+            allowed_tools: resolve_allowed_tools(profile),
+        },
+    );
+    let result = match ran {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = deps.store.update_agent_session(
+                &scope.id,
+                &agent_session.id,
+                Some("failed"),
+                None,
+                None,
+                None,
+            );
+            let text = format!("watcher chat turn failed: {error}");
+            let _ = deps.store.update_assistant_message(
+                &session.id,
+                placeholder.seq,
+                "interrupted",
+                Some(&text),
+                None,
+            );
+            return Err(anyhow::anyhow!(text));
+        }
+    };
+    let session_status = match result.reason {
+        "final" => "completed",
+        "cancelled" => "cancelled",
+        _ => "failed",
+    };
+    deps.store.update_agent_session(
+        &scope.id,
+        &agent_session.id,
+        Some(session_status),
+        None,
+        None,
+        None,
+    )?;
+    if result.reason != "final" {
+        return Err(anyhow::anyhow!(
+            "watcher chat turn ended with `{}` instead of final",
+            result.reason
+        ));
+    }
+    if result.wrote {
+        let text = "The watcher engine reported a workspace write during a read-only chat turn; its reply was refused.";
+        let _ = deps.store.update_assistant_message(
+            &session.id,
+            placeholder.seq,
+            "interrupted",
+            Some(text),
+            None,
+        );
+        deps.store.update_agent_session(
+            &scope.id,
+            &agent_session.id,
+            Some("failed"),
+            None,
+            None,
+            None,
+        )?;
+        return Err(anyhow::anyhow!(text));
+    }
+    Ok(result.answer)
 }
 
 /// Upper bound on a configured auto-continue countdown, in seconds.

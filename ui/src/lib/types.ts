@@ -1096,6 +1096,21 @@ export interface WatcherRunResponse {
   sessionId?: string;
 }
 
+/** One watcher's read-only transcript and mapped engine session. */
+export interface WatcherSessionResponse {
+  watcherId: string;
+  /** Persistent owner session metadata; null until the watcher first runs or chats. */
+  session: AssistantSessionView | null;
+  messages: AssistantArchiveMessage[];
+  /** Agent session row used for event projection; null before a registered turn. */
+  agentSession: AgentSessionView | null;
+}
+
+/** Body of POST /api/scopes/{id}/watchers/{watcher_id}/chat. */
+export interface WatcherChatResponse extends WatcherSessionResponse {
+  ok: boolean;
+}
+
 /** All-optional body for PUT /api/watchers/{id}; omitted fields keep their value. */
 export interface WatcherProfileUpdate {
   name?: string;
