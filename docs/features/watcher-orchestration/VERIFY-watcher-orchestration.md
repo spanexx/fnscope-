@@ -243,3 +243,18 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   Windows desktop artifacts; WSL CLI, Windows CLI and Tauri NSIS bundle installed; desktop
   `/api/health` reports `ui_hash: 6e5dabe18e30f854`; `bash scripts/check-surfaces.sh` ->
   `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri desktop.
+
+
+## Follow-up verification — transcript timestamps + nudge auto-continue (2026-12-26)
+
+- Root causes from the installed-surface report: message timestamps were present in
+  `AssistantArchiveMessage.createdAt` but never rendered in the watcher transcript, and
+  `wake_watchers_after_final` skipped every non-`continue` verdict even when a `nudge`
+  carried `nextPrompt`, so the assistant was never re-engaged.
+- Fix checks: `cargo fmt --all -- --check`; focused
+  `cargo test -p fnscope-server --lib watcher_auto_continue -- --test-threads=1` ->
+  2 passed, 0 failed (`watcher_auto_continue_dispatches_nudge_with_origin_after_countdown`,
+  `watcher_auto_continue_dispatches_with_origin_after_countdown`); `npm --prefix ui test`
+  -> 217 passed, 0 failed; `bash ui/build.sh` -> stamp `fe07d50fb314fd43`;
+  `npm --prefix ui run check` -> `UI_CHECK_OK (194 source files)`;
+  `bash scripts/check-culture.sh` -> `CULTURE_OK`.

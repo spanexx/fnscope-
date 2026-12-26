@@ -181,3 +181,15 @@ Contract: `docs/contract/rust-api.md` §53
       --workspace -- --test-threads=1` (1045 passed, 0 failed), `npm --prefix ui test`
       (212 passed), `npm --prefix ui run check` (`UI_CHECK_OK (190 source files)`),
       `bash ui/build.sh`, `bash scripts/check-culture.sh` (`CULTURE_OK`).
+
+
+## Follow-up — transcript timestamps + nudge auto-continue (2026-12-26)
+- [x] Transcript rows in `WatchersDialog.tsx` render `message.createdAt` with
+      `formatGeneratedAt` inside a `<time dateTime=...>` label beside the message ref, so
+      each assistant/watcher turn shows when it ran; source contract added in
+      `ui/scripts/test-lib.mjs`.
+- [x] `wake_watchers_after_final` in `crates/fnscope-server/src/lib.rs` now vetoes only
+      `verdict == "halt"` and schedules any non-halt verdict (`continue`, `nudge`) for
+      `auto_continue` profiles with a non-empty `nextPrompt` and remaining streak, matching
+      contract §53; test `watcher_auto_continue_dispatches_nudge_with_origin_after_countdown`.
+- [x] Drift D-90 resolved and documented with the focused test trail.

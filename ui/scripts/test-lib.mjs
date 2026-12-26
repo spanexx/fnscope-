@@ -7729,6 +7729,8 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(dialog, /data-watcher-dialog/);
   assert.match(dialog, /data-watcher-transcript/);
   assert.match(dialog, /data-watcher-chat/);
+  assert.match(dialog, /formatGeneratedAt\(message\.createdAt\)/);
+  assert.match(dialog, /<time dateTime=\{message\.createdAt\}/);
   assert.match(dialog, /fnscope:open-session/);
   assert.match(dialog, /hidden=\{tab !== 'session'\}/);
   assert.match(dialog, /hidden=\{!creating && tab !== 'profile'\}/);

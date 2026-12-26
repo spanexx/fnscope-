@@ -47,6 +47,7 @@ import {
   watcherVerdictLabel,
   watcherVerdictTone,
 } from '../assistant/watcher';
+import { formatGeneratedAt } from '../lib/graph';
 import type {
   AssistantArchiveMessage,
   ScopeDescriptor,
@@ -494,8 +495,13 @@ export default function WatchersDialog({
           <Badge tone={watcherMessageStatusTone(message.status)}>
             {watcherMessageStatusLabel(message.status)}
           </Badge>
-          <span className="ml-auto font-mono text-[10px] text-faint">
-            {message.ref || `m${message.seq}`}
+          <span className="ml-auto flex min-w-0 items-center gap-2 font-mono text-[10px] text-faint">
+            {message.createdAt ? (
+              <time dateTime={message.createdAt} title={message.createdAt}>
+                {formatGeneratedAt(message.createdAt)}
+              </time>
+            ) : null}
+            <span className="shrink-0">{message.ref || `m${message.seq}`}</span>
           </span>
         </div>
         <div className="mt-2 min-w-0 break-words">
