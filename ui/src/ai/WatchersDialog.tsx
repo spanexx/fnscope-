@@ -560,6 +560,8 @@ export default function WatchersDialog({
   const enabled = Boolean(selectedRow?.enabled);
   const activeCountdown = selectedRow?.countdown;
   const activeStop = selectedRow?.stop;
+  const sessionTabActive = !creating && tab === 'session';
+  const profileTabActive = creating || tab === 'profile';
 
   return (
     <div className="fixed inset-0 z-[75] grid place-items-center p-3 sm:p-6">
@@ -578,19 +580,14 @@ export default function WatchersDialog({
         data-watcher-selected={selectedId ?? ''}
         className="relative flex h-[min(88dvh,860px)] w-full max-w-[1120px] flex-col overflow-hidden rounded-xl border border-line-strong bg-surface shadow-2xl"
       >
-        <header className="flex shrink-0 items-start justify-between gap-4 border-b border-line bg-bg px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-accent/30 bg-accent/10 text-accent">
+        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-line bg-bg px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-accent/30 bg-accent/10 text-accent">
               <Eye className="h-4 w-4" aria-hidden="true" />
             </span>
-            <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-faint">
-                Project watchers
-              </p>
-              <h3 className="mt-0.5 text-[16px] font-semibold text-ink">Watchers</h3>
-              <p className="mt-1 truncate text-[12px] text-muted">
-                {scope.label || scope.id} · read-only profiles, transcripts and findings
-              </p>
+            <div className="flex min-w-0 items-baseline gap-2">
+              <h3 className="shrink-0 text-[15px] font-semibold text-ink">Watchers</h3>
+              <p className="min-w-0 truncate text-[12px] text-muted">{scope.label || scope.id}</p>
             </div>
           </div>
           <IconButton label="Close Watchers" size="sm" onClick={requestClose} disabled={busy !== null}>
@@ -704,7 +701,7 @@ export default function WatchersDialog({
           {selectedProfile || creating ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-watcher-detail>
               <div className="shrink-0 border-b border-line px-4 py-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <h4 className="truncate text-[14px] font-semibold text-ink">
@@ -721,15 +718,11 @@ export default function WatchersDialog({
                         </>
                       ) : null}
                     </div>
-                    <p className="mt-1 truncate text-[11.5px] text-muted">
-                      {creating
-                        ? 'Save the profile before running or chatting with it.'
-                        : selectedRow?.lastFinding
-                          ? `Last finding: ${selectedRow.lastFinding}`
-                          : selectedProfile
-                            ? 'Read-only background audit profile.'
-                            : ''}
-                    </p>
+                    {creating ? (
+                      <p className="mt-1 text-[11.5px] text-muted">
+                        Save the profile before running or chatting with it.
+                      </p>
+                    ) : null}
                   </div>
 
                   {!creating && selectedProfile ? (
@@ -859,7 +852,7 @@ export default function WatchersDialog({
                   role="tabpanel"
                   aria-label="Watcher session"
                   data-watcher-session-tab
-                  className="flex min-h-0 min-w-0 flex-1 flex-col"
+                  className={`${sessionTabActive ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col`}
                 >
                   <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
                     {activeCountdown ? (
@@ -1095,7 +1088,7 @@ export default function WatchersDialog({
                 role="tabpanel"
                 aria-label="Watcher profile"
                 data-watcher-profile-tab
-                className="flex min-h-0 min-w-0 flex-1 flex-col"
+                className={`${profileTabActive ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col`}
               >
                 <WatcherProfileEditor
                   key={selectedProfile?.id ?? 'new'}

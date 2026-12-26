@@ -159,6 +159,10 @@ Contract: `docs/contract/rust-api.md` §53
       enable, Run check now, Reset session, Open in assistant, countdown controls,
       Session/Profile tabs kept mounted, findings/staged prompt, read-only transcript,
       direct chat composer, polling and `fnscope:watcher-run` refresh).
+- [x] Layout follow-up: inactive Session/Profile panels add the `hidden` utility class
+      because Tailwind's `.flex` overrode the HTML `hidden` attribute, which had shown the
+      profile editor below the session/chat; compacted the dialog header and removed the
+      duplicated last-finding subtitle from the detail header.
 - [x] AI Settings → Watchers shortcuts to the dialog (`onOpenWatchers`, fallback button);
       removed `WatcherSettings.tsx`.
 - [x] Compact `WatcherSticker` + `WatcherStickerDock` target-selecting click-through tab;

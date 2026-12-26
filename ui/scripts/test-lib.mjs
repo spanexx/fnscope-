@@ -7732,6 +7732,10 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(dialog, /fnscope:open-session/);
   assert.match(dialog, /hidden=\{tab !== 'session'\}/);
   assert.match(dialog, /hidden=\{!creating && tab !== 'profile'\}/);
+  assert.match(dialog, /const sessionTabActive = !creating && tab === 'session'/);
+  assert.match(dialog, /const profileTabActive = creating \|\| tab === 'profile'/);
+  assert.match(dialog, /sessionTabActive \? 'flex' : 'hidden'/);
+  assert.match(dialog, /profileTabActive \? 'flex' : 'hidden'/);
   assert.match(dialog, /<WatcherProfileEditor/);
   assert.equal(dialog.includes('WatcherSettings'), false);
 

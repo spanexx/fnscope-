@@ -225,3 +225,16 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   **Open**: `fnscope:open-session` is dispatched/listened to on `window`, so the
   hand-off works in docked/floating surfaces but cannot cross from the main-window
   Watchers dialog into a separate popped-out assistant webview.
+
+## Phase 7 layout follow-up (2026-12-26)
+
+- Bug: the Session and Profile tabpanels used the HTML `hidden` attribute alongside the
+  `flex` utility; Tailwind's `[hidden]` preflight rule and `.flex` have equal specificity,
+  so the later `.flex` rule won and both panes rendered together, stacking the profile
+  editor under the transcript/direct chat.
+- Fix: inactive panels now receive the `hidden` utility class instead of `flex`; the
+  dialog header is one compact row (`Watchers` + project label) and the detail header no
+  longer repeats a truncated last-finding line.
+- Checks: `npm --prefix ui test` -> 217 passed, 0 failed (source contract asserts the
+  conditional tab classes); `bash ui/build.sh` -> stamp `6e5dabe18e30f854`;
+  `npm --prefix ui run check` -> `UI_CHECK_OK (194 source files)`.
