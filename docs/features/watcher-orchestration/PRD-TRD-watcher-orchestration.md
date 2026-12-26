@@ -80,6 +80,10 @@ the project.
 - The run creates/updates the `watcher:<id>` `agent_sessions` row, runs one turn with
   `mode = plan`, `access = limited`, an instruction block that demands the JSON verdict,
   parses it leniently, stores findings and returns the staged prompt.
+- Automatic watcher wakes omit the watcher's own prior automatic verdict turns from model
+  history; an identical consecutive automatic `nextPrompt` halts with
+  `watcher-repeated-prompt` instead of looping. Raw `instrument:` final text is retried by
+  the controller and sealed as an error if retries are exhausted, never persisted.
 
 ## UI
 

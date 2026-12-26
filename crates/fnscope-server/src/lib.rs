@@ -12132,6 +12132,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watcher_repeated_auto_prompt_halts_instead_of_continuing() {
+        let repeated = Ok(
+            "{\"verdict\":\"nudge\",\"rationale\":\"Open gaps remain\",             \"nextPrompt\":\"Continue with graph change review\",\"findings\":[]}"
+                .to_owned(),
+        );
+        let (assistant, _replies, calls) = ScriptedAssistant::new(vec![
+            Ok("Main answer done.".to_owned()),
+            repeated.clone(),
+            Ok("Auto continued.".to_owned()),
+            repeated,
+        ]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+        let mut profile = watcher_profile("wat_repeat", "builtin", "auto_continue", 5);
+        profile.countdown_seconds = 0;
+        seed_watcher(&state, &scope_id, &profile);
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let session_key = session_scope_key(&scope);
+        let main_id = store
+            .get_assistant_session(&session_key)
+            .expect("session")
+            .expect("main session")
+            .id;
+        let mut messages = Vec::new();
+        let mut turns;
+        for _ in 0..250 {
+            messages = store
+                .list_assistant_messages(&main_id, 20)
+                .expect("messages");
+            turns = store
+                .get_watcher_scope_state(&scope_id, "wat_repeat")
+                .expect("state")
+                .map(|row| row.consecutive_turns)
+                .unwrap_or(0);
+            if messages.len() == 4
+                && messages[3].status == "complete"
+                && calls.lock().expect("calls").len() == 4
+                && turns == 2
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert_eq!(
+            calls.lock().expect("calls").len(),
+            4,
+            "the repeated prompt must not dispatch another automatic turn"
+        );
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[2].content, "Continue with graph change review");
+        let row = store
+            .get_watcher_scope_state(&scope_id, "wat_repeat")
+            .expect("state")
+            .expect("row");
+        assert_eq!(row.consecutive_turns, 2);
+        assert!(row
+            .last_finding
+            .as_deref()
+            .is_some_and(|text| text.contains("repeated the same next prompt")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn watcher_countdown_pauses_on_activity_and_controls_stop_it() {
         let continue_reply = Ok(
             "{\"verdict\":\"continue\",\"rationale\":\"Goal still has work\",\

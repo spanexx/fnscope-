@@ -175,6 +175,20 @@ Contract: `docs/contract/rust-api.md` §53
 - [ ] Orchestrator gates pending: full Rust workspace tests/fmt, culture, three-surface
       rebuild and `scripts/check-surfaces.sh` (UI tests/check/build already green).
 
+## Follow-up — repeated auto prompts + raw tool-trace final replies (2026-12-26)
+- [x] Controller rejects final replies containing raw `instrument:` tool syntax, retries at most
+      twice with a corrective system turn, discards raw prose from tool-call steps, and seals
+      `error` without persisting the raw trace after retries are spent.
+- [x] `assistant_memory` hot-window and recall selection drop assistant rows that look like raw
+      `instrument:` tool traces so polluted history cannot be replayed.
+- [x] Watcher automatic wakes exclude the watcher's own earlier automatic verdict turns from model
+      history (human chat stays), read the latest assistant excerpt with head and conclusion,
+      and halt with `watcher-repeated-prompt` when the same automatic `nextPrompt` repeats.
+- [x] Tests: controller raw-trace retry/exhaustion, history raw-trace filtering, watcher history
+      filtering/previous-prompt/repeat-halt/context excerpt, and server integration
+      `watcher_repeated_auto_prompt_halts_instead_of_continuing`.
+- [x] Contract §37/§53 updated.
+
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.
 - [x] Phase 4 gates re-run on 2026-12-26: `cargo fmt --all -- --check`, `cargo test

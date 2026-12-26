@@ -12,7 +12,10 @@ use crate::assistant_memory;
 use crate::rescan::RescanCoordinator;
 use crate::terminal::SessionRegistry;
 use crate::workspace::ScopeConfig;
-use fnscope_store::{AgentSession, OpenFinding, Store, WatcherProfile, WatcherScopeState};
+use fnscope_store::{
+    AgentSession, AssistantMessage as StoredMessage, OpenFinding, Store, WatcherProfile,
+    WatcherScopeState,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -36,6 +39,8 @@ pub const TURN_FAILED_KEY: &str = "watcher-turn-failed";
 pub const MODEL_UNAVAILABLE_KEY: &str = "watcher-model-unavailable";
 /// Stable key for an auto-continue turn that the assistant route rejected.
 pub const DISPATCH_FAILED_KEY: &str = "watcher-auto-continue-failed";
+/// Stable key for a watcher that repeated the exact same automatic next prompt.
+pub const REPEATED_PROMPT_KEY: &str = "watcher-repeated-prompt";
 
 /// Read-only tools a watcher may use by default.
 pub const DEFAULT_WATCHER_TOOLS: [&str; 17] = [
@@ -332,6 +337,83 @@ fn clip_chars(text: &str, limit: usize) -> String {
     let mut out: String = text.chars().take(limit).collect();
     out.push('…');
     out
+}
+
+/// Bounds text while keeping both the opening and the conclusion.
+fn clip_excerpt(text: &str, limit: usize) -> String {
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_owned();
+    }
+    const MARKER: &str = "\n...\n";
+    let budget = limit.saturating_sub(MARKER.chars().count());
+    let head = budget / 2;
+    let tail = budget - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{start}{MARKER}{end}")
+}
+
+/// Drops prior automatic verdict turns from watcher model history to avoid self-anchoring.
+fn auto_verdict_history(messages: &[StoredMessage], owner: &str) -> Vec<StoredMessage> {
+    messages
+        .iter()
+        .filter(|message| message.origin.as_deref() != Some(owner))
+        .cloned()
+        .collect()
+}
+
+/// Last automatic prompt this watcher proposed, when the latest auto turn had one.
+fn previous_auto_next_prompt(messages: &[StoredMessage], owner: &str) -> Option<String> {
+    for message in messages.iter().rev() {
+        if message.role != "assistant"
+            || message.status != "complete"
+            || message.origin.as_deref() != Some(owner)
+        {
+            continue;
+        }
+        let value = extract_json_object(&message.content)?;
+        let object = value.as_object()?;
+        return object
+            .get("nextPrompt")
+            .or_else(|| object.get("next_prompt"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| clip_chars(text, 4_000));
+    }
+    None
+}
+
+/// Stops automatic continuation when the watcher asks for the identical prompt twice.
+fn stop_repeated_prompt(mut verdict: WatcherVerdict, previous: Option<&str>) -> WatcherVerdict {
+    if !matches!(verdict.verdict.as_str(), "continue" | "nudge") {
+        return verdict;
+    }
+    let Some(previous) = previous.map(str::trim).filter(|text| !text.is_empty()) else {
+        return verdict;
+    };
+    let Some(next) = verdict.next_prompt.as_deref().map(str::trim) else {
+        return verdict;
+    };
+    if next != previous {
+        return verdict;
+    }
+    verdict.findings.push(finding(
+        "error",
+        REPEATED_PROMPT_KEY.to_owned(),
+        "Watcher repeated the same next prompt".to_owned(),
+        "Two automatic watcher turns in a row requested the identical nextPrompt; automatic continuation stopped for human review.".to_owned(),
+    ));
+    verdict.verdict = "halt".to_owned();
+    verdict.next_prompt = None;
+    let base = verdict.rationale.trim();
+    verdict.rationale = if base.is_empty() {
+        "Watcher repeated the same next prompt; halted for human review.".to_owned()
+    } else {
+        format!("Watcher repeated the same next prompt; halted for human review. {base}")
+    };
+    verdict
 }
 
 /// Stable FNV-1a hex digest for findings the model left without a key.
@@ -712,9 +794,13 @@ fn persist_verdict(
     profile: &WatcherProfile,
     deterministic: &WatcherVerdict,
     parsed: &WatcherVerdict,
+    previous_prompt: Option<&str>,
     session_id: Option<&str>,
 ) -> anyhow::Result<WatcherRun> {
-    let combined = combine_verdict(profile, deterministic, parsed);
+    let combined = stop_repeated_prompt(
+        combine_verdict(profile, deterministic, parsed),
+        previous_prompt,
+    );
     let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
     store_findings(store, &scope.id, &profile.id, &combined.findings)?;
     store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
@@ -825,7 +911,7 @@ fn build_watcher_context(
             context.push_str("Trigger: the latest orchestrator turn sealed clean (final).\n");
             if !answer.trim().is_empty() {
                 context.push_str("Latest orchestrator final reply (excerpt):\n");
-                context.push_str(&clip_chars(answer.trim(), 4_000));
+                context.push_str(&clip_excerpt(answer.trim(), 4_000));
                 context.push('\n');
             }
         }
@@ -1086,10 +1172,22 @@ pub fn wake_watcher(
     let messages = deps
         .store
         .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
+    let automatic_wake = !matches!(trigger, WatcherTrigger::HumanChat { .. });
+    let previous_auto_prompt =
+        if matches!(trigger, WatcherTrigger::FinalSeal { .. }) && profile.mode == "auto_continue" {
+            previous_auto_next_prompt(&messages, &owner)
+        } else {
+            None
+        };
+    let verdict_history = if automatic_wake {
+        auto_verdict_history(&messages, &owner)
+    } else {
+        messages.clone()
+    };
     let ceiling = session.token_ceiling.max(1) as usize;
     let layers = assistant_memory::build_layers(
         &session,
-        &messages,
+        &verdict_history,
         &session.culture_notes,
         &[],
         &context,
@@ -1163,6 +1261,7 @@ pub fn wake_watcher(
                 profile,
                 &deterministic,
                 &parsed,
+                None,
                 Some(&agent_session.id),
             );
         }
@@ -1204,6 +1303,7 @@ pub fn wake_watcher(
         profile,
         &deterministic,
         &parsed,
+        previous_auto_prompt.as_deref(),
         Some(&agent_session.id),
     )
 }
@@ -1838,6 +1938,26 @@ mod tests {
         }
     }
 
+    fn stored(seq: i64, role: &str, content: &str, origin: Option<&str>) -> StoredMessage {
+        StoredMessage {
+            id: format!("am_{seq}"),
+            session_id: "as_test".to_owned(),
+            seq,
+            role: role.to_owned(),
+            content: content.to_owned(),
+            status: "complete".to_owned(),
+            actions_json: None,
+            source_msg_id: None,
+            created_at: "2026-12-26T00:00:00Z".to_owned(),
+            reply_to_seq: None,
+            reply_snippet: None,
+            model: None,
+            usage_json: None,
+            duration_ms: None,
+            origin: origin.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn watcher_session_owner_is_namespaced_and_trimmed() {
         assert_eq!(session_owner("wat_a"), "watcher:wat_a");
@@ -1872,6 +1992,85 @@ mod tests {
         let clean = verdict_for(&profile("nudge"), &[]);
         assert_eq!(clean.verdict, "complete");
         assert_eq!(clean.next_prompt, None);
+    }
+
+    #[test]
+    fn auto_verdict_history_drops_own_auto_turns_but_keeps_human_chat() {
+        let owner = session_owner("wat_1");
+        let messages = vec![
+            stored(1, "user", "human question", None),
+            stored(2, "assistant", "human answer", None),
+            stored(3, "user", "auto question", Some(&owner)),
+            stored(4, "assistant", "{\"verdict\":\"nudge\"}", Some(&owner)),
+        ];
+        let filtered = auto_verdict_history(&messages, &owner);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].content, "human question");
+        assert_eq!(filtered[1].content, "human answer");
+    }
+
+    #[test]
+    fn previous_auto_prompt_reads_latest_auto_verdict_only() {
+        let owner = session_owner("wat_1");
+        let messages = vec![
+            stored(
+                1,
+                "assistant",
+                "{\"verdict\":\"nudge\",\"nextPrompt\":\"First prompt\"}",
+                Some(&owner),
+            ),
+            stored(2, "user", "human", None),
+            stored(
+                3,
+                "assistant",
+                "{\"verdict\":\"nudge\",\"nextPrompt\":\"Latest prompt\"}",
+                Some(&owner),
+            ),
+            {
+                let mut placeholder = stored(4, "assistant", "", Some(&owner));
+                placeholder.status = "streaming".to_owned();
+                placeholder
+            },
+        ];
+        assert_eq!(
+            previous_auto_next_prompt(&messages, &owner).as_deref(),
+            Some("Latest prompt")
+        );
+    }
+
+    #[test]
+    fn stop_repeated_prompt_halts_identical_auto_continuation() {
+        let combined = WatcherVerdict {
+            verdict: "nudge".to_owned(),
+            next_prompt: Some("Continue with graph change review".to_owned()),
+            rationale: "open gaps".to_owned(),
+            findings: Vec::new(),
+        };
+        let stopped =
+            stop_repeated_prompt(combined.clone(), Some("Continue with graph change review"));
+        assert_eq!(stopped.verdict, "halt");
+        assert_eq!(stopped.next_prompt, None);
+        assert!(stopped.rationale.contains("repeated the same next prompt"));
+        assert!(stopped
+            .findings
+            .iter()
+            .any(|item| item.key == REPEATED_PROMPT_KEY && item.severity == "error"));
+
+        let changed = stop_repeated_prompt(combined, Some("A different prompt"));
+        assert_eq!(changed.verdict, "nudge");
+        assert_eq!(
+            changed.next_prompt.as_deref(),
+            Some("Continue with graph change review")
+        );
+    }
+
+    #[test]
+    fn clip_excerpt_keeps_both_the_opening_and_the_conclusion() {
+        let text = format!("OPENING {} CONCLUSION", "x".repeat(200));
+        let clipped = clip_excerpt(&text, 80);
+        assert!(clipped.chars().count() <= 81);
+        assert!(clipped.starts_with("OPENING"));
+        assert!(clipped.ends_with("CONCLUSION"));
     }
 
     #[test]

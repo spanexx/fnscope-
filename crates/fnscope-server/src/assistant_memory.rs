@@ -346,6 +346,11 @@ fn build_system(culture: &str, max_tokens: usize) -> (String, bool) {
     (text, culture_trimmed)
 }
 
+/// Raw tool syntax persisted by an older bad turn must never be replayed.
+fn is_raw_tool_trace(message: &StoredMessage) -> bool {
+    message.role == "assistant" && fnscope_agent::looks_like_raw_tool_trace(&message.content)
+}
+
 /// Selects newest completed turns until the hot-window budget is exhausted.
 fn select_hot_window<'a>(
     session: &AssistantSession,
@@ -361,6 +366,7 @@ fn select_hot_window<'a>(
                 && !message.content.trim().is_empty()
                 && message.status != "streaming"
                 && message.status != "interrupted"
+                && !is_raw_tool_trace(message)
         })
         .collect();
     candidates.sort_by_key(|message| message.seq);
@@ -390,7 +396,7 @@ fn select_hot_window<'a>(
 fn select_recall<'a>(recall: &'a [StoredMessage], cap: usize) -> Vec<&'a StoredMessage> {
     let mut ordered: Vec<&StoredMessage> = recall
         .iter()
-        .filter(|message| !message.content.trim().is_empty())
+        .filter(|message| !message.content.trim().is_empty() && !is_raw_tool_trace(message))
         .collect();
     ordered.sort_by_key(|message| message.seq);
     let mut selected = Vec::new();
@@ -1098,6 +1104,42 @@ mod tests {
         assert!(layers.history.is_empty());
         assert!(layers.prompt.contains("Question: What now?"));
         assert!(layers.stats.total_tokens > 0);
+    }
+
+    #[test]
+    fn raw_instrument_tool_trace_is_never_replayed_in_history() {
+        let session = session(0, 50_000);
+        let messages = [
+            stored(1, "user", "earlier"),
+            stored(
+                2,
+                "assistant",
+                "instrument: todo_write\n{\"tasks\":[]}\nsystem: All tasks complete.",
+            ),
+            stored(3, "assistant", "Clean final answer."),
+            stored(4, "user", "current"),
+        ];
+        let layers = build_layers(
+            &session,
+            &messages,
+            "",
+            &[],
+            "",
+            &[],
+            None,
+            "current",
+            4,
+            50_000,
+        );
+        assert_eq!(layers.history.len(), 2);
+        assert!(layers
+            .history
+            .iter()
+            .any(|message| message.content == "Clean final answer."));
+        assert!(!layers
+            .history
+            .iter()
+            .any(|message| message.content.contains("instrument:")));
     }
 
     #[test]

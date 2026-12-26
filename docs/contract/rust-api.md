@@ -2270,6 +2270,9 @@ pub trait UiBridgeTransport: Send + Sync {
 - `todo_write` keeps the turn honest without blocking forever: a text-only final reply with open
   tasks is nudged at most twice, then seals `final` with the exact model text. The unfinished-answer
   rewrite and the deferred-batch nudge remain removed.
+- A final reply containing raw `instrument:` tool-call text is never accepted as a final answer:
+  the controller retries at most twice with a corrective system message and otherwise seals
+  `error` without persisting the raw trace. History selection also drops raw-trace assistant rows.
 - `ScopeSealed.reason` is one of `final`, `cancelled`, `step_limit`, `error` or
   `permission_denied`; the store validates the same set. A cancellation keeps no invented final
   text; a final reply is emitted byte-for-byte.
@@ -3235,7 +3238,11 @@ pub struct StopView { reason, message, at }
   `presenceAware` countdowns pause on `/assistant/activity`. Every stop (halt, activity,
   paused, cancelled, take_over, human, turn_limit, dispatch_failed, disabled) records a
   `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
-  Countdowns are ephemeral: a server restart leaves no automatic turn behind.
+  Countdowns are ephemeral: a server restart leaves no automatic turn behind. An automatic
+  `auto_continue` wake whose parsed `nextPrompt` equals the previous automatic watcher verdict's
+  prompt halts with a `watcher-repeated-prompt` error finding instead of scheduling another turn.
+  Watcher model history excludes the watcher's own earlier automatic verdict turns, and the latest
+  reply excerpt keeps both its opening and conclusion.
 - UI: the dedicated `WatchersDialog` workspace modal is the full manager, opened from
   AI Settings → Watchers and from the compact watcher sticker. It lists profiles with a
   New watcher flow, enable switch, Run check now, Reset session, Open in assistant,

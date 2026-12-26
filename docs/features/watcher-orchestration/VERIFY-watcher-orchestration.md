@@ -278,3 +278,24 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   `ok: true`, `version: 0.20.0`, `ui_hash: fe07d50fb314fd43`;
   `bash scripts/check-surfaces.sh` -> `SURFACES_OK` for all four surfaces;
   `bash scripts/check-culture.sh` -> `CULTURE_OK`.
+
+
+## Repeated watcher prompts + raw tool-trace final replies (2026-12-26)
+
+- Controller evidence: `cargo test -p fnscope-agent raw_instrument` -> 2 passed:
+  raw `instrument:` final text is retried with a corrective system turn and a clean answer wins;
+  repeated raw traces exhaust retries and seal `error` without persisting or returning the trace.
+- History evidence: `cargo test -p fnscope-server --lib raw_instrument` -> pass
+  (`raw_instrument_tool_trace_is_never_replayed_in_history`); watcher unit tests
+  `cargo test -p fnscope-server --lib watchers::tests::` -> 15 passed, including automatic
+  verdict-history filtering, latest auto-prompt extraction, repeated-prompt halt, and
+  `clip_excerpt` keeping the opening and conclusion.
+- Server integration: `watcher_repeated_auto_prompt_halts_instead_of_continuing` -> pass; two
+  identical automatic `nextPrompt` verdicts halt with `watcher-repeated-prompt` and do not dispatch
+  a third automatic turn. Existing `watcher_auto_continue` (2 passed), `watcher_wakes_once`
+  (1 passed), and `watcher_halt_vetoes` (1 passed) remain green.
+- Full gates: `cargo fmt --all -- --check`; `FNSCOPE_NODE=<linux-node-24>
+  cargo test --workspace -- --test-threads=1` -> 1065 passed, 0 failed (CLI 107+1, agent 79,
+  core 50+7, enrich 12, model 34, parser 185, server 491, store 99);
+  `bash scripts/check-culture.sh` -> `CULTURE_OK` (90 drift rows). No UI source changed in this
+  slice; commit and three-surface deployment remain pending.
