@@ -298,4 +298,13 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   cargo test --workspace -- --test-threads=1` -> 1065 passed, 0 failed (CLI 107+1, agent 79,
   core 50+7, enrich 12, model 34, parser 185, server 491, store 99);
   `bash scripts/check-culture.sh` -> `CULTURE_OK` (90 drift rows). No UI source changed in this
-  slice; commit and three-surface deployment remain pending.
+  slice. Commit `90b17c1` pushed to `feature/watcher-hardening`; Desktop workflow run
+  `52001263076` built `cli-windows-x64` and `desktop-windows-x64` successfully (Windows CLI,
+  Linux x64 and Windows x64 jobs passed; macOS jobs still running at verification). WSL CLI
+  reinstalled at `/home/spanexx/.local/bin/fnscope`; Windows CLI installed from
+  `cli-windows-x64`; Tauri NSIS `fnscope_0.20.0_x64-setup.exe` installed over the per-user
+  install and reopened (pid `18756`, loopback port `53670`) with Windows `/api/health` reporting
+  `ok: true`, `version: 0.20.0`, `ui_hash: fe07d50fb314fd43`; browser server restarted on
+  `127.0.0.1:4310` (pid `13804`) reporting the same version and stamp; `bash
+  scripts/check-surfaces.sh` -> `SURFACES_OK` for browser, WSL CLI, Windows CLI and Tauri
+  desktop at UI sources `fe07d50fb314fd43`.
