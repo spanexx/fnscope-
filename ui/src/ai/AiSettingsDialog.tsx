@@ -1080,7 +1080,11 @@ export default function AiSettingsDialog({
                 onSaved={onSaved}
               />
             ) : tab === 'watchers' ? (
-              <WatcherSettings scope={scope} />
+              <WatcherSettings
+                scope={scope}
+                assistantModel={settings?.model ?? ''}
+                assistantThinking={settings?.thinking ?? ''}
+              />
             ) : (
               <>
                 <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

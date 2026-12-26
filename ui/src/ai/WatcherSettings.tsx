@@ -20,6 +20,7 @@ import Button from '../components/Button';
 import {
   createWatcherProfile,
   deleteWatcherProfile,
+  fetchAgentCatalog,
   fetchAgentEngines,
   fetchScopeFindings,
   fetchScopeWatchers,
@@ -38,10 +39,19 @@ import {
   watcherModeDimsSchedule,
   watcherModeLabel,
   watcherNamespaceAllowed,
+  watcherRunNotice,
   watcherToolGroups,
   watcherVerdictLabel,
 } from '../assistant/watcher';
+import { thinkingOptions } from '../assistant/session';
+import {
+  REASONING_NOT_ADVERTISED,
+  reasoningIsDefaultOnly,
+  variantLabel,
+} from './models';
+import ModelCombobox from './ModelCombobox';
 import type {
+  AgentCatalogResponse,
   AgentEnginesResponse,
   ScopeDescriptor,
   ScopeFinding,
@@ -73,6 +83,10 @@ import {
 interface WatcherSettingsProps {
   /** Active project; null hides the per-project enablement section. */
   scope: ScopeDescriptor | null;
+  /** Assistant model the watcher inherits when no override is set. */
+  assistantModel?: string;
+  /** Assistant reasoning level the watcher inherits when no override is set. */
+  assistantThinking?: string;
 }
 
 interface EngineChoice {
@@ -82,11 +96,16 @@ interface EngineChoice {
   disabled: boolean;
 }
 
-export default function WatcherSettings({ scope }: WatcherSettingsProps) {
+export default function WatcherSettings({
+  scope,
+  assistantModel = '',
+  assistantThinking = '',
+}: WatcherSettingsProps) {
   const [profiles, setProfiles] = useState<WatcherProfileView[]>([]);
   const [scopeRows, setScopeRows] = useState<WatcherScopeView[]>([]);
   const [findings, setFindings] = useState<ScopeFinding[]>([]);
   const [engines, setEngines] = useState<AgentEnginesResponse | null>(null);
+  const [catalog, setCatalog] = useState<AgentCatalogResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<WatcherDraft>(emptyWatcherDraft);
   const [loading, setLoading] = useState(true);
@@ -126,6 +145,18 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
       })
       .catch(() => {
         if (!controller.signal.aborted) setEngines(null);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAgentCatalog(controller.signal)
+      .then((loaded) => {
+        if (!controller.signal.aborted) setCatalog(loaded);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalog(null);
       });
     return () => controller.abort();
   }, []);
@@ -201,6 +232,17 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
   const toolGroups = useMemo(() => watcherToolGroups(READ_ONLY_WATCHER_TOOLS), []);
   const auditOnly = watcherModeDimsSchedule(draft.mode);
   const activeEngine = engines?.engines.find((engine) => engine.active);
+  // Watchers only run on Built-in in this phase, so the picker lists provider
+  // models even when an active inherited engine is not Built-in.
+  const watcherEngineId = draft.engineId.trim() || 'builtin';
+  const inheritedModel = assistantModel.trim();
+  const inheritedThinking = assistantThinking.trim();
+  const effectiveModel = draft.model.trim() || inheritedModel;
+  const effectiveModelOption = catalog?.models.find((option) => option.id === effectiveModel);
+  const modelThinking = thinkingOptions(effectiveModelOption?.thinking);
+  const reasoningDefaultOnly = reasoningIsDefaultOnly(modelThinking);
+  const thinkingValue =
+    draft.thinking && modelThinking.includes(draft.thinking) ? draft.thinking : 'default';
 
   const engineChoices: EngineChoice[] = useMemo(() => {
     const activeLabel = activeEngine ? `Active engine (${activeEngine.name})` : 'Active engine';
@@ -331,11 +373,7 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
       const run = await runScopeWatcher(scope, profile.id);
       setLastRun({ name: profile.name, run });
       await Promise.all([refreshScopeRows(), refreshFindings()]);
-      setNotice(
-        `Ran ${profile.name}: ${watcherVerdictLabel(run.verdict)}${
-          run.rationale ? ` \u2014 ${run.rationale}` : ''
-        }.`
-      );
+      setNotice(watcherRunNotice(profile.name, run));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -729,6 +767,81 @@ export default function WatcherSettings({ scope }: WatcherSettingsProps) {
                   </span>
                 </span>
               </label>
+            </div>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className={AI_LABEL}>Watcher model</span>
+                {draft.model || draft.thinking ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => updateDraft({ model: '', thinking: '' })}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40"
+                  >
+                    Use assistant model
+                  </button>
+                ) : null}
+              </div>
+              <div className="mt-1">
+                <ModelCombobox
+                  models={catalog?.models ?? []}
+                  selectedModel={draft.model}
+                  selectedThinking={draft.thinking || 'default'}
+                  engineId={watcherEngineId}
+                  disabled={busy !== null || catalog === null}
+                  ariaLabel="Watcher model"
+                  placeholder={catalog === null ? 'Loading models…' : 'Inherit assistant model'}
+                  onChoose={(choice) =>
+                    updateDraft({
+                      model: choice.model,
+                      thinking: choice.thinking === 'default' ? '' : choice.thinking,
+                    })
+                  }
+                />
+              </div>
+              <p className={`mt-1 ${AI_HELPER}`}>
+                {catalog === null
+                  ? 'Reading the configured provider model catalog.'
+                  : draft.model
+                    ? 'Overrides the assistant model for watcher turns.'
+                    : `Uses the assistant model${inheritedModel ? ` (${inheritedModel})` : ''}; pick one to override.`}
+              </p>
+            </div>
+
+            <div>
+              <span className={AI_LABEL}>Watcher reasoning</span>
+              <div className="mt-1">
+                {reasoningDefaultOnly ? (
+                  <span className="inline-flex items-center rounded-full border border-line/70 bg-raised px-2.5 py-1 font-mono text-[11px] text-muted">
+                    {catalog === null ? 'Loading…' : REASONING_NOT_ADVERTISED}
+                  </span>
+                ) : (
+                  <Segmented
+                    ariaLabel="Watcher reasoning effort"
+                    value={thinkingValue}
+                    disabled={busy !== null}
+                    onChange={(value) =>
+                      updateDraft({ thinking: value === 'default' ? '' : value })
+                    }
+                    options={modelThinking.map((option) => ({
+                      value: option,
+                      label: variantLabel(option),
+                    }))}
+                  />
+                )}
+              </div>
+              <p className={`mt-1 ${AI_HELPER}`}>
+                {draft.thinking
+                  ? `Override: ${draft.thinking}.`
+                  : `Default follows the assistant reasoning level${
+                      inheritedThinking && inheritedThinking !== 'default'
+                        ? ` (${inheritedThinking})`
+                        : ''
+                    }.`}
+              </p>
             </div>
           </div>
 

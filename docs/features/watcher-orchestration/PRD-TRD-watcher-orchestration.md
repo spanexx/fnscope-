@@ -85,10 +85,16 @@ the project.
 
 - Watcher settings in AI Settings: profile list/create/edit (name, engine, model, thinking,
   instructions, allowed tools checkboxes with mutating tools locked, mode, countdown,
-  presence, max turns) and Reset session.
-- Supervisor strip in the assistant panel for the active project: enabled watcher status,
-  **Run check now**, verdict/findings display, and a **Stage** action that fills the
-  composer with `nextPrompt`.
+  presence, max turns). The model picker lists the Built-in provider catalog and the
+  reasoning picker follows the chosen model's advertised levels; both default to the
+  assistant configuration, and **Use assistant model** clears saved overrides (present
+  blank `model`/`thinking` on `PUT /api/watchers/{id}` clears them in the store).
+- Watcher sticker beside the assistant panel (outside the drawer, next to the tasks
+  sticker) for the active project: enabled watcher status, **Run check now**,
+  verdict/findings/stop display, countdown controls, and a **Stage** action that fills
+  the composer with `nextPrompt`. Manual run notices append the first error finding
+  detail. Tasks use only their side sticker; there is no duplicate tasks panel above the
+  composer.
 - Pure helpers in `ui/src/assistant/watcher.ts` for verdict labels and staging.
 
 ## Non-goals

@@ -188,7 +188,7 @@ export function showsReplyBubble(content: string): boolean {
   return content.trim().length > 0;
 }
 
-/** Latest task list across the conversation, for the pinned panel above the composer. */
+/** Latest task list across the conversation, for the tasks sticker beside the panel. */
 export function latestTasks(turns: readonly Turn[]): ScopeTask[] {
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const turn = turns[index];

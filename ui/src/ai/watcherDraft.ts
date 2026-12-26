@@ -76,8 +76,10 @@ export function watcherDraftPayload(
     maxConsecutiveTurns: wholeNumber(draft.maxConsecutiveTurns, 1, 1),
     allowedTools: sanitizeWatcherTools(draft.allowedTools),
     engineId: draft.engineId.trim(),
-    ...(model ? { model } : {}),
-    ...(thinking ? { thinking } : {}),
+    // Empty strings clear a saved override back to the assistant model; the
+    // create route normalizes them to absent.
+    model,
+    thinking,
   };
 }
 

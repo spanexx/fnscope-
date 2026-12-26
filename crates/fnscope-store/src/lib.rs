@@ -4194,8 +4194,16 @@ impl Store {
              SET name = COALESCE(?2, name),
                  enabled = COALESCE(?3, enabled),
                  engine_id = COALESCE(?4, engine_id),
-                 model = COALESCE(?5, model),
-                 thinking = COALESCE(?6, thinking),
+                 model = CASE
+                     WHEN ?5 IS NULL THEN model
+                     WHEN TRIM(?5) = '' THEN NULL
+                     ELSE TRIM(?5)
+                 END,
+                 thinking = CASE
+                     WHEN ?6 IS NULL THEN thinking
+                     WHEN TRIM(?6) = '' THEN NULL
+                     ELSE TRIM(?6)
+                 END,
                  instructions = COALESCE(?7, instructions),
                  allowed_tools_json = COALESCE(?8, allowed_tools_json),
                  mode = COALESCE(?9, mode),
@@ -13899,6 +13907,32 @@ mod tests {
         assert_eq!(updated.session_policy, created.session_policy);
         assert_eq!(updated.created_at, created.created_at);
         assert_ne!(updated.updated_at, created.updated_at);
+
+        // Present-but-empty model/thinking clear the overrides; absent fields stay.
+        store
+            .update_watcher_profile(
+                &created.id,
+                None,
+                None,
+                None,
+                Some(""),
+                Some("   "),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("clear overrides");
+        let cleared = store
+            .get_watcher_profile(&created.id)
+            .expect("get cleared")
+            .expect("row");
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.thinking, None);
+        assert_eq!(cleared.name, "Renamed");
+        assert_eq!(cleared.mode, "audit_only");
 
         assert!(store
             .update_watcher_profile(

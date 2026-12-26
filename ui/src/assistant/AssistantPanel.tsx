@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Circle,
   Copy,
   Download,
@@ -21,13 +20,10 @@ import {
   Mic,
   MicOff,
   PictureInPicture2,
-  Pause,
-  Play,
   Reply,
   Settings2,
   ShieldAlert,
   Sparkles,
-  Square,
   Terminal,
   Wrench,
   X,
@@ -40,22 +36,18 @@ import OperatorMark from '../components/OperatorMark';
 import AssistantComposer from './AssistantComposer';
 import { fetchChildScopes, useAssistant, type Turn } from './AssistantProvider';
 import {
-  controlScopeWatcherCountdown,
   fetchAgentSessionEvents,
   fetchAgentSessions,
   fetchAssistantEngine,
   fetchScopeEvents,
-  fetchScopeFindings,
   fetchScopeTrace,
   fetchScopeWatchers,
   postAssistantActivity,
-  runScopeWatcher,
 } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
 import {
   executionScopeEventMeta,
   executionScopes,
-  latestTasks,
   showsReplyBubble,
   type ExecutionScopeMeta,
 } from './scopes';
@@ -75,29 +67,13 @@ import {
   sessionStatusLabel,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
-import {
-  canStageWatcherRun,
-  countdownClock,
-  groupFindingsByWatcher,
-  stagedWatcherPrompt,
-  watcherCountdownPercent,
-  watcherDisplayFindings,
-  watcherOriginLabel,
-  watcherStopLabel,
-  watcherStopTone,
-  watcherVerdictLabel,
-  watcherVerdictTone,
-} from './watcher';
+import { watcherOriginLabel } from './watcher';
 import type { BlueprintSeverity } from '../lib/blueprintCheck';
 import type {
   AgentEventView,
   AgentSessionView,
   AgentTraceEntry,
   AssistantEngineInfo,
-  WatcherCountdownAction,
-  WatcherFinding,
-  WatcherRunResponse,
-  WatcherScopeView,
 } from '../lib/types';
 import type { AssistantMention } from './askContext';
 import { assistantContextBadge, assistantContextLine } from './context';
@@ -222,8 +198,6 @@ export default function AssistantPanel({
   const settleTimer = useRef<number | null>(null);
   const [flashedSeq, setFlashedSeq] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  /** Pinned task panel above the composer: expanded, folded to its header, or dismissed. */
-  const [tasksPanel, setTasksPanel] = useState<'expanded' | 'folded' | 'closed'>('expanded');
   /** Work groups the user closed; keyed by turn id plus group id. */
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
     () => new Set()
@@ -246,16 +220,8 @@ export default function AssistantPanel({
   const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
   const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
   const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
-  /** Watcher profiles joined with this project's state for the supervisor strip. */
-  const [watcherRows, setWatcherRows] = useState<WatcherScopeView[]>([]);
-  /** Last manual check per watcher id; Stage reads the matching verdict. */
-  const [watcherRuns, setWatcherRuns] = useState<Record<string, WatcherRunResponse>>({});
-  /** Open findings loaded from the server so they survive a panel reload. */
-  const [watcherFindings, setWatcherFindings] = useState<Record<string, WatcherFinding[]>>({});
-  const [watcherBusy, setWatcherBusy] = useState<string | null>(null);
-  const [watcherError, setWatcherError] = useState<string | null>(null);
-  /** Countdown control in flight, keyed `<watcherId>:<action>`. */
-  const [watcherControl, setWatcherControl] = useState<string | null>(null);
+  /** Watcher names for origin badges; the sticker outside the panel owns actions. */
+  const [watcherNames, setWatcherNames] = useState<Record<string, string>>({});
   /** Throttle typing pings so keystrokes do not flood the activity route. */
   const activityPingAt = useRef(0);
 
@@ -328,6 +294,20 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId]);
 
+  // A manual run from the external sticker can add a watcher session; refresh
+  // the open session tree without reloading the conversation.
+  useEffect(() => {
+    if (!open || !scope || scope.compatibility) return undefined;
+    const refreshSessions = () => {
+      fetchAgentSessions(scope)
+        .then((rows) => setSessions(rows))
+        .catch(() => undefined);
+    };
+    window.addEventListener('fnscope:watcher-run', refreshSessions);
+    return () => window.removeEventListener('fnscope:watcher-run', refreshSessions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, scopeId]);
+
   // A selected session reads through the same event projection as a turn scope.
   useEffect(() => {
     if (!open || !scope || scope.compatibility || !viewingSessionId) {
@@ -355,55 +335,27 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId, viewingSessionId]);
 
-  // Watchers are project state: reload on open and project switch, and drop
-  // stale runs so a Stage button never stages another project's verdict.
+  // Watcher names only feed origin badges in the thread; the sticker dock owns
+  // live watcher state and actions outside the panel.
   useEffect(() => {
-    setWatcherRuns({});
-    setWatcherFindings({});
-    setWatcherError(null);
     if (!open || !scope || scope.compatibility) {
-      setWatcherRows([]);
+      setWatcherNames({});
       return undefined;
     }
     const controller = new AbortController();
     fetchScopeWatchers(scope, controller.signal)
       .then((rows) => {
-        if (!controller.signal.aborted) setWatcherRows(rows);
+        if (controller.signal.aborted) return;
+        const names: Record<string, string> = {};
+        for (const row of rows) names[row.profile.id] = row.profile.name;
+        setWatcherNames(names);
       })
       .catch(() => {
-        // An older server has no watcher route; the strip simply lists none.
-        if (!controller.signal.aborted) setWatcherRows([]);
-      });
-    fetchScopeFindings(scope, undefined, controller.signal)
-      .then((rows) => {
-        if (!controller.signal.aborted) setWatcherFindings(groupFindingsByWatcher(rows));
-      })
-      .catch(() => {
-        // An older server has no findings route; runs still show their own findings.
-        if (!controller.signal.aborted) setWatcherFindings({});
+        if (!controller.signal.aborted) setWatcherNames({});
       });
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId]);
-
-  // Countdowns, stop notices and auto-continue outcomes are live project state;
-  // poll while the drawer is open so the strip animates without a reload.
-  useEffect(() => {
-    if (!open || !scope || scope.compatibility) return undefined;
-    const controller = new AbortController();
-    const timer = window.setInterval(() => {
-      fetchScopeWatchers(scope, controller.signal)
-        .then((rows) => {
-          if (!controller.signal.aborted) setWatcherRows(rows);
-        })
-        .catch(() => undefined);
-    }, 1000);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId]);
+  }, [open, scopeId, turns.length]);
 
   /** Reports human composer activity so presence-aware countdowns pause. */
   const pingWatcherActivity = (kind: 'typing' | 'focus' | 'send' | 'edit') => {
@@ -411,42 +363,9 @@ export default function AssistantPanel({
     const now = Date.now();
     if (kind === 'typing' && now - activityPingAt.current < 1500) return;
     activityPingAt.current = now;
-    void postAssistantActivity(scope, kind)
-      .then((paused) => {
-        if (paused > 0) {
-          return fetchScopeWatchers(scope)
-            .then((rows) => setWatcherRows(rows))
-            .catch(() => undefined);
-        }
-        return undefined;
-      })
-      .catch(() => {
-        // Presence ping is best-effort; the countdown still fires on schedule.
-      });
-  };
-
-  /** Applies one human countdown action and refreshes the strip. */
-  const controlWatcherCountdown = async (
-    watcher: WatcherScopeView,
-    action: WatcherCountdownAction
-  ) => {
-    if (!scope || scope.compatibility || watcherControl) return;
-    const id = watcher.profile.id;
-    setWatcherControl(`${id}:${action}`);
-    setWatcherError(null);
-    try {
-      const result = await controlScopeWatcherCountdown(scope, id, action);
-      if (action === 'take_over' && result.prompt) {
-        setQuestion(result.prompt);
-        window.requestAnimationFrame(() => inputRef.current?.focus());
-      }
-      const rows = await fetchScopeWatchers(scope).catch(() => null);
-      if (rows) setWatcherRows(rows);
-    } catch (caught) {
-      setWatcherError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setWatcherControl(null);
-    }
+    void postAssistantActivity(scope, kind).catch(() => {
+      // Presence ping is best-effort; the countdown still fires on schedule.
+    });
   };
 
   const externalSessionId = engineInfo?.session?.externalSessionId ?? null;
@@ -485,43 +404,6 @@ export default function AssistantPanel({
     } finally {
       setTraceLoading(false);
     }
-  };
-
-  /** Runs the read-only manual check; it stages a prompt and never sends a turn. */
-  const runWatcherCheck = async (watcher: WatcherScopeView) => {
-    if (!scope || scope.compatibility || watcherBusy) return;
-    const id = watcher.profile.id;
-    setWatcherBusy(id);
-    setWatcherError(null);
-    try {
-      const run = await runScopeWatcher(scope, id);
-      setWatcherRuns((previous) => ({ ...previous, [id]: run }));
-      setWatcherFindings((previous) => ({ ...previous, [id]: run.findings }));
-      // Refresh rows, persisted findings and sessions after the wake so the
-      // strip and the session list reflect the run without a manual reload.
-      void Promise.all([
-        fetchScopeWatchers(scope),
-        fetchScopeFindings(scope),
-      ])
-        .then(([rows, findings]) => {
-          setWatcherRows(rows);
-          setWatcherFindings(groupFindingsByWatcher(findings));
-        })
-        .catch(() => undefined);
-      void fetchAgentSessions(scope)
-        .then((rows) => setSessions(rows))
-        .catch(() => undefined);
-    } catch (caught) {
-      setWatcherError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setWatcherBusy(null);
-    }
-  };
-
-  /** Stage fills the composer for review; it must never call ask(). */
-  const stageWatcherRun = (run: WatcherRunResponse) => {
-    setQuestion(stagedWatcherPrompt(run));
-    window.requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   useEffect(() => {
@@ -676,7 +558,6 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
   const scopes = useMemo(() => executionScopes(turns), [turns]);
-  const pinnedTasks = useMemo(() => latestTasks(turns), [turns]);
   /** Only non-main rows get a pill; the orchestrator is the default view. */
   const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
   const viewingSession = viewingSessionId
@@ -686,8 +567,6 @@ export default function AssistantPanel({
     ? sessionSiblings(sessions, viewingSession.id)
     : [];
   const composerLabel = composerContextLabel(fn);
-  const watcherNames: Record<string, string> = {};
-  for (const row of watcherRows) watcherNames[row.profile.id] = row.profile.name;
   const latestSeq = latestArchivedSeq(turns);
   const canSend = configured !== false && question.trim().length > 0;
   const scopeText = fn ? `${fn.name}() \u00b7 ${scope?.label ?? ''}` : scope?.label ?? '';
@@ -1420,224 +1299,6 @@ export default function AssistantPanel({
 
   if (!open || !scope) return null;
 
-  /** Compact supervisor strip: one row per watcher, run and stage actions. */
-  const renderWatcherStrip = () => {
-    if (!scope || watcherRows.length === 0) return null;
-    const enabledCount = watcherRows.filter((row) => row.enabled).length;
-    return (
-      <section
-        data-watcher-strip
-        aria-label="Watchers"
-        className="shrink-0 border-t border-line/70 bg-panel/40 px-3 py-2"
-      >
-        <div className="mb-1 flex items-center gap-1.5">
-          <span className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-faint">
-            Watchers
-          </span>
-          <span className="font-mono text-[9px] text-faint">
-            {enabledCount}/{watcherRows.length} on
-          </span>
-        </div>
-        <ul className="space-y-1">
-          {watcherRows.map((row) => {
-            const run = watcherRuns[row.profile.id];
-            const findings = watcherDisplayFindings(run, watcherFindings[row.profile.id]);
-            const stageable = canStageWatcherRun(run);
-            return (
-              <li key={row.profile.id} data-watcher-row={row.profile.id} className="min-w-0">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.enabled ? 'bg-ok' : 'bg-faint'}`}
-                    title={row.enabled ? 'Enabled for this project' : 'Disabled for this project'}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 shrink truncate text-[11px] font-medium text-ink">
-                    {row.profile.name}
-                  </span>
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-[9.5px] text-faint"
-                    title={row.lastFinding || row.profile.instructions}
-                  >
-                    {row.lastFinding || (row.enabled ? 'Idle' : 'Off')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void runWatcherCheck(row)}
-                    disabled={watcherBusy !== null}
-                    title="Run the read-only check now; it never sends a turn"
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {watcherBusy === row.profile.id ? (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                    )}
-                    Run check
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (run && stageable) stageWatcherRun(run);
-                    }}
-                    disabled={!stageable}
-                    title={
-                      stageable
-                        ? 'Fill the composer with the staged prompt; nothing is sent'
-                        : 'No next prompt to stage'
-                    }
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Stage
-                  </button>
-                </div>
-                {row.countdown ? (
-                  <div
-                    data-watcher-countdown={row.countdown.watcherId}
-                    data-countdown-state={row.countdown.state}
-                    className="mt-1 rounded border border-accent/30 bg-accent/[0.05] px-2 py-1.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="shrink-0 font-mono text-[10px] font-medium text-accent"
-                        title={`${row.countdown.remainingSeconds}s of ${row.countdown.totalSeconds}s left`}
-                      >
-                        {countdownClock(row.countdown.remainingSeconds)}
-                      </span>
-                      <span
-                        className="min-w-0 flex-1 truncate text-[10.5px] text-muted"
-                        title={row.countdown.prompt}
-                      >
-                        {row.countdown.state === 'paused' ? 'Paused' : 'Auto-continue'}
-                        {row.countdown.state === 'paused' ? ' \u00b7 ' : ': '}
-                        {row.countdown.prompt}
-                      </span>
-                      <button
-                        type="button"
-                        data-countdown-action={row.countdown.state === 'paused' ? 'resume' : 'pause'}
-                        onClick={() =>
-                          void controlWatcherCountdown(
-                            row,
-                            row.countdown?.state === 'paused' ? 'resume' : 'pause'
-                          )
-                        }
-                        disabled={watcherControl !== null}
-                        title={
-                          row.countdown.state === 'paused'
-                            ? 'Resume the countdown'
-                            : 'Freeze the countdown until resumed'
-                        }
-                        className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {row.countdown.state === 'paused' ? (
-                          <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                        ) : (
-                          <Pause className="h-2.5 w-2.5" aria-hidden="true" />
-                        )}
-                        {row.countdown.state === 'paused' ? 'Resume' : 'Pause'}
-                      </button>
-                      <button
-                        type="button"
-                        data-countdown-action="cancel"
-                        onClick={() => void controlWatcherCountdown(row, 'cancel')}
-                        disabled={watcherControl !== null}
-                        title="Cancel automatic continuation"
-                        className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-err/40 hover:text-err focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <X className="h-2.5 w-2.5" aria-hidden="true" />
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        data-countdown-action="take_over"
-                        onClick={() => void controlWatcherCountdown(row, 'take_over')}
-                        disabled={watcherControl !== null}
-                        title="Stop the countdown and put the prompt in the composer"
-                        className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Take over
-                      </button>
-                    </div>
-                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-line/60">
-                      <div
-                        className="h-full rounded-full bg-accent transition-[width] duration-500"
-                        style={{ width: `${watcherCountdownPercent(row.countdown)}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-                {row.stop ? (
-                  <div
-                    data-watcher-stop={row.stop.reason}
-                    role="status"
-                    className="mt-1 flex min-w-0 items-start gap-1.5 rounded border border-warn/35 bg-warn/10 px-2 py-1 text-[10.5px] leading-4"
-                  >
-                    <Badge tone={watcherStopTone(row.stop.reason)}>
-                      {watcherStopLabel(row.stop.reason)}
-                    </Badge>
-                    <span className="min-w-0 break-words text-muted">{row.stop.message}</span>
-                  </div>
-                ) : null}
-                {run || findings.length ? (
-                  <div
-                    data-watcher-verdict
-                    className="mt-1 rounded border border-line bg-surface/70 px-2 py-1.5"
-                  >
-                    {run ? (
-                      <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <Badge tone={watcherVerdictTone(run.verdict)}>
-                          {watcherVerdictLabel(run.verdict)}
-                        </Badge>
-                        <span className="min-w-0 text-[10.5px] leading-4 text-muted">
-                          {run.rationale}
-                        </span>
-                      </div>
-                    ) : null}
-                    {findings.length ? (
-                      <ul
-                        data-watcher-findings
-                        className={`${run ? 'mt-1 ' : ''}space-y-0.5`}
-                      >
-                        {findings.slice(0, 4).map((finding) => (
-                          <li key={finding.key} className="flex min-w-0 items-start gap-1">
-                            <Badge
-                              tone={
-                                finding.severity === 'error'
-                                  ? 'err'
-                                  : finding.severity === 'warn'
-                                    ? 'warn'
-                                    : 'accent'
-                              }
-                            >
-                              {finding.severity}
-                            </Badge>
-                            <span className="min-w-0 break-words text-[10.5px] leading-4 text-muted">
-                              <span className="text-ink">{finding.title}</span>
-                              {finding.detail ? ` \u00b7 ${finding.detail}` : ''}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {findings.length > 4 ? (
-                      <p className="mt-0.5 font-mono text-[9.5px] text-faint">
-                        +{findings.length - 4} more findings
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-        {watcherError ? (
-          <p role="alert" className="mt-1 text-[10.5px] leading-4 text-err">
-            {watcherError}
-          </p>
-        ) : null}
-      </section>
-    );
-  };
-
   return (
     <section
       id="fnscope-assistant-panel"
@@ -2286,99 +1947,6 @@ export default function AssistantPanel({
               </div>
             ))}
           </div>
-        ) : null}
-
-        {renderWatcherStrip()}
-
-        {pinnedTasks.length && tasksPanel !== 'expanded' ? (
-          <div className="flex shrink-0 border-t border-line/70 bg-panel/95 px-2.5 py-1 backdrop-blur">
-            <button
-              type="button"
-              onClick={() => setTasksPanel('expanded')}
-              aria-expanded={tasksPanel === 'folded'}
-              aria-label="Show tasks panel"
-              className="inline-flex h-5 min-w-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="shrink-0 uppercase tracking-[0.06em]">
-                Tasks {pinnedTasks.filter((task) => task.status === 'completed').length}/
-                {pinnedTasks.length}
-              </span>
-              {tasksPanel === 'folded' &&
-              pinnedTasks.find((task) => task.status === 'in_progress') ? (
-                <span className="min-w-0 truncate font-normal text-faint">
-                  {'\u00b7'} {pinnedTasks.find((task) => task.status === 'in_progress')?.title}
-                </span>
-              ) : null}
-            </button>
-          </div>
-        ) : null}
-
-        {pinnedTasks.length && tasksPanel === 'expanded' ? (
-          <section
-            data-tasks-pinned
-            aria-label="Current tasks"
-            className="shrink-0 border-t border-line/70 bg-panel/95 px-3 py-1.5 backdrop-blur"
-          >
-            <div className="flex min-w-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setTasksPanel('folded')}
-                aria-expanded="true"
-                aria-label="Fold tasks panel"
-                title="Fold tasks"
-                className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded-sm text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-              >
-                <span className="shrink-0">
-                  Tasks {pinnedTasks.filter((task) => task.status === 'completed').length}/
-                  {pinnedTasks.length}
-                </span>
-                {pinnedTasks.find((task) => task.status === 'in_progress') ? (
-                  <span className="min-w-0 truncate font-normal normal-case tracking-normal text-faint">
-                    {'\u00b7'} {pinnedTasks.find((task) => task.status === 'in_progress')?.title}
-                  </span>
-                ) : null}
-                <ChevronUp className="ml-auto h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTasksPanel('closed')}
-                aria-label="Close tasks panel"
-                title="Close tasks"
-                className="shrink-0 rounded p-0.5 text-faint hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </div>
-            <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto overscroll-contain pr-0.5">
-              {pinnedTasks.map((task) => (
-                <li
-                  key={task.id}
-                  className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.45]"
-                >
-                  {task.status === 'completed' ? (
-                    <Check className="mt-0.5 h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
-                  ) : task.status === 'in_progress' ? (
-                    <Loader2
-                      className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Square className="mt-0.5 h-3 w-3 shrink-0 text-faint" aria-hidden="true" />
-                  )}
-                  <span
-                    className={
-                      task.status === 'completed'
-                        ? 'min-w-0 break-words text-faint line-through'
-                        : 'min-w-0 break-words text-muted'
-                    }
-                  >
-                    {task.title}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
         ) : null}
 
         <div className="shrink-0 border-t border-line bg-surface px-2.5 py-2">

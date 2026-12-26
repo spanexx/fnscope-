@@ -134,10 +134,13 @@ watcher keeps the graph truthful and supplies presence signals.
 - Implemented: schema 29 `assistant_messages.origin` + `set_assistant_origin`;
   in-memory presence-aware countdown tasks dispatched through `answer_in_scope`
   with `origin: watcher:<id>`; halt veto records stops for other auto-continue
-  watchers; activity route pauses/resets countdowns; UI polls the strip, renders
-  the countdown bar with Pause/Resume/Cancel/Take over, stop notices, origin
-  badges, and merges archived watcher turns into live placeholders; contract §53
-  updated.
+  watchers; activity route pauses/resets countdowns; UI polls the watcher sticker, renders
+  the countdown bar with Pause/Resume/Cancel/Take over, stop notices, origin badges, and
+  merges archived watcher turns into live placeholders; contract §53 updated.
+- Follow-up 2026-12-26: watcher settings expose model/reasoning pickers (empty inherits
+  the assistant setting; empty strings clear saved overrides); watcher actions moved to
+  a sticker beside the panel outside the drawer; tasks appear only in the side tasks
+  sticker; manual run notice appends error finding detail.
 
 ## Phase 5 - Multi-watcher + NDJSON parity
 

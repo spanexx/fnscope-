@@ -4902,8 +4902,10 @@ async fn watcher_profile_update(
     };
     let name = body.name.as_deref().map(str::trim).map(str::to_owned);
     let engine = body.engine_id.as_deref().map(str::trim).map(str::to_owned);
-    let model = body.model.filter(|value| !value.trim().is_empty());
-    let thinking = body.thinking.filter(|value| !value.trim().is_empty());
+    // A present-but-empty override is explicit: the store clears it back to
+    // the assistant model. Absent stays absent so partial updates keep it.
+    let model = body.model.map(|value| value.trim().to_owned());
+    let thinking = body.thinking.map(|value| value.trim().to_owned());
     let instructions = body.instructions;
     let tools = body
         .allowed_tools
@@ -12006,6 +12008,67 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&missing_dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_profile_update_sets_and_clears_model_overrides() {
+        let (assistant, _replies, _calls) = ScriptedAssistant::new(Vec::new());
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                "/api/watchers",
+                json!({
+                    "name": "Override watcher",
+                    "engineId": "builtin",
+                    "model": "model-a",
+                    "thinking": "high",
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let created = body_json(response).await;
+        let id = created["id"].as_str().expect("watcher id").to_owned();
+        assert_eq!(created["model"], "model-a");
+        assert_eq!(created["thinking"], "high");
+
+        // Updating one override leaves the other alone.
+        let response = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                &format!("/api/watchers/{id}"),
+                json!({ "model": "model-b" }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, listed) = get_json(app.clone(), "/api/watchers").await;
+        let row = &listed["watchers"][0];
+        assert_eq!(row["model"], "model-b");
+        assert_eq!(row["thinking"], "high");
+
+        // Present-but-empty values clear the saved overrides back to inherited.
+        let response = call(
+            app.clone(),
+            ai_request(
+                "PUT",
+                &format!("/api/watchers/{id}"),
+                json!({ "model": "", "thinking": "  " }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, listed) = get_json(app, "/api/watchers").await;
+        let row = &listed["watchers"][0];
+        assert!(row["model"].is_null());
+        assert!(row["thinking"].is_null());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

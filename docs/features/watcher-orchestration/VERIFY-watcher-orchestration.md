@@ -95,6 +95,35 @@ reopened desktop app reports `ui_hash: 1b3d58185e06e744`, `version: 0.19.0`,
   `fafa8892729c75e4`.
 - Contract §53 updated; drift D-74 resolved; PLAN/IMPL updated.
 
+## Watcher sticker + model picker follow-up (2026-12-26)
+
+- The duplicate inline tasks panel above the composer was deleted; `TasksSticker` beside
+  the panel is the single tasks surface.
+- New `ui/src/assistant/WatcherSticker.tsx` + `WatcherStickerDock.tsx` mount in `App.tsx`
+  beside the tasks sticker, outside the assistant drawer. The sticker polls scope watchers
+  while mounted, expands to rows with Run check, Stage, countdown Pause/Resume/Cancel/Take
+  over, stop notices and finding details, and quiet UI helpers cover summary tone, run
+  notices and draft payload clearing. Manual checks refresh the open session tree.
+- `WatcherSettings.tsx` now fetches the agent catalog and renders `ModelCombobox` + the
+  reasoning `Segmented` control, both defaulting to the assistant model/thinking, with
+  `Use assistant model` clearing both overrides. `ModelCombobox` accepts optional
+  `ariaLabel`/`placeholder` props for the inherited label.
+- `watcherDraftPayload` sends trimmed `model`/`thinking` even when blank; create still
+  normalizes them to absent; `PUT /api/watchers/{id}` passes present blanks through to
+  `Store::update_watcher_profile`, whose `CASE`/`TRIM` SQL clears them to `NULL` while
+  absent fields stay unchanged.
+- UI tests: `npm --prefix ui test` -> 212 passed, 0 failed (includes sticker summary/run
+  notice and draft clear-payload assertions); `npm --prefix ui run check` ->
+  `UI_CHECK_OK`; `bash ui/build.sh` pass.
+- Store/server tests:
+  `cargo test -p fnscope-store --lib watcher_profile_round_trips_and_updates_partially`
+  -> pass with the clear-override assertions;
+  `cargo test -p fnscope-server --lib watcher_profile_update_sets_and_clears_model_overrides`
+  -> pass (set model-a/high, partial update model-b keeps high, empty model/thinking
+  clears both to null).
+- Browser/desktop verification: see ledger entry 139 for the installed surface stamps and
+  `/api/health` check.
+
 ## Phase 4 evidence (feature/watcher-hardening, 2026-12-26)
 
 - Store (`cargo test -p fnscope-store -- --test-threads=1`): 99 passed, 0 failed.

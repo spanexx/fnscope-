@@ -9,7 +9,8 @@ Contract: `docs/contract/rust-api.md` §53
 - [x] `STORE_SCHEMA_VERSION = 27`; `watcher_profiles`, `watcher_scope_state`, `open_findings`
       with the documented keys, indexes and project cleanup.
 - [x] `WatcherProfile`, `WatcherScopeState`, `OpenFinding` types.
-- [x] Profile CRUD, scope enable/list/get, findings upsert/list/resolve.
+- [x] Profile CRUD, scope enable/list/get, findings upsert/list/resolve; present-but-empty
+      `model`/`thinking` clears those overrides on update while absent fields stay.
 - [x] Tests: profile round-trip and update, scope enable idempotent, findings upsert by key
       and resolve, project cleanup.
 
@@ -29,8 +30,10 @@ Contract: `docs/contract/rust-api.md` §53
       staging text) + tests.
 - [x] AI Settings watcher tab: profile list/create/edit/delete, allowed-tool checkboxes
       with mutating tools locked, Reset session.
-- [x] Supervisor strip in the assistant panel: enabled watchers, Run check now, verdict
-      and findings, Stage prompt (fills the composer, never sends).
+- [x] Watcher sticker beside the assistant panel (outside the drawer): enabled watchers,
+      Run check now, verdict and findings, Stage prompt (fills the composer, never sends).
+- [x] Tasks live only in the side tasks sticker; the duplicate inline tasks panel above
+      the composer is removed.
 
 ## Hardening and Phase 0.6 (feature/watcher-hardening)
 - [x] Phase 0.1-0.5 read-only hardening: canonical mutability classifier, MCP route
@@ -92,6 +95,22 @@ Contract: `docs/contract/rust-api.md` §53
   `watcher_halt_vetoes_other_auto_continue_countdowns`; UI origin/hydration/merge,
   countdown/stop/origin helpers, API normalization and route tests.
 - [x] Contract §53 updated.
+
+## UI follow-up — watcher sticker + model controls (2026-12-26)
+- [x] Removed the duplicate tasks panel above the composer; tasks exist only in the side
+      tasks sticker.
+- [x] Added `WatcherSticker` + `WatcherStickerDock` outside the drawer beside the tasks
+      sticker, with live polling, countdown controls, stop notices, findings detail,
+      Run check, Stage and Take over; manual checks refresh the open session tree.
+- [x] Watcher settings expose a Built-in catalog model picker and reasoning picker, both
+      defaulting to the assistant configuration, with "Use assistant model" clearing
+      saved overrides; `PUT /api/watchers/{id}` clears blank `model`/`thinking`.
+- [x] Manual run notices append the first error finding detail so provider failures are
+      visible without weakening the fail-closed halt.
+- [x] Tests: store `watcher_profile_round_trips_and_updates_partially`, server
+      `watcher_profile_update_sets_and_clears_model_overrides`, UI watcher sticker/run
+      notice/draft payload tests.
+- [x] Contract §53 and PLAN/PRD-TRD/VERIFY updated.
 
 ## Gates
 - [x] fmt, workspace tests, UI tests/check/build, culture, VERIFY, ledger, PR.

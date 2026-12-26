@@ -10,6 +10,7 @@ import type {
   WatcherFinding,
   WatcherMode,
   WatcherRunResponse,
+  WatcherScopeView,
   WatcherVerdict,
 } from '../lib/types';
 
@@ -362,4 +363,46 @@ export function watcherStopTone(reason: string): 'err' | 'warn' {
   return reason === 'halt' || reason === 'dispatch_failed' || reason === 'turn_limit'
     ? 'err'
     : 'warn';
+}
+
+/** Collapsed sticker status derived from the live scope rows. */
+export function watcherStickerSummary(rows: readonly WatcherScopeView[]): {
+  total: number;
+  enabled: number;
+  active: boolean;
+  alert: boolean;
+  tone: 'err' | 'active' | 'ok' | 'idle';
+} {
+  const total = rows.length;
+  const enabled = rows.filter((row) => row.enabled).length;
+  const active = rows.some((row) => Boolean(row.countdown));
+  const alert = rows.some(
+    (row) => row.stop !== undefined && watcherStopTone(row.stop.reason) === 'err'
+  );
+  return {
+    total,
+    enabled,
+    active,
+    alert,
+    tone: alert ? 'err' : active ? 'active' : enabled > 0 ? 'ok' : 'idle',
+  };
+}
+
+/**
+ * Manual-run notice for settings. A halted run keeps its fail-closed headline
+ * and appends the first error finding detail so provider failures are visible.
+ */
+export function watcherRunNotice(name: string, run: WatcherRunResponse): string {
+  const rationale = run.rationale.trim().replace(/\.$/, '');
+  const base = `Ran ${name}: ${watcherVerdictLabel(run.verdict)}${
+    rationale ? ` \u2014 ${rationale}` : ''
+  }.`;
+  if (run.verdict !== 'halt') return base;
+  const detail = (run.findings ?? [])
+    .filter((finding) => finding.severity === 'error')
+    .map((finding) => finding.detail.trim())
+    .find(Boolean);
+  if (!detail || base.includes(detail)) return base;
+  const clipped = detail.length > 240 ? `${detail.slice(0, 237)}\u2026` : detail;
+  return `${base} ${clipped}`;
 }

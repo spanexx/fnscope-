@@ -24,6 +24,9 @@ interface ModelComboboxProps {
   selectedThinking?: string;
   engineId?: string | null;
   disabled?: boolean;
+  /** Accessible label and empty-selection prompt, e.g. for an inherited watcher model. */
+  ariaLabel?: string;
+  placeholder?: string;
   onChoose: (choice: ModelChoice) => void;
 }
 
@@ -33,6 +36,8 @@ export default function ModelCombobox({
   selectedThinking = 'default',
   engineId = null,
   disabled = false,
+  ariaLabel = 'Active model',
+  placeholder = 'No model selected',
   onChoose,
 }: ModelComboboxProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -151,7 +156,7 @@ export default function ModelCombobox({
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="Active model"
+        aria-label={ariaLabel}
         disabled={disabled || external || available.length === 0}
         title={
           external
@@ -163,7 +168,7 @@ export default function ModelCombobox({
       >
         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
-          {triggerRow.id || 'No model selected'}
+          {triggerRow.id || placeholder}
         </span>
         <span className="hidden shrink-0 truncate text-[11px] text-faint sm:block">
           {external ? engineDisplayName(engineId) : triggerRow.provider}

@@ -294,6 +294,8 @@ const {
   watcherNamespaceAllowed,
   watcherOriginId,
   watcherOriginLabel,
+  watcherRunNotice,
+  watcherStickerSummary,
   watcherStopLabel,
   watcherStopTone,
   watcherToolGroups,
@@ -1708,7 +1710,7 @@ test('the task list updates live and a corrected failure is not an issue', () =>
   assert.equal(summary.categories, 'Blueprint');
 });
 
-test('the pinned task panel reads the latest task list across the conversation', () => {
+test('the tasks sticker reads the latest task list across the conversation', () => {
   const turns = [
     {
       id: 1,
@@ -6652,6 +6654,63 @@ test('watcher countdown, stop and origin helpers drive the presence strip', () =
   assert.equal(watcherStopTone('turn_limit'), 'err');
   assert.equal(watcherStopTone('activity'), 'warn');
   assert.equal(watcherStopTone('cancelled'), 'warn');
+
+  const idle = watcherStickerSummary([{ enabled: true }, { enabled: false }]);
+  assert.equal(idle.total, 2);
+  assert.equal(idle.enabled, 1);
+  assert.equal(idle.tone, 'ok');
+  assert.equal(idle.active, false);
+  assert.equal(idle.alert, false);
+  const running = watcherStickerSummary([
+    { enabled: true, countdown: { watcherId: 'w1', state: 'running', remainingSeconds: 5 } },
+  ]);
+  assert.equal(running.tone, 'active');
+  assert.equal(running.active, true);
+  const halted = watcherStickerSummary([
+    { enabled: true, stop: { reason: 'halt', message: 'failed', at: '' } },
+  ]);
+  assert.equal(halted.tone, 'err');
+  assert.equal(halted.alert, true);
+  const warned = watcherStickerSummary([
+    { enabled: true, stop: { reason: 'cancelled', message: 'stopped', at: '' } },
+  ]);
+  assert.equal(warned.tone, 'ok');
+  assert.equal(warned.alert, false);
+  assert.equal(watcherStickerSummary([]).tone, 'idle');
+
+  assert.equal(
+    watcherRunNotice('Auditor', {
+      ok: true,
+      verdict: 'nudge',
+      rationale: 'One warning worth a look.',
+      findings: [],
+    }),
+    'Ran Auditor: Nudge \u2014 One warning worth a look.'
+  );
+  const failed = watcherRunNotice('Auditor', {
+    ok: true,
+    verdict: 'halt',
+    rationale: "Watcher turn ended with `error`; halted for safety.",
+    findings: [
+      {
+        key: 'failure',
+        severity: 'error',
+        title: 'Watcher turn did not finish cleanly',
+        detail: 'All models exhausted: 1 route checked (1 rate-limited or on cooldown).',
+      },
+    ],
+  });
+  assert.ok(failed.includes('Watcher turn ended with `error`'));
+  assert.ok(failed.includes('All models exhausted'));
+  const alreadyExplained = watcherRunNotice('Auditor', {
+    ok: true,
+    verdict: 'halt',
+    rationale: 'Provider said All models exhausted',
+    findings: [
+      { key: 'failure', severity: 'error', title: 'x', detail: 'All models exhausted' },
+    ],
+  });
+  assert.equal(alreadyExplained, 'Ran Auditor: Halt \u2014 Provider said All models exhausted.');
 });
 
 test('watcher API drops malformed rows and keeps scope routes', async () => {
@@ -7135,8 +7194,11 @@ test('watcher editor dirty state tracks real edits and ignores whitespace/order 
   assert.equal(payload.countdownSeconds, 0);
   assert.equal(payload.maxConsecutiveTurns, 1);
   assert.deepEqual(payload.allowedTools, ['goal.list']);
-  assert.equal('model' in payload, false);
+  assert.equal(payload.model, '');
   assert.equal(payload.thinking, 'high');
+  const inherited = watcherDraftPayload({ ...fresh, name: 'Inherited', model: '', thinking: '  ' });
+  assert.equal(inherited.model, '');
+  assert.equal(inherited.thinking, '', 'empty overrides are sent so edits can clear them');
 });
 
 test('composer model rows strip a redundant Free suffix while keeping raw search text', () => {

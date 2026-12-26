@@ -3124,13 +3124,16 @@ pub struct StopView { reason, message, at }
   `open_findings(project_scope_id, watcher_id, finding_key PK)`. Scope state and
   findings are deleted with the project; profiles stay.
 - Methods: `create_watcher_profile` (empty id -> `wat_<hex>`), `list_watcher_profiles`,
-  `get_watcher_profile`, `update_watcher_profile` (COALESCE fields),
+  `get_watcher_profile`, `update_watcher_profile` (nullable COALESCE fields; a present empty
+  `model` or `thinking` clears that override to `NULL`, while `None` leaves it unchanged),
   `delete_watcher_profile`, `set_watcher_scope_enabled`,
   `reset_watcher_scope_state`, `list_watcher_scope_states`, `get_watcher_scope_state`,
   `upsert_open_findings` (by key, reopens), `list_open_findings` (open only, optional
   watcher filter), `resolve_open_finding`; schema 29 also
   `set_assistant_origin(session_id, seq, origin)`.
-- HTTP: `GET|POST /api/watchers`, `PUT|DELETE /api/watchers/{id}`,
+- HTTP: `GET|POST /api/watchers` (create normalizes blank `model`/`thinking` to absent),
+  `PUT|DELETE /api/watchers/{id}` (a present blank `model`/`thinking` clears the saved
+  override; an absent field is preserved),
   `GET /api/scopes/{id}/watchers` (`{ watchers: [{ profile, enabled, lastSessionId?,
   consecutiveTurns, lastFinding?, countdown?, stop? }] }`), where
   `countdown = { watcherId, state: "running" | "paused", remainingSeconds, totalSeconds,
@@ -3185,12 +3188,20 @@ pub struct StopView { reason, message, at }
   `stop` notice that wakes the human; resume, a successful manual run and reset clear it.
   Countdowns are ephemeral: a server restart leaves no automatic turn behind.
 - UI: watcher settings tab (profile CRUD, allowed-tools grid with mutating tools
-  locked, reset session) and a supervisor strip with Run check now, verdict/findings
-  loaded from `GET .../findings` so they survive reload, the `continue` verdict, and a
-  Stage action enabled only when a non-empty `nextPrompt` exists (`complete` and
-  `audit_only` never stage). The strip polls while open, renders the live countdown bar
-  with Pause/Resume, Cancel and Take over (Take over fills the composer), renders stop
-  notices, and pings `/assistant/activity` on composer focus/typing/send. Turns with a
+  locked, model picker over the Built-in provider catalog with an inherited
+  "assistant model" default, reasoning picker with an inherited default, "Use assistant
+  model" clearing both overrides, reset session) and a watcher sticker mounted beside
+  the assistant panel outside the drawer next to the tasks sticker. The sticker stays
+  visible when the panel is closed and expands to the live supervisor rows with Run
+  check now, verdict/findings loaded from `GET .../findings` so they survive reload,
+  the `continue` verdict, and a Stage action enabled only when a non-empty `nextPrompt`
+  exists (`complete` and `audit_only` never stage). It polls while mounted, renders the
+  live countdown bar with Pause/Resume, Cancel and Take over (Take over fills the
+  composer and reveals the panel), renders stop notices and finding details, and pings
+  `/assistant/activity` on composer focus/typing/send. The manual run notice keeps its
+  fail-closed headline and appends the first error finding detail when present, and
+  manual checks refresh the open panel's session tree. Tasks likewise live only in the
+  side tasks sticker, not in a duplicate panel above the composer. Turns with a
   `watcher:<id>` origin show a Watcher badge in the thread, and archived watcher turns
   merge into a live SSE placeholder once final.
 - Multi-watcher cycles and NDJSON watcher parity (Phase 5) remain the next phases;

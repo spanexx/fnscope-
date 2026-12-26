@@ -3,6 +3,7 @@ import { FolderOpen, FolderPlus, Inbox, Plus } from 'lucide-react';
 import { AiSettingsDialog } from './ai';
 import { AssistantActionsProvider, AssistantPanel, AssistantProvider, LiveOperatorHud } from './assistant';
 import TasksStickerDock from './assistant/TasksStickerDock';
+import WatcherStickerDock from './assistant/WatcherStickerDock';
 import { AnnotationsProvider } from './annotations/AnnotationsContext';
 import { buildScreenSnapshot } from './assistant/screenSnapshot';
 import type { AssistantMention } from './assistant';
@@ -3320,6 +3321,13 @@ function WorkspaceApp() {
       </>
       </AnnotationsProvider>
       {scope ? <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} /> : null}
+      {scope ? (
+        <WatcherStickerDock
+          panelOpen={assistantOpen}
+          panelWidth={ui.assistantWidth}
+          onOpenAssistant={openAssistant}
+        />
+      ) : null}
       </AssistantProvider>
     </AssistantActionsProvider>
   );
