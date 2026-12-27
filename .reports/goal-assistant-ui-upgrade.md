@@ -229,3 +229,20 @@ blueprint_inspect` -> 2 passed (new suppression test + fix test); `bash scripts/
 -> `CULTURE_OK`.
 Verdict: pass.
 Next: commit/push fix, rebuild/install Windows app from the branch via Desktop workflow.
+
+### 11 — 2026-12-27 (feedback fix shipped to Windows app)
+
+Action: committed `8c4e244` (`fix(assistant): restore docked stickers and de-duplicate issue
+triage`) and pushed to `feature/assistant-ui-upgrade`; dispatched Desktop workflow run
+`52170282125` (`publish=false`), which succeeded and produced artifacts for UI hash
+`c81d1fc1a4894c8e`; downloaded `desktop-windows-x64` (NSIS) and `cli-windows-x64`; closed the
+running desktop app, ran the NSIS installer silent (`NSIS_EXIT=0`, installed exe 22:00:04),
+installed the Windows CLI with `scripts/install-windows-cli.sh` (stamp `c81d1fc1a4894c8e`).
+Verification: `npm --prefix ui test` -> 231 pass; `npm --prefix ui run check` -> `UI_CHECK_OK`;
+`cargo test -p fnscope-server --lib blueprint_inspect` -> 2 pass; server lib full run ->
+500 passed, 1 failed (`runner::python::tests::bad_receiver_arguments_name_the_constructor_error`,
+environmental: "no Python 3 interpreter found" in WSL after restart; unrelated to these
+changes). Rebuilt the WSL CLI release from this tree (3m18s), copied it over `~/.local/bin/fnscope`,
+relaunched the installed desktop app (window "fnscope") and ran `bash scripts/check-surfaces.sh`
+-> `SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources
+c81d1fc1a4894c8e`.
