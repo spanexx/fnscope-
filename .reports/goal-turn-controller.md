@@ -76,3 +76,9 @@ Fix: Copied the clean lockfile build's `ui/dist/app.js` into the worktree; no so
 Verification: clean CI-equivalent build diff against worktree after fix is empty.
 Verdict: pass after fix
 Next: Commit refreshed bundle, push, rerun Desktop workflow, then reinstall desktop/CLI surfaces.
+
+### 9 — 2026-12-27T18:00
+Action: Committed refreshed `ui/dist/app.js` (`d1a4211`), pushed, and re-ran Desktop workflow run 52137416751. Downloaded `desktop-windows-x64` and `cli-windows-x64`; installed the NSIS desktop bundle over the per-user install and installed the Windows CLI with `scripts/install-windows-cli.sh`. Ran `cargo install --path crates/fnscope-cli --locked --force --root ~/.local` for the WSL CLI (after an earlier background install race left a stale binary, reinstalled and verified).
+Verification: Desktop run 52137416751 all package jobs succeeded; `bash scripts/check-surfaces.sh` -> `SURFACES_OK` (browser, WSL CLI, Windows CLI, Tauri desktop all `8f5043f08cd5fe50`); installed desktop started and `GET /api/health` reported `version: 0.20.0`, `ui_hash: 8f5043f08cd5fe50`, `assistant.configured: true`.
+Verdict: pass
+Next: User manual testing of the installed Tauri app; no merge/publish performed.
