@@ -13,7 +13,7 @@ Worktree: `fnscope-worktrees/fnscope/feature-assistant-ui-upgrade`, branch
 | Culture gate | `bash scripts/check-culture.sh` | `CULTURE_OK` |
 | Rust format | `cargo fmt --all -- --check` | pass |
 | Rust workspace tests | `cargo test --workspace -- --test-threads=1` | 1080 passed, 0 failed across 17 test binaries/doc-test targets (`EXIT=0`) |
-| Surface gate | `bash scripts/check-surfaces.sh` | browser, WSL CLI and Windows CLI `PASS` on `f631a016968d71f7`; Tauri desktop `FAIL` (installed exe carried concurrent branch stamp `8f5043f08cd5fe50`; needs integrated/merged rebuild — user-only gate) |
+| Surface gate | `bash scripts/check-surfaces.sh` | `SURFACES_OK` — browser, WSL CLI, Windows CLI and Tauri desktop all PASS on `f64ddd7f770caf1b` (commit `fbc07b7`, Desktop workflow run `52166214203`, NSIS `desktop-windows-x64` + `cli-windows-x64` artifacts installed) |
 
 ## New tests
 
@@ -68,6 +68,16 @@ deleted peer draft (real dangling draft edge).
   visible and the sticker bar `hidden`; docked panel at 519px showed header `Default` (no
   duplicate `project · project`) and the same flattened strip/composer/live strip; zero console
   errors.
+- Header feedback fix (`f64ddd7f770caf1b`): left title is a static label (no click, no caret),
+  duplicate `⋯` trigger removed, pill/popover radius changed from capsule/`xl` to 6px
+  (`rounded-lg`); verified in the live browser tab (title `DIV`, no `Assistant options` button,
+  computed radius `6px`); UI tests 230/230 and bundle rebuilt.
+- Windows app built/installed from this revision: commit `fbc07b7` pushed to
+  `feature/assistant-ui-upgrade`, `Desktop` workflow run `52166214203` succeeded
+  (`publish=false`), `desktop-windows-x64` NSIS installer exited 0, `cli-windows-x64` installed
+  with `scripts/install-windows-cli.sh`, WSL CLI updated from the matching release build, and
+  the reinstalled `fnscope-desktop.exe` launched. `bash scripts/check-surfaces.sh` ->
+  `SURFACES_OK` on `f64ddd7f770caf1b`.
 
 ## Decisions recorded under delegated authority
 
@@ -78,6 +88,6 @@ deleted peer draft (real dangling draft edge).
 
 ## Remaining user-only gates
 
-- Commit, push, PR/merge (per `AGENTS.md` agents never commit or merge). The Windows CLI and
-  Tauri desktop installs are rebuilt from merged CI artifacts; `scripts/check-surfaces.sh`
-  reports those installed binaries stale until that workflow runs.
+- PR merge, release blessing and cleanup (the branch is committed and pushed only because the
+  user asked to build and install the Windows app for this revision; no merge or release was
+  performed).

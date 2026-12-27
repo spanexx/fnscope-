@@ -191,4 +191,19 @@ Next: user asked "build and install windows app for my revision".
 Authorization: user request "build and install windows app for my revision"; recorded in GRILL
 header as a human-gate waiver limited to committing and pushing `feature/assistant-ui-upgrade`
 and dispatching the `Desktop` workflow with `publish=false`; no merge or release.
-Action: pending commit, push, workflow dispatch, artifact download and install.
+Action: committed 48 explicit paths as `fbc07b7` (`feat(assistant): upgrade stream UI and add
+Blueprint Issues modal`), pushed `feature/assistant-ui-upgrade` to origin, dispatched
+`gh workflow run Desktop --ref feature/assistant-ui-upgrade -f publish=false`.
+Verification: run `52166214203` succeeded (Windows x64 6m29s, Linux x64 4m01s, Windows CLI 3m06s);
+downloaded `desktop-windows-x64` (NSIS `fnscope_0.20.0_x64-setup.exe`, MSI) and
+`cli-windows-x64`; closed the running desktop app, ran the NSIS installer silent (`NSIS_EXIT=0`),
+installed the Windows CLI with `bash scripts/install-windows-cli.sh` (stamp
+`f64ddd7f770caf1b`), replaced the WSL CLI with the matching release binary, and relaunched the
+installed `fnscope-desktop.exe`. `bash scripts/check-surfaces.sh` ->
+`SURFACES_OK: browser, WSL CLI, Windows CLI and Tauri desktop all carry UI sources
+f64ddd7f770caf1b`.
+Verdict: pass.
+Failure class: none.
+Pivot: none.
+Next: stop temporary demo server on 4321, remove temp logs/artifacts; leave PR merge/release to
+the user.
