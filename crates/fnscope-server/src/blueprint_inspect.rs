@@ -35,19 +35,29 @@ pub struct InspectAnnotateOutcome {
 }
 
 /// Runs the five deterministic checks over the stored project state.
+///
+/// Issues already recorded by an active agent annotation note are suppressed
+/// so the modal never shows the same work twice (the issue plus the aggregate
+/// `annotations-active` row). Resolving/dismissing the note lets the issue
+/// return if the underlying problem is still there.
 pub fn inspect_scope(store: &Store, root: &Path, scope_id: &str) -> Result<BlueprintInspection> {
     let snapshot = store.blueprint_snapshot(root)?;
     let unreviewed = store
         .list_project_changes(root, true, 50)
         .map(|(_, changes)| changes.len())
         .unwrap_or(0);
+    let active_annotations = store
+        .list_annotations(root, Some("active"))
+        .unwrap_or_default();
     let active = store
         .annotation_counts(root)
         .map(|counts| counts.active)
-        .unwrap_or(0);
-    Ok(fnscope_core::inspect_blueprint(
-        &snapshot, unreviewed, active, scope_id,
-    ))
+        .unwrap_or(active_annotations.len());
+    let mut inspection = fnscope_core::inspect_blueprint(&snapshot, unreviewed, active, scope_id);
+    inspection
+        .issues
+        .retain(|issue| !has_active_issue_note(&active_annotations, issue));
+    Ok(inspection)
 }
 
 /// Splits `rule:a:b` into its three parts; a malformed id yields `None`.
@@ -303,8 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn inspect_scope_annotate_and_fix_share_one_issue_key() {
-        let project_root = temp_root("flow");
+    fn annotate_scope_suppresses_the_issue_and_surfaces_only_active_annotations() {
+        let project_root = temp_root("annotate");
         let store = Store::open(&project_root.join("fnscope.db")).expect("store");
         seed_dangling_project(&store, &project_root);
 
@@ -316,7 +326,8 @@ mod tests {
         );
         let selected = vec!["draft-edge-dangling:dfn_load:fse_bad".to_owned()];
 
-        // Annotations: agent-authored, anchored after the draft's step, idempotent.
+        // Annotations: agent-authored, anchored after the draft's step; the
+        // annotated issue leaves the list and only `annotations-active` remains.
         let annotated =
             annotate_scope(&store, &project_root, "scope_demo", &selected).expect("annotate");
         assert_eq!(annotated.annotations.len(), 1);
@@ -331,16 +342,42 @@ mod tests {
             note.anchor.as_ref().and_then(|a| a.after_step.as_deref()),
             Some("stp_1")
         );
-        let again = annotate_scope(&store, &project_root, "scope_demo", &selected).expect("again");
-        assert!(again.annotations.is_empty());
-        assert_eq!(again.skipped, selected);
-        assert!(again
+        let after: Vec<&str> = annotated
             .inspection
             .issues
             .iter()
-            .any(|issue| issue.id == "annotations-active"));
+            .map(|issue| issue.id.as_str())
+            .collect();
+        assert_eq!(after, vec!["annotations-active"], "{after:?}");
+        assert_eq!(annotated.inspection.active_annotations, 1);
 
-        // The fix prunes the dangling edge and the refreshed inspection is clean of it.
+        // Re-annotating the hidden issue is a clean skip, not a duplicate note.
+        let again = annotate_scope(&store, &project_root, "scope_demo", &selected).expect("again");
+        assert!(again.annotations.is_empty());
+        assert_eq!(again.skipped, selected);
+
+        // Once the human resolves the note, the still-broken issue returns.
+        store
+            .set_annotation_status(&project_root, &note.id, "resolved", Some("user"))
+            .expect("resolve note");
+        let returned = inspect_scope(&store, &project_root, "scope_demo").expect("inspect again");
+        assert!(returned
+            .issues
+            .iter()
+            .any(|issue| issue.id == "draft-edge-dangling:dfn_load:fse_bad"));
+        assert!(!returned
+            .issues
+            .iter()
+            .any(|issue| issue.id == "annotations-active"));
+    }
+
+    #[test]
+    fn fix_scope_prunes_the_dangling_edge_and_skips_a_second_time() {
+        let project_root = temp_root("fix");
+        let store = Store::open(&project_root.join("fnscope.db")).expect("store");
+        seed_dangling_project(&store, &project_root);
+        let selected = vec!["draft-edge-dangling:dfn_load:fse_bad".to_owned()];
+
         let fixed = fix_scope(&store, &project_root, "scope_demo", &selected).expect("fix");
         assert_eq!(fixed.applied, selected);
         assert!(fixed.skipped.is_empty());
@@ -354,7 +391,6 @@ mod tests {
             .expect("draft")
             .expect("exists");
         assert!(draft.edges.is_empty());
-        // A second fix finds nothing left to repair and skips cleanly.
         let second = fix_scope(&store, &project_root, "scope_demo", &selected).expect("second");
         assert!(second.applied.is_empty());
         assert_eq!(second.skipped, selected);

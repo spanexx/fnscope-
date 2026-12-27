@@ -2860,9 +2860,7 @@ function WorkspaceApp() {
 
   const inlineAssistantStickers =
     PANEL_WINDOW === 'assistant' ||
-    (!PANEL_WINDOW &&
-      (panels.assistant.mode === 'floating' ||
-        (panels.assistant.mode === 'docked' && assistantOpen))) ? (
+    (!PANEL_WINDOW && panels.assistant.mode === 'floating') ? (
       <>
         <TasksStickerDock inline panelOpen panelWidth={ui.assistantWidth} />
         <WatcherStickerDock
@@ -3392,7 +3390,7 @@ function WorkspaceApp() {
       ) : null}
       </>
       </AnnotationsProvider>
-      {!PANEL_WINDOW && scope && panels.assistant.mode === 'docked' && !assistantOpen ? (
+      {!PANEL_WINDOW && scope && panels.assistant.mode === 'docked' ? (
         <>
           <TasksStickerDock panelOpen={assistantOpen} panelWidth={ui.assistantWidth} />
           <WatcherStickerDock

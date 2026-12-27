@@ -7799,7 +7799,7 @@ test('sticker placement keeps edge geometry outside and inline geometry inside p
   const inline = stickerPlacementLayout({ inline: true, panelOpen: true, panelWidth: 320 });
   assert.equal(inline.placement, 'inline');
   assert.match(inline.rootClass, /flex-row-reverse/);
-  assert.equal(inline.panelClass, 'ml-1');
+  assert.match(inline.panelClass, /absolute left-0 top-full/);
   assert.match(inline.buttonClass, /rounded-r-md/);
   assert.equal(inline.style, undefined);
 
@@ -8681,4 +8681,43 @@ test('assistant stream renders grouped file cards, token diffs, search, shell fa
   assert.equal(html.includes('Edit applied successfully.'), false);
   assert.equal(html.includes('Wrote file successfully.'), false);
   assert.equal(html.includes('Run  read'), false);
+});
+test('generateCode edit cards skip unchanged and blocked files', () => {
+  const events = [
+    { seq: 1, kind: 'ActionProposed', callId: 'g1', payload: { tool: 'workspace.generateCode', args: { dryRun: false } }, createdAt: '2026-12-27T12:00:01Z' },
+    { seq: 2, kind: 'ActionStarted', callId: 'g1', payload: { label: 'Generate  files' }, createdAt: '2026-12-27T12:00:02Z' },
+    {
+      seq: 3,
+      kind: 'Observation',
+      callId: 'g1',
+      payload: {
+        ok: true,
+        summary: 'wrote 7 file(s) and rescanned',
+        durationMs: 120,
+        output: JSON.stringify({
+          dryRun: false,
+          files: 7,
+          changes: [
+            { path: 'src/models.ts', action: 'unchanged', linesAdded: 0, linesRemoved: 0, diff: '' },
+            { path: 'src/event-stream/event-stream.ts', action: 'unchanged', linesAdded: 0, linesRemoved: 0, diff: '' },
+            { path: 'src/capital-contributions/capital-contributions.ts', action: 'blocked', linesAdded: 0, linesRemoved: 0, diff: '' },
+            {
+              path: 'src/verification/verification.ts',
+              action: 'updated',
+              created: false,
+              linesAdded: 20,
+              linesRemoved: 0,
+              diff: '+ export function verify() {}',
+            },
+          ],
+        }),
+      },
+      createdAt: '2026-12-27T12:00:03Z',
+    },
+  ];
+  const steps = scopeEventSteps(events);
+  const files = steps.flatMap((step) => step.files ?? (step.file ? [step.file] : []));
+  assert.equal(files.length, 1, 'unchanged/blocked generated files are not edits');
+  assert.equal(files[0].path, 'src/verification/verification.ts');
+  assert.equal(files[0].added, 20);
 });

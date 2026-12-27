@@ -207,3 +207,25 @@ Failure class: none.
 Pivot: none.
 Next: stop temporary demo server on 4321, remove temp logs/artifacts; leave PR merge/release to
 the user.
+
+### 10 — 2026-12-27 (post-install feedback fixes)
+
+Action:
+1. Docked TASKS/WATCHERS stickers restored to the panel-divider edge (not inside the panel);
+   floating inline sticker popovers now float absolutely so opening them never reflows/pushes
+   the transcript.
+2. `workspace.generateCode` only lists `created`/`updated` files in its `changes` payload and
+   marks `created`; the UI file-change parser drops unchanged rows (no diff, 0 counters, not
+   created), so a 7-file write lists only real edits.
+3. Server inspection suppresses issues already tracked by an active agent note (`Issue key:` in
+   body); creating an annotation replaces the duplicate issue row with the single
+   `annotations-active` row. Resolving/dismissing the note lets an unresolved issue return.
+4. Transcript bottom padding raised to `pb-5` and composer top padding to `pt-3` so the last
+   message/actions no longer sit against the composer card.
+Verification: `npm --prefix ui test` -> 231 pass (added generateCode unchanged-file test;
+sticker placement assertion updated to floating popover); `npm --prefix ui run check` ->
+`UI_CHECK_OK`; `bash ui/build.sh` -> new UI hash; `cargo test -p fnscope-server --lib
+blueprint_inspect` -> 2 passed (new suppression test + fix test); `bash scripts/check-culture.sh`
+-> `CULTURE_OK`.
+Verdict: pass.
+Next: commit/push fix, rebuild/install Windows app from the branch via Desktop workflow.

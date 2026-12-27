@@ -87,15 +87,19 @@ function startedAt(event: AgentEventView): number | undefined {
 function parseFileChange(value: Record<string, unknown>): ScopeFileChange | undefined {
   const path = text(value.path);
   const diff = text(value.diff);
-  if (!path || (!diff && value.linesAdded === undefined && value.created === undefined)) {
+  const added = Number(value.linesAdded ?? 0);
+  const removed = Number(value.linesRemoved ?? 0);
+  const created = value.created === true || value.isNew === true;
+  // Unchanged/blocked entries have no diff and no counters; never show them.
+  if (!path || (!diff && added === 0 && removed === 0 && !created)) {
     return undefined;
   }
   return {
     path,
-    added: Number(value.linesAdded ?? 0),
-    removed: Number(value.linesRemoved ?? 0),
+    added: Number.isFinite(added) ? added : 0,
+    removed: Number.isFinite(removed) ? removed : 0,
     diff,
-    ...(value.created === true || value.isNew === true ? { created: true } : {}),
+    ...(created ? { created: true } : {}),
   };
 }
 

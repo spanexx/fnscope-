@@ -171,9 +171,12 @@ impl Tool for GenerateTool {
                 return ToolResult::failed(format!("wrote files, but rescan failed: {error}"))
             }
         };
+        // Only real writes belong in the UI edit card; unchanged/blocked files
+        // have no diff and would otherwise pad the card with empty rows.
         let changes: Vec<Value> = plan
             .files
             .iter()
+            .filter(|file| file.action == "created" || file.action == "updated")
             .map(|file| {
                 let added = file
                     .diff
@@ -188,6 +191,7 @@ impl Tool for GenerateTool {
                 json!({
                     "path": file.path,
                     "action": file.action,
+                    "created": file.action == "created",
                     "linesAdded": added,
                     "linesRemoved": removed,
                     "diff": file.diff,

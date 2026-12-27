@@ -1109,7 +1109,7 @@ export default function AssistantPanel({
         ref={listRef}
         onScroll={handleListScroll}
         data-thread-scroll
-        className="min-h-[120px] flex-1 overflow-y-auto px-3 py-3"
+        className="min-h-[120px] flex-1 overflow-y-auto px-3 pb-5 pt-3"
         aria-live="polite"
       >
         <div ref={contentRef} className="assistant-col space-y-3">
@@ -1416,7 +1416,7 @@ export default function AssistantPanel({
           </div>
         ) : null}
 
-        <div className="pb-2 pt-1.5">
+        <div className="pb-3 pt-3">
           {sessionIsReadOnly(viewingSession) ? (
             <div
               data-session-readonly
