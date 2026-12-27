@@ -92,3 +92,9 @@ Docs: contract §53, PRD-TRD, IMPL, drift D-94.
 Verification: `cargo fmt --all -- --check` -> pass; `cargo test -p fnscope-server --lib -- --test-threads=1` -> 509 passed, 0 failed.
 Verdict: pass
 Next: Commit/push fix, rerun Desktop workflow, reinstall WSL CLI, Windows CLI and desktop, restart desktop, rerun surface gate.
+
+### 11 — 2026-12-27T20:25
+Action: Committed `dcc1a99`, pushed, Desktop workflow run 52158314745 passed all package jobs, reinstalled WSL CLI, Windows CLI and NSIS desktop; closed the old desktop process and stale OpenCode sidecars, restarted the new desktop.
+Verification: `gh run watch 52158314745` -> Windows CLI, Linux x64 and Windows x64 green; `bash scripts/check-surfaces.sh` -> `SURFACES_OK`; new desktop `GET /api/health` -> `0.20.0`, `ui_hash: 8f5043f08cd5fe50`, `assistant.configured: true`; `GET /api/scopes/project-aa4316ec85a1a5c7/assistant/status` -> no active or queued turn. Stale provider-retry sidecars removed; only the new desktop process remains.
+Verdict: pass
+Next: User retest of multi-message turns and watcher sessions; note the restarted workspace currently lists Hospitality only, so `test2` must be reopened from the UI if it was removed from the stored workspace.
