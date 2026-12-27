@@ -61,14 +61,8 @@ jobs:
             os: windows-latest
             bundles: msi,nsis
             artifact: desktop-windows-x64
-          - name: macOS Intel
-            os: macos-15-intel
-            bundles: dmg
-            artifact: desktop-macos-x64
-          - name: macOS Apple Silicon
-            os: macos-15
-            bundles: dmg
-            artifact: desktop-macos-arm64
+          # macOS bundles are temporarily disabled while hosted macOS runners
+          # are unavailable; restore these entries when capacity returns.
     steps:
       - uses: actions/checkout@v4
 
