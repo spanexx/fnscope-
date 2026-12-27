@@ -1651,6 +1651,11 @@ the same shape. Invalid ceiling/mode → 400.
 Existing `ok`, `answer`, `error`, `context` and status codes are unchanged. Wave 4 (§42) removed
 the active `actions` response field; historical archives still expose `actions` on message rows.
 
+`POST /api/scopes/{id}/assistant` returns `409 Conflict` (JSON `AssistantResponse` with `ok:false`)
+when another assistant turn is already in flight for that project's `main` session, before
+persisting or calling the model. A late `session.idle` from a prior aborted turn is ignored until
+the current turn reports busy, creates an assistant message or finishes.
+
 `POST /api/scopes/{id}/assistant/cancel` — cancels every live agent turn whose project root
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
 unknown or invalid scope is a 404 with the usual error body. The controller checks its
@@ -3081,7 +3086,9 @@ pub fn update_agent_session(&self, project_scope_id: &str, id: &str,
   `s<assistantSeq>`).
 - HTTP: `GET /api/scopes/{id}/sessions` -> `{ sessions: AgentSessionView[] }`;
   `GET /api/scopes/{id}/sessions/{session_id}/events` -> the `ScopeEventsResponse`
-  projection of that session's event scope (404 unknown).
+  projection of that session's event scope (404 unknown). Optional `?scopeId=s<N>`
+  selects an earlier archived turn scope in the same owner session, and `?after=<seq>`
+  returns events newer than that seq.
 - `AssistantRequest.targetSessionId?: String`: a `read_only` (subagent) or
   `supervised` (watcher) target returns HTTP 403 `{ok:false,error}`; unknown 404;
   interactive main proceeds. This enforces read-only on the server, not only the UI.
@@ -3162,7 +3169,11 @@ pub struct StopView { reason, message, at }
   `messages` is `[]` when no session exists yet, and an unknown watcher is 404.
   `scoped_agent_session_events` resolves the target assistant session from the session
   row's `owner_key` (`main`, `watcher:<id>`, `subagent:<id>`) before loading events for
-  its `event_scope_id`.
+  its `event_scope_id`; `?scopeId=s<N>` loads an earlier turn's scope in that owner
+  session so the watcher viewer can show every archived message with its own trace.
+- The assistant panel renders a watcher session from the owner transcript
+  (`hydrateWatcherTurns`), attaching each assistant message's `s<seq>` events and
+  treating terminal messages/sessions as sealed rather than live working scopes.
 - `POST /api/scopes/{id}/watchers/{watcher_id}/chat` `{ message }` runs one bounded
   read-only human chat turn in the watcher's own persistent `watcher:<id>` session (same
   engine selection, plan/limited read-only policy, allowlist, tool mode and transcript)

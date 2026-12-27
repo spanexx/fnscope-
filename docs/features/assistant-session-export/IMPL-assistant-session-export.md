@@ -24,7 +24,8 @@
 - Add a local menu with Markdown and JSON items, outside-click/Escape close and a disabled state
   when `turns.length === 0`.
 - Build the payload with the current scope, turns, mode, access, focus and session id.
-- Download with a `Blob` and temporary anchor; no server route.
+- Refresh the raw archive with the existing session GET, merge it losslessly with live turns,
+  then download with a `Blob` and temporary anchor; no new server route.
 - Validate: `bash ui/build.sh`, `node ui/scripts/check-ui.mjs`, `npm test`.
 
 ## Phase 4 — docs and gates

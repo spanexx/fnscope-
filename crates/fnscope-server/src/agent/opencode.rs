@@ -3426,6 +3426,67 @@ fn handle_permission_event(
     }
 }
 
+/// Reads the OpenCode session id carried by a session-scoped event.
+fn sse_event_session_id(event: &Value) -> Option<&str> {
+    let properties = event.get("properties")?;
+    properties
+        .get("sessionID")
+        .or_else(|| properties.pointer("/info/sessionID"))
+        .or_else(|| properties.pointer("/part/sessionID"))
+        .and_then(Value::as_str)
+}
+
+/// The `/event` stream is global, so only status/idle/error rows for this turn count.
+fn sse_event_belongs_to_session(event: &Value, session_id: &str) -> bool {
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(
+        event_type,
+        "session.status" | "session.idle" | "session.error"
+    ) {
+        return true;
+    }
+    sse_event_session_id(event).is_none_or(|id| id == session_id)
+}
+
+/// True once this turn has produced activity, so a stale idle event cannot seal it empty.
+fn idle_event_can_finish(saw_busy: bool, has_new_assistant: bool, looks_complete: bool) -> bool {
+    saw_busy || has_new_assistant || looks_complete
+}
+
+/// Decides when polling proves a turn is over even though `session.idle` was missed.
+///
+/// With live SSE require two consecutive idle polls and no running tools so a
+/// transient gap between steps cannot seal the scope early. Without SSE keep the
+/// historical immediate fallback.
+fn poll_idle_completion_reason(
+    sse_alive: bool,
+    busy: bool,
+    saw_busy: bool,
+    looks_complete: bool,
+    no_running_tools: bool,
+    idle_reply_ready: bool,
+    idle_polls: u32,
+) -> Option<&'static str> {
+    if busy {
+        return None;
+    }
+    let ready = if sse_alive {
+        idle_polls >= 2 && no_running_tools && (saw_busy || looks_complete || idle_reply_ready)
+    } else {
+        saw_busy || looks_complete || idle_reply_ready
+    };
+    if !ready {
+        return None;
+    }
+    Some(if saw_busy {
+        "session_idle"
+    } else if looks_complete {
+        "looks_complete"
+    } else {
+        "idle_with_reply"
+    })
+}
+
 /// Applies one SSE event: status/idle flags, permission bridge, or canonical translation.
 #[allow(clippy::too_many_arguments)]
 fn handle_sse_event(
@@ -3443,6 +3504,15 @@ fn handle_sse_event(
     tracer: Option<&Tracer>,
 ) {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if !sse_event_belongs_to_session(event, session_id) {
+        trace_record(
+            tracer,
+            "sse.ignored",
+            format!("{event_type} for another session"),
+            None,
+        );
+        return;
+    }
     match event_type {
         "session.status" => {
             let status = event
@@ -3662,6 +3732,7 @@ fn run_sidecar_turn(
     let deadline = Instant::now() + TURN_TIMEOUT;
     let mut saw_busy = false;
     let mut idle_seen = false;
+    let mut idle_polls = 0u32;
     let mut first_assistant_seen: Option<Instant> = None;
     let mut poll_count = 0u32;
     let mut last_fingerprint = String::new();
@@ -3769,22 +3840,30 @@ fn run_sidecar_turn(
             std::thread::sleep(Duration::from_millis(40));
         }
 
-        // The idle event is authoritative for completion, but reconcile messages first
-        // so the final assistant text and todos are complete before sealing.
+        // The idle event is authoritative once this turn actually started; a late
+        // idle from the previous aborted turn must not seal an empty new turn.
         if idle_seen {
-            if let Ok(messages) = client.messages(&session_id) {
-                state.observe_messages(&messages, emitter);
+            if idle_event_can_finish(saw_busy, state.has_new_assistant(), state.looks_complete()) {
+                if let Ok(messages) = client.messages(&session_id) {
+                    state.observe_messages(&messages, emitter);
+                }
+                if let Ok(todos) = client.todos(&session_id) {
+                    state.observe_todos(&todos, emitter);
+                }
+                trace(
+                    "turn.idle_event",
+                    format!("session.idle after {}ms", started.elapsed().as_millis()),
+                    None,
+                );
+                end_reason = "session_idle";
+                break;
             }
-            if let Ok(todos) = client.todos(&session_id) {
-                state.observe_todos(&todos, emitter);
-            }
+            idle_seen = false;
             trace(
-                "turn.idle_event",
-                format!("session.idle after {}ms", started.elapsed().as_millis()),
+                "turn.idle_ignored",
+                "ignored idle before this turn produced activity".to_owned(),
                 None,
             );
-            end_reason = "session_idle";
-            break;
         }
 
         // Polling is throttled reconciliation while SSE works, and the primary loop on fallback.
@@ -3858,22 +3937,31 @@ fn run_sidecar_turn(
             }
             if busy {
                 saw_busy = true;
-            } else if !sse_alive
-                && (saw_busy
-                    || state.looks_complete()
-                    || (state.has_new_assistant()
-                        && state.no_running_tools()
-                        && first_assistant_seen
-                            .is_some_and(|seen| seen.elapsed() >= Duration::from_millis(800))))
-            {
-                end_reason = if saw_busy {
-                    "session_idle"
-                } else if state.looks_complete() {
-                    "looks_complete"
-                } else {
-                    "idle_with_reply"
-                };
-                break;
+                idle_polls = 0;
+            } else {
+                idle_polls = idle_polls.saturating_add(1);
+                let idle_reply_ready = state.has_new_assistant()
+                    && state.no_running_tools()
+                    && !state.final_answer().trim().is_empty()
+                    && first_assistant_seen
+                        .is_some_and(|seen| seen.elapsed() >= Duration::from_millis(800));
+                if let Some(reason) = poll_idle_completion_reason(
+                    sse_alive,
+                    busy,
+                    saw_busy,
+                    state.looks_complete(),
+                    state.no_running_tools(),
+                    idle_reply_ready,
+                    idle_polls,
+                ) {
+                    trace(
+                        "turn.idle_poll",
+                        format!("poll proved idle after {idle_polls} checks"),
+                        None,
+                    );
+                    end_reason = reason;
+                    break;
+                }
             }
         }
     }
@@ -3883,13 +3971,14 @@ fn run_sidecar_turn(
     trace(
         "turn.polls",
         format!(
-            "polls={poll_count} sawBusy={saw_busy} sse={sse_alive} end={end_reason} elapsedMs={}",
+            "polls={poll_count} sawBusy={saw_busy} sse={sse_alive} idlePolls={idle_polls} end={end_reason} elapsedMs={}",
             started.elapsed().as_millis()
         ),
         Some(json!({
             "polls": poll_count,
             "sawBusy": saw_busy,
             "sse": sse_alive,
+            "idlePolls": idle_polls,
             "endReason": end_reason,
             "elapsedMs": started.elapsed().as_millis(),
         })),
@@ -4271,6 +4360,78 @@ mod tests {
         assert_eq!(body["parts"][0]["text"], "User request");
         let default = sidecar_prompt_body("x", "build", "build", None, Some("default"), "mcp");
         assert!(default.get("variant").is_none());
+    }
+
+    #[test]
+    fn sse_session_events_ignore_other_sessions() {
+        let status = json!({
+            "type": "session.status",
+            "properties": { "sessionID": "ses_child", "status": { "type": "idle" } }
+        });
+        assert!(sse_event_belongs_to_session(
+            &json!({
+                "type": "session.status",
+                "properties": { "sessionID": "ses_parent", "status": { "type": "busy" } }
+            }),
+            "ses_parent"
+        ));
+        assert!(sse_event_belongs_to_session(
+            &json!({ "type": "session.idle", "properties": {} }),
+            "ses_parent"
+        ));
+        assert!(!sse_event_belongs_to_session(&status, "ses_parent"));
+        assert!(!sse_event_belongs_to_session(
+            &json!({ "type": "session.idle", "properties": { "sessionID": "ses_child" } }),
+            "ses_parent"
+        ));
+        assert!(sse_event_belongs_to_session(
+            &json!({ "type": "message.updated", "properties": { "sessionID": "ses_child" } }),
+            "ses_parent"
+        ));
+    }
+
+    #[test]
+    fn stale_idle_needs_activity_before_sealing() {
+        assert!(!idle_event_can_finish(false, false, false));
+        assert!(idle_event_can_finish(true, false, false));
+        assert!(idle_event_can_finish(false, true, false));
+        assert!(idle_event_can_finish(false, false, true));
+    }
+
+    #[test]
+    fn poll_fallback_finishes_idle_turns_with_live_sse() {
+        assert_eq!(
+            poll_idle_completion_reason(true, false, true, false, false, false, 2),
+            None,
+            "running tools keep the turn open"
+        );
+        assert_eq!(
+            poll_idle_completion_reason(true, false, true, false, true, false, 1),
+            None,
+            "one idle sample is not enough"
+        );
+        assert_eq!(
+            poll_idle_completion_reason(true, false, true, false, true, false, 2),
+            Some("session_idle")
+        );
+        assert_eq!(
+            poll_idle_completion_reason(true, false, false, true, true, false, 2),
+            Some("looks_complete")
+        );
+        assert_eq!(
+            poll_idle_completion_reason(true, false, false, false, true, true, 2),
+            Some("idle_with_reply")
+        );
+        assert_eq!(
+            poll_idle_completion_reason(false, false, true, false, false, false, 1),
+            Some("session_idle"),
+            "poll-only fallback keeps its historical behavior"
+        );
+        assert_eq!(
+            poll_idle_completion_reason(true, true, true, true, true, true, 5),
+            None,
+            "a busy poll resets idle completion"
+        );
     }
 
     #[test]

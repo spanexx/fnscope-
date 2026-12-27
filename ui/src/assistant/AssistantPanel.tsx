@@ -39,9 +39,11 @@ import {
   fetchAgentSessionEvents,
   fetchAgentSessions,
   fetchAssistantEngine,
+  fetchAssistantSession,
   fetchScopeEvents,
   fetchScopeTrace,
   fetchScopeWatchers,
+  fetchWatcherSession,
   postAssistantActivity,
 } from '../api';
 import { terminalChipData, type ActionChipStatus } from './actions';
@@ -57,14 +59,22 @@ import {
   scopeGroups,
   type ScopeEventStep,
 } from './agentEvents';
-import { engineDisplayName, insertMessageRef, shortenSessionId } from './session';
+import {
+  engineDisplayName,
+  hydrateWatcherTurns,
+  insertMessageRef,
+  mergeArchiveForExport,
+  shortenSessionId,
+} from './session';
 import { toolModeBadge } from '../lib/toolMode';
 import {
   sessionBreadcrumb,
   sessionIsReadOnly,
+  sessionIsTerminal,
   sessionKindLabel,
   sessionSiblings,
   sessionStatusLabel,
+  sessionWatcherId,
 } from './sessionViewer';
 import { replyMetaItems, replyMetaTitle } from './replyMeta';
 import { watcherOriginLabel } from './watcher';
@@ -221,8 +231,16 @@ export default function AssistantPanel({
   /** Non-main session opened read-only in the thread area; null is the orchestrator. */
   const [viewingSessionId, setViewingSessionId] = useState<string | null>(null);
   const [sessionEvents, setSessionEvents] = useState<AgentEventView[]>([]);
+  /** Archived watcher transcript turns; non-watcher sessions leave this empty. */
+  const [sessionTurns, setSessionTurns] = useState<Turn[]>([]);
   const [sessionEventsLoading, setSessionEventsLoading] = useState(false);
   const [sessionEventsError, setSessionEventsError] = useState<string | null>(null);
+  /** Bumped when a watcher run finishes so an open transcript refetches. */
+  const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
+  /** The selected session row, when the list already contains its id. */
+  const viewingSession = viewingSessionId
+    ? sessions.find((row) => row.id === viewingSessionId)
+    : undefined;
   /** Watcher names for origin badges; the sticker outside the panel owns actions. */
   const [watcherNames, setWatcherNames] = useState<Record<string, string>>({});
   /** Throttle typing pings so keystrokes do not flood the activity route. */
@@ -339,7 +357,10 @@ export default function AssistantPanel({
     if (!open || !scope || scope.compatibility) return undefined;
     const refreshSessions = () => {
       fetchAgentSessions(scope)
-        .then((rows) => setSessions(rows))
+        .then((rows) => {
+          setSessions(rows);
+          setSessionRefreshKey((key) => key + 1);
+        })
         .catch(() => undefined);
     };
     window.addEventListener('fnscope:watcher-run', refreshSessions);
@@ -347,32 +368,96 @@ export default function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, scopeId]);
 
-  // A selected session reads through the same event projection as a turn scope.
+  // A selected session reads through the same event projection as a turn scope;
+  // watcher sessions load their complete archived transcript plus each turn trace.
   useEffect(() => {
     if (!open || !scope || scope.compatibility || !viewingSessionId) {
       setSessionEvents([]);
+      setSessionTurns([]);
       setSessionEventsError(null);
       setSessionEventsLoading(false);
       return undefined;
     }
     const controller = new AbortController();
+    const watcherId = sessionWatcherId(viewingSession);
     setSessionEventsLoading(true);
     setSessionEventsError(null);
-    fetchAgentSessionEvents(scope, viewingSessionId, controller.signal)
-      .then((response) => {
-        if (!controller.signal.aborted) setSessionEvents(response.events);
-      })
-      .catch((caught: unknown) => {
-        if (controller.signal.aborted) return;
-        setSessionEvents([]);
-        setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setSessionEventsLoading(false);
-      });
+    if (watcherId) {
+      setSessionEvents([]);
+      setSessionTurns([]);
+      const sessionId = viewingSessionId;
+      fetchWatcherSession(scope, watcherId, controller.signal)
+        .then(async (payload) => {
+          const turns = hydrateWatcherTurns(payload).map((turn, index) => ({
+            ...turn,
+            id: -(index + 1),
+          }));
+          const archived = turns.filter(
+            (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
+          );
+          const entries = await Promise.all(
+            archived.map(async (turn) => {
+              const seq = turn.seq as number;
+              try {
+                const events = await fetchAgentSessionEvents(
+                  scope,
+                  sessionId,
+                  controller.signal,
+                  { scopeId: `s${seq}` }
+                );
+                return [seq, events.events] as const;
+              } catch {
+                // A missing per-turn trace must not hide the archived transcript.
+                return null;
+              }
+            })
+          );
+          if (controller.signal.aborted) return;
+          const bySeq = new Map<number, AgentEventView[]>();
+          for (const entry of entries) {
+            if (entry) bySeq.set(entry[0], entry[1]);
+          }
+          setSessionTurns(
+            turns.map((turn) => {
+              if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+              const events = bySeq.get(turn.seq);
+              return events ? { ...turn, events } : turn;
+            })
+          );
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted) return;
+          setSessionTurns([]);
+          setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSessionEventsLoading(false);
+        });
+    } else {
+      setSessionTurns([]);
+      fetchAgentSessionEvents(scope, viewingSessionId, controller.signal)
+        .then((response) => {
+          if (!controller.signal.aborted) setSessionEvents(response.events);
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted) return;
+          setSessionEvents([]);
+          setSessionEventsError(caught instanceof Error ? caught.message : String(caught));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSessionEventsLoading(false);
+        });
+    }
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, scopeId, viewingSessionId]);
+  }, [
+    open,
+    scopeId,
+    viewingSessionId,
+    viewingSession?.sessionKind,
+    viewingSession?.ownerKey,
+    sessionRefreshKey,
+  ]);
 
   // Watcher names only feed origin badges in the thread; the sticker dock owns
   // live watcher state and actions outside the panel.
@@ -597,11 +682,9 @@ export default function AssistantPanel({
 
   const lastQuestion = [...turns].reverse().find((turn) => turn.role === 'user')?.content;
   const scopes = useMemo(() => executionScopes(turns), [turns]);
+  const watcherScopes = useMemo(() => executionScopes(sessionTurns), [sessionTurns]);
   /** Only non-main rows get a pill; the orchestrator is the default view. */
   const nonMainSessions = sessions.filter((row) => row.sessionKind !== 'main');
-  const viewingSession = viewingSessionId
-    ? sessions.find((row) => row.id === viewingSessionId)
-    : undefined;
   const sessionSiblingRows = viewingSession
     ? sessionSiblings(sessions, viewingSession.id)
     : [];
@@ -653,13 +736,19 @@ export default function AssistantPanel({
             filePath: agentFocus.file ?? '',
           }
         : null;
-    // Refresh persisted rows first so a mid-stream or stalled turn exports
-    // everything SQLite already has, not just what SSE happened to deliver.
+    // Refresh the raw archive and persisted rows first so hidden history,
+    // empty placeholders and metadata export even if SSE missed them.
     let exportTurns = turns;
     const traces: Record<string, Awaited<ReturnType<typeof fetchScopeTrace>>> = {};
     if (!scope.compatibility) {
+      try {
+        const archive = await fetchAssistantSession(scope);
+        exportTurns = mergeArchiveForExport(archive, turns);
+      } catch {
+        // Export the local conversation if the archive refetch fails.
+      }
       exportTurns = await Promise.all(
-        turns.map(async (turn) => {
+        exportTurns.map(async (turn) => {
           if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
           const scopeId = `s${turn.seq}`;
           try {
@@ -1336,6 +1425,112 @@ export default function AssistantPanel({
     );
   };
 
+  /** One transcript turn, shared by the orchestrator thread and watcher viewer. */
+  const renderTurn = (turn: Turn, scopeMeta: ExecutionScopeMeta | undefined) => {
+    if (turn.role === 'user') {
+      return (
+        <div
+          key={turn.id}
+          data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+          className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[14.5px] leading-[1.55] text-ink [overflow-wrap:anywhere]${
+            flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
+          }`}
+        >
+          {watcherOriginLabel(turn.origin, watcherNames) ? (
+            <div className="mb-1">
+              <span
+                data-watcher-origin={turn.origin}
+                className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+              >
+                {watcherOriginLabel(turn.origin, watcherNames)}
+              </span>
+            </div>
+          ) : (
+            <span className="sr-only">You asked</span>
+          )}
+          {turn.replyTo ? (
+            <p
+              data-reply-ref={turn.replyTo.seq}
+              className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[11.5px] text-faint"
+            >
+              {'\u21b3'} Replying to #m{turn.replyTo.seq}
+              {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
+            </p>
+          ) : null}
+          <div className="flex min-w-0 items-start gap-2">
+            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {turn.content}
+            </p>
+            {typeof turn.seq === 'number' ? (
+              <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
+            ) : null}
+          </div>
+          {turn.mentions?.length ? (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {turn.mentions.map((entry) => (
+                <span
+                  key={`${entry.id}-${entry.seq}`}
+                  className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                >
+                  {entry.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {turn.viewport ? (
+            <span className="mt-1 inline-flex items-center gap-1 rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted">
+              <Camera className="h-2.5 w-2.5" aria-hidden="true" />
+              Viewport attached
+            </span>
+          ) : null}
+          {renderMessageActions(turn)}
+        </div>
+      );
+    }
+    // The scope carries the live trace; an empty reply bubble under a
+    // working scope is noise, so the message card appears with its text.
+    const hasReply = showsReplyBubble(turn.content);
+    return (
+      <React.Fragment key={turn.id}>
+        {scopeMeta ? renderScope(turn, scopeMeta) : null}
+        {hasReply ? (
+          <div
+            data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
+            className={`group mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
+          >
+            <div className="mb-1 flex min-w-0 items-center gap-1.5">
+              <OperatorMark size={12} className="shrink-0 text-accent" />
+              {watcherOriginLabel(turn.origin, watcherNames) ? (
+                <span
+                  data-watcher-origin={turn.origin}
+                  className="min-w-0 truncate rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
+                  title={watcherOriginLabel(turn.origin, watcherNames) ?? undefined}
+                >
+                  {watcherOriginLabel(turn.origin, watcherNames)}
+                </span>
+              ) : null}
+              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                {renderSeqRef(turn)}
+                {turn.context && (turn.context.callers > 0 || turn.context.steps > 0) ? (
+                  <span
+                    className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
+                    title={assistantContextLine(turn.context)}
+                  >
+                    {assistantContextBadge(turn.context)}
+                  </span>
+                ) : null}
+              </span>
+            </div>
+            <div className="assistant-markdown min-w-0 break-words">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
+            </div>
+            {turn.status !== 'streaming' ? renderMessageActions(turn) : null}
+          </div>
+        ) : null}
+      </React.Fragment>
+    );
+  };
+
   if (!open || !scope) return null;
 
   return (
@@ -1665,7 +1860,7 @@ export default function AssistantPanel({
               {sessionEventsLoading ? (
                 <p className="flex items-center gap-2 px-1 text-[11.5px] text-muted">
                   <Loader2 className="h-3 w-3 animate-spin text-accent" aria-hidden="true" />
-                  Reading session events…
+                  Reading session…
                 </p>
               ) : sessionEventsError ? (
                 <p
@@ -1674,10 +1869,29 @@ export default function AssistantPanel({
                 >
                   {sessionEventsError}
                 </p>
+              ) : sessionWatcherId(viewingSession) ? (
+                sessionTurns.length ? (
+                  <div
+                    data-watcher-session-transcript={viewingSession.id}
+                    className="min-w-0"
+                  >
+                    {sessionTurns.map((turn) =>
+                      renderTurn(turn, watcherScopes.get(turn.id))
+                    )}
+                  </div>
+                ) : (
+                  <p className="px-1 text-[11.5px] text-faint">
+                    No messages recorded for this watcher yet.
+                  </p>
+                )
               ) : sessionEvents.length ? (
                 renderScope(
                   { id: -1, role: 'assistant', content: '', events: sessionEvents },
-                  executionScopeEventMeta(sessionEvents, viewingSession.eventScopeId || 's1')
+                  executionScopeEventMeta(
+                    sessionEvents,
+                    viewingSession.eventScopeId || 's1',
+                    sessionIsTerminal(viewingSession.status)
+                  )
                 )
               ) : (
                 <p className="px-1 text-[11.5px] text-faint">
@@ -1720,113 +1934,7 @@ export default function AssistantPanel({
             </p>
           ) : null}
 
-          {turns.map((turn) =>
-            turn.role === 'user' ? (
-              <div
-                key={turn.id}
-                data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                className={`ml-auto min-w-0 max-w-[85%] rounded-xl border border-line bg-raised/70 px-3 py-2 text-[14.5px] leading-[1.55] text-ink [overflow-wrap:anywhere]${
-                  flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''
-                }`}
-              >
-                {watcherOriginLabel(turn.origin, watcherNames) ? (
-                  <div className="mb-1">
-                    <span
-                      data-watcher-origin={turn.origin}
-                      className="inline-flex items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
-                    >
-                      {watcherOriginLabel(turn.origin, watcherNames)}
-                    </span>
-                  </div>
-                ) : (
-                  <span className="sr-only">You asked</span>
-                )}
-                {turn.replyTo ? (
-                  <p
-                    data-reply-ref={turn.replyTo.seq}
-                    className="mb-1 min-w-0 break-words rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[11.5px] text-faint"
-                  >
-                    {'\u21b3'} Replying to #m{turn.replyTo.seq}
-                    {turn.replyTo.snippet ? ` \u00b7 ${turn.replyTo.snippet}` : ''}
-                  </p>
-                ) : null}
-                <div className="flex min-w-0 items-start gap-2">
-                  <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                    {turn.content}
-                  </p>
-                  {typeof turn.seq === 'number' ? (
-                    <span className="shrink-0 pt-0.5">{renderSeqRef(turn)}</span>
-                  ) : null}
-                </div>
-                {turn.mentions?.length ? (
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {turn.mentions.map((entry) => (
-                      <span
-                        key={`${entry.id}-${entry.seq}`}
-                        className="rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted"
-                      >
-                        {entry.label}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {turn.viewport ? (
-                  <span className="mt-1 inline-flex items-center gap-1 rounded border border-line bg-surface/60 px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                    <Camera className="h-2.5 w-2.5" aria-hidden="true" />
-                    Viewport attached
-                  </span>
-                ) : null}
-                {renderMessageActions(turn)}
-              </div>
-            ) : (
-              (() => {
-                const scopeMeta = scopes.get(turn.id);
-                // The scope carries the live trace; an empty reply bubble under a
-                // working scope is noise, so the message card appears with its text.
-                const hasReply = showsReplyBubble(turn.content);
-                return (
-                  <React.Fragment key={turn.id}>
-                    {scopeMeta ? renderScope(turn, scopeMeta) : null}
-                    {hasReply ? (
-                      <div
-                        data-seq={typeof turn.seq === 'number' ? turn.seq : undefined}
-                        className={`group mr-2 min-w-0 py-1${flashedSeq === turn.seq ? ' ring-2 ring-accent/60' : ''}`}
-                      >
-                        <div className="mb-1 flex min-w-0 items-center gap-1.5">
-                          <OperatorMark size={12} className="shrink-0 text-accent" />
-                          {watcherOriginLabel(turn.origin, watcherNames) ? (
-                            <span
-                              data-watcher-origin={turn.origin}
-                              className="min-w-0 truncate rounded border border-accent/30 bg-accent/10 px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.08em] text-accent"
-                              title={watcherOriginLabel(turn.origin, watcherNames) ?? undefined}
-                            >
-                              {watcherOriginLabel(turn.origin, watcherNames)}
-                            </span>
-                          ) : null}
-                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                            {renderSeqRef(turn)}
-                            {turn.context &&
-                            (turn.context.callers > 0 || turn.context.steps > 0) ? (
-                              <span
-                                className="inline-flex shrink-0 items-center rounded border border-line bg-panel px-1 py-0.5 font-mono text-[11.5px] text-faint"
-                                title={assistantContextLine(turn.context)}
-                              >
-                                {assistantContextBadge(turn.context)}
-                              </span>
-                            ) : null}
-                          </span>
-                        </div>
-                        <div className="assistant-markdown min-w-0 break-words">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.content}</ReactMarkdown>
-                        </div>
-                        {turn.status !== 'streaming' ? renderMessageActions(turn) : null}
-                      </div>
-                    ) : null}
-                  </React.Fragment>
-                );
-              })()
-            )
-          )}
+          {turns.map((turn) => renderTurn(turn, scopes.get(turn.id)))}
 
           {busy &&
           !turns.some(

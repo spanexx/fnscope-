@@ -1555,7 +1555,13 @@ export function AssistantProvider({
           setConfigured(false);
           setError(null);
         } else {
-          if (/question is too long/i.test(message)) {
+          if (/already running for this session/i.test(message)) {
+            // The 409 gate rejected before persistence; take the optimistic bubble
+            // back so an unarchived prompt can never leak into an export.
+            setTurns((previous) => previous.filter((turn) => turn.id !== userTurnId));
+            setQuestion((current) => (current.trim() ? current : trimmed));
+            setContextRefs((current) => (current.length ? current : explicitRefs));
+          } else if (/question is too long/i.test(message)) {
             // The rejected prompt was never archived; keep it in the composer so the
             // user can trim it instead of losing a long paste.
             setQuestion((current) => (current.trim() ? current : trimmed));

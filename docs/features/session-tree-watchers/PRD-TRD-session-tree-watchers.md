@@ -72,7 +72,8 @@ NULL)` with an index on project_scope_id and a unique partial index on
   `{ sessions: AgentSessionView[] }`.
 - `GET /api/scopes/{id}/sessions/{session_id}/events` -> the existing
   `ScopeEventsResponse` projection for the session's `event_scope_id` (404 for an
-  unknown session).
+  unknown session); optional `?scopeId=s<N>` targets an earlier archived turn scope in
+  that owner session and `?after=<seq>` filters by event seq.
 - `AssistantRequest.targetSessionId?: String`; subagent/watcher -> HTTP 403
   `{ok:false,error}`, unknown -> 404, main -> normal.
 - `EngineCapabilities.subagents: bool` (default false) in the manifest and catalog.
@@ -88,8 +89,10 @@ NULL)` with an index on project_scope_id and a unique partial index on
 - `ui/src/assistant/sessionViewer.ts` (pure): builds the breadcrumb, sibling list and
   read-only decision from the session list.
 - `AssistantPanel`: selected session state; when set, render that session's events
-  with the existing scope renderer, a sticky header, Back and sibling pills; the
-  composer is replaced by the banner for `read_only` sessions.
+  with the existing scope renderer, a sticky header, Back and sibling pills; watcher
+  sessions instead render their full archived owner transcript (messages and each
+  turn's `s<seq>` trace) and seal terminal turns/sessions. The composer is replaced by
+  the banner for `read_only` sessions.
 - `api.ts`: `fetchAgentSessions`, `fetchSessionEvents`.
 - The five `ViewId` values are untouched.
 

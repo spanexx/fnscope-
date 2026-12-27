@@ -218,6 +218,8 @@ const {
   engineDisplayName,
   engineManagesOwnContext,
   hydrateConversation,
+  hydrateWatcherTurns,
+  mergeArchiveForExport,
   mergeArchivedTurns,
   normalizeThinking,
   thinkingOptions,
@@ -270,9 +272,11 @@ const { composerContextLabel, latestArchivedSeq, replySnippet } = await bundle(
 const {
   sessionBreadcrumb,
   sessionIsReadOnly,
+  sessionIsTerminal,
   sessionKindLabel,
   sessionSiblings,
   sessionStatusLabel,
+  sessionWatcherId,
 } = await bundle('src/assistant/sessionViewer.ts', 'assistant-session-viewer');
 const {
   MUTATING_WATCHER_TOOLS,
@@ -508,7 +512,7 @@ const {
   newDraftStep,
   normalizeDraftRecord,
 } = await bundle('src/lib/drafts.ts', 'drafts');
-const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat } = await bundle(
+const { applyBlueprintPatch, controlScopeWatcherCountdown, fetchAgentSessionEvents, fetchAiSettings, fetchAssistantSession, fetchDrafts, fetchSchemaLinks, fetchSchemas, fetchScopeFindings, fetchScopeWatchers, fetchToolManifest, fetchWatcherProfiles, fetchWatcherSession, normalizeScopeList, postAssistantActivity, runScopeWatcher, saveAiSettings, sendWatcherChat } = await bundle(
   'src/api.ts',
   'api'
 );
@@ -1034,6 +1038,74 @@ test('watcher turns hydrate with origin and reconcile into a live placeholder', 
   const same = mergeArchivedTurns(hydrated.turns, hydrated.turns, () => 1);
   assert.equal(same, hydrated.turns);
   assert.equal(same[0].origin, 'watcher:wat_auto');
+});
+
+test('watcher owner transcript hydrates every archived row without the main focus cut', () => {
+  const turns = hydrateWatcherTurns({
+    watcherId: 'w1',
+    session: {
+      id: 'as_watch',
+      scopeId: 'project-1',
+      createdAt: '',
+      updatedAt: '',
+      compactionMode: 'deterministic',
+      tokenCeiling: 50000,
+      focusSeq: 4,
+      cultureNotes: '',
+    },
+    messages: [
+      {
+        id: 'am1',
+        seq: 1,
+        ref: 'm1',
+        role: 'user',
+        content: 'Manual watcher check',
+        status: 'complete',
+        createdAt: '',
+      },
+      {
+        id: 'am2',
+        seq: 2,
+        ref: 'm2',
+        role: 'assistant',
+        content: '{"verdict":"complete"}',
+        status: 'complete',
+        origin: 'watcher:w1',
+        createdAt: '',
+      },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'user',
+        content: 'What is left?',
+        status: 'complete',
+        createdAt: '',
+      },
+      {
+        id: 'am4',
+        seq: 4,
+        ref: 'm4',
+        role: 'assistant',
+        content: 'Read-only reply.',
+        status: 'interrupted',
+        createdAt: '',
+      },
+    ],
+    agentSession: null,
+  });
+  assert.deepEqual(
+    turns.map((turn) => [turn.id, turn.seq, turn.role, turn.status]),
+    [
+      [1, 1, 'user', 'complete'],
+      [2, 2, 'assistant', 'complete'],
+      [3, 3, 'user', 'complete'],
+      [4, 4, 'assistant', 'interrupted'],
+    ]
+  );
+  assert.equal(turns[0].origin, undefined);
+  assert.equal(turns[1].origin, 'watcher:w1');
+  assert.equal(turns[1].content, '{"verdict":"complete"}');
 });
 
 test('pending permissions list unresolved approvals and disappear after a reply', () => {
@@ -2512,6 +2584,70 @@ test('scope boundaries resolve five levels, collapse pins and zoom in order', ()
   assert.match(line, /internal=2/);
   assert.match(line, /inbound=1/);
   assert.match(line, /outbound=1/);
+});
+
+test('session export merge keeps hidden archive rows and pairs optimistic prompts', () => {
+  const archive = {
+    session: { id: 'as1', focusSeq: 2 },
+    messages: [
+      { id: 'am1', seq: 1, ref: 'm1', role: 'user', content: 'old', status: 'complete', createdAt: '' },
+      { id: 'am2', seq: 2, ref: 'm2', role: 'assistant', content: '', status: 'interrupted', createdAt: '' },
+      {
+        id: 'am3',
+        seq: 3,
+        ref: 'm3',
+        role: 'user',
+        content: 'Keep going',
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+        createdAt: '',
+      },
+      { id: 'am4', seq: 4, ref: 'm4', role: 'assistant', content: '', status: 'complete', createdAt: '' },
+      { id: 'am5', seq: 5, ref: 'm5', role: 'user', content: 'proceed', status: 'complete', createdAt: '' },
+      { id: 'am6', seq: 6, ref: 'm6', role: 'assistant', content: '', status: 'streaming', createdAt: '' },
+    ],
+  };
+  const live = [
+    { id: 12, role: 'user', content: 'proceed' },
+    { id: 13, role: 'assistant', content: '', status: 'streaming', seq: 6 },
+  ];
+  const merged = mergeArchiveForExport(archive, live);
+  assert.deepEqual(
+    merged.map((turn) => [turn.seq, turn.role, turn.status, turn.origin]),
+    [
+      [1, 'user', 'complete', undefined],
+      [2, 'assistant', 'interrupted', undefined],
+      [3, 'user', 'complete', 'watcher:wat_auto'],
+      [4, 'assistant', 'complete', undefined],
+      [5, 'user', 'complete', undefined],
+      [6, 'assistant', 'streaming', undefined],
+    ],
+    'focus-hidden and empty archived rows survive without duplicating live turns'
+  );
+  assert.equal(merged.some((turn) => typeof turn.seq !== 'number'), false);
+});
+
+test('session export includes origin in JSON and Markdown', () => {
+  const exported = buildSessionExport({
+    sessionId: 'session-1',
+    scope: { id: 'scope-1', label: 'Scope', rootDir: 'repo' },
+    turns: [
+      {
+        id: 3,
+        role: 'user',
+        content: 'Keep going',
+        seq: 3,
+        status: 'complete',
+        origin: 'watcher:wat_auto',
+      },
+    ],
+    mode: 'build',
+    access: 'full',
+    now: new Date('2026-12-13T10:20:30Z'),
+  });
+  assert.equal(exported.messages[0].origin, 'watcher:wat_auto');
+  const markdown = renderSessionMarkdown(exported);
+  assert.match(markdown, /## m3 · user · complete · watcher:wat_auto/);
 });
 
 test('session export keeps message ids and resolves tool calls', () => {
@@ -6491,6 +6627,21 @@ test('the session viewer derives breadcrumbs, siblings, read-only and labels', (
   assert.equal(sessionIsReadOnly(rows[0]), false);
   assert.equal(sessionIsReadOnly(undefined), false);
 
+  assert.equal(sessionWatcherId(rows[3]), 'w1');
+  assert.equal(sessionWatcherId(rows[0]), null);
+  assert.equal(sessionWatcherId(undefined), null);
+  assert.equal(
+    sessionWatcherId(row({ sessionKind: 'watcher', ownerKey: ' Watcher: w2 ' })),
+    'w2'
+  );
+  assert.equal(sessionWatcherId(row({ sessionKind: 'watcher', ownerKey: 'watcher:' })), null);
+
+  assert.equal(sessionIsTerminal('completed'), true);
+  assert.equal(sessionIsTerminal('failed'), true);
+  assert.equal(sessionIsTerminal('cancelled'), true);
+  assert.equal(sessionIsTerminal('running'), false);
+  assert.equal(sessionIsTerminal('idle'), false);
+
   assert.equal(sessionKindLabel('main'), 'Orchestrator');
   assert.equal(sessionKindLabel('subagent'), 'Sub-agent');
   assert.equal(sessionKindLabel('watcher'), 'Watcher');
@@ -7706,6 +7857,37 @@ test('watcher session and chat API validate payloads and trim requests', async (
   }
 });
 
+test('agent session events can target an earlier archived turn scope', async () => {
+  const original = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return new Response(
+      JSON.stringify({
+        scopeId: 's2',
+        projected: false,
+        events: [{ seq: 1, kind: 'Observation', payload: { note: 'older' }, createdAt: '' }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+  try {
+    const scope = { id: 'project-1', compatibility: false };
+    const latest = await fetchAgentSessionEvents(scope, 'fs_watch');
+    assert.equal(latest.events[0].payload.note, 'older');
+    const older = await fetchAgentSessionEvents(scope, 'fs_watch', undefined, {
+      scopeId: ' s2 ',
+    });
+    assert.equal(older.scopeId, 's2');
+    assert.deepEqual(urls, [
+      '/api/scopes/project-1/sessions/fs_watch/events',
+      '/api/scopes/project-1/sessions/fs_watch/events?scopeId=s2',
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test('watcher workspace dialog, editor and sticker placement follow the locked contract', () => {
   const read = (relative) => readFileSync(join(root, relative), 'utf8');
   const app = read('src/App.tsx');
@@ -7773,6 +7955,11 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   );
   assert.match(panel, /\{stickers\}/);
   assert.match(panel, /window\.addEventListener\('fnscope:open-session', onOpenSession\)/);
+  assert.match(panel, /fetchWatcherSession\(scope, watcherId/);
+  assert.match(panel, /hydrateWatcherTurns\(payload\)/);
+  assert.match(panel, /scopeId: `s\$\{seq\}`/);
+  assert.match(panel, /data-watcher-session-transcript/);
+  assert.match(panel, /sessionIsTerminal\(viewingSession\.status\)/);
 
   // Both compact stickers share placement geometry and docks forward inline mode.
   assert.match(sticker, /stickerPlacementLayout/);

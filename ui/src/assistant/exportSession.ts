@@ -63,6 +63,8 @@ export interface ExportedMessage {
   content: string;
   status?: AssistantMessageStatus;
   seq?: number;
+  /** Non-human author stamp such as `watcher:<id>`, when the server set one. */
+  origin?: string;
   context?: AssistantContextSummary;
   mentions?: unknown[];
   replyTo?: { seq: number; snippet?: string };
@@ -294,6 +296,7 @@ export function buildSessionExport(input: SessionExportInput): SessionExport {
       content: turn.content,
       ...(turn.status ? { status: turn.status } : {}),
       ...(typeof turn.seq === 'number' ? { seq: turn.seq } : {}),
+      ...(turn.origin ? { origin: turn.origin } : {}),
       ...(turn.context ? { context: turn.context } : {}),
       ...(turn.mentions ? { mentions: turn.mentions } : {}),
       ...(turn.replyTo ? { replyTo: turn.replyTo } : {}),
@@ -446,7 +449,11 @@ export function renderSessionMarkdown(exportValue: SessionExport): string {
   }
   lines.push('', `Messages: ${exportValue.messages.length}`, `Tool calls: ${exportValue.toolCalls.length}`);
   for (const message of exportValue.messages) {
-    lines.push('', `## ${message.ref} · ${message.role}${message.status ? ` · ${message.status}` : ''}`, '');
+    lines.push(
+      '',
+      `## ${message.ref} · ${message.role}${message.status ? ` · ${message.status}` : ''}${message.origin ? ` · ${message.origin}` : ''}`,
+      ''
+    );
     lines.push(markdownContent(message.content));
     if (message.context) {
       lines.push(

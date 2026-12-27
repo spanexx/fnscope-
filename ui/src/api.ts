@@ -1332,13 +1332,19 @@ export async function fetchAgentSessions(
   }
 }
 
-/** Reads one session's events through the same projection as a turn scope. */
+/**
+ * Reads one session's events through the same projection as a turn scope.
+ * Passing `scopeId` selects an earlier archived turn (`s2`) in that session.
+ */
 export async function fetchAgentSessionEvents(
   scope: ScopeDescriptor,
   sessionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { scopeId?: string }
 ): Promise<ScopeEventsResponse> {
-  const url = `${agentSessionsUrl(scope)}/${encodeURIComponent(sessionId)}/events`;
+  const requested = options?.scopeId?.trim();
+  const query = requested ? `?scopeId=${encodeURIComponent(requested)}` : '';
+  const url = `${agentSessionsUrl(scope)}/${encodeURIComponent(sessionId)}/events${query}`;
   return normalizeScopeEventsResponse(
     await requestJson(url, { signal }),
     'session events response'

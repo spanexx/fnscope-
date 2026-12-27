@@ -106,6 +106,46 @@ pub struct ServerConfig {
     pub invoke_mode: InvokeMode,
 }
 
+/// One in-flight assistant turn per archived session; overlapping asks would
+/// interleave abort/idle events and corrupt both turns.
+#[derive(Default)]
+struct AssistantTurnGate {
+    active: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// Held for the whole turn and released on every return path, including panics.
+struct AssistantTurnLease {
+    gate: Arc<AssistantTurnGate>,
+    key: String,
+}
+
+impl AssistantTurnGate {
+    /// Claims a session key or reports that another turn already owns it.
+    fn try_acquire(self: &Arc<Self>, key: &str) -> Option<AssistantTurnLease> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !active.insert(key.to_owned()) {
+            return None;
+        }
+        Some(AssistantTurnLease {
+            gate: Arc::clone(self),
+            key: key.to_owned(),
+        })
+    }
+}
+
+impl Drop for AssistantTurnLease {
+    fn drop(&mut self) {
+        self.gate
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
+    }
+}
+
 /// Handler state shared by all routes; cheaply cloned behind an `Arc`.
 pub(crate) struct AppState {
     /// Scope registry plus its validated-manifest cache.
@@ -122,6 +162,8 @@ pub(crate) struct AppState {
     terminal: Arc<terminal::SessionRegistry>,
     /// Live agent turns, so a stop or a project delete can cancel them.
     runs: Arc<agent::runs::AgentRuns>,
+    /// Exclusive per-session ownership for orchestrated assistant turns.
+    assistant_turns: Arc<AssistantTurnGate>,
     /// Runtime-composed UI transport; `None` uses the default loopback SSE bridge.
     ui_bridge: RwLock<Option<Arc<dyn agent::ui_bridge::UiBridgeTransport>>>,
     /// Optional OpenCode sidecar runtime selected by `FNSCOPE_AGENT_RUNTIME=opencode`.
@@ -173,6 +215,7 @@ impl AppState {
             ai_config_path,
             terminal: Arc::new(terminal::SessionRegistry::new()),
             runs: Arc::new(agent::runs::AgentRuns::new()),
+            assistant_turns: Arc::new(AssistantTurnGate::default()),
             ui_bridge: RwLock::new(None),
             opencode,
             engines,
@@ -3331,6 +3374,13 @@ async fn answer_in_scope(
             )
         }
     };
+    let turn_key = format!("assistant:{}", session_scope_key(&scope));
+    let Some(_turn_lease) = state.assistant_turns.try_acquire(&turn_key) else {
+        return assistant_error(
+            StatusCode::CONFLICT,
+            "an assistant turn is already running for this session; wait for it to finish or stop it before sending another".to_owned(),
+        );
+    };
     // Hidden context only enters the prompt tail; `question` alone is archived.
     let mut tail_question = assistant::compose_tail_question(
         &question,
@@ -4492,10 +4542,25 @@ async fn scoped_agent_sessions(
     }
 }
 
+/// Query for one session's event projection.
+#[derive(Deserialize)]
+struct SessionEventsQuery {
+    /// Return events with a seq greater than this; 0 returns all.
+    #[serde(default)]
+    after: i64,
+    /// Optional archived Execution Scope id (`s2`); defaults to the session's latest.
+    #[serde(default, rename = "scopeId", alias = "scope_id")]
+    scope_id: Option<String>,
+}
+
 /// GET /api/scopes/{id}/sessions/{session_id}/events - one session's event rows.
+///
+/// The optional `scopeId` query picks an earlier archived turn scope in the same
+/// owner session so the watcher transcript can attach every turn's real trace.
 async fn scoped_agent_session_events(
     State(state): State<Arc<AppState>>,
     AxumPath((id, session_id)): AxumPath<(String, String)>,
+    Query(query): Query<SessionEventsQuery>,
 ) -> Response {
     if !is_valid_scope_id(&id) {
         return unknown_scope(&id);
@@ -4506,9 +4571,20 @@ async fn scoped_agent_session_events(
     let Some(store) = state.registry.store() else {
         return unknown_scope(&id);
     };
+    let requested_scope = match query.scope_id {
+        Some(raw) => {
+            let candidate = raw.trim().to_owned();
+            if candidate.len() > 80 || !candidate.starts_with('s') || candidate.contains('/') {
+                return error_response(StatusCode::BAD_REQUEST, "invalid scope id".to_owned());
+            }
+            Some(candidate)
+        }
+        None => None,
+    };
     let key = session_scope_key(&scope);
     let project_scope = scope.id.clone();
     let session_id = session_id.trim().to_owned();
+    let after = query.after.max(0);
     let loaded = tokio::task::spawn_blocking(
         move || -> anyhow::Result<agent::store::ScopeEventsResponse> {
             let Some(target) = store.get_agent_session(&project_scope, &session_id)? else {
@@ -4525,7 +4601,8 @@ async fn scoped_agent_session_events(
             let Some(session) = session else {
                 anyhow::bail!("no assistant session for owner: {owner}");
             };
-            agent::store::load_scope_events(&store, &session.id, &target.event_scope_id, 0)
+            let scope_id = requested_scope.as_deref().unwrap_or(&target.event_scope_id);
+            agent::store::load_scope_events(&store, &session.id, scope_id, after)
         },
     )
     .await;
@@ -11882,6 +11959,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlapping_assistant_turns_return_conflict_before_archiving() {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(MockAssistant {
+            prompts: Arc::clone(&prompts),
+        })));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let scope = state.registry.scope(&scope_id).expect("scope").clone();
+        let key = format!("assistant:{}", session_scope_key(&scope));
+        let lease = state
+            .assistant_turns
+            .try_acquire(&key)
+            .expect("pre-acquired session gate");
+
+        let response = call(
+            app.clone(),
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let store = state.registry.store().expect("store");
+        assert!(store
+            .get_assistant_session(&session_scope_key(&scope))
+            .expect("session lookup")
+            .is_none());
+        assert!(prompts.lock().expect("prompts").is_empty());
+
+        drop(lease);
+        let response = call(
+            app,
+            assistant_request(
+                &format!("/api/scopes/{scope_id}/assistant"),
+                "target",
+                "Work on the goal",
+                Vec::new(),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(prompts.lock().expect("prompts").len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn watcher_turn_limit_blocks_automatic_wake_without_calling_model() {
         let (assistant, _replies, calls) = ScriptedAssistant::new(Vec::new());
         let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
@@ -13169,6 +13296,35 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
             0
         );
 
+        // The default projection follows the newest turn while an explicit scope id
+        // still exposes the earlier archived turn from the same owner session.
+        let (status, newest) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/sessions/{chat_agent_id}/events"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(newest["scopeId"], "s4");
+        let (status, older_scope) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/sessions/{chat_agent_id}/events?scopeId=s2"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(older_scope["scopeId"], "s2");
+        assert!(older_scope["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .any(|event| event["payload"]["note"] == "watcher-only"));
+        let (status, invalid_scope) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/sessions/{chat_agent_id}/events?scopeId=bad"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(invalid_scope["error"].is_string());
+
         // Automatic watcher wakes keep the owner origin and share the same transcript.
         let response = call(
             app.clone(),
@@ -13193,6 +13349,13 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
         assert_eq!(messages[4]["origin"], "watcher:wat_chat");
         assert_eq!(messages[5]["origin"], "watcher:wat_chat");
         assert_eq!(after_run["agentSession"]["status"], "completed");
+        let (status, latest_after_run) = get_json(
+            app.clone(),
+            &format!("/api/scopes/{scope_id}/sessions/{chat_agent_id}/events"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(latest_after_run["scopeId"], "s6");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

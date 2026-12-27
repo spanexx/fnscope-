@@ -9,6 +9,7 @@ import type {
   AssistantMessageStatus,
   AssistantSessionResponse,
   AssistantTokenCeiling,
+  WatcherSessionResponse,
 } from '../lib/types';
 import { hydrateActionChips, type ActionChip } from './actions';
 import type { Turn } from './AssistantProvider';
@@ -156,6 +157,108 @@ export function stripActiveContext(content: string): string {
   return content.replace(LEGACY_CONTEXT_PREFIX, '').trimStart();
 }
 
+/** Maps one archived row to a drawer turn while keeping its persisted metadata. */
+function archiveMessageToTurn(
+  message: AssistantSessionResponse['messages'][number],
+  content = message.content
+): Turn {
+  const actions = restoreActionChips(message.actions, message.status);
+  return {
+    id: message.seq,
+    role: message.role,
+    content,
+    seq: message.seq,
+    status: message.status,
+    ...(message.model ? { model: message.model } : {}),
+    ...(message.usage ? { usage: message.usage } : {}),
+    ...(typeof message.durationMs === 'number' && message.durationMs > 0
+      ? { durationMs: message.durationMs }
+      : {}),
+    ...(message.origin ? { origin: message.origin } : {}),
+    ...(actions.length ? { actions } : {}),
+    ...(message.role === 'user' && message.replyToSeq
+      ? {
+          replyTo: {
+            seq: message.replyToSeq,
+            snippet: message.replySnippet ?? '',
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Builds the lossless export conversation: every archived row, including
+ * focus-hidden history and empty placeholders, with live state overlaid.
+ * Unarchived optimistic turns are appended and paired with their archived row
+ * by role and text so a just-accepted prompt never exports twice.
+ */
+export function mergeArchiveForExport(
+  response: AssistantSessionResponse,
+  liveTurns: Turn[]
+): Turn[] {
+  const entries = [...response.messages]
+    .sort((left, right) => left.seq - right.seq)
+    .map((message) => ({
+      turn: archiveMessageToTurn(message),
+      overlaid: false,
+    }));
+  const bySeq = new Map<string, (typeof entries)[number]>();
+  for (const entry of entries) {
+    if (typeof entry.turn.seq === 'number') {
+      bySeq.set(`${entry.turn.seq}:${entry.turn.role}`, entry);
+    }
+  }
+  const overlay = (archived: Turn, live: Turn): Turn => ({
+    ...archived,
+    ...(live.content && !archived.content ? { content: live.content } : {}),
+    ...(live.context ? { context: live.context } : {}),
+    ...(live.mentions ? { mentions: live.mentions } : {}),
+    ...(live.replyTo && !archived.replyTo ? { replyTo: live.replyTo } : {}),
+    ...(live.events ? { events: live.events } : {}),
+    ...(live.childScopes ? { childScopes: live.childScopes } : {}),
+    ...(live.actions?.length && !archived.actions?.length
+      ? { actions: live.actions }
+      : {}),
+    ...(live.viewport ? { viewport: true } : {}),
+  });
+  for (const live of liveTurns) {
+    if (typeof live.seq !== 'number') continue;
+    const entry = bySeq.get(`${live.seq}:${live.role}`);
+    if (!entry) continue;
+    entry.turn = overlay(entry.turn, live);
+    entry.overlaid = true;
+  }
+  const extras: Turn[] = [];
+  for (const live of [...liveTurns].reverse()) {
+    if (typeof live.seq === 'number') continue;
+    const text = (
+      live.role === 'user' ? stripActiveContext(live.content) : live.content
+    ).trim();
+    let match: (typeof entries)[number] | undefined;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      if (entry.overlaid || entry.turn.role !== live.role) continue;
+      const archivedText = (
+        entry.turn.role === 'user'
+          ? stripActiveContext(entry.turn.content)
+          : entry.turn.content
+      ).trim();
+      if (archivedText === text) {
+        match = entry;
+        break;
+      }
+    }
+    if (match) {
+      match.turn = overlay(match.turn, live);
+      match.overlaid = true;
+    } else {
+      extras.unshift(live);
+    }
+  }
+  return [...entries.map((entry) => entry.turn), ...extras];
+}
+
 /**
  * Maps archived messages to drawer turns. The Clear Working Focus boundary hides
  * older turns from the working view without deleting them from SQLite.
@@ -181,31 +284,23 @@ export function hydrateConversation(response: AssistantSessionResponse): Hydrate
     ) {
       continue;
     }
-    const actions = restoreActionChips(message.actions, message.status);
-    turns.push({
-      id: message.seq,
-      role: message.role,
-      content,
-      seq: message.seq,
-      status: message.status,
-      ...(message.model ? { model: message.model } : {}),
-      ...(message.usage ? { usage: message.usage } : {}),
-      ...(typeof message.durationMs === 'number' && message.durationMs > 0
-        ? { durationMs: message.durationMs }
-        : {}),
-      ...(message.origin ? { origin: message.origin } : {}),
-      ...(actions.length ? { actions } : {}),
-      ...(message.role === 'user' && message.replyToSeq
-        ? {
-            replyTo: {
-              seq: message.replyToSeq,
-              snippet: message.replySnippet ?? '',
-            },
-          }
-        : {}),
-    });
+    turns.push(archiveMessageToTurn(message, content));
   }
   return { turns, nextId, focusSeq };
+}
+
+/**
+ * Maps one watcher owner-session transcript to turns without applying the main
+ * conversation's focus boundary, so the assistant viewer matches the watcher
+ * dialog's complete message history.
+ */
+export function hydrateWatcherTurns(response: WatcherSessionResponse): Turn[] {
+  return response.messages.map((message) =>
+    archiveMessageToTurn(
+      message,
+      message.role === 'user' ? stripActiveContext(message.content) : message.content
+    )
+  );
 }
 
 /**

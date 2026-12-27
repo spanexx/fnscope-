@@ -3,6 +3,24 @@
 All notable changes to fnscope are recorded here. The project follows semantic
 versioning and keeps one committed release note per tag in `docs/releases/`.
 
+## Unreleased — assistant turn integrity and lossless export
+
+### Fixed
+
+- Export refreshes the raw assistant archive through the existing session GET before building,
+  so focus-hidden rows, empty placeholders, watcher `origin` stamps and a just-accepted prompt
+  survive in `fnscope.session.v1` JSON and Markdown without duplicating optimistic turns.
+- OpenCode SSE status/idle events are filtered to the turn's session, a stale idle is ignored
+  until the turn shows activity, and two idle polls with no running tools finish a turn even if
+  `session.idle` never arrives.
+- A second assistant turn on the same project session returns `409 Conflict` before archiving or
+  calling the model, preventing overlapping turns and aborted-idle cross-talk; the UI takes back
+  the rejected optimistic prompt and restores the composer.
+- Opening a watcher session in the assistant panel now renders the watcher's full archived
+  transcript (human chat and watcher-origin turns) with each turn's own `s<seq>` trace instead
+  of only the latest raw event list; terminal watcher/sub-agent scopes no longer stay visually
+  open or working, and the session events route accepts `?scopeId=s<N>` for earlier turns.
+
 ## v0.20.0 - native Code Mode, assistant parity and canvas tools
 
 ### Added
