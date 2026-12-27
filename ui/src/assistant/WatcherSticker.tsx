@@ -24,16 +24,17 @@ export default function WatcherSticker({
   if (!rows.length) return null;
 
   const layout = stickerPlacementLayout({ inline, panelOpen, panelWidth });
-  const dotTone =
-    summary.tone === 'err'
-      ? 'bg-err'
-      : summary.tone === 'active'
-        ? 'animate-pulse bg-accent motion-reduce:animate-none'
-        : summary.tone === 'ok'
+  const dotTone = summary.alert
+    ? 'bg-err'
+    : summary.running
+      ? 'animate-pulse bg-accent motion-reduce:animate-none'
+      : summary.paused
+        ? 'bg-warn'
+        : summary.enabled > 0
           ? 'bg-ok'
           : 'bg-faint';
   const title = `${summary.enabled}/${summary.total} watchers on${
-    summary.active ? ' · countdown active' : ''
+    summary.running ? ' · countdown active' : summary.paused ? ' · countdown paused' : ''
   } · open watcher workspace`;
 
   return (

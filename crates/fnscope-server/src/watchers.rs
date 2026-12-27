@@ -43,7 +43,7 @@ pub const DISPATCH_FAILED_KEY: &str = "watcher-auto-continue-failed";
 pub const REPEATED_PROMPT_KEY: &str = "watcher-repeated-prompt";
 
 /// Read-only tools a watcher may use by default.
-pub const DEFAULT_WATCHER_TOOLS: [&str; 17] = [
+pub const DEFAULT_WATCHER_TOOLS: [&str; 18] = [
     "goal.get",
     "goal.list",
     "skill.get",
@@ -57,10 +57,11 @@ pub const DEFAULT_WATCHER_TOOLS: [&str; 17] = [
     "workspace.getFunction",
     "workspace.read_file",
     "workspace.search_file",
-    "workspace.listDir",
+    "workspace.list_dir",
     "workspace.traceSymbol",
     "plan.list",
     "plan.get",
+    "annotation.list",
 ];
 
 /// One finding raised by a watcher check or parsed from its verdict.
@@ -788,6 +789,9 @@ pub fn auto_wake_allowed(profile: &WatcherProfile, state: Option<&WatcherScopeSt
 }
 
 /// Persists one completed verdict and advances the watcher scope state.
+///
+/// Automatic wakes enable the scope row and count a consecutive turn; a manual
+/// check preserves enablement and the streak while still storing findings/session.
 fn persist_verdict(
     store: &Store,
     scope: &ScopeConfig,
@@ -796,6 +800,7 @@ fn persist_verdict(
     parsed: &WatcherVerdict,
     previous_prompt: Option<&str>,
     session_id: Option<&str>,
+    manual: bool,
 ) -> anyhow::Result<WatcherRun> {
     let combined = stop_repeated_prompt(
         combine_verdict(profile, deterministic, parsed),
@@ -803,26 +808,45 @@ fn persist_verdict(
     );
     let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
     store_findings(store, &scope.id, &profile.id, &combined.findings)?;
-    store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
-    let turns = existing
-        .as_ref()
-        .map(|state| state.consecutive_turns)
-        .unwrap_or(0)
-        + 1;
-    let stored_session = session_id
-        .map(str::to_owned)
-        .or_else(|| existing.and_then(|state| state.last_session_id));
+    let turns = if manual {
+        existing
+            .as_ref()
+            .map(|state| state.consecutive_turns)
+            .unwrap_or(0)
+    } else {
+        store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
+        existing
+            .as_ref()
+            .map(|state| state.consecutive_turns)
+            .unwrap_or(0)
+            + 1
+    };
+    let stored_session = session_id.map(str::to_owned).or_else(|| {
+        existing
+            .as_ref()
+            .and_then(|state| state.last_session_id.clone())
+    });
     let last_finding = clip_chars(
         &finding_summary(&combined.verdict, &combined.rationale, &combined.findings),
         160,
     );
-    store.record_watcher_scope_run(
-        &scope.id,
-        &profile.id,
-        stored_session.as_deref(),
-        turns,
-        Some(&last_finding),
-    )?;
+    if manual {
+        store.record_watcher_manual_run(
+            &scope.id,
+            &profile.id,
+            stored_session.as_deref(),
+            turns,
+            Some(&last_finding),
+        )?;
+    } else {
+        store.record_watcher_scope_run(
+            &scope.id,
+            &profile.id,
+            stored_session.as_deref(),
+            turns,
+            Some(&last_finding),
+        )?;
+    }
     Ok(WatcherRun {
         ok: true,
         verdict: combined.verdict,
@@ -834,6 +858,9 @@ fn persist_verdict(
 }
 
 /// Records a fail-closed halt without running a model turn (blocked engine or turn limit).
+///
+/// Manual blocked checks preserve project enablement and the turn streak just
+/// like a completed manual verdict; automatic paths keep enabling as before.
 pub fn record_blocked_wake(
     store: &Store,
     scope: &ScopeConfig,
@@ -841,6 +868,7 @@ pub fn record_blocked_wake(
     key: &str,
     title: &str,
     rationale: &str,
+    manual: bool,
 ) -> anyhow::Result<WatcherRun> {
     let deterministic_findings = match scope.project_root.as_deref() {
         Some(root) => run_checks(store, Path::new(root), profile).unwrap_or_default(),
@@ -858,7 +886,9 @@ pub fn record_blocked_wake(
     verdict.rationale = rationale.to_owned();
     let existing = store.get_watcher_scope_state(&scope.id, &profile.id)?;
     store_findings(store, &scope.id, &profile.id, &findings)?;
-    store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
+    if !manual {
+        store.set_watcher_scope_enabled(&scope.id, &profile.id, true)?;
+    }
     let session_id = existing
         .as_ref()
         .and_then(|state| state.last_session_id.clone());
@@ -870,13 +900,23 @@ pub fn record_blocked_wake(
         &finding_summary(&verdict.verdict, &verdict.rationale, &findings),
         160,
     );
-    store.record_watcher_scope_run(
-        &scope.id,
-        &profile.id,
-        session_id.as_deref(),
-        turns,
-        Some(&last_finding),
-    )?;
+    if manual {
+        store.record_watcher_manual_run(
+            &scope.id,
+            &profile.id,
+            session_id.as_deref(),
+            turns,
+            Some(&last_finding),
+        )?;
+    } else {
+        store.record_watcher_scope_run(
+            &scope.id,
+            &profile.id,
+            session_id.as_deref(),
+            turns,
+            Some(&last_finding),
+        )?;
+    }
     Ok(WatcherRun {
         ok: true,
         verdict: "halt".to_owned(),
@@ -1126,6 +1166,7 @@ pub fn wake_watcher(
         anyhow::bail!("watchers require a stored project scope");
     };
     let root_path = Path::new(root);
+    let manual = matches!(&trigger, WatcherTrigger::Manual);
     // Deterministic checks always run first and spend zero tokens.
     let deterministic_findings = run_checks(&deps.store, root_path, profile)?;
     let deterministic = verdict_for(profile, &deterministic_findings);
@@ -1263,6 +1304,7 @@ pub fn wake_watcher(
                 &parsed,
                 None,
                 Some(&agent_session.id),
+                manual,
             );
         }
     };
@@ -1305,6 +1347,7 @@ pub fn wake_watcher(
         &parsed,
         previous_auto_prompt.as_deref(),
         Some(&agent_session.id),
+        manual,
     )
 }
 
@@ -2229,5 +2272,41 @@ mod tests {
         assert!(text.contains("Watch the goal until it is verified."));
         assert!(text.contains("\"verdict\""));
         assert!(text.contains("malformed answer halts automatically"));
+    }
+
+    #[test]
+    fn default_watcher_tools_match_the_canonical_read_only_catalog() {
+        assert_eq!(DEFAULT_WATCHER_TOOLS.len(), 18);
+        assert!(DEFAULT_WATCHER_TOOLS.contains(&"annotation.list"));
+        assert!(DEFAULT_WATCHER_TOOLS.contains(&"workspace.list_dir"));
+        assert!(!DEFAULT_WATCHER_TOOLS.contains(&"workspace.listDir"));
+        assert!(!DEFAULT_WATCHER_TOOLS.contains(&"change.list"));
+        assert!(!DEFAULT_WATCHER_TOOLS.contains(&"type.list"));
+        let unique: BTreeSet<&str> = DEFAULT_WATCHER_TOOLS.iter().copied().collect();
+        assert_eq!(unique.len(), DEFAULT_WATCHER_TOOLS.len());
+    }
+
+    #[test]
+    fn halt_drains_every_project_countdown_and_labels_the_actor() {
+        let presence = WatcherPresence::new();
+        let mut earlier = profile("auto_continue");
+        earlier.id = "wat_earlier".to_owned();
+        let mut later = profile("auto_continue");
+        later.id = "wat_later".to_owned();
+        presence.schedule("project", &earlier, "earlier prompt", 30);
+        presence.schedule("project", &later, "later prompt", 30);
+
+        presence.halt("project", "wat_later", "Later Watcher");
+
+        let (countdowns, stops) = presence.snapshot("project");
+        assert!(countdowns.is_empty(), "halt drains every pending countdown");
+        assert_eq!(stops["wat_later"].reason, "halt");
+        assert!(stops["wat_later"]
+            .message
+            .contains("Halt: `Later Watcher` stopped automatic continuation."));
+        assert_eq!(stops["wat_earlier"].reason, "halt");
+        assert!(stops["wat_earlier"]
+            .message
+            .contains("Auto-continue vetoed: `Later Watcher` halted."));
     }
 }

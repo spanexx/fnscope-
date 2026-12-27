@@ -18,10 +18,13 @@ next prompt for review.
   policy with **Reset session**.
 - One profile can be enabled per project; enabling maps a persistent session
   (`agent_sessions` owner `watcher:<id>`, supervised).
-- **Run check now** runs the deterministic pre-checks (zero tokens) over the project
-  graph, schemas, drafts, annotations and recent failures, stores any findings and
-  returns a verdict plus a staged digest prompt. It never sends a turn. Waking an LLM
-  watcher session and the countdown are the next item (`WATCHERS-PLAN.md`).
+- **Run check now** runs the five deterministic zero-token checks over the project:
+  empty schemas (`schema-empty:*`, warn), dangling schema relations
+  (`schema-relation-dangling:*`, error), dangling draft edges (`draft-edge-dangling:*`,
+  error), unreviewed graph changes (`graph-unreviewed`, info) and active annotations
+  (`annotations-active`, info). A recent-failures check is not part of v1. It stores any
+  findings and returns a verdict plus a staged digest prompt. It never sends a turn.
+  Waking an LLM watcher session and the countdown are the next item (`WATCHERS-PLAN.md`).
 
 ## Store (schema 27)
 

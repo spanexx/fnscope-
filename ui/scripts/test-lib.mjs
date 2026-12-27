@@ -287,6 +287,7 @@ const {
   countdownClock,
   findingSummary,
   groupFindingsByWatcher,
+  parseWatcherVerdictMessage,
   sanitizeWatcherTools,
   stagedWatcherPrompt,
   toggleWatcherNamespace,
@@ -6060,6 +6061,12 @@ test('workspace sync accepts a complete snapshot and drops a malformed one', () 
     type: 'panel-closed',
     panel: 'terminal',
   });
+  assert.deepEqual(
+    normalizeWorkspaceMessage({ type: 'open-session', sessionId: ' fs_watcher ' }),
+    { type: 'open-session', sessionId: 'fs_watcher' }
+  );
+  assert.equal(normalizeWorkspaceMessage({ type: 'open-session', sessionId: '' }), null);
+  assert.equal(normalizeWorkspaceMessage({ type: 'open-session' }), null);
   assert.equal(normalizeWorkspaceMessage({ type: 'state', state: { view: 'node' } }), null);
   assert.equal(normalizeWorkspaceMessage({ type: 'unknown' }), null);
 });
@@ -6754,12 +6761,21 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
   assert.deepEqual(watcherDisplayFindings(undefined, undefined), []);
   assert.deepEqual(watcherDisplayFindings(haltRun, stored), findings);
 
-  // The default allowlist is read-only; a mutating tool can never be granted.
+  // The default allowlist is the canonical 18 read-only tools; mutating tools stay out.
+  assert.equal(READ_ONLY_WATCHER_TOOLS.length, 18);
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.read_file'));
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('workspace.list_dir'));
+  assert.equal(READ_ONLY_WATCHER_TOOLS.includes('workspace.listDir'), false);
   assert.ok(READ_ONLY_WATCHER_TOOLS.includes('blueprint.checkBlueprint'));
+  assert.ok(READ_ONLY_WATCHER_TOOLS.includes('annotation.list'));
+  assert.equal(READ_ONLY_WATCHER_TOOLS.includes('change.list'), false);
+  assert.equal(READ_ONLY_WATCHER_TOOLS.includes('type.list'), false);
   assert.equal(new Set(READ_ONLY_WATCHER_TOOLS).size, READ_ONLY_WATCHER_TOOLS.length);
   assert.ok(MUTATING_WATCHER_TOOLS.includes('workspace.write_file'));
   assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.run'));
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('terminal.send'));
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('flow.run'));
+  assert.ok(MUTATING_WATCHER_TOOLS.includes('task'));
   for (const tool of MUTATING_WATCHER_TOOLS) {
     assert.equal(
       READ_ONLY_WATCHER_TOOLS.includes(tool),
@@ -6767,6 +6783,46 @@ test('watcher helpers label verdicts, summarize findings and stage prompts', () 
       `${tool} must not be in the read-only default`
     );
   }
+
+  const parsedVerdict = parseWatcherVerdictMessage(
+    JSON.stringify({
+      verdict: 'nudge',
+      rationale: 'Tighten the relation',
+      nextPrompt: 'Fix the dangling relation first',
+      findings: [
+        { key: 'k1', severity: 'warning', title: 'Dangling relation', detail: 'Order -> Missing' },
+        { severity: 'high', title: 'Blocking edge', detail: 'Unknown target' },
+        { title: '' },
+      ],
+    })
+  );
+  assert.deepEqual(parsedVerdict, {
+    verdict: 'nudge',
+    rationale: 'Tighten the relation',
+    nextPrompt: 'Fix the dangling relation first',
+    findings: [
+      { key: 'k1', severity: 'warn', title: 'Dangling relation', detail: 'Order -> Missing' },
+      { key: 'llm-Blocking edge', severity: 'error', title: 'Blocking edge', detail: 'Unknown target' },
+    ],
+  });
+  assert.equal(
+    parseWatcherVerdictMessage(
+      `Review complete.\n\`\`\`json\n{"verdict":"continue","rationale":"Still work"}\n\`\`\``
+    )?.verdict,
+    'continue'
+  );
+  assert.equal(
+    parseWatcherVerdictMessage('Verdict: {"verdict":"halt","rationale":"Blocked"} done')?.verdict,
+    'halt'
+  );
+  assert.equal(
+    parseWatcherVerdictMessage('{"verdict":"complete","rationale":"Done","nextPrompt":"skip"}')
+      ?.nextPrompt,
+    ''
+  );
+  assert.equal(parseWatcherVerdictMessage('Everything looks fine, keep going!'), null);
+  assert.equal(parseWatcherVerdictMessage('{"verdict":"unknown"}'), null);
+  assert.equal(parseWatcherVerdictMessage('{"foo":"bar"}'), null);
 });
 
 test('watcher countdown, stop and origin helpers drive the presence strip', () => {
@@ -6835,6 +6891,19 @@ test('watcher countdown, stop and origin helpers drive the presence strip', () =
   ]);
   assert.equal(warned.tone, 'ok');
   assert.equal(warned.alert, false);
+  const paused = watcherStickerSummary([
+    { enabled: true, countdown: { watcherId: 'w1', state: 'paused', remainingSeconds: 5 } },
+  ]);
+  assert.equal(paused.tone, 'warn');
+  assert.equal(paused.running, false);
+  assert.equal(paused.paused, true);
+  assert.equal(paused.active, false);
+  const pausedAlert = watcherStickerSummary([
+    { enabled: true, countdown: { watcherId: 'w1', state: 'paused', remainingSeconds: 5 } },
+    { enabled: true, stop: { reason: 'halt', message: 'failed', at: '' } },
+  ]);
+  assert.equal(pausedAlert.tone, 'err');
+  assert.equal(pausedAlert.alert, true);
   assert.equal(watcherStickerSummary([]).tone, 'idle');
 
   assert.equal(
@@ -7641,11 +7710,23 @@ test('watcher sticker target and transcript badges prefer active work', () => {
   assert.equal(
     watcherStickerTargetId([
       row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+      row('paused', {
+        countdown: { watcherId: 'paused', state: 'paused', remainingSeconds: 5, totalSeconds: 10 },
+      }),
       row('running', {
         countdown: { watcherId: 'running', state: 'running', remainingSeconds: 5, totalSeconds: 10 },
       }),
     ]),
     'running'
+  );
+  assert.equal(
+    watcherStickerTargetId([
+      row('stopped', { stop: { reason: 'halt', message: 'failed', at: '' } }),
+      row('paused', {
+        countdown: { watcherId: 'paused', state: 'paused', remainingSeconds: 5, totalSeconds: 10 },
+      }),
+    ]),
+    'paused'
   );
   assert.equal(watcherStickerTargetId([row('first'), row('second')]), 'first');
 
@@ -7921,6 +8002,15 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(dialog, /sessionTabActive \? 'flex' : 'hidden'/);
   assert.match(dialog, /profileTabActive \? 'flex' : 'hidden'/);
   assert.match(dialog, /<WatcherProfileEditor/);
+  assert.match(dialog, /assistantModel=\{aiSettings\?\.model \?\? ''\}/);
+  assert.match(dialog, /assistantThinking=\{aiSettings\?\.thinking \?\? ''\}/);
+  assert.match(dialog, /postAssistantActivity\(scope, 'typing'\)/);
+  assert.match(dialog, /chatTypingPingAt\.current < 1500/);
+  assert.match(dialog, /parseWatcherVerdictMessage\(message\.content\)/);
+  assert.match(dialog, /data-watcher-verdict-card=\{verdictCard\.verdict\}/);
+  assert.match(dialog, /data-watcher-verdict-fallback/);
+  assert.match(dialog, /watcherVerdictLabel\('halt'\)/);
+  assert.match(dialog, /broadcastWorkspaceMessage\(\{ type: 'open-session', sessionId: openSessionId \}\)/);
   assert.equal(dialog.includes('WatcherSettings'), false);
 
   // The editor exposes every engine choice and drops the stale built-in-only gate.
@@ -7929,6 +8019,8 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
     editor,
     /Watcher turns stay read-only on the selected engine and fail closed\./
   );
+  assert.match(editor, /MUTATING_WATCHER_TOOLS\.map/);
+  assert.match(editor, /data-watcher-locked-tool=\{tool\}/);
   assert.equal(editor.includes('D-75'), false);
   assert.equal(editor.includes('Only Built-in'), false);
 
@@ -7946,6 +8038,8 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(app, /stickers=\{inlineAssistantStickers\}/);
   assert.match(app, /!PANEL_WINDOW && scope && panels\.assistant\.mode === 'docked'/);
   assert.match(app, /PANEL_WINDOW === 'assistant'/);
+  assert.match(app, /if \(message\.type === 'open-session'\)/);
+  assert.match(app, /new CustomEvent\('fnscope:open-session', \{ detail: \{ sessionId: message\.sessionId \} \}\)/);
 
   // The panel carries inline stickers and listens for open-session requests.
   assert.match(panel, /stickers\?: React\.ReactNode/);
@@ -7963,6 +8057,11 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
 
   // Both compact stickers share placement geometry and docks forward inline mode.
   assert.match(sticker, /stickerPlacementLayout/);
+  assert.match(sticker, /summary\.alert/);
+  assert.match(sticker, /summary\.running/);
+  assert.match(sticker, /summary\.paused/);
+  assert.match(sticker, /countdown paused/);
+  assert.equal(sticker.includes('summary.active'), false);
   assert.match(sticker, /data-watcher-sticker-placement=\{layout\.placement\}/);
   assert.match(sticker, /data-watcher-sticker-target=\{watcherStickerTargetId\(rows\) \?\? ''\}/);
   assert.equal(sticker.includes('onOpenAssistant'), false);

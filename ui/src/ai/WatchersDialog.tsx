@@ -24,6 +24,7 @@ import {
   fetchScopeWatchers,
   fetchWatcherProfiles,
   fetchWatcherSession,
+  postAssistantActivity,
   resetScopeWatcher,
   runScopeWatcher,
   sendWatcherChat,
@@ -33,12 +34,14 @@ import { useAssistant } from '../assistant/AssistantProvider';
 import {
   canStageWatcherRun,
   countdownClock,
+  parseWatcherVerdictMessage,
   stagedWatcherPrompt,
   watcherCountdownPercent,
   watcherDisplayFindings,
   watcherMessageStatusLabel,
   watcherMessageStatusTone,
   watcherModeLabel,
+  watcherOriginId,
   watcherOriginLabel,
   watcherRunNotice,
   watcherStickerTargetId,
@@ -48,6 +51,7 @@ import {
   watcherVerdictTone,
 } from '../assistant/watcher';
 import { formatGeneratedAt } from '../lib/graph';
+import { broadcastWorkspaceMessage } from '../lib/panelSync';
 import type {
   AssistantArchiveMessage,
   ScopeDescriptor,
@@ -90,7 +94,7 @@ export default function WatchersDialog({
   onOpenAssistant,
 }: WatchersDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
-  const { setQuestion } = useAssistant();
+  const { aiSettings, setQuestion } = useAssistant();
   const [profiles, setProfiles] = useState<WatcherProfileView[]>([]);
   const [scopeRows, setScopeRows] = useState<WatcherScopeView[]>([]);
   const [findings, setFindings] = useState<ScopeFinding[]>([]);
@@ -108,6 +112,7 @@ export default function WatchersDialog({
   const [runs, setRuns] = useState<Record<string, WatcherRunResponse>>({});
   const [chatDraft, setChatDraft] = useState('');
   const loadedSessionForRef = useRef<string | null>(null);
+  const chatTypingPingAt = useRef(0);
 
   const scopeId = scope?.id ?? null;
   const compatibility = scope?.compatibility === true;
@@ -149,6 +154,7 @@ export default function WatchersDialog({
     setRuns({});
     setChatDraft('');
     loadedSessionForRef.current = null;
+    chatTypingPingAt.current = 0;
 
     const rowsPromise = fetchScopeWatchers(scope, controller.signal).catch(() => []);
     const findingsPromise = fetchScopeFindings(scope, undefined, controller.signal).catch(
@@ -462,7 +468,19 @@ export default function WatchersDialog({
     window.dispatchEvent(
       new CustomEvent('fnscope:open-session', { detail: { sessionId: openSessionId } })
     );
+    // Popped-out assistant windows live in another webview, so also carry the
+    // target session across the workspace sync channel.
+    broadcastWorkspaceMessage({ type: 'open-session', sessionId: openSessionId });
     onOpenAssistant?.();
+  }
+
+  /** Presence ping for dialog chat typing, throttled like the assistant composer. */
+  function pingWatcherTyping() {
+    if (!scope || scope.compatibility) return;
+    const now = Date.now();
+    if (now - chatTypingPingAt.current < 1500) return;
+    chatTypingPingAt.current = now;
+    void postAssistantActivity(scope, 'typing').catch(() => undefined);
   }
 
   function retrySession() {
@@ -473,6 +491,21 @@ export default function WatchersDialog({
   function renderMessage(message: AssistantArchiveMessage, watcherName: string) {
     const originLabel = watcherOriginLabel(message.origin, { [selectedId ?? '']: watcherName });
     const human = message.role === 'user' && !message.origin;
+    const automaticWatcherAssistant =
+      message.role === 'assistant' && watcherOriginId(message.origin) !== null;
+    const verdictCard = automaticWatcherAssistant
+      ? parseWatcherVerdictMessage(message.content)
+      : null;
+    const stageable =
+      verdictCard !== null &&
+      selectedProfile?.mode !== 'audit_only' &&
+      canStageWatcherRun({
+        ok: true,
+        verdict: verdictCard.verdict,
+        rationale: verdictCard.rationale,
+        nextPrompt: verdictCard.nextPrompt || undefined,
+        findings: verdictCard.findings,
+      });
     return (
       <li
         key={message.id || `${message.seq}`}
@@ -505,7 +538,84 @@ export default function WatchersDialog({
           </span>
         </div>
         <div className="mt-2 min-w-0 break-words">
-          {message.role === 'assistant' ? (
+          {verdictCard ? (
+            <div
+              data-watcher-verdict-card={verdictCard.verdict}
+              className="min-w-0 rounded-md border border-line/70 bg-bg/50 p-2.5"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <Badge tone={watcherVerdictTone(verdictCard.verdict)}>
+                  {watcherVerdictLabel(verdictCard.verdict)}
+                </Badge>
+              </div>
+              {verdictCard.rationale ? (
+                <p className="mt-1.5 break-words text-[12px] leading-5 text-muted">
+                  {verdictCard.rationale}
+                </p>
+              ) : null}
+              {verdictCard.nextPrompt ? (
+                <div
+                  data-watcher-verdict-next-prompt
+                  className="mt-2 rounded-md border border-line/60 bg-surface/60 px-2.5 py-2"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-faint">
+                      Next prompt
+                    </span>
+                    {stageable ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="ml-auto"
+                        disabled={busy !== null}
+                        title="Fill the composer with the staged prompt; nothing is sent"
+                        onClick={() => stagePrompt(verdictCard.nextPrompt)}
+                      >
+                        Stage in composer
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-ink">
+                    {verdictCard.nextPrompt}
+                  </p>
+                </div>
+              ) : null}
+              {verdictCard.findings.length ? (
+                <ul className="mt-2 space-y-1" data-watcher-verdict-findings>
+                  {verdictCard.findings.map((finding) => (
+                    <li
+                      key={finding.key}
+                      className="flex min-w-0 items-start gap-2 rounded-md border border-line/70 bg-bg/40 px-2 py-1.5"
+                    >
+                      <Badge
+                        tone={
+                          finding.severity === 'error'
+                            ? 'err'
+                            : finding.severity === 'warn'
+                              ? 'warn'
+                              : 'accent'
+                        }
+                      >
+                        {finding.severity}
+                      </Badge>
+                      <span className="min-w-0 break-words text-[12px] leading-5 text-muted">
+                        <span className="font-medium text-ink">{finding.title}</span>
+                        {finding.detail ? ` · ${finding.detail}` : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : automaticWatcherAssistant ? (
+            <div data-watcher-verdict-fallback className="min-w-0 space-y-1.5">
+              <Badge tone={watcherVerdictTone('halt')}>{watcherVerdictLabel('halt')}</Badge>
+              <div className="assistant-markdown min-w-0">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+              </div>
+            </div>
+          ) : message.role === 'assistant' ? (
             <div className="assistant-markdown min-w-0">
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
             </div>
@@ -1065,7 +1175,10 @@ export default function WatchersDialog({
                         rows={2}
                         value={chatDraft}
                         disabled={busy !== null}
-                        onChange={(event) => setChatDraft(event.target.value)}
+                        onChange={(event) => {
+                          setChatDraft(event.target.value);
+                          pingWatcherTyping();
+                        }}
                         placeholder="Ask this watcher about its last check…"
                       />
                       <Button
@@ -1098,6 +1211,8 @@ export default function WatchersDialog({
               >
                 <WatcherProfileEditor
                   key={selectedProfile?.id ?? 'new'}
+                  assistantModel={aiSettings?.model ?? ''}
+                  assistantThinking={aiSettings?.thinking ?? ''}
                   profile={creating ? null : selectedProfile}
                   busy={busy}
                   onBusyChange={setBusy}

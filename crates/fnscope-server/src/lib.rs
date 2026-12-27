@@ -5388,9 +5388,10 @@ async fn record_blocked_watcher_wake(
     key: &'static str,
     title: &'static str,
     rationale: String,
+    manual: bool,
 ) -> Result<watchers::WatcherRun, String> {
     tokio::task::spawn_blocking(move || {
-        watchers::record_blocked_wake(&store, &scope, &profile, key, title, &rationale)
+        watchers::record_blocked_wake(&store, &scope, &profile, key, title, &rationale, manual)
     })
     .await
     .map_err(|error| format!("watcher task failed: {error}"))?
@@ -5410,6 +5411,7 @@ async fn run_watcher_wake(
     let Some(store) = state.registry.store() else {
         return Err("the system store is unavailable".to_owned());
     };
+    let manual = matches!(&trigger, watchers::WatcherTrigger::Manual);
     let resolved = match resolve_watcher_backend(state, profile) {
         Ok(resolved) => resolved,
         Err(WatcherWakeBlock::Engine { engine, reason }) => {
@@ -5421,6 +5423,7 @@ async fn run_watcher_wake(
                 watchers::ENGINE_BLOCKED_KEY,
                 "Watcher engine is blocked in this phase",
                 rationale,
+                manual,
             )
             .await;
         }
@@ -5435,6 +5438,7 @@ async fn run_watcher_wake(
                 watchers::MODEL_UNAVAILABLE_KEY,
                 "Watcher model is not configured",
                 rationale,
+                manual,
             )
             .await;
         }
@@ -5551,8 +5555,8 @@ async fn note_human_watcher_activity(state: &AppState, project_scope: &str) {
 
 /// Wakes every enabled watcher for one project after a clean final seal, in order.
 ///
-/// All verdicts for one seal are collected before any countdown starts, so a single
-/// `halt` vetoes every auto-continue from the same seal.
+/// All verdicts for one seal are collected before any countdown starts; any
+/// `halt` is a project-wide veto that drains every pending project countdown.
 async fn wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, answer: &str) {
     if scope.project_root.is_none() {
         return;
@@ -5605,6 +5609,7 @@ async fn wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, a
                     watchers::TURN_LIMIT_KEY,
                     "Watcher turn limit reached",
                     rationale,
+                    false,
                 )
                 .await;
             }
@@ -5696,6 +5701,7 @@ async fn wake_watchers_after_final(state: &Arc<AppState>, scope: &ScopeConfig, a
                 watchers::TURN_LIMIT_KEY,
                 "Watcher turn limit reached",
                 rationale,
+                false,
             )
             .await;
             continue;
@@ -5809,6 +5815,7 @@ async fn dispatch_watcher_auto_continue(
             watchers::TURN_LIMIT_KEY,
             "Watcher turn limit reached",
             rationale,
+            false,
         )
         .await;
         return;
@@ -5845,6 +5852,7 @@ async fn dispatch_watcher_auto_continue(
             watchers::DISPATCH_FAILED_KEY,
             "Auto-continue dispatch failed",
             rationale,
+            false,
         )
         .await;
     }
@@ -6059,9 +6067,12 @@ async fn scoped_watcher_run(
             )
         }
     };
+    // A manual run cancels its own pending countdown first so a stale prompt
+    // cannot race the fresh verdict, and works regardless of project enablement.
+    state.watcher_presence.cancel(&scope.id, &watcher_id);
     match run_watcher_wake(&state, &scope, &profile, watchers::WatcherTrigger::Manual).await {
         Ok(run) => {
-            // A fresh manual run replaces any stale stop notice.
+            // A fresh manual run replaces any stale stop or cancellation notice.
             state.watcher_presence.clear_stop(&scope.id, &watcher_id);
             Json(run).into_response()
         }
@@ -12824,6 +12835,120 @@ printf '%s\n' '{"type":"final","content":"{\"verdict\":\"complete\",\"rationale\
         assert_eq!(allowed.status(), StatusCode::OK);
         let allowed = body_json(allowed).await;
         assert_eq!(allowed["result"]["isError"], false, "{allowed}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn watcher_manual_run_preserves_enablement_streak_cancels_countdown_and_clears_stop() {
+        let complete =
+            Ok("{\"verdict\":\"complete\",\"rationale\":\"All clear\",\"findings\":[]}".to_owned());
+        let (assistant, _replies, _calls) =
+            ScriptedAssistant::new(vec![complete.clone(), complete]);
+        let (state, _root, dir) = assistant_store_state(Some(Arc::new(assistant)));
+        let app = build_router(Arc::clone(&state));
+        let scope_id = state.registry.default_scope();
+        let store = state.registry.store().expect("store");
+
+        let off_profile = watcher_profile("wat_off", "builtin", "nudge", 5);
+        store
+            .create_watcher_profile(&off_profile)
+            .expect("create off profile");
+        let on_profile = watcher_profile("wat_on", "builtin", "auto_continue", 5);
+        seed_watcher(&state, &scope_id, &on_profile);
+        store
+            .record_watcher_scope_run(&scope_id, "wat_on", Some("old_session"), 2, Some("old"))
+            .expect("seed streak");
+        state
+            .watcher_presence
+            .schedule(&scope_id, &on_profile, "stale prompt", 30);
+        state
+            .watcher_presence
+            .record_stop(&scope_id, "wat_on", "turn_limit", "stale stop");
+        let blocked_profile = watcher_profile("wat_blocked", "missing_engine", "nudge", 5);
+        store
+            .create_watcher_profile(&blocked_profile)
+            .expect("create blocked profile");
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_off/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["verdict"], "complete");
+        let off_state = store
+            .get_watcher_scope_state(&scope_id, "wat_off")
+            .expect("state")
+            .expect("row");
+        assert!(
+            !off_state.enabled,
+            "a manual check must not enable an off watcher"
+        );
+        assert_eq!(off_state.consecutive_turns, 0);
+        assert!(off_state.last_session_id.is_some());
+        assert!(off_state
+            .last_finding
+            .as_deref()
+            .is_some_and(|text| text.contains("complete")));
+
+        let response = call(
+            app.clone(),
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_on/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["verdict"], "complete");
+        let on_state = store
+            .get_watcher_scope_state(&scope_id, "wat_on")
+            .expect("state")
+            .expect("row");
+        assert!(
+            on_state.enabled,
+            "manual check keeps an enabled watcher enabled"
+        );
+        assert_eq!(
+            on_state.consecutive_turns, 2,
+            "manual check leaves the automatic streak unchanged"
+        );
+        let (countdowns, stops) = state.watcher_presence.snapshot(&scope_id);
+        assert!(
+            !countdowns.contains_key("wat_on"),
+            "manual check cancels that watcher's pending countdown"
+        );
+        assert!(
+            !stops.contains_key("wat_on"),
+            "a successful manual check clears the stop/cancel notice"
+        );
+
+        let response = call(
+            app,
+            ai_request(
+                "POST",
+                &format!("/api/scopes/{scope_id}/watchers/wat_blocked/run"),
+                json!({}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["verdict"], "halt");
+        let blocked_state = store
+            .get_watcher_scope_state(&scope_id, "wat_blocked")
+            .expect("state")
+            .expect("row");
+        assert!(
+            !blocked_state.enabled,
+            "a blocked manual check must not enable the watcher either"
+        );
+        assert_eq!(blocked_state.consecutive_turns, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

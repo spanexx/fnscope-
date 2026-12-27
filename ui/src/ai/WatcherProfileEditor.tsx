@@ -9,6 +9,7 @@ import {
   updateWatcherProfile,
 } from '../api';
 import {
+  MUTATING_WATCHER_TOOLS,
   READ_ONLY_WATCHER_TOOLS,
   WATCHER_MODES,
   countAllowedWatcherTools,
@@ -569,10 +570,30 @@ export default function WatcherProfileEditor({
                     </span>
                   </label>
                 ))}
+                {MUTATING_WATCHER_TOOLS.map((tool) => (
+                  <label
+                    key={tool}
+                    data-watcher-locked-tool={tool}
+                    title={`${tool} · locked: watchers are read-only`}
+                    className="flex min-w-0 cursor-not-allowed items-center gap-1.5 rounded px-1 py-0.5 text-[11px] text-faint"
+                  >
+                    <input
+                      type="checkbox"
+                      className="h-3 w-3 shrink-0 accent-accent"
+                      checked={false}
+                      disabled
+                      onChange={() => undefined}
+                    />
+                    <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 truncate font-mono" title={tool}>
+                      {tool}
+                    </span>
+                  </label>
+                ))}
               </div>
               <p className="mt-2 flex items-center gap-1.5 border-t border-line/60 pt-2 text-[10.5px] text-faint">
                 <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                Mutating tools are not available to watchers.
+                {MUTATING_WATCHER_TOOLS.length} mutating tools stay locked; watchers are read-only.
               </p>
             </div>
           ) : null}

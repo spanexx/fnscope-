@@ -23,7 +23,8 @@ export interface WorkspaceSnapshot {
 export type WorkspaceMessage =
   | { type: 'state'; state: WorkspaceSnapshot }
   | { type: 'hello' }
-  | { type: 'panel-closed'; panel: string };
+  | { type: 'panel-closed'; panel: string }
+  | { type: 'open-session'; sessionId: string };
 
 function stringArray(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -56,6 +57,10 @@ export function normalizeWorkspaceMessage(value: unknown): WorkspaceMessage | nu
   if (record.type === 'hello') return { type: 'hello' };
   if (record.type === 'panel-closed' && typeof record.panel === 'string' && record.panel) {
     return { type: 'panel-closed', panel: record.panel };
+  }
+  if (record.type === 'open-session' && typeof record.sessionId === 'string') {
+    const sessionId = record.sessionId.trim();
+    return sessionId ? { type: 'open-session', sessionId } : null;
   }
   if (record.type === 'state') {
     const state = normalizeWorkspaceSnapshot(record.state);
@@ -95,4 +100,26 @@ export function openWorkspaceSync(
       channel.close();
     },
   };
+}
+
+/** Posts one control message from a component that does not own the sync channel. */
+export function broadcastWorkspaceMessage(message: WorkspaceMessage): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  let channel: BroadcastChannel | null = null;
+  try {
+    channel = new BroadcastChannel(WORKSPACE_SYNC_CHANNEL);
+    channel.postMessage(message);
+  } catch {
+    // A closed or unavailable channel must not break the panel interaction.
+  }
+  if (channel) {
+    const closing = channel;
+    setTimeout(() => {
+      try {
+        closing.close();
+      } catch {
+        // Already closed.
+      }
+    }, 0);
+  }
 }

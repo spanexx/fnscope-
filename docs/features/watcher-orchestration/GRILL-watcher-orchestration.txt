@@ -83,3 +83,170 @@ SOURCE: user decision 2026-12-24.
 
 Non-goals here: no countdown timer, no auto-continue dispatch, no multi-watcher veto, no
 watcher engine different from the active engine in this item.
+
+================================================================================
+SURGICAL GRILL — 2026-12-27 (current tree at merge cdb5b19, PR #80 watcher-hardening)
+Status: Locked
+Authority: user decision 2026-12-27 — "i will go with you recommendations for all
+question"; each answer below is the agent recommendation the user accepted.
+Scope: locks behaviour to close the gaps found in the current watcher audit; code and
+contract/PRD/drift edits follow in the surgical implementation pass.
+================================================================================
+
+Q1 (context/UI): The profile editor was built with assistant model/thinking inheritance,
+but the watcher dialog does not pass the assistant's current model or reasoning into it.
+When the Profile tab shows a watcher with no model override, should it display the
+assistant's current model/thinking as the effective inherited values (and let "Use
+assistant model" clear overrides relative to that), or should it show a neutral
+"Inherited from assistant" label without resolving the concrete model?
+LOCKED ANSWER: Pass the assistant's active model and thinking into
+`WatcherProfileEditor` from `WatchersDialog` so inherited values resolve and display,
+and "Use assistant model" clears overrides relative to that. Keep the server fallback in
+`resolve_watcher_backend` unchanged.
+WHY: The profile form exists to override assistant defaults; blank overrides must show
+what runtime will actually use, and runtime/UI should tell the same story.
+SOURCE: docs/contract/rust-api.md §53; ui/src/ai/WatcherProfileEditor.tsx:53-57,74-77,131-138;
+ui/src/ai/WatchersDialog.tsx:1099-1109; crates/fnscope-server/src/lib.rs resolve_watcher_backend.
+
+Q2 (tools): UI `READ_ONLY_WATCHER_TOOLS` (21 entries) and server `DEFAULT_WATCHER_TOOLS`
+(17 entries) disagree, include phantom tools `change.list`/`type.list` that exist nowhere
+in the server catalog, and the UI mutating list omits `terminal.send` (and is not rendered).
+How should the watcher tool catalog be reconciled?
+LOCKED ANSWER: Make one canonical read-only watcher catalog align both sides: remove
+phantom `change.list` and `type.list` from the UI; add `annotation.list` to the server
+default (18 tools); ensure UI-created profile payloads only contain real read-only tools.
+Complete the UI mutating list to match the server mutating classifier, including
+`terminal.send`, and show mutating tools as locked rows where the tools panel lists them
+(or delete the unused constant if no locked list is rendered).
+WHY: The server enforces the allowlist; the UI should not advertise nonexistent tools,
+send phantom names, or misstate which tools are blocked.
+SOURCE: ui/src/assistant/watcher.ts:23-71; crates/fnscope-server/src/watchers.rs
+DEFAULT_WATCHER_TOOLS; crates/fnscope-server/src/agent/catalog.rs (no change.list/type.list);
+crates/fnscope-server/src/agent/permission.rs:182 (`terminal.run`/`terminal.send`).
+
+Q3 (deterministic checks): `PRD-TRD-watcher-orchestration.md:22` says checks cover
+"recent failures", but `run_checks` only checks empty schemas, dangling schema relations,
+dangling draft edges, unreviewed graph changes and active annotations. Should a
+recent-failures check be added now or should the doc match the code?
+LOCKED ANSWER: Lock the five implemented zero-token checks as the v1 contract
+(`schema-empty:*` warn, `schema-relation-dangling:*` error, `draft-edge-dangling:*` error,
+`graph-unreviewed` info, `annotations-active` info) and correct the PRD wording to remove
+"recent failures". A recent-failures check is a separate future item only with an explicit
+durable failure source and its own tests.
+WHY: Checks must stay deterministic, cheap and testable; docs must not promise checks the
+code does not run.
+SOURCE: crates/fnscope-server/src/watchers.rs run_checks; docs/features/watcher-orchestration/
+PRD-TRD-watcher-orchestration.md:16-23.
+
+Q4 (manual Run check): A manual run currently executes even when the watcher is off for
+the project, turns the project watcher state on (`set_watcher_scope_enabled(..., true)`),
+increments `consecutive_turns` toward the auto-wake cap, and does not cancel an existing
+countdown. What should a manual Run check do?
+LOCKED ANSWER: Allow the manual check regardless of enabled state, but it must not change
+project `enabled`; it must not increment `consecutive_turns` (leave the streak unchanged);
+it cancels that watcher's pending countdown before running; on success it clears that
+watcher's stop notice. Verdict/findings/session persistence stays as-is.
+WHY: A human-triggered review is neither enablement nor an automatic continuation, and a
+stale countdown racing a fresh manual run would dispatch the old prompt.
+SOURCE: crates/fnscope-server/src/lib.rs scoped_watcher_run (6034) and wake_watchers_after_final;
+crates/fnscope-server/src/watchers.rs persist_verdict/record_blocked_wake (791-885);
+crates/fnscope-store/src/lib.rs set_watcher_scope_enabled / record_watcher_scope_run.
+
+Q5 (halt veto): `watcher_presence.halt` drains every pending countdown in the project,
+not only countdowns scheduled by the same final seal. Is that intended?
+LOCKED ANSWER: Yes. Any watcher `halt` vetoes all auto-continue turns in the project and
+drains all pending project countdowns (including ones from earlier seals), with halt/veto
+stop notices. Keep the existing notice wording and document the project-wide reach in
+contract §53 and tests.
+WHY: A halt is a project-wide fail-closed signal; letting any older countdown fire after
+a halt would break the veto.
+SOURCE: crates/fnscope-server/src/lib.rs wake_watchers_after_final (5556+);
+crates/fnscope-server/src/watchers.rs WatcherPresence::halt; docs/contract/rust-api.md §53.
+
+Q6 (watcher sticker): The sticker treats any present countdown (running or paused) as
+"countdown active" with a pulsing accent dot, while its click target only prioritizes a
+running countdown and otherwise falls to a stop notice or plain enabled row. How should
+paused countdowns look and rank?
+LOCKED ANSWER: Distinguish running from paused: running countdown = pulsing accent dot
+and "countdown active" title; paused countdown = static accent (or warn) dot, not pulsing,
+and a "countdown paused" title. An error-tone stop still wins the red alert. Click target
+priority becomes: running countdown → paused countdown → any stop → first enabled row →
+first row.
+WHY: Paused is not running; the sticker must not claim activity it paused, and clicking it
+should open the paused watcher so the human can resume, cancel or take over.
+SOURCE: ui/src/assistant/watcher.ts watcherStickerSummary/watcherStickerTargetId (369-406);
+ui/src/assistant/WatcherSticker.tsx; crates/fnscope-server/src/watchers.rs snapshot/CountdownView.
+
+Q7 (presence): Typing in the assistant composer pings `POST .../assistant/activity`
+(throttled 1500 ms) so presence-aware countdowns pause, but the Watchers dialog direct
+chat textarea does not ping while typing (Send still preempts via the chat route). Should
+dialog chat typing ping too?
+LOCKED ANSWER: Yes. Ping `kind: "typing"` with the same throttle from the dialog chat
+textarea while the human drafts, so presence-aware countdowns pause before Send. Send keeps
+the existing blanket chat preemption.
+WHY: Presence semantics should be identical wherever the human composes a message to the
+project; the countdown should pause while a human is drafting.
+SOURCE: ui/src/ai/WatchersDialog.tsx chat textarea (1062-1087); ui/src/assistant/
+AssistantPanel.tsx pingWatcherActivity (485-493); POST /api/scopes/{id}/assistant/activity;
+crates/fnscope-server/src/watchers.rs activity.
+
+Q8 (ephemeral run card): The "Last manual run" card (with Stage in composer) only exists
+in local dialog state and disappears when the dialog closes; stored findings and the
+transcript persist. Should that run result become durable?
+LOCKED ANSWER: Keep it session-local to the open dialog and document that in contract §53:
+reopening shows stored findings, transcript and lastFinding; to stage again, rerun the
+check or use Take over on a live countdown. No new run-history schema this round.
+WHY: Avoids schema growth and a half-history; findings and transcript already preserve the
+review trail, and staging is an immediate-review convenience.
+SOURCE: ui/src/ai/WatchersDialog.tsx local `runs` state; crates/fnscope-store/src/lib.rs
+watcher_scope_state columns; GET .../watchers/{id}/session.
+
+Q9 (D-89 cross-window handoff): "Open in assistant" only dispatches `fnscope:open-session`
+on the main window, which never reaches a popped-out assistant webview. Is this a defect
+to fix?
+LOCKED ANSWER: Yes, fix D-89: Open in assistant must select the watcher session in the
+assistant panel even when the assistant is popped out (durable cross-window handoff of the
+session id via Tauri event/command or persisted selection) and then resolve the drift
+entry. Docked/floating in-window behaviour stays the same.
+WHY: Contract §53 requires opening the assistant on that session; a silent no-op in
+pop-out mode violates it.
+SOURCE: docs/drift.md D-89; ui/src/ai/WatchersDialog.tsx onOpenAssistant dispatch;
+ui/src/assistant/AssistantPanel.tsx session listener; ui/src/App.tsx pop-out wiring.
+
+Q10 (tools/tasks visualisation): The Watchers dialog Session tab shows only messages and
+badges, while tool steps and tasks live in the assistant's Execution Scope and the side
+Tasks sticker. Should the dialog duplicate tool/task rendering?
+LOCKED ANSWER: No. Keep the dialog transcript message-centric; tool traces stay in the
+assistant Execution Scope reached via Open in assistant (per-turn events `?scopeId=s<seq>`),
+and tasks stay only in the side Tasks sticker (latest main-thread task list). Watcher-session
+tasks are viewed in that session's Execution Scope when opened in the assistant. Document
+this split in contract §53.
+WHY: One renderer and one task surface avoid duplication and divergence; the dialog is for
+watcher control, review and chat.
+SOURCE: ui/src/ai/WatchersDialog.tsx renderMessage; ui/src/assistant/AssistantPanel.tsx
+watcher session event hydration (385-426); ui/src/assistant/scopes.ts latestTasks (191-201);
+ui/src/assistant/TasksStickerDock.tsx.
+
+Q11 (verdict visuals): Automatic watcher verdict messages are stored as the JSON verdict
+object and the dialog currently renders that message through plain ReactMarkdown, showing
+raw JSON. How should verdict messages look in the dialog transcript?
+LOCKED ANSWER: Render automatic watcher verdict messages as a structured verdict card using
+the existing verdict label/tone helpers (verdict badge, rationale, nextPrompt with a Stage
+action when stageable, findings list) instead of raw JSON; malformed or non-JSON replies
+fall back to plain/markdown text with the halt badge. Human chat questions and answers stay
+plain/markdown; stored message content remains unchanged (still the JSON reply in the DB).
+WHY: The dialog is where humans read verdicts; structured cards scan faster and reuse the
+same verdict/finding vocabulary as findings and run notices.
+SOURCE: crates/fnscope-server/src/watchers.rs verdict JSON prompt/parse/combine_verdict;
+ui/src/ai/WatchersDialog.tsx renderMessage (473-512); ui/src/assistant/watcher.ts
+watcherVerdictLabel/watcherVerdictTone/canStageWatcherRun.
+
+FOLLOW-UPS (locked by these answers):
+- contract §53: manual-run semantics (no enable change, no streak increment, cancels own
+  countdown), project-wide halt veto, ephemeral dialog run card, tool-catalog alignment,
+  dialog/trace/task separation, structured verdict rendering.
+- PRD-TRD-watcher-orchestration.md: remove "recent failures" from the deterministic check
+  summary; keep the five implemented checks.
+- UI: pass assistant model/thinking into WatcherProfileEditor; align tool catalogs and
+  locked mutating list; paused sticker state; chat typing ping; structured verdict card.
+- Drift D-89: implement cross-window Open in assistant handoff, then mark resolved.

@@ -34,13 +34,11 @@ export const READ_ONLY_WATCHER_TOOLS: string[] = [
   'workspace.getFunction',
   'workspace.read_file',
   'workspace.search_file',
-  'workspace.listDir',
+  'workspace.list_dir',
   'workspace.traceSymbol',
   'plan.list',
   'plan.get',
   'annotation.list',
-  'change.list',
-  'type.list',
 ];
 
 /**
@@ -54,7 +52,11 @@ export const MUTATING_WATCHER_TOOLS: string[] = [
   'workspace.scanProject',
   'workspace.generateCode',
   'workspace.applyFix',
+  'workspace.invokeFn',
+  'flow.run',
+  'task',
   'terminal.run',
+  'terminal.send',
   'blueprint.upsertSchema',
   'blueprint.upsertDraft',
   'blueprint.upsertEdge',
@@ -135,6 +137,128 @@ export function canStageWatcherRun(run: WatcherRunResponse | undefined): boolean
 export function stagedWatcherPrompt(run: WatcherRunResponse): string {
   if (!canStageWatcherRun(run)) return '';
   return (run.nextPrompt ?? '').trim();
+}
+
+/** Structured content read from one automatic watcher verdict message. */
+export interface WatcherVerdictMessage {
+  verdict: WatcherVerdict;
+  rationale: string;
+  nextPrompt: string;
+  findings: WatcherFinding[];
+}
+
+const WATCHER_VERDICTS: readonly WatcherVerdict[] = ['continue', 'nudge', 'halt', 'complete'];
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Finds the first balanced JSON object inside free-form model text. */
+function extractVerdictObject(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const attempts = [trimmed];
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) attempts.push(fenced[1].trim());
+  for (const attempt of attempts) {
+    try {
+      const parsed: unknown = JSON.parse(attempt);
+      if (isPlainRecord(parsed)) return parsed;
+    } catch {
+      // Not bare JSON; fall through to scanning for a balanced object.
+    }
+    for (
+      let start = attempt.indexOf('{');
+      start !== -1;
+      start = attempt.indexOf('{', start + 1)
+    ) {
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let index = start; index < attempt.length; index += 1) {
+        const char = attempt[index];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (char === '\\') escaped = true;
+          else if (char === '"') inString = false;
+          continue;
+        }
+        if (char === '"') {
+          inString = true;
+        } else if (char === '{') {
+          depth += 1;
+        } else if (char === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            try {
+              const parsed: unknown = JSON.parse(attempt.slice(start, index + 1));
+              if (isPlainRecord(parsed)) return parsed;
+            } catch {
+              // Keep scanning from the next opening brace.
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeVerdictFindings(value: unknown): WatcherFinding[] {
+  if (!Array.isArray(value)) return [];
+  const out: WatcherFinding[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isPlainRecord(item)) continue;
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    if (!title) continue;
+    const rawSeverity =
+      typeof item.severity === 'string' ? item.severity.trim().toLowerCase() : '';
+    const severity: WatcherFinding['severity'] =
+      rawSeverity === 'error' ||
+      rawSeverity === 'err' ||
+      rawSeverity === 'critical' ||
+      rawSeverity === 'high'
+        ? 'error'
+        : rawSeverity === 'warn' || rawSeverity === 'warning' || rawSeverity === 'medium'
+          ? 'warn'
+          : 'info';
+    const rawKey = typeof item.key === 'string' ? item.key.trim() : '';
+    const key = (rawKey || `llm-${title}`).slice(0, 120);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      severity,
+      title: title.slice(0, 160),
+      detail: typeof item.detail === 'string' ? item.detail.trim().slice(0, 600) : '',
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/**
+ * Parses one stored automatic watcher reply into a verdict card; null means
+ * malformed or non-JSON text that the dialog should render as a halt fallback.
+ */
+export function parseWatcherVerdictMessage(content: string): WatcherVerdictMessage | null {
+  const object = extractVerdictObject(content);
+  if (!object) return null;
+  const rawVerdict = typeof object.verdict === 'string' ? object.verdict.trim().toLowerCase() : '';
+  if (!WATCHER_VERDICTS.includes(rawVerdict as WatcherVerdict)) return null;
+  const verdict = rawVerdict as WatcherVerdict;
+  const rationale = typeof object.rationale === 'string' ? object.rationale.trim() : '';
+  const rawPrompt = object.nextPrompt ?? object.next_prompt;
+  const nextPrompt =
+    verdict === 'complete' || typeof rawPrompt !== 'string' ? '' : rawPrompt.trim();
+  return {
+    verdict,
+    rationale,
+    nextPrompt,
+    findings: normalizeVerdictFindings(object.findings),
+  };
 }
 
 /** Groups persisted open findings by watcher for the supervisor strip. */
@@ -370,34 +494,41 @@ export function watcherStopTone(reason: string): 'err' | 'warn' {
 export function watcherStickerSummary(rows: readonly WatcherScopeView[]): {
   total: number;
   enabled: number;
+  running: boolean;
+  paused: boolean;
   active: boolean;
   alert: boolean;
-  tone: 'err' | 'active' | 'ok' | 'idle';
+  tone: 'err' | 'active' | 'warn' | 'ok' | 'idle';
 } {
   const total = rows.length;
   const enabled = rows.filter((row) => row.enabled).length;
-  const active = rows.some((row) => Boolean(row.countdown));
+  const running = rows.some((row) => row.countdown?.state === 'running');
+  const paused = !running && rows.some((row) => row.countdown?.state === 'paused');
   const alert = rows.some(
     (row) => row.stop !== undefined && watcherStopTone(row.stop.reason) === 'err'
   );
   return {
     total,
     enabled,
-    active,
+    running,
+    paused,
+    active: running,
     alert,
-    tone: alert ? 'err' : active ? 'active' : enabled > 0 ? 'ok' : 'idle',
+    tone: alert ? 'err' : running ? 'active' : paused ? 'warn' : enabled > 0 ? 'ok' : 'idle',
   };
 }
 
 /**
- * Watcher the sticker opens: a running countdown wins, then a stop notice, then
- * the first enabled profile, then the first row. Returning null means no profiles.
+ * Watcher the sticker opens: running countdown, paused countdown, any stop,
+ * first enabled profile, then first row. Returning null means no profiles.
  */
 export function watcherStickerTargetId(
   rows: readonly WatcherScopeView[]
 ): string | null {
   const running = rows.find((row) => row.countdown?.state === 'running');
   if (running) return running.profile.id;
+  const paused = rows.find((row) => row.countdown?.state === 'paused');
+  if (paused) return paused.profile.id;
   const stopped = rows.find((row) => Boolean(row.stop));
   if (stopped) return stopped.profile.id;
   const enabled = rows.find((row) => row.enabled);

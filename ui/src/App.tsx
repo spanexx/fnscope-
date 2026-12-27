@@ -592,6 +592,15 @@ function WorkspaceApp() {
         }
         return;
       }
+      if (message.type === 'open-session') {
+        // Cross-window watcher hand-off: a popped-out assistant selects the session.
+        if (PANEL_WINDOW === 'assistant') {
+          window.dispatchEvent(
+            new CustomEvent('fnscope:open-session', { detail: { sessionId: message.sessionId } })
+          );
+        }
+        return;
+      }
       if (!PANEL_WINDOW) return;
       const state = message.state;
       if (state.scopeId && state.scopeId !== scopeIdRef.current) {

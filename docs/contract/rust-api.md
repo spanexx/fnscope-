@@ -3144,7 +3144,9 @@ pub struct StopView { reason, message, at }
   `get_watcher_profile`, `update_watcher_profile` (nullable COALESCE fields; a present empty
   `model` or `thinking` clears that override to `NULL`, while `None` leaves it unchanged),
   `delete_watcher_profile`, `set_watcher_scope_enabled`,
-  `reset_watcher_scope_state`, `list_watcher_scope_states`, `get_watcher_scope_state`,
+  `reset_watcher_scope_state`, `record_watcher_scope_run`, `record_watcher_manual_run`
+  (creates an absent row disabled and never changes an existing row's enabled flag),
+  `list_watcher_scope_states`, `get_watcher_scope_state`,
   `upsert_open_findings` (by key, reopens), `list_open_findings` (open only, optional
   watcher filter), `resolve_open_finding`; schema 29 also
   `set_assistant_origin(session_id, seq, origin)`.
@@ -3156,7 +3158,7 @@ pub struct StopView { reason, message, at }
   `countdown = { watcherId, state: "running" | "paused", remainingSeconds, totalSeconds,
   prompt }` and `stop = { reason, message, at }`,
   `POST /api/scopes/{id}/watchers/{watcher_id}/enable` `{enabled}`,
-  `POST .../run`, `POST .../reset`,
+  `POST .../run` (manual check), `POST .../reset`,
   `POST /api/scopes/{id}/watchers/{watcher_id}/countdown` `{action: "pause" | "resume" |
   "cancel" | "take_over"}` -> `{ok, countdown?}` for pause/resume, `{ok, prompt}` for
   take_over (404 when no active countdown, 400 on an unknown action), and
@@ -3186,9 +3188,12 @@ pub struct StopView { reason, message, at }
 - `GET /api/scopes/{id}/findings` (optional `?watcher=<id>`) lists unresolved findings
   newest first as `{ findings: [{ watcherId, key, severity, title, detail, createdAt }] }`.
   Unknown scopes return 404; a server without a store returns an empty list.
-- The run always starts with zero-token deterministic checks (empty schemas, dangling
-  schema relations, draft edges to unknown targets, unreviewed graph changes, active
-  annotations). Built-in, OpenCode and compliant external adapters then spend one bounded
+- The run always starts with zero-token deterministic checks: empty schemas
+  (`schema-empty:*`, warn), dangling schema relations (`schema-relation-dangling:*`,
+  error), draft edges to unknown targets (`draft-edge-dangling:*`, error), unreviewed
+  graph changes (`graph-unreviewed`, info) and active annotations (`annotations-active`,
+  info). A recent-failures check is a future item only, not part of v1. Built-in,
+  OpenCode and compliant external adapters then spend one bounded
   LLM turn and return
   `{ ok, verdict, rationale, nextPrompt?, findings: [{key,severity,title,detail}],
   sessionId? }`; without a Built-in backend, or on an unregistered/incapable engine, the
@@ -3198,6 +3203,16 @@ pub struct StopView { reason, message, at }
   recorded as `watcher-malformed-verdict`), `nudge` with any other finding, else `complete`; `nextPrompt`
   is staged for the composer and is suppressed for `audit_only` mode. Nothing is ever
   sent automatically.
+- A manual `POST .../run` check is allowed whether or not the watcher is enabled for the
+  project. It must not change project `enabled` (an absent state row is created disabled),
+  must not increment `consecutive_turns`, cancels that watcher's pending countdown before
+  running, and clears that watcher's stop notice on success; verdict, findings, session id
+  and `lastFinding` persistence are unchanged. The same manual preserve-enablement and
+  preserve-streak rule applies when a manual check is blocked before a model call.
+  Deterministic checks and the model verdict run as usual; the dialog's "Last manual run"
+  card (with Stage in composer) is session-local to the open dialog and disappears on
+  close — reopening shows stored findings, transcript and `lastFinding`; no run-history
+  schema is added.
 - The LLM turn runs through `agent::run` in `plan` mode, `limited` access, hard
   read-only and the profile allowlist (empty allowlist resolves to a no-tools sentinel
   rather than "allow all"), in the persistent `watcher:<id>` session keyed by
@@ -3238,8 +3253,10 @@ pub struct StopView { reason, message, at }
   deterministic (`watcher_profiles` ordered by `created_at ASC, id ASC`), and every verdict
   for one seal is collected before any countdown or veto decision.
 - Auto-continuation: after a clean final seal all eligible watcher verdicts are collected
-  first. Any `halt` vetoes every auto-continue from that seal and records a `halt` stop
-  notice for each affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
+  first. Any watcher `halt` is a project-wide veto: it drains every pending countdown in
+  the project (including countdowns scheduled by an earlier seal), never starts new
+  auto-continues from that seal, and records halt/veto `halt` stop notices for each
+  affected watcher. Otherwise a watcher with `mode == "auto_continue"`, a
   non-empty `nextPrompt`, and a still-allowed streak schedules an in-memory countdown
   (`countdown_seconds` clamped to 3600) keyed by `(scope, watcher)`. The countdown task
   polls presence every 250 ms; when it reaches zero it dispatches the prompt through the
@@ -3263,11 +3280,31 @@ pub struct StopView { reason, message, at }
   Profile panes stay mounted while hidden; the Profile tab extracts
   `WatcherProfileEditor` (name, instructions, tools, model, reasoning, supervisor engine)
   and exposes Built-in, the inherited active engine and every available runtime while
-  disabling unavailable ones. Session transcript polls and refreshes on selection, run
-  and chat, with origin/status badges; manual runs dispatch `fnscope:watcher-run` and
-  `fnscope:open-session` `{sessionId}` opens the assistant on that session. The compact
-  `WatcherSticker` polls scope watchers for its summary dot and opens the dialog on the
-  most relevant profile (running countdown → stop notice → first enabled → first row);
+  disabling unavailable ones. `WatchersDialog` passes the active assistant `model` and
+  `thinking` into `WatcherProfileEditor` so inherited defaults resolve; the server
+  fallback in `resolve_watcher_backend` stays unchanged. Tool catalogs align both sides:
+  the default read-only catalog is the canonical 18 tools (including `annotation.list`
+  and `workspace.list_dir`, without phantom `change.list`/`type.list`), and the tools panel renders the mutating
+  list as locked/disabled rows (including `terminal.send`). Session transcript polls and
+  refreshes on selection, run and chat, with origin/status badges; manual runs dispatch
+  `fnscope:watcher-run`, and `fnscope:open-session` `{sessionId}` opens the assistant on
+  that session. Docked/floating uses the in-window event; popped-out assistant windows
+  receive the same handoff across the workspace sync `BroadcastChannel` as an
+  `open-session` message that re-dispatches `fnscope:open-session` in the panel webview.
+  The dialog chat textarea pings `POST .../assistant/activity` `{kind:"typing"}` with the
+  same 1500 ms throttle as the assistant composer so presence-aware countdowns pause
+  while drafting; Send keeps the existing blanket chat preemption. Automatic
+  watcher-origin assistant verdict messages render as structured verdict cards (verdict
+  badge via `watcherVerdictLabel`/`watcherVerdictTone`, rationale, `nextPrompt` with
+  Stage in composer when stageable, findings list); malformed/non-JSON replies fall back
+  to markdown/plain text with a halt badge, and stored message content stays unchanged.
+  The dialog transcript stays message-centric: tool traces stay in the assistant's
+  Execution Scope reached via Open in assistant (per-turn `?scopeId=s<seq>`), and tasks
+  stay only in the side Tasks sticker. The compact `WatcherSticker` polls scope watchers
+  and distinguishes states: running countdown = pulsing accent dot and "countdown
+  active" title; paused countdown = static warn dot and "countdown paused" title; an
+  error-tone stop still wins the red alert. Its click target priority is running
+  countdown → paused countdown → any stop → first enabled → first row;
   run/countdown/findings/staging controls live in the dialog. `AssistantPanel` accepts
   inline `stickers` and pins them inside the panel's left edge when floating or popped
   out (the pop-out window owns its stickers); docked stickers stay on the panel's outer

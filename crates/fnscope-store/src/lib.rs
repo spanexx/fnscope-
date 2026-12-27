@@ -4322,6 +4322,42 @@ impl Store {
         Ok(())
     }
 
+    /// Records one manual watcher check without granting project enablement.
+    ///
+    /// A missing state row is created disabled; an existing row keeps its
+    /// enabled flag and only refreshes the mapped session, counter and finding.
+    pub fn record_watcher_manual_run(
+        &self,
+        project_scope_id: &str,
+        watcher_id: &str,
+        last_session_id: Option<&str>,
+        consecutive_turns: i64,
+        last_finding: Option<&str>,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        connection.execute(
+            "INSERT INTO watcher_scope_state
+                 (project_scope_id, watcher_id, enabled, last_session_id,
+                  consecutive_turns, last_finding, updated_at)
+             VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_scope_id, watcher_id) DO UPDATE SET
+                 last_session_id = excluded.last_session_id,
+                 consecutive_turns = excluded.consecutive_turns,
+                 last_finding = excluded.last_finding,
+                 updated_at = excluded.updated_at",
+            params![
+                project_scope_id,
+                watcher_id,
+                last_session_id,
+                consecutive_turns,
+                last_finding,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Resets every watcher's consecutive-turn counter for one project.
     ///
     /// A human turn starts a fresh run streak, so `max_consecutive_turns` only
@@ -14075,6 +14111,71 @@ mod tests {
         assert_eq!(created.consecutive_turns, 0);
         assert_eq!(created.last_finding, None);
         assert!(!created.updated_at.is_empty());
+    }
+
+    #[test]
+    fn record_watcher_manual_run_preserves_enablement() {
+        let dir = TestDir::new("watcher-manual-scope-record");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        store
+            .record_watcher_manual_run(
+                "/projects/one",
+                "wat_absent",
+                Some("fs_manual"),
+                0,
+                Some("complete: all clear"),
+            )
+            .expect("record absent row");
+        let created = store
+            .get_watcher_scope_state("/projects/one", "wat_absent")
+            .expect("get")
+            .expect("row");
+        assert!(
+            !created.enabled,
+            "a manual run on an absent row must not enable it"
+        );
+        assert_eq!(created.last_session_id.as_deref(), Some("fs_manual"));
+        assert_eq!(created.consecutive_turns, 0);
+        assert_eq!(created.last_finding.as_deref(), Some("complete: all clear"));
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_on", true)
+            .expect("enable");
+        store
+            .record_watcher_scope_run("/projects/one", "wat_on", Some("fs_old"), 2, Some("old"))
+            .expect("seed turns");
+        store
+            .record_watcher_manual_run(
+                "/projects/one",
+                "wat_on",
+                Some("fs_new"),
+                2,
+                Some("nudge: review"),
+            )
+            .expect("record manual on enabled row");
+        let enabled = store
+            .get_watcher_scope_state("/projects/one", "wat_on")
+            .expect("get")
+            .expect("row");
+        assert!(enabled.enabled, "manual run keeps an enabled row enabled");
+        assert_eq!(enabled.consecutive_turns, 2);
+        assert_eq!(enabled.last_session_id.as_deref(), Some("fs_new"));
+        assert_eq!(enabled.last_finding.as_deref(), Some("nudge: review"));
+
+        store
+            .set_watcher_scope_enabled("/projects/one", "wat_off", false)
+            .expect("disable");
+        store
+            .record_watcher_manual_run("/projects/one", "wat_off", None, 0, Some("halt: x"))
+            .expect("record manual on disabled row");
+        let disabled = store
+            .get_watcher_scope_state("/projects/one", "wat_off")
+            .expect("get")
+            .expect("row");
+        assert!(
+            !disabled.enabled,
+            "manual run keeps a disabled row disabled"
+        );
     }
 
     #[test]
