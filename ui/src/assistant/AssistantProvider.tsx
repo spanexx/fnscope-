@@ -39,7 +39,12 @@ import {
   spokenSummary,
   type ActionChip,
 } from './actions';
-import { hydrateConversation, mergeArchivedTurns, stripActiveContext } from './session';
+import {
+  hydrateConversation,
+  mergeArchivedTurns,
+  pruneEmptyInterruptedTurns,
+  stripActiveContext,
+} from './session';
 import { responseTurnId, streamTurnId } from './turns';
 import { getUiState } from '../state/uiState';
 import { createVoicePlugin, probeVoiceStatus, type VoicePlugin } from '../voice';
@@ -166,7 +171,7 @@ async function fetchHydratedSession(
   signal?: AbortSignal
 ): Promise<HydratedScopeSession> {
   const session = await fetchAssistantSession(scope, signal);
-  const hydrated = hydrateConversation(session);
+  const hydrated = hydrateConversation(session, true);
   const archived = hydrated.turns.filter(
     (turn) => turn.role === 'assistant' && typeof turn.seq === 'number'
   );
@@ -189,16 +194,18 @@ async function fetchHydratedSession(
   for (const entry of entries) {
     if (entry) bySeq.set(entry[0], entry);
   }
-  const turns = hydrated.turns.map((turn) => {
-    if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
-    const entry = bySeq.get(turn.seq);
-    if (!entry) return turn;
-    return {
-      ...turn,
-      events: Array.isArray(entry[1]) ? entry[1] : [],
-      ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
-    };
-  });
+  const turns = pruneEmptyInterruptedTurns(
+    hydrated.turns.map((turn) => {
+      if (turn.role !== 'assistant' || typeof turn.seq !== 'number') return turn;
+      const entry = bySeq.get(turn.seq);
+      if (!entry) return turn;
+      return {
+        ...turn,
+        events: Array.isArray(entry[1]) ? entry[1] : [],
+        ...(Object.keys(entry[2]).length ? { childScopes: entry[2] } : {}),
+      };
+    })
+  );
   return { sessionId: session.session.id, turns, nextId: hydrated.nextId };
 }
 
@@ -545,6 +552,7 @@ export function AssistantProvider({
   const rehydrateSession = useCallback(async (target: ScopeDescriptor, generation: number) => {
     if (target.compatibility) return;
     let hydrated: HydratedScopeSession | null = null;
+    let settled = false;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       try {
         hydrated = await fetchHydratedSession(target);
@@ -555,13 +563,18 @@ export function AssistantProvider({
       const stillStreaming = hydrated.turns.some(
         (turn) => turn.role === 'assistant' && turn.status === 'streaming'
       );
-      if (!stillStreaming) break;
+      if (!stillStreaming) {
+        settled = true;
+        break;
+      }
       await new Promise<void>((resolve) => {
         window.setTimeout(resolve, 150);
       });
       if (askGeneration.current !== generation) return;
     }
-    if (!hydrated || askGeneration.current !== generation) return;
+    // A slow cancel must not replace the visible live output with an empty
+    // streaming archive row; the eventual ScopeSealed refresh reconciles it.
+    if (!hydrated || !settled || askGeneration.current !== generation) return;
     if (projectKeyRef.current !== (target.rootDir || target.id)) return;
     setSessionId(hydrated.sessionId);
     setTurns(hydrated.turns);

@@ -942,14 +942,16 @@ fn a_cancel_during_the_model_reply_stops_before_the_tool_runs() {
         &config,
     );
     assert_eq!(outcome.reason, SealingReason::Cancelled);
+    assert_eq!(outcome.answer, "Running the dangerous call.");
     let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
     assert!(!kinds.contains(&"ActionProposed"));
     assert!(!kinds.contains(&"Observation"));
+    assert!(!kinds.contains(&"FinalReply"));
     assert_eq!(sealed_reason(&sink), Some("cancelled".to_owned()));
 }
 
 #[test]
-fn a_cancel_during_final_reply_seals_cancelled_without_accepting_the_answer() {
+fn a_cancel_during_final_reply_seals_cancelled_and_keeps_partial_output() {
     struct CancelDuringFinal {
         token: CancelToken,
     }
@@ -982,7 +984,7 @@ fn a_cancel_during_final_reply_seals_cancelled_without_accepting_the_answer() {
         &config,
     );
     assert_eq!(outcome.reason, SealingReason::Cancelled);
-    assert_eq!(outcome.answer, "");
+    assert_eq!(outcome.answer, "Late answer after stop.");
     let kinds: Vec<&str> = sink.events.iter().map(|event| event.kind()).collect();
     assert!(!kinds.contains(&"FinalReply"));
     assert_eq!(sealed_reason(&sink), Some("cancelled".to_owned()));

@@ -1664,10 +1664,15 @@ the current turn reports busy, creates an assistant message or finishes.
 matches that scope and returns `{"ok":true,"cancelled":N}` with the number of live turns; an
 unknown or invalid scope is a 404 with the usual error body. The controller checks its
 `CancelToken` at every step boundary and before every tool call, so the turn seals as
-`interrupted` at the next boundary; a model or tool call already executing finishes. The
-browser must call this route because aborting the ask fetch does not stop the blocking loop.
-§58 adds the turn-targeted cancel route (`POST /api/scopes/{id}/turns/{turn_id}/cancel`) and
-the `GET /api/scopes/{id}/assistant/status` snapshot.
+`interrupted` at the next boundary; a model or tool call already executing finishes. Any
+assistant prose already produced (late reply text, streamed text or accumulated OpenCode text
+parts) stays on the interrupted assistant message, and no late `FinalReply` is emitted, so Stop
+does not erase the current output. UI hydration also keeps an interrupted assistant row whose
+persisted scope trace has events even when no prose arrived; truly empty interrupted placeholders
+stay hidden. The browser must call this route because aborting the ask
+fetch does not stop the blocking loop. §58 adds the turn-targeted cancel route
+(`POST /api/scopes/{id}/turns/{turn_id}/cancel`) and the
+`GET /api/scopes/{id}/assistant/status` snapshot.
 
 `DELETE /api/scopes/{id}` cancels every live turn for the project, waits up to five seconds for
 the loop to retire its registry entry, then calls `Store::forget`. A turn cancelled this way
@@ -2286,7 +2291,8 @@ pub trait UiBridgeTransport: Send + Sync {
   `error` without persisting the raw trace. History selection also drops raw-trace assistant rows.
 - `ScopeSealed.reason` is one of `final`, `cancelled`, `step_limit`, `error` or
   `permission_denied`; the store validates the same set. A cancellation keeps no invented final
-  text; a final reply is emitted byte-for-byte.
+  text and emits no `FinalReply`, but preserves whatever partial assistant prose already arrived
+  on the interrupted message; a final reply is emitted byte-for-byte.
 - The repeat guard injects a synthetic `Observation { ok: false }` from the third identical call
   (and on alternating calls). It never seals; only the configured `max_steps` can terminate a turn
   that keeps repeating (`step_limit`).

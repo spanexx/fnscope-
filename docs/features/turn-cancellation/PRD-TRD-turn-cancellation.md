@@ -21,9 +21,13 @@ the assistant dock disable when `scope` is null, with no explanation.
   that scope. Response: `200 {"ok":true,"cancelled":N}`; `N` is the number of live turns.
 - The controller checks the turn's `CancelToken` at the top of every step and before every tool
   call. On a cancelled token it seals with `SealingReason::Interrupted`, returns the partial
-  transcript and does not execute another tool.
-- The archived assistant message status becomes `interrupted`; the scope row seals with reason
-  `interrupted` (already allowed by the store schema).
+  transcript and any assistant prose already produced, and does not execute another tool or emit a
+  late `FinalReply`.
+- The archived assistant message status becomes `interrupted` and keeps that partial answer text
+  so the stopped turn remains visible in the transcript; the scope row seals with reason
+  `interrupted` (already allowed by the store schema). When Stop happens before any prose arrives,
+  a non-empty persisted scope trace (thoughts/tools) keeps the interrupted assistant row hydrated;
+  truly empty interrupted rows stay hidden.
 - A model call or tool already executing is not interrupted mid-call; cancellation is observed at
   the next boundary. Nothing new starts after that.
 - The UI `stop()` posts the cancel before aborting the fetch. Project switches and Clear Working
