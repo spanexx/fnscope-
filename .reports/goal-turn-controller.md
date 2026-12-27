@@ -68,3 +68,11 @@ Verification: `cargo test -p fnscope-agent -- --test-threads=1` -> 80 passed, 0 
 Verdict: pass
 Failure class: unrelated Node runner probe flake under concurrent compile load; targeted rerun passed without code changes.
 Next: Human gate — user review/commit/push/merge and surface rebuild; no commit or merge performed by agent.
+
+### 8 — 2026-12-27T17:55
+Action: Committed turn-controller and skill on `feature/turn-controller`, pushed, and dispatched Desktop workflow run 52136557690. Both package jobs failed at `Verify the committed UI artifacts` because CI's clean `npm ci --prefix ui` rebuilt a different `ui/dist/app.js`.
+Failure class: stale committed UI bundle. The local `ui/node_modules` (copied from main) had 17 transitive packages newer than `ui/package-lock.json` (e.g. `@ungap/structured-clone` 1.4.1 vs 1.4.0, `inline-style-parser` 0.2.11 vs 0.2.9), so local `bash ui/build.sh` produced a bundle CI could not reproduce. A clean `npm ci` in a temp archive of HEAD reproduced the CI diff exactly (only `ui/dist/app.js`, 1594424 bytes local vs 1593780 bytes clean).
+Fix: Copied the clean lockfile build's `ui/dist/app.js` into the worktree; no source or lockfile change needed.
+Verification: clean CI-equivalent build diff against worktree after fix is empty.
+Verdict: pass after fix
+Next: Commit refreshed bundle, push, rerun Desktop workflow, then reinstall desktop/CLI surfaces.
