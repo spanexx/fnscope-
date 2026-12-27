@@ -3629,6 +3629,9 @@ fn run_sidecar_turn(
             manager.set_provider_catalog(catalog);
         }
     }
+    // The server TurnController owns the conversation lease, so this OpenCode
+    // session never receives overlapping prompts from two fnscope turns. Do not
+    // call ensure_session/run_sidecar_turn without that conversation lease.
     let session_id = ensure_session(
         &client,
         &input.store,

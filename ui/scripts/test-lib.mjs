@@ -315,6 +315,12 @@ const { stickerPlacementLayout } = await bundle(
   'sticker-placement'
 );
 const {
+  normalizeTurnId,
+  normalizeTurnStatus,
+  responseTurnId,
+  streamTurnId,
+} = await bundle('src/assistant/turns.ts', 'assistant-turns');
+const {
   CONTEXT_REF_LIMIT,
   QUESTION_CHAR_COUNTER_THRESHOLD,
   QUESTION_CHAR_LIMIT,
@@ -8072,4 +8078,45 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(tasks, /data-tasks-sticker-placement=\{layout\.placement\}/);
   assert.match(tasksDock, /<TasksSticker/);
   assert.match(tasksDock, /inline=\{inline\}/);
+});
+
+test('assistant turn ids are normalized and Stop targets the active turn', () => {
+  assert.equal(normalizeTurnId(' trn_abc '), 'trn_abc');
+  assert.equal(normalizeTurnId('trn_a/b'), null);
+  assert.equal(normalizeTurnId('wat_1'), null);
+  assert.equal(normalizeTurnId(''), null);
+  assert.equal(normalizeTurnId(null), null);
+  assert.equal(responseTurnId({ turnId: 'trn_1' }), 'trn_1');
+  assert.equal(responseTurnId({}), null);
+  assert.equal(streamTurnId({ turnId: 'trn_2' }), 'trn_2');
+  assert.equal(streamTurnId({ turnId: '  ' }), null);
+  const status = normalizeTurnStatus({
+    activeTurn: {
+      id: 'trn_1',
+      origin: 'watcher:wat_a',
+      ownerKind: 'watcher',
+      status: 'running',
+    },
+    queued: [
+      { id: 'trn_2', ownerKind: 'watcher', status: 'queued' },
+      { id: 'not-a-turn', ownerKind: 'watcher', status: 'queued' },
+    ],
+  });
+  assert.equal(status.activeTurn?.id, 'trn_1');
+  assert.equal(status.activeTurn?.origin, 'watcher:wat_a');
+  assert.equal(status.queued.length, 1);
+  assert.equal(status.queued[0].id, 'trn_2');
+  assert.deepEqual(normalizeTurnStatus(null), { queued: [] });
+
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const api = read('src/api.ts');
+  const provider = read('src/assistant/AssistantProvider.tsx');
+  const types = read('src/lib/types.ts');
+  assert.match(api, /cancelAssistantTurnById/);
+  assert.match(api, /\/turns\/\$\{encodeURIComponent\(/);
+  assert.match(api, /fetchAssistantTurnStatus/);
+  assert.match(provider, /cancelAssistantTurnById\(active, turnId\)/);
+  assert.match(provider, /responseTurnId\(response\)/);
+  assert.match(provider, /streamTurnId\(frame\)/);
+  assert.match(types, /turnId\?: string/);
 });

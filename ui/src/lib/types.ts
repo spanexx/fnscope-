@@ -504,6 +504,8 @@ export interface AgentEventView {  seq: number;
 /** Body of the per-scope event route. */
 export interface ScopeEventsResponse {
   scopeId: string;
+  /** Durable turn that owns this scope, when known. */
+  turnId?: string;
   projected: boolean;
   events: AgentEventView[];
   scope?: {
@@ -730,6 +732,8 @@ export interface AssistantAction {
 
 export interface AssistantResponse {
   ok: boolean;
+  /** Durable server-owned turn id, when the server assigned one. */
+  turnId?: string;
   answer?: string;
   error?: string;
   context?: AssistantContextSummary;
@@ -748,6 +752,24 @@ export interface AssistantResponse {
   usage?: AssistantUsage;
   /** Wall time the engine spent on this turn in milliseconds. */
   durationMs?: number;
+}
+
+/** One server-owned turn shown by the assistant status route. */
+export interface AssistantTurnView {
+  id: string;
+  projectScopeId?: string;
+  ownerKey?: string;
+  origin?: string;
+  ownerKind: string;
+  status: string;
+  queuedAt?: string;
+  startedAt?: string;
+}
+
+/** Body of GET /api/scopes/{id}/assistant/status. */
+export interface AssistantTurnStatusResponse {
+  activeTurn?: AssistantTurnView;
+  queued: AssistantTurnView[];
 }
 
 /** Who opened a PTY session; agent sessions are background by default. */

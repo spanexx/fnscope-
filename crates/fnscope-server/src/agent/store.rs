@@ -67,6 +67,9 @@ impl From<&AgentScope> for AgentScopeView {
 #[serde(rename_all = "camelCase")]
 pub struct ScopeEventsResponse {
     pub scope_id: String,
+    /// Durable turn that owns this scope, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// True when the events are derived from historical `actions_json`.
     pub projected: bool,
     pub events: Vec<ScopeEventView>,
@@ -95,6 +98,7 @@ pub fn load_scope_events(
     if scope.is_some() || !stored.is_empty() {
         return Ok(ScopeEventsResponse {
             scope_id: scope_id.to_owned(),
+            turn_id: None,
             projected: false,
             events: stored.into_iter().map(event_view).collect(),
             scope: scope.as_ref().map(AgentScopeView::from),
@@ -104,6 +108,7 @@ pub fn load_scope_events(
     let Some(assistant_seq) = parse_primary_scope_seq(scope_id) else {
         return Ok(ScopeEventsResponse {
             scope_id: scope_id.to_owned(),
+            turn_id: None,
             projected: false,
             events: Vec::new(),
             scope: None,
@@ -112,6 +117,7 @@ pub fn load_scope_events(
     let Some(message) = store.get_assistant_message(session_id, assistant_seq)? else {
         return Ok(ScopeEventsResponse {
             scope_id: scope_id.to_owned(),
+            turn_id: None,
             projected: false,
             events: Vec::new(),
             scope: None,
@@ -125,6 +131,7 @@ pub fn load_scope_events(
     );
     Ok(ScopeEventsResponse {
         scope_id: scope_id.to_owned(),
+        turn_id: None,
         projected: !projected.is_empty(),
         events: projected,
         scope: None,

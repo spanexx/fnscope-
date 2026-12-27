@@ -30,7 +30,7 @@ use fnscope_model::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Schema revision for the normalized store.
-pub const STORE_SCHEMA_VERSION: i64 = 29;
+pub const STORE_SCHEMA_VERSION: i64 = 30;
 
 /// Owner key of the human's primary assistant session in a project.
 pub const MAIN_SESSION_OWNER: &str = "main";
@@ -255,6 +255,41 @@ pub struct AgentSession {
     pub status: String,
     /// Creation instant.
     pub created_at: String,
+    /// Last write instant.
+    pub updated_at: String,
+}
+
+/// One durable server-owned assistant turn owned by a conversation key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnRecord {
+    /// Stable `trn_<hex>` identity.
+    pub id: String,
+    /// Canonical project root that owns the conversation.
+    pub project_scope_id: String,
+    /// Conversation owner key (`main`, `watcher:<id>`, ...).
+    pub owner_key: String,
+    /// Human or watcher origin stamp, when non-human.
+    pub origin: Option<String>,
+    /// `human`, `watcher` or `system`.
+    pub owner_kind: String,
+    /// `queued`, `running`, `completed`, `interrupted`, `failed` or `cancelled`.
+    pub status: String,
+    /// Creation instant.
+    pub queued_at: String,
+    /// Start instant once running.
+    pub started_at: Option<String>,
+    /// Finish instant once terminal.
+    pub finished_at: Option<String>,
+    /// Assistant conversation bound when the turn archived its messages.
+    pub assistant_session_id: Option<String>,
+    /// Archived user message seq, when bound.
+    pub user_seq: Option<i64>,
+    /// Archived assistant message seq, when bound.
+    pub assistant_seq: Option<i64>,
+    /// Execution scope id (`s<seq>`), when bound.
+    pub scope_id: Option<String>,
+    /// Failure or cancellation explanation, when any.
+    pub error: Option<String>,
     /// Last write instant.
     pub updated_at: String,
 }
@@ -1140,6 +1175,27 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS open_findings_project_watcher
                 ON open_findings(project_scope_id, watcher_id, resolved_at);
+            CREATE TABLE IF NOT EXISTS turns (
+                id TEXT PRIMARY KEY,
+                project_scope_id TEXT NOT NULL,
+                owner_key TEXT NOT NULL,
+                origin TEXT,
+                owner_kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                queued_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                assistant_session_id TEXT,
+                user_seq INTEGER,
+                assistant_seq INTEGER,
+                scope_id TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS turns_conversation
+                ON turns(project_scope_id, owner_key, queued_at, id);
+            CREATE INDEX IF NOT EXISTS turns_scope
+                ON turns(assistant_session_id, scope_id);
             "#,
         )?;
         // Schema 20: concepts became project-local skills. Move old rows and columns in place
@@ -4358,6 +4414,203 @@ impl Store {
         Ok(())
     }
 
+    /// Creates one queued/running durable turn row and returns it.
+    pub fn create_turn(
+        &self,
+        project_scope_id: &str,
+        owner_key: &str,
+        origin: Option<&str>,
+        owner_kind: &str,
+        status: &str,
+    ) -> Result<TurnRecord> {
+        let owner_key = owner_key.trim();
+        if owner_key.is_empty() {
+            bail!("turn owner_key must not be empty");
+        }
+        if !matches!(
+            status,
+            "queued" | "running" | "completed" | "interrupted" | "failed" | "cancelled"
+        ) {
+            bail!("unknown turn status: {status}");
+        }
+        let id = new_assistant_id("trn");
+        let now = Utc::now().to_rfc3339();
+        let started_at = (status == "running").then(|| now.clone());
+        let connection = self.lock();
+        connection.execute(
+            "INSERT INTO turns
+                 (id, project_scope_id, owner_key, origin, owner_kind, status,
+                  queued_at, started_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?7)",
+            params![
+                &id,
+                project_scope_id,
+                owner_key,
+                origin,
+                owner_kind,
+                status,
+                &now,
+                started_at.as_deref()
+            ],
+        )?;
+        Ok(TurnRecord {
+            id,
+            project_scope_id: project_scope_id.to_owned(),
+            owner_key: owner_key.to_owned(),
+            origin: origin.map(str::to_owned),
+            owner_kind: owner_kind.to_owned(),
+            status: status.to_owned(),
+            queued_at: now.clone(),
+            started_at,
+            finished_at: None,
+            assistant_session_id: None,
+            user_seq: None,
+            assistant_seq: None,
+            scope_id: None,
+            error: None,
+            updated_at: now,
+        })
+    }
+
+    /// Reads one turn by id.
+    pub fn get_turn(&self, id: &str) -> Result<Option<TurnRecord>> {
+        let connection = self.lock();
+        Ok(connection
+            .query_row(
+                "SELECT id, project_scope_id, owner_key, origin, owner_kind, status,
+                        queued_at, started_at, finished_at, assistant_session_id,
+                        user_seq, assistant_seq, scope_id, error, updated_at
+                 FROM turns WHERE id = ?1",
+                [id],
+                map_turn_record,
+            )
+            .optional()?)
+    }
+
+    /// Updates a turn's lifecycle status and stamps start/finish instants.
+    pub fn update_turn_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<()> {
+        if !matches!(
+            status,
+            "queued" | "running" | "completed" | "interrupted" | "failed" | "cancelled"
+        ) {
+            bail!("unknown turn status: {status}");
+        }
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let terminal = matches!(status, "completed" | "interrupted" | "failed" | "cancelled");
+        let changed = connection.execute(
+            "UPDATE turns SET
+                 status = ?2,
+                 started_at = CASE WHEN ?2 = 'running' THEN COALESCE(started_at, ?3) ELSE started_at END,
+                 finished_at = CASE WHEN ?4 THEN COALESCE(finished_at, ?3) ELSE finished_at END,
+                 error = COALESCE(?5, error),
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![id, status, &now, terminal as i64, error],
+        )?;
+        if changed == 0 {
+            bail!("unknown turn: {id}");
+        }
+        Ok(())
+    }
+
+    /// Binds a turn to its archived assistant session, message seqs and scope.
+    pub fn bind_turn(
+        &self,
+        id: &str,
+        assistant_session_id: &str,
+        user_seq: i64,
+        assistant_seq: i64,
+        scope_id: &str,
+    ) -> Result<()> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE turns SET
+                 assistant_session_id = ?2,
+                 user_seq = ?3,
+                 assistant_seq = ?4,
+                 scope_id = ?5,
+                 updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                assistant_session_id,
+                user_seq,
+                assistant_seq,
+                scope_id,
+                &now
+            ],
+        )?;
+        if changed == 0 {
+            bail!("unknown turn: {id}");
+        }
+        Ok(())
+    }
+
+    /// Lists a project's turns oldest-first for diagnostics and tests.
+    pub fn list_turns(&self, project_scope_id: &str) -> Result<Vec<TurnRecord>> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT id, project_scope_id, owner_key, origin, owner_kind, status,
+                    queued_at, started_at, finished_at, assistant_session_id,
+                    user_seq, assistant_seq, scope_id, error, updated_at
+             FROM turns WHERE project_scope_id = ?1
+             ORDER BY queued_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([project_scope_id], map_turn_record)?;
+        let mut turns = Vec::new();
+        for row in rows {
+            turns.push(row?);
+        }
+        Ok(turns)
+    }
+
+    /// Finds the turn that owns one archived scope, falling back to its parent scope.
+    pub fn turn_for_scope(
+        &self,
+        assistant_session_id: &str,
+        scope_id: &str,
+    ) -> Result<Option<TurnRecord>> {
+        let connection = self.lock();
+        let read = |candidate: &str| -> Result<Option<TurnRecord>> {
+            Ok(connection
+                .query_row(
+                    "SELECT id, project_scope_id, owner_key, origin, owner_kind, status,
+                            queued_at, started_at, finished_at, assistant_session_id,
+                            user_seq, assistant_seq, scope_id, error, updated_at
+                     FROM turns WHERE assistant_session_id = ?1 AND scope_id = ?2
+                     ORDER BY queued_at DESC, id DESC LIMIT 1",
+                    params![assistant_session_id, candidate],
+                    map_turn_record,
+                )
+                .optional()?)
+        };
+        if let Some(turn) = read(scope_id)? {
+            return Ok(Some(turn));
+        }
+        if let Some((parent, _)) = scope_id.split_once('.') {
+            return read(parent);
+        }
+        Ok(None)
+    }
+
+    /// Marks turns left queued/running by a previous process as interrupted.
+    pub fn interrupt_dangling_turns(&self) -> Result<usize> {
+        let connection = self.lock();
+        let now = Utc::now().to_rfc3339();
+        let changed = connection.execute(
+            "UPDATE turns SET
+                 status = 'interrupted',
+                 finished_at = COALESCE(finished_at, ?1),
+                 error = COALESCE(error, 'server restarted while the turn was active'),
+                 updated_at = ?1
+             WHERE status IN ('queued', 'running')",
+            params![&now],
+        )?;
+        Ok(changed)
+    }
+
     /// Resets every watcher's consecutive-turn counter for one project.
     ///
     /// A human turn starts a fresh run streak, so `max_consecutive_turns` only
@@ -4908,6 +5161,7 @@ impl Store {
             "DELETE FROM open_findings WHERE project_scope_id = ?1",
             [&key],
         )?;
+        transaction.execute("DELETE FROM turns WHERE project_scope_id = ?1", [&key])?;
         transaction.execute(
             "DELETE FROM assistant_messages
              WHERE session_id IN (SELECT id FROM assistant_sessions WHERE scope_id = ?1)",
@@ -8694,6 +8948,27 @@ fn map_agent_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentSession> 
         status: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+    })
+}
+
+/// Maps one `turns` row in the shared column order.
+fn map_turn_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRecord> {
+    Ok(TurnRecord {
+        id: row.get(0)?,
+        project_scope_id: row.get(1)?,
+        owner_key: row.get(2)?,
+        origin: row.get(3)?,
+        owner_kind: row.get(4)?,
+        status: row.get(5)?,
+        queued_at: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+        assistant_session_id: row.get(9)?,
+        user_seq: row.get(10)?,
+        assistant_seq: row.get(11)?,
+        scope_id: row.get(12)?,
+        error: row.get(13)?,
+        updated_at: row.get(14)?,
     })
 }
 
@@ -14114,6 +14389,115 @@ mod tests {
     }
 
     #[test]
+    fn turns_round_trip_lifecycle_binding_and_scope_lookup() {
+        let dir = TestDir::new("turns-round-trip");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let queued = store
+            .create_turn(
+                "/projects/one",
+                "main",
+                Some("watcher:wat_a"),
+                "watcher",
+                "queued",
+            )
+            .expect("create queued turn");
+        assert!(queued.id.starts_with("trn_"));
+        assert_eq!(queued.status, "queued");
+        assert_eq!(queued.origin.as_deref(), Some("watcher:wat_a"));
+        store
+            .update_turn_status(&queued.id, "running", None)
+            .expect("mark running");
+        let running = store.get_turn(&queued.id).expect("get").expect("turn");
+        assert_eq!(running.status, "running");
+        assert!(running.started_at.is_some());
+
+        store
+            .bind_turn(&queued.id, "as_main", 4, 5, "s5")
+            .expect("bind turn");
+        let bound = store
+            .get_turn(&queued.id)
+            .expect("get bound")
+            .expect("turn");
+        assert_eq!(bound.assistant_session_id.as_deref(), Some("as_main"));
+        assert_eq!(bound.user_seq, Some(4));
+        assert_eq!(bound.assistant_seq, Some(5));
+        assert_eq!(bound.scope_id.as_deref(), Some("s5"));
+        let by_scope = store
+            .turn_for_scope("as_main", "s5")
+            .expect("find scope")
+            .expect("turn by scope");
+        assert_eq!(by_scope.id, queued.id);
+        let child = store
+            .turn_for_scope("as_main", "s5.1")
+            .expect("find child")
+            .expect("parent turn for child scope");
+        assert_eq!(child.id, queued.id);
+
+        store
+            .update_turn_status(&queued.id, "completed", None)
+            .expect("finish");
+        let finished = store
+            .get_turn(&queued.id)
+            .expect("get finished")
+            .expect("turn");
+        assert_eq!(finished.status, "completed");
+        assert!(finished.finished_at.is_some());
+
+        let stale = store
+            .create_turn("/projects/two", "main", None, "human", "running")
+            .expect("create stale");
+        assert_eq!(
+            store
+                .interrupt_dangling_turns()
+                .expect("interrupt dangling"),
+            1
+        );
+        let interrupted = store
+            .get_turn(&stale.id)
+            .expect("get interrupted")
+            .expect("turn");
+        assert_eq!(interrupted.status, "interrupted");
+        assert!(interrupted
+            .error
+            .as_deref()
+            .is_some_and(|text| text.contains("restarted")));
+
+        assert_eq!(store.list_turns("/projects/one").expect("list").len(), 1);
+        assert_eq!(store.list_turns("/projects/two").expect("list").len(), 1);
+    }
+
+    #[test]
+    fn schema_30_has_turns_table_and_forget_clears_project_turns() {
+        let dir = TestDir::new("schema-30-turns");
+        let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
+        let connection = store.lock();
+        let count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'turns'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count turns table");
+        assert_eq!(count, 1);
+        drop(connection);
+
+        let target = dir.path().join("project");
+        fs::create_dir_all(&target).expect("create project");
+        store
+            .create_project(&target, &sample_blueprint())
+            .expect("create project");
+        let root = canonical_root(&target).expect("canonical root");
+        store
+            .create_turn(&root, "main", None, "human", "completed")
+            .expect("create turn");
+        assert!(store.forget(&target).expect("forget"));
+        assert!(store
+            .list_turns(&root)
+            .expect("list after forget")
+            .is_empty());
+    }
+
+    #[test]
     fn record_watcher_manual_run_preserves_enablement() {
         let dir = TestDir::new("watcher-manual-scope-record");
         let store = Store::open(dir.path().join("fnscope.db")).expect("open store");
@@ -14629,7 +15013,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate v27 store");
-        assert_eq!(STORE_SCHEMA_VERSION, 29);
+        assert_eq!(STORE_SCHEMA_VERSION, 30);
         let version: String = store
             .lock()
             .query_row(
@@ -14638,7 +15022,7 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("read schema version");
-        assert_eq!(version, "29");
+        assert_eq!(version, STORE_SCHEMA_VERSION.to_string());
 
         let main = store
             .get_assistant_session("/legacy/project")

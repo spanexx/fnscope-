@@ -188,6 +188,41 @@ pub struct WatcherWakeDeps {
     pub token_ceiling: i64,
     /// Compaction mode copied into a newly created watcher session.
     pub compaction_mode: String,
+    /// Cancel token owned by the turn controller for this watcher turn.
+    pub cancel: fnscope_agent::CancelToken,
+    /// Durable turn id bound to the watcher's archived messages and scope.
+    pub turn_id: Option<String>,
+}
+
+/// Clears the live stream turn binding when a watcher turn finishes.
+struct ScopeTurnBinding {
+    session_id: String,
+    scope_id: String,
+}
+
+impl Drop for ScopeTurnBinding {
+    fn drop(&mut self) {
+        crate::agent::stream::unbind_scope_turn(&self.session_id, &self.scope_id);
+    }
+}
+
+/// Binds one watcher turn to its archived messages and live stream frames.
+fn bind_turn_scope(
+    deps: &WatcherWakeDeps,
+    session_id: &str,
+    user_seq: i64,
+    assistant_seq: i64,
+) -> Option<ScopeTurnBinding> {
+    let turn_id = deps.turn_id.as_deref()?;
+    let scope_id = format!("s{assistant_seq}");
+    let _ = deps
+        .store
+        .bind_turn(turn_id, session_id, user_seq, assistant_seq, &scope_id);
+    crate::agent::stream::bind_scope_turn(session_id, &scope_id, turn_id);
+    Some(ScopeTurnBinding {
+        session_id: session_id.to_owned(),
+        scope_id,
+    })
 }
 
 /// Builds one normalized finding.
@@ -1057,11 +1092,10 @@ fn run_watcher_engine(
 ) -> anyhow::Result<crate::agent::run::AgentTurnResult> {
     let run_root = fnscope_store::canonical_root(&scope.scan_root).unwrap_or_default();
     let run_scope = format!("watcher:{}:s{}", profile.id, input.assistant_seq);
-    let cancel = if run_root.is_empty() {
-        fnscope_agent::CancelToken::new()
-    } else {
-        deps.runs.begin(&run_root, &run_scope)
-    };
+    let cancel = deps.cancel.clone();
+    if !run_root.is_empty() {
+        deps.runs.register(&run_root, &run_scope, cancel.clone());
+    }
     let ran = match &deps.engine {
         WatcherEngine::Builtin { backend } => {
             let input = crate::agent::run::TurnInput {
@@ -1210,6 +1244,7 @@ pub fn wake_watcher(
         .set_assistant_origin(&session.id, user.seq, Some(&owner))?;
     deps.store
         .set_assistant_origin(&session.id, placeholder.seq, Some(&owner))?;
+    let _turn_scope = bind_turn_scope(deps, &session.id, user.seq, placeholder.seq);
     let messages = deps
         .store
         .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;
@@ -1403,6 +1438,7 @@ pub fn chat_watcher(
         None,
         Some(&user.id),
     )?;
+    let _turn_scope = bind_turn_scope(deps, &session.id, user.seq, placeholder.seq);
     let messages = deps
         .store
         .list_assistant_messages(&session.id, crate::MAX_SESSION_MESSAGES)?;

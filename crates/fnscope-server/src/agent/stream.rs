@@ -7,6 +7,44 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::broadcast;
 
+/// Live scope-to-turn bindings for frames that belong to an owned turn.
+fn scope_turns() -> &'static Mutex<HashMap<String, String>> {
+    static SCOPE_TURNS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    SCOPE_TURNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn scope_key(session_id: &str, scope_id: &str) -> String {
+    format!("{session_id}\n{scope_id}")
+}
+
+/// Associates a conversation scope with the durable turn that owns its events.
+pub fn bind_scope_turn(session_id: &str, scope_id: &str, turn_id: &str) {
+    scope_turns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(scope_key(session_id, scope_id), turn_id.to_owned());
+}
+
+/// Drops a finished turn's live frame binding.
+pub fn unbind_scope_turn(session_id: &str, scope_id: &str) {
+    scope_turns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&scope_key(session_id, scope_id));
+}
+
+/// Finds the owning turn id for one scope, inheriting a parent turn for child scopes.
+fn turn_id_for_scope(session_id: &str, scope_id: &str) -> Option<String> {
+    let lookup = scope_turns()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(turn_id) = lookup.get(&scope_key(session_id, scope_id)) {
+        return Some(turn_id.clone());
+    }
+    let (parent, _) = scope_id.split_once('.')?;
+    lookup.get(&scope_key(session_id, parent)).cloned()
+}
+
 /// One event as the SSE/UI sees it.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +52,9 @@ pub struct StreamEvent {
     /// Assistant session that owns the execution scope (filters cross-project tabs).
     pub session_id: String,
     pub scope_id: String,
+    /// Durable turn that owns this event, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub seq: i64,
     pub kind: String,
     pub call_id: Option<String>,
@@ -27,6 +68,7 @@ impl StreamEvent {
         Self {
             session_id: session_id.to_owned(),
             scope_id: event.scope_id.clone(),
+            turn_id: turn_id_for_scope(session_id, &event.scope_id),
             seq: event.seq,
             kind: event.kind.clone(),
             call_id: event.call_id.clone(),
@@ -43,6 +85,7 @@ impl StreamEvent {
         Self {
             session_id: session_id.to_owned(),
             scope_id: scope_id.to_owned(),
+            turn_id: turn_id_for_scope(session_id, scope_id),
             seq: 0,
             kind: event.kind().to_owned(),
             call_id: event.call_id().map(str::to_owned),
@@ -168,6 +211,38 @@ mod tests {
         assert_eq!(json["sessionId"], "as_test");
         assert_eq!(json["scopeId"], "s2");
         assert_eq!(json["callId"], "call-1");
+    }
+
+    #[test]
+    fn bound_scope_turns_tag_persisted_transient_and_child_frames() {
+        let session = format!("as_turn_stream_{}", std::process::id());
+        bind_scope_turn(&session, "s7", "trn_bound");
+        let persisted = AgentEvent {
+            id: "ae_bound".to_owned(),
+            scope_id: "s7".to_owned(),
+            seq: 1,
+            kind: "ScopeOpened".to_owned(),
+            call_id: None,
+            payload_json: "{}".to_owned(),
+            created_at: "now".to_owned(),
+        };
+        let frame = StreamEvent::from_event(&session, &persisted);
+        assert_eq!(frame.turn_id.as_deref(), Some("trn_bound"));
+        assert_eq!(
+            serde_json::to_value(&frame).expect("serialize")["turnId"],
+            "trn_bound"
+        );
+        let transient = StreamEvent::transient(
+            &session,
+            "s7.1",
+            &LiveAgentEvent::ThoughtDelta {
+                step: 1,
+                text: "live".to_owned(),
+            },
+        );
+        assert_eq!(transient.turn_id.as_deref(), Some("trn_bound"));
+        unbind_scope_turn(&session, "s7");
+        assert_eq!(StreamEvent::from_event(&session, &persisted).turn_id, None);
     }
 
     #[test]

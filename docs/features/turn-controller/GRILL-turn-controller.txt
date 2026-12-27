@@ -1,0 +1,109 @@
+Status: Locked
+Date: 2026-12-27
+Decisions by: agent (delegated by user, 2026-12-27)
+Pack: turn-controller
+Scope: assistant turns, watcher auto-continue dispatch, turn cancellation, turn ids on responses/streams
+
+This record uses [agent decision] entries because the user delegated implementation
+decisions in the goal prompt instead of answering a live grill. No user question
+text is invented here.
+
+Q: What is the unit that owns execution in a conversation?
+A: [agent decision] Introduce a durable Turn record (`turns` table, schema 30) with
+   a unique `trn_<hex>` id. A Turn belongs to one conversation key
+   `(project_scope_id, owner_key)` and records origin, owner kind, status, timestamps,
+   assistant session id, message seqs and scope id. Existing `assistant_sessions`
+   remain conversations and `agent_sessions` remain UI tree rows.
+WHY: Today a turn only exists while an HTTP request is open, and ownership is split
+across an in-memory gate, message seq, execution scope and OpenCode binding. A durable
+turn gives queue, cancel, status and events one stable identity without renaming the
+existing persistent transcript tables.
+SOURCE: crates/fnscope-store/src/lib.rs assistant_sessions/agent_sessions; docs/contract/rust-api.md §28/§29; user design write-up 2026-12-27.
+
+Q: What concurrency rule applies to one conversation?
+A: [agent decision] At most one running turn per conversation key. A conversation is
+   identified by canonical project root + `owner_key` (`main` for the human thread and
+   watcher auto-continue; `watcher:<id>` for each watcher's own private session).
+   Different conversations may run independently.
+WHY: One active turn per conversation makes transcript writes, message numbering,
+execution events, SSE streams and the external engine binding unambiguous. Keying by
+conversation fixes the current project-root gate blocking unrelated owner sessions while
+still serializing the main conversation shared by humans and watcher auto-continue.
+SOURCE: crates/fnscope-server/src/lib.rs AssistantTurnGate/answer_in_scope; crates/fnscope-server/src/agent/opencode.rs ensure_session/run_sidecar_turn.
+
+Q: What happens when a human sends while a watcher auto-continue is active or queued?
+A: [agent decision] Human turns have priority on the main conversation. If the active
+   turn is human (another tab/request), reject 409 before archiving. If the active turn
+   is a watcher auto-continue, request cancellation of that watcher turn, drop queued
+   watcher auto-continues for that conversation with a `human` stop notice, wait for the
+   active turn lease to release, then run the human turn. A human turn never queues
+   behind a watcher turn.
+WHY: Humans must stay in control and existing human activity already preempts watcher
+countdowns. Waiting for the watcher task to release its engine binding avoids two turns
+writing the same OpenCode conversation while still making the human next.
+SOURCE: crates/fnscope-server/src/lib.rs note_human_watcher_activity/human_preempt; crates/fnscope-server/src/watchers.rs WatcherPresence; decision pack goal prompt 2026-12-27.
+
+Q: What happens when watcher auto-continue fires while the main conversation is busy?
+A: [agent decision] Queue it FIFO instead of failing the dispatch. When the conversation
+   becomes idle, revalidate the watcher (profile exists, profile+scope enabled,
+   mode `auto_continue`, turn cap allows another turn, non-empty prompt) before
+   archiving or calling the model. If invalid, finish the queued turn as cancelled and
+   record the appropriate stop/finding without a model call. Only real dispatch/model
+   failures record `dispatch_failed`/`watcher-auto-continue-failed`.
+WHY: The 20s/30s watcher collision is a queueing problem, not a model failure. Queued
+prompts must not pollute the transcript before they start and stale watchers must not
+inject old prompts after disablement or human intervention.
+SOURCE: crates/fnscope-server/src/lib.rs dispatch_watcher_auto_continue/spawn_watcher_countdown; crates/fnscope-server/src/watchers.rs auto_wake_allowed/persist_verdict.
+
+Q: How do watcher direct wakes and watcher chat interact with the controller?
+A: [agent decision] Route watcher verdict wakes, manual runs and watcher chat through the
+   same controller using the watcher's own conversation key. They serialize per
+   watcher; different watchers use separate conversations, sidecar keys and engine
+   bindings. Subagent child scopes belong to the parent turn and do not acquire a
+   separate top-level turn.
+WHY: A watcher's own session can otherwise overlap a manual run or chat with an
+automatic wake, while different watchers must not block each other through a project-wide
+lock. Subagents are nested work inside one turn, not separate conversation owners.
+SOURCE: crates/fnscope-server/src/watchers.rs wake_watcher/chat_watcher; crates/fnscope-server/src/agent/opencode.rs register_child; crates/fnscope-server/src/lib.rs run_watcher_wake/run_watcher_chat.
+
+Q: How are turns identified in responses, events and streams, and how does cancel work?
+A: [agent decision] Return `turnId` on assistant responses and on every live SSE frame
+   (`StreamEvent.turnId`), and expose `turnId` on scope-event responses where a turn is
+   known. Add per-turn cancel
+   `POST /api/scopes/{id}/turns/{turn_id}/cancel` that cancels only that turn's token or
+   removes its queued entry. Keep legacy `POST /api/scopes/{id}/assistant/cancel` as a
+   project-wide cancel fallback and add `GET /api/scopes/{id}/assistant/status` showing
+   the active and queued main-conversation turns.
+WHY: Stop must target the user's turn, not blindly cancel every watcher/main run in the
+project. A turn id on frames lets the UI ignore late idle/events from a previous turn
+and display queued/running ownership.
+SOURCE: crates/fnscope-server/src/agent/stream.rs StreamEvent; crates/fnscope-server/src/lib.rs cancel_scoped_assistant; crates/fnscope-server/src/agent/runs.rs AgentRuns.
+
+Q: How is the external engine conversation protected?
+A: [agent decision] The conversation turn lease is the engine lease: only the active
+   turn for a conversation may call `ensure_session` and submit a prompt to that
+   conversation's engine binding. Add an explicit assertion/comment at the OpenCode
+   boundary that the controller enforces exclusivity; keep session-id event filtering
+   and stale-idle guard.
+WHY: OpenCode events are conversation-scoped, not turn-scoped. Serializing every
+conversation turn prevents overlapping prompts in one OpenCode session; per-turn event
+turn ids let fnscope correlate events even if an idle signal arrives late.
+SOURCE: crates/fnscope-server/src/agent/opencode.rs ensure_session/sse_event_belongs_to_session/idle_event_can_finish; docs/contract/rust-api.md §30.
+
+Q: How much UI work is in this pass?
+A: [agent decision] Keep the existing assistant layout, but make the client capture the
+   active `turnId` from responses/SSE and use it for Stop when available, falling back to
+   the legacy cancel route. Add pure helper coverage for the turn-id handling and status
+   response shape; do not redesign the composer or watcher dialog in this pass.
+WHY: The server is the source of truth; existing UI already restores drafts on 409 and
+shows watcher-origin turns. Targeted Stop plus a status route gives the next session a
+clean base for richer queue UI without expanding this change into a full chat redesign.
+SOURCE: ui/src/assistant/AssistantProvider.tsx ask/cancelActiveTurn; ui/src/api.ts cancelAssistantTurn; user design write-up 2026-12-27.
+
+FOLLOW-UPS (locked by these decisions):
+- Store schema 30: `turns` table + helpers; map turn ids to assistant session/messages/scopes.
+- Server: TurnController module, per-conversation queue/preemption, turn ids on responses/stream/status, turn-targeted cancel.
+- Watchers: auto-continue queueing with dequeue revalidation; direct wake/chat through controller; no project-wide blocking between watcher conversations.
+- Tests: store schema/helpers, controller unit tests, server integration tests for queue/preempt/cancel/turn ids.
+- Docs: contract §28/§30/§53 and new PRD-TRD/IMPL; drift log entries for resolved turn ownership gaps.
+- UI: turnId capture and Stop targeting with legacy fallback; UI tests/dist refresh if UI source changes.
