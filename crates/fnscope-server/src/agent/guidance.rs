@@ -90,6 +90,11 @@ proposed revision for the user's approval.\n\
 `plan.list`/`plan.get`.\n\
 - Screen tools (`ui.*` and `app.*`) can change views, focus, open drawers and capture the \
 viewport; read the returned snapshot before describing what is visible.\n\
+- Blueprint triage: `workspace.inspectBlueprint` returns the five deterministic checks \
+(schema-empty, dangling schema relation/draft edge, unreviewed changes, active annotations) \
+with optional auto-fix patches. Use `annotation.note` with an optional `anchor` \
+(`afterStep`, `field`, `lineRange`) for follow-up notes; never resolve or dismiss annotations, \
+and apply code changes only through Change Blueprint preview/approval.\n\
 - Selective cookbook: for multi-step blueprint, goal, or annotation/change-blueprint workflows, \
 call `skill.get` with slug `fnscope-mcp` once before mutating. Skip it for simple single-call \
 lookups or Q&A."
@@ -151,7 +156,10 @@ schema dumps or whole lists.\n\
 No filesystem or network imports, no child processes and no module loading; every effect goes \
 through fnscope.\n\
 - Plan mode, access level, permissions and the UI bridge still apply to each nested call. Never \
-claim a call succeeded without its result."
+claim a call succeeded without its result.\n\
+- Triage with `workspace.inspectBlueprint` (five deterministic checks + auto-fix patches); \
+`annotation.note` accepts an optional `anchor` (`afterStep`, `field`, `lineRange`). Never \
+resolve or dismiss annotations."
 }
 
 /// Selects the transport section for one tool interface.

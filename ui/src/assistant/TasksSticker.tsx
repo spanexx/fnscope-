@@ -49,7 +49,7 @@ export default function TasksSticker({
       data-tasks-sticker={panelOpen ? 'docked' : 'floating'}
       data-tasks-sticker-placement={layout.placement}
       style={layout.style}
-      className={`${layout.rootClass} top-24`}
+      className={`${layout.rootClass} ${layout.placement === 'edge' ? 'top-24' : ''}`}
     >
       {expanded ? (
         <section

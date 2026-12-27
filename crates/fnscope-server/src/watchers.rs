@@ -201,82 +201,49 @@ fn finding(severity: &str, key: String, title: String, detail: String) -> Watche
 }
 
 /// Runs the zero-token checks over the project's schemas, drafts and history.
+///
+/// The five check families come from the shared internal inspection builder so
+/// watcher findings, the Blueprint Issues modal and `workspace.inspectBlueprint`
+/// always report the same keys, severities and explanations.
 pub fn run_checks(
     store: &Store,
     root: &Path,
     _profile: &WatcherProfile,
 ) -> anyhow::Result<Vec<WatcherFinding>> {
-    let mut findings = Vec::new();
-    let schemas = store.list_schemas(root)?;
-    let drafts = store.list_drafts(root)?;
-    let schema_ids: BTreeSet<&str> = schemas.iter().map(|schema| schema.id.as_str()).collect();
-    let draft_ids: BTreeSet<&str> = drafts.iter().map(|draft| draft.id.as_str()).collect();
-
-    for schema in &schemas {
-        if schema.fields.is_empty() {
-            findings.push(finding(
-                "warn",
-                format!("schema-empty:{}", schema.id),
-                format!("{} has no fields", schema.name),
-                "An empty schema cannot describe data; add its fields.".to_owned(),
-            ));
-        }
-        for relation in &schema.relations {
-            if !schema_ids.contains(relation.target_schema_id.as_str()) {
-                findings.push(finding(
-                    "error",
-                    format!("schema-relation-dangling:{}:{}", schema.id, relation.id),
-                    format!("{} points at a missing schema", schema.name),
-                    format!(
-                        "Relation `{}` targets `{}`, which is not in this project.",
-                        relation.kind, relation.target_schema_id
-                    ),
-                ));
-            }
-        }
-    }
-    for draft in &drafts {
-        for edge in &draft.edges {
-            let known = if edge.targets_draft() {
-                draft_ids.contains(edge.target_id.as_str())
-            } else {
-                schema_ids.contains(edge.target_id.as_str())
+    let snapshot = store.blueprint_snapshot(root)?;
+    let unreviewed = store
+        .list_project_changes(root, true, 50)
+        .map(|(_, changes)| changes.len())
+        .unwrap_or(0);
+    let active_annotations = store
+        .annotation_counts(root)
+        .map(|counts| counts.active)
+        .unwrap_or(0);
+    let inspection = fnscope_core::inspect_blueprint(&snapshot, unreviewed, active_annotations, "");
+    Ok(inspection
+        .issues
+        .into_iter()
+        .map(|issue| {
+            let severity = match issue.severity.as_str() {
+                "error" => "error",
+                "warning" => "warn",
+                _ => "info",
             };
-            if !known {
-                findings.push(finding(
-                    "error",
-                    format!("draft-edge-dangling:{}:{}", draft.id, edge.id),
-                    format!("{} has a dangling edge", draft.name),
-                    format!(
-                        "Edge `{}` targets `{}`, which does not exist.",
-                        edge.kind, edge.target_id
-                    ),
-                ));
-            }
-        }
-    }
-
-    if let Ok((_, changes)) = store.list_project_changes(root, true, 50) {
-        if !changes.is_empty() {
-            findings.push(finding(
-                "info",
-                "graph-unreviewed".to_owned(),
-                format!("{} unreviewed graph change(s)", changes.len()),
-                "Review the change ledger so the canvas badges settle.".to_owned(),
-            ));
-        }
-    }
-    if let Ok(counts) = store.annotation_counts(root) {
-        if counts.active > 0 {
-            findings.push(finding(
-                "info",
-                "annotations-active".to_owned(),
-                format!("{} active annotation(s)", counts.active),
-                "Resolve or dismiss the open annotations.".to_owned(),
-            ));
-        }
-    }
-    Ok(findings)
+            let title = match issue.target_kind.as_str() {
+                "schema" | "draft" => format!(
+                    "{}: {}",
+                    issue.title,
+                    issue
+                        .target_name
+                        .as_deref()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(issue.target_id.as_str())
+                ),
+                _ => issue.title,
+            };
+            finding(severity, issue.id, title, issue.detail)
+        })
+        .collect())
 }
 
 /// Turns findings into a verdict; audit-only watchers never stage a prompt.

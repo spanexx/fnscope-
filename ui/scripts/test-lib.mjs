@@ -8073,3 +8073,612 @@ test('watcher workspace dialog, editor and sticker placement follow the locked c
   assert.match(tasksDock, /<TasksSticker/);
   assert.match(tasksDock, /inline=\{inline\}/);
 });
+
+// --- assistant UI upgrade: pure stream formatting, header, inspection, modal ---
+
+const streamFormat = await bundle('src/assistant/streamFormat.ts', 'stream-format');
+const assistantHeader = await bundle('src/assistant/header.ts', 'assistant-header');
+const blueprintInspect = await bundle('src/lib/blueprintInspect.ts', 'blueprint-inspect');
+
+test('assistant stream verbs drop Run, align durations and keep flags dim', () => {
+  assert.deepEqual(streamFormat.normalizeToolVerb('Run  read'), {
+    verb: 'Read',
+    target: '',
+    flags: [],
+    raw: 'Run  read',
+  });
+  assert.equal(streamFormat.normalizeToolVerb('Run  edit').verb, 'Edit');
+  assert.equal(streamFormat.normalizeToolVerb('Run  write').verb, 'Write');
+  assert.equal(streamFormat.normalizeToolVerb('Run  grep').verb, 'Grep');
+  const read = streamFormat.normalizeToolVerb('Read  src/a.ts offset=10 limit=20');
+  assert.equal(read.verb, 'Read');
+  assert.equal(read.target, 'src/a.ts');
+  assert.deepEqual(read.flags, ['offset=10', 'limit=20']);
+  const shell = streamFormat.normalizeToolVerb('Shell  npm test 2>&1 | Select-Object -Last 40');
+  assert.equal(shell.verb, 'Shell');
+  assert.equal(shell.target, 'npm test 2>&1 | Select-Object -Last 40');
+  assert.deepEqual(shell.flags, []);
+  assert.equal(streamFormat.normalizeToolVerb('Blueprint  upsertSchema Wallet').target, 'upsertSchema Wallet');
+
+  assert.equal(streamFormat.formatDuration(undefined), '');
+  assert.equal(streamFormat.formatDuration(0), '');
+  assert.equal(streamFormat.formatDuration(420), '0.4s');
+  assert.equal(streamFormat.formatDuration(4200), '4.2s');
+  assert.equal(streamFormat.formatDuration(29000), '29s');
+  assert.equal(streamFormat.shouldShowThoughtDuration(1000), false);
+  assert.equal(streamFormat.shouldShowThoughtDuration(1500), false);
+  assert.equal(streamFormat.shouldShowThoughtDuration(1501), true);
+  assert.equal(streamFormat.shouldShowThoughtDuration(1000, true), true);
+});
+
+test('file badges, unified diffs and token segments stay deterministic', () => {
+  assert.equal(streamFormat.fileTypeBadge('ui/src/app.tsx'), 'TSX');
+  assert.equal(streamFormat.fileTypeBadge('crates/x/src/lib.rs'), 'RS');
+  assert.equal(streamFormat.fileTypeBadge('docs/README.md'), 'MD');
+  assert.equal(streamFormat.fileTypeBadge('ui/src/main.ts'), 'TS');
+  assert.deepEqual(streamFormat.splitFilePath('src/assistant/watcher.ts'), {
+    dir: 'src/assistant/',
+    name: 'watcher.ts',
+  });
+  assert.equal(
+    streamFormat.isNewFileChange({ path: 'a.ts', added: 3, removed: 0, diff: '+a\n+b' }),
+    false
+  );
+  assert.equal(
+    streamFormat.isNewFileChange({ path: 'a.ts', added: 3, removed: 0, diff: '+a', created: true }),
+    true
+  );
+
+  const paired = streamFormat.tokenSegments('const dotTone = summary.tone === err', 'const dotTone = summary.alert');
+  assert.equal(paired.removed.map((part) => part.text).join(''), 'const dotTone = summary.tone === err');
+  assert.equal(paired.added.map((part) => part.text).join(''), 'const dotTone = summary.alert');
+  assert.ok(paired.removed.some((part) => !part.changed && part.text.includes('summary')));
+  assert.ok(paired.added.some((part) => part.changed && part.text.includes('alert')));
+
+  const rows = streamFormat.parseUnifiedDiff(
+    '@@ -26,4 +26,4 @@\n const layout = x;\n-const dotTone = summary.tone === err\n+const dotTone = summary.alert\n ? bg-err\n'
+  );
+  assert.equal(rows[0].type, 'hunk');
+  assert.equal(rows[1].type, 'context');
+  assert.equal(rows[1].oldLine, 26);
+  assert.equal(rows[1].newLine, 26);
+  const del = rows.find((row) => row.type === 'del');
+  const add = rows.find((row) => row.type === 'add');
+  assert.equal(del.oldLine, 27);
+  assert.equal(add.newLine, 27);
+  assert.equal(del.segments.map((part) => part.text).join(''), del.text);
+  assert.equal(add.segments.map((part) => part.text).join(''), add.text);
+  assert.ok(add.segments.some((part) => part.changed));
+  assert.ok(add.segments.some((part) => !part.changed));
+});
+
+test('search, shell failure and test-runner output parse into structured rows', () => {
+  const searchStep = {
+    id: 's1',
+    kind: 'Observation',
+    label: 'Grep  export function appendAudit',
+    state: 'done',
+    output: JSON.stringify({
+      pattern: 'export function appendAudit',
+      scope: 'src',
+      glob: '*.ts',
+      matches: [
+        { path: 'src/a.ts', line: 12, text: 'export function appendAudit() {}' },
+        { path: 'src/b.ts', line: 4, text: 'export function appendAuditAgain() {}' },
+      ],
+      count: 2,
+    }),
+  };
+  const run = streamFormat.parseSearchRun(searchStep);
+  assert.equal(run.pattern, 'export function appendAudit');
+  assert.equal(run.scope, 'src');
+  assert.equal(run.glob, '*.ts');
+  assert.equal(run.count, 2);
+  assert.equal(run.matches.length, 2);
+  assert.equal(run.matches[0].line, 12);
+
+  const shellSearch = streamFormat.parseSearchRun({
+    id: 's2',
+    kind: 'Observation',
+    label: 'Shell  Select-String -Path ui/src/a.ts -Pattern "foo"',
+    state: 'failed',
+    output: JSON.stringify({ shellId: '', command: 'Select-String -Path ui/src/a.ts -Pattern "foo"', output: 'ui/src/a.ts:9:const foo = 1;', exitCode: 1 }),
+  });
+  assert.equal(shellSearch, null, 'shell rows remain shell blocks, not grep rows');
+
+  const failedView = streamFormat.parseShellRun({
+    id: 's3',
+    kind: 'Observation',
+    label: 'Shell  Select-String -Path ui/src/test-lib.mjs -Pattern "["',
+    state: 'failed',
+    output: JSON.stringify({
+      shellId: '',
+      command: 'Select-String -Path ui/src/test-lib.mjs -Pattern "["',
+      output: 'Invalid regex syntax near column 14',
+      exitCode: 1,
+    }),
+  });
+  assert.equal(failedView.failed, true);
+  assert.equal(failedView.exitCode, 1);
+  assert.equal(failedView.errorLine, 'Invalid regex syntax near column 14');
+  assert.equal(streamFormat.isTestCommand('npm test 2>&1 | Select-Object -Last 40'), true);
+  assert.equal(streamFormat.isTestCommand('node --test test/cancellation.test.ts'), true);
+  assert.equal(streamFormat.isTestCommand('ls -la'), false);
+
+  const output = [
+    'node.exe : npm error',
+    'At line:1 char:1',
+    '+ npm test 2>&1 | Select-Object -Last 40',
+    '+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~',
+    '    + CategoryInfo          : NotSpecified: (...) [], RemoteException',
+    '    + FullyQualifiedErrorId : NativeCommandError',
+    '',
+    '✔ rbacService permissions and threshold checks (268.4ms)',
+    '✔ approvalOverrideService request and decision workflow (16ms)',
+    '✔ auditLogService immutable logging and sanitization (14ms)',
+    '✔ idempotencyService replay and conflict prevention (12ms)',
+    '✖ eventCancellation queues org notification (41ms)',
+    '  expected: notified = true',
+    '  received: notified = false',
+    'ℹ tests 5',
+    'ℹ pass 4',
+    'ℹ fail 1',
+  ].join('\n');
+  const model = streamFormat.parseTestOutput(output);
+  assert.equal(model.recognized, true);
+  assert.equal(model.passed, 4);
+  assert.equal(model.failed, 1);
+  assert.equal(model.rows.length, 5);
+  assert.ok(model.wrappers.length >= 5);
+  assert.ok(model.wrappers.some((line) => line.includes('NativeCommandError')));
+  const failedRow = model.rows.find((row) => row.status === 'failed');
+  assert.equal(failedRow.name, 'eventCancellation queues org notification');
+  assert.equal(failedRow.durationMs, 41);
+  assert.equal(failedRow.expected, 'notified = true');
+  assert.equal(failedRow.received, 'notified = false');
+  assert.equal(streamFormat.testValueSegments(failedRow.received).some((part) => part.tone === 'err' && part.text === 'false'), true);
+});
+
+test('group summaries count commands, searches, failures and edited files', () => {
+  const steps = [
+    { id: 'a', kind: 'Observation', label: 'Shell  npm test', state: 'done', durationMs: 4200, shell: { id: '', command: 'npm test', output: 'ok', exitCode: 0 } },
+    { id: 'b', kind: 'Observation', label: 'Shell  Select-String "["', state: 'failed', durationMs: 300, shell: { id: '', command: 'Select-String "["', output: 'bad regex', exitCode: 1 } },
+    { id: 'c', kind: 'Observation', label: 'Grep  foo', state: 'done', durationMs: 400, output: JSON.stringify({ pattern: 'foo', scope: 'src', matches: [], count: 3 }) },
+    { id: 'd', kind: 'Observation', label: 'Read  src/a.ts', state: 'done', durationMs: 100 },
+    { id: 'e', kind: 'Observation', label: 'Edit  src/a.ts', state: 'done', durationMs: 200, file: { path: 'src/a.ts', added: 2, removed: 1, diff: '@@ -1 +1 @@\n-a\n+b' } },
+    { id: 'f', kind: 'Observation', label: 'Write  src/new.ts', state: 'done', durationMs: 100, file: { path: 'src/new.ts', added: 3, removed: 0, diff: '+a', created: true } },
+  ];
+  const summary = streamFormat.summarizeGroup(steps);
+  assert.equal(
+    summary.text,
+    'Ran 2 commands · 1 search · 1 failed · Read 1 file · Edited 1 file · Wrote 1 file'
+  );
+  assert.equal(summary.parts.find((part) => part.tone === 'err').text, '1 failed');
+  assert.equal(summary.durationMs, 5300);
+});
+
+test('assistant header helpers build the pill, strip copy and relative times', () => {
+  assert.equal(
+    assistantHeader.sessionPillSummary({ engineName: 'OpenCode', modeLabel: 'Both', sessionCount: 5 }),
+    'OpenCode · Both · 5'
+  );
+  assert.equal(
+    assistantHeader.sessionPillSummary({ engineName: 'OpenCode', modeLabel: 'MCP', sessionCount: 0 }),
+    'OpenCode · MCP'
+  );
+  assert.deepEqual(assistantHeader.assistantHeaderLabel('applyToFranchise', 'Hospitality'), {
+    target: 'applyToFranchise()',
+    project: 'Hospitality',
+    full: 'applyToFranchise() · Hospitality',
+  });
+  assert.deepEqual(assistantHeader.assistantHeaderLabel(null, 'Hospitality'), {
+    target: 'Hospitality',
+    project: '',
+    full: 'Hospitality',
+  });
+  assert.equal(assistantHeader.engineVersionLabel('1.19.5'), 'v1.19.5');
+  assert.equal(assistantHeader.engineVersionLabel('v1.19.5'), 'v1.19.5');
+
+  const base = { inspection: null, inspecting: false, error: null, steps: 16, callers: 0 };
+  const notRun = assistantHeader.blueprintStripSummary(base);
+  assert.equal(notRun.status, 'Not run');
+  assert.equal(notRun.metric, '16 steps · 0 callers');
+  assert.equal(notRun.label, 'Blueprint · Not run · 16 steps · 0 callers');
+  assert.equal(assistantHeader.blueprintStripSummary({ ...base, inspecting: true }).status, 'Inspecting…');
+  assert.equal(
+    assistantHeader.blueprintStripSummary({
+      ...base,
+      inspection: { issues: [], checked: { schemas: 0, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 0 },
+    }).status,
+    'Ready'
+  );
+  const withIssue = assistantHeader.blueprintStripSummary({
+    ...base,
+    inspection: {
+      issues: [{ id: 'x', rule: 'schema-empty', severity: 'error', title: 'Empty schema', detail: 'd', targetKind: 'schema', targetId: 's', autoFixable: false }],
+      checked: { schemas: 1, drafts: 0, edges: 0, rules: 5 },
+      unreviewedChanges: 0,
+      activeAnnotations: 0,
+    },
+  });
+  assert.equal(withIssue.status, '1 issue');
+  assert.equal(withIssue.tone, 'err');
+
+  const now = Date.parse('2026-12-27T12:00:00Z');
+  assert.equal(assistantHeader.relativeSessionTime('2026-12-27T10:00:00Z', now), '2h ago');
+  assert.equal(assistantHeader.relativeSessionTime('2026-12-26T12:00:00Z', now), '1d ago');
+  assert.equal(assistantHeader.relativeSessionTime('', now), '');
+  assert.deepEqual(assistantHeader.ASSISTANT_TOOL_MODES, ['mcp', 'both', 'cli', 'code']);
+});
+
+test('blueprint inspection normalizer drops unknown rules and partitions auto-fix and review', () => {
+  const inspection = blueprintInspect.normalizeBlueprintInspection({
+    issues: [
+      {
+        id: 'draft-edge-dangling:dfn_load:fse_bad',
+        rule: 'draft-edge-dangling',
+        severity: 'error',
+        title: 'Dangling draft edge',
+        detail: 'Edge reads targets sch_gone.',
+        targetKind: 'draft',
+        targetId: 'dfn_load',
+        targetName: 'loadWallet',
+        anchor: { afterStep: 'stp_1' },
+        autoFixable: true,
+        patch: { resource: 'draft', id: 'dfn_load', body: { id: 'dfn_load', edges: [] } },
+      },
+      {
+        id: 'schema-empty:sch_empty',
+        rule: 'schema-empty',
+        severity: 'warning',
+        title: 'Empty schema',
+        detail: 'AuditEvent has no fields.',
+        targetKind: 'schema',
+        targetId: 'sch_empty',
+        targetName: 'AuditEvent',
+        autoFixable: false,
+      },
+      {
+        id: 'invented:bucket',
+        rule: 'invented-bucket',
+        severity: 'error',
+        title: 'Nope',
+        detail: 'Nope',
+        targetKind: 'schema',
+        targetId: 'x',
+        autoFixable: false,
+      },
+      {
+        id: 'bad-patch',
+        rule: 'annotations-active',
+        severity: 'info',
+        title: 'Active annotations',
+        detail: '1 active annotation.',
+        targetKind: 'project',
+        targetId: 'scope_demo',
+        autoFixable: true,
+        patch: { resource: 'table', id: 'x', body: {} },
+      },
+    ],
+    checked: { schemas: 2, drafts: 1, edges: 1, rules: 5 },
+    unreviewedChanges: 0,
+    activeAnnotations: 1,
+  });
+  assert.deepEqual(
+    inspection.issues.map((issue) => issue.id),
+    ['draft-edge-dangling:dfn_load:fse_bad', 'schema-empty:sch_empty', 'bad-patch']
+  );
+  assert.equal(inspection.issues[0].anchor.afterStep, 'stp_1');
+  assert.equal(inspection.issues[2].autoFixable, false, 'missing valid patch clears autoFixable');
+
+  const counts = blueprintInspect.inspectionCounts(inspection.issues);
+  assert.equal(counts.total, 3);
+  assert.equal(counts.errors, 1);
+  assert.equal(counts.warnings, 1);
+  assert.equal(counts.info, 1);
+  assert.equal(counts.autoFixable, 1);
+  assert.equal(counts.needReview, 2);
+  const split = blueprintInspect.partitionInspectionIssues(inspection.issues);
+  assert.deepEqual(split.autoFixable.map((issue) => issue.id), ['draft-edge-dangling:dfn_load:fse_bad']);
+  assert.deepEqual(split.needReview.map((issue) => issue.id), ['schema-empty:sch_empty', 'bad-patch']);
+  assert.equal(blueprintInspect.filterInspectionIssues(inspection.issues, 'warning').length, 1);
+  assert.equal(blueprintInspect.issueTargetLabel(inspection.issues[0]), 'loadWallet (dfn_load)');
+  assert.equal(blueprintInspect.issueTargetLabel(inspection.issues[1]), 'AuditEvent (sch_empty)');
+});
+
+test('blueprint inspect API posts scope routes and normalizes fix/annotation payloads', async () => {
+  const api = await bundle('src/api.ts', 'blueprint-inspect-api');
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+    if (String(url).endsWith('/blueprint/inspect')) {
+      return { ok: true, status: 200, json: async () => ({ issues: [], checked: { schemas: 1, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 0 }) };
+    }
+    if (String(url).endsWith('/inspect/fix')) {
+      return { ok: true, status: 200, json: async () => ({ inspection: { issues: [], checked: { schemas: 1, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 0 }, applied: ['a'], skipped: [] }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        inspection: { issues: [], checked: { schemas: 1, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 1 },
+        annotations: [{ id: 'annotation_1', targetKind: 'draft', targetId: 'dfn_load', title: 'Dangling draft edge', body: 'Issue key: a', status: 'open', author: 'agent', authorKind: 'agent', anchor: { afterStep: 'stp_1' } }],
+        skipped: [],
+      }),
+    };
+  };
+  try {
+    const scope = { id: 'scope_demo', compatibility: false };
+    const inspection = await api.fetchBlueprintInspect(scope);
+    assert.equal(inspection.checked.rules, 5);
+    const fixed = await api.applyBlueprintInspectFixes(scope, ['a', 'b']);
+    assert.deepEqual(fixed.applied, ['a']);
+    const annotated = await api.createBlueprintInspectAnnotations(scope, ['a']);
+    assert.equal(annotated.annotations[0].authorKind, 'agent');
+    assert.equal(annotated.annotations[0].anchor.afterStep, 'stp_1');
+    assert.deepEqual(
+      calls.map((call) => `${call.method} ${call.url}`),
+      [
+        'POST /api/scopes/scope_demo/blueprint/inspect',
+        'POST /api/scopes/scope_demo/blueprint/inspect/fix',
+        'POST /api/scopes/scope_demo/blueprint/inspect/annotations',
+      ]
+    );
+    assert.deepEqual(calls[1].body, { issueIds: ['a', 'b'] });
+    let failed = false;
+    try {
+      await api.fetchBlueprintInspect({ id: 'legacy', compatibility: true });
+    } catch {
+      failed = true;
+    }
+    assert.equal(failed, true);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('assistant UI upgrade source keeps the header popover, modal guards and responsive column', () => {
+  const read = (relative) => readFileSync(join(root, relative), 'utf8');
+  const panel = read('src/assistant/AssistantPanel.tsx');
+  const header = read('src/assistant/AssistantHeader.tsx');
+  const modal = read('src/assistant/BlueprintIssuesModal.tsx');
+  const rail = read('src/assistant/AssistantSideRail.tsx');
+  const stream = read('src/assistant/AssistantStream.tsx');
+  const strip = read('src/assistant/LiveStatusStrip.tsx');
+  const css = read('src/input.css');
+  const app = read('src/App.tsx');
+
+  assert.match(header, /data-session-pill/);
+  assert.match(header, /data-assistant-title/);
+  assert.equal(header.includes('Assistant options'), false, 'no duplicate ⋯ popover trigger');
+  assert.equal(header.includes('MoreHorizontal'), false);
+  assert.equal(header.includes('<button\n          type="button"\n          data-assistant-title'), false);
+  assert.match(header, /rounded-lg border px-2\.5 text-\[11\.5px\]/);
+  assert.match(header, /rounded-lg border border-line-strong bg-panel shadow-2xl/);
+  assert.equal(header.includes('rounded-full border px-2.5'), false);
+  assert.match(header, /data-session-popover/);
+  assert.match(header, /data-tool-mode-switch/);
+  assert.match(header, /ASSISTANT_TOOL_MODES\.map/);
+  assert.match(header, /toolModeEnvOverrideNote\(true\)/);
+  assert.match(header, /data-blueprint-inspect/);
+  assert.match(header, /data-blueprint-strip/);
+  assert.match(header, /Open trace &amp; logs/);
+  assert.match(header, /data-session-export-menu/);
+  assert.match(header, /Clear/);
+  assert.match(header, /Dock/);
+  assert.match(header, /Settings/);
+  assert.match(header, /w-\[336px\] max-w-\[calc\(100%-1rem\)\]/);
+
+  assert.match(modal, /useFocusTrap\(dialogRef, open, requestClose/);
+  assert.match(modal, /if \(!busy\) onClose\(\)/);
+  assert.match(modal, /aria-modal="true"/);
+  assert.match(modal, /data-blueprint-modal/);
+  assert.match(modal, /data-blueprint-summary/);
+  assert.match(modal, /data-blueprint-recheck/);
+  assert.match(modal, /data-blueprint-filter/);
+  assert.match(modal, /data-select-all-autofix/);
+  assert.match(modal, /data-blueprint-section="auto-fixable"/);
+  assert.match(modal, /data-blueprint-section="needs-review"/);
+  assert.match(modal, /data-blueprint-apply-fixes/);
+  assert.match(modal, /data-blueprint-create-annotations/);
+  assert.match(modal, /data-blueprint-annotate/);
+  assert.match(modal, /data-blueprint-dismiss/);
+
+  assert.match(panel, /AssistantHeader/);
+  assert.match(panel, /AssistantScopeStream/);
+  assert.match(panel, /AssistantSideRail/);
+  assert.match(panel, /BlueprintIssuesModal/);
+  assert.match(panel, /LiveStatusStrip/);
+  assert.match(panel, /assistant-col/);
+  assert.match(panel, /data-jump-bottom/);
+  assert.match(panel, /RAIL_BREAKPOINT = 900/);
+  assert.match(panel, /wide \? 'hidden' : 'flex shrink-0'/);
+  assert.match(panel, /onMoveToBackground/);
+  assert.match(panel, /event\.key\.toLowerCase\(\) !== 'b'/);
+  assert.match(panel, /onOpenSettings=\{onOpenSettings\}/);
+  assert.match(panel, /\{stickers\}/);
+
+  assert.match(rail, /data-assistant-rail/);
+  assert.match(rail, /data-rail-tasks/);
+  assert.match(rail, /data-rail-watchers/);
+  assert.match(rail, /data-rail-blueprint/);
+  assert.match(stream, /data-file-edit-card/);
+  assert.match(stream, /data-diff-view/);
+  assert.match(stream, /data-test-card/);
+  assert.match(stream, /data-search-row/);
+  assert.match(stream, /data-phase-summary/);
+  assert.match(stream, /data-shell-exit/);
+  assert.match(stream, /PowerShell stderr wrapper collapsed/);
+  assert.equal(stream.includes('Wrote file successfully.'), false);
+  assert.equal(stream.includes('Edit applied successfully.'), false);
+  assert.match(strip, /data-live-status-strip/);
+  assert.match(strip, /data-live-background/);
+  assert.match(strip, /data-live-operator-toggle/);
+  assert.match(strip, /invoke: \{invokeMode\}/);
+
+  assert.match(css, /#fnscope-assistant-panel \{/);
+  assert.match(css, /@container assistant-panel \(min-width: 900px\)/);
+  assert.match(css, /max-width: 62cqw/);
+  assert.match(css, /\.assistant-sticker-bar:empty/);
+  assert.match(css, /--accent: 224 138 60/);
+  assert.match(css, /--bg: 18 17 15/);
+
+  assert.match(app, /panelMode=\{PANEL_WINDOW === 'assistant' \? 'window' : panels\.assistant\.mode\}/);
+  assert.match(app, /onOpenWatchers=\{openWatchersDialog\}/);
+  assert.match(app, /invokeMode=\{effectiveInvokeMode\}/);
+  assert.match(app, /drafts=\{drafts\}/);
+  assert.match(app, /onToggleLiveOperator=\{toggleLiveOperator\}/);
+});
+test('assistant stream renders grouped file cards, token diffs, search, shell failures and test cards', async () => {
+  const entry = `
+    import React from 'react';
+    import { renderToStaticMarkup } from 'react-dom/server';
+    import { ToastProvider } from './src/components/Toast';
+    import AssistantScopeStream from './src/assistant/AssistantStream';
+    export function render(props) {
+      return renderToStaticMarkup(React.createElement(ToastProvider, null, React.createElement(AssistantScopeStream, props)));
+    }
+  `;
+  const outfile = join(outDir, 'assistant-stream-render.mjs');
+  await build({
+    stdin: { contents: entry, resolveDir: root, loader: 'tsx' },
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile,
+    logLevel: 'silent',
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  });
+  const { render } = await import(pathToFileURL(outfile).href);
+
+  const events = [];
+  let seq = 0;
+  const push = (kind, payload, callId) => {
+    seq += 1;
+    events.push({ seq, kind, callId: callId ?? null, payload, createdAt: `2026-12-27T12:00:${String(seq).padStart(2, '0')}Z` });
+  };
+  const tool = (callId, name, label, output, durationMs = 400) => {
+    push('ActionProposed', { tool: name, args: {} }, callId);
+    push('ActionStarted', { label }, callId);
+    push('Observation', { callId, ok: true, summary: label, durationMs, output: JSON.stringify(output) }, callId);
+  };
+  push('ThoughtStarted', { step: 1 }, 'thought-1');
+  push('ThoughtDelta', { step: 1, text: 'Inspecting watcher tool names.' }, 'thought-1');
+  push('ThoughtCompleted', { step: 1, summary: 'Inspecting watcher tool names.', fullText: 'Inspecting watcher tool names.', durationMs: 900 }, 'thought-1');
+  tool('edit-1', 'workspace.patch_file', 'Edit  ui/src/assistant/watcher.ts', {
+    path: 'ui/src/assistant/watcher.ts',
+    linesAdded: 1,
+    linesRemoved: 1,
+    diff: "@@ -37,2 +37,2 @@\n-  'workspace.listDir',\n+  'workspace.list_dir',\n",
+  }, 300);
+  tool('write-1', 'workspace.write_file', 'Write  src/ticketing-db.ts', {
+    path: 'src/ticketing-db.ts',
+    linesAdded: 122,
+    linesRemoved: 0,
+    diff: '+export const ticketingDb = { ready: true };',
+    created: true,
+  }, 500);
+  tool('grep-1', 'workspace.search_file', 'Grep  export function appendAudit', {
+    pattern: 'export function appendAudit',
+    scope: 'src',
+    glob: '*.ts',
+    matches: [
+      { path: 'src/tenancy.ts', line: 365, text: 'export function appendAudit()' },
+      { path: 'src/tenancy.ts', line: 372, text: 'export function appendAuditAgain()' },
+    ],
+    count: 2,
+  }, 400);
+  tool('shell-1', 'terminal.run', 'Shell  Select-String -Path src/a.ts -Pattern "["', {
+    shellId: '',
+    command: 'Select-String -Path src/a.ts -Pattern "["',
+    output: 'Invalid regex syntax near column 14',
+    exitCode: 1,
+  }, 300);
+  const testOutput = [
+    'node.exe : npm error',
+    'At line:1 char:1',
+    '+ npm test 2>&1 | Select-Object -Last 40',
+    '+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~',
+    '    + CategoryInfo          : NotSpecified: (...) [], RemoteException',
+    '    + FullyQualifiedErrorId : NativeCommandError',
+    '',
+    '✔ rbacService permissions and threshold checks (268.4ms)',
+    '✔ approvalOverrideService request and decision workflow (16ms)',
+    '✔ auditLogService immutable logging and sanitization (14ms)',
+    '✔ idempotencyService replay and conflict prevention (12ms)',
+    '✖ eventCancellation queues org notification (41ms)',
+    '  expected: notified = true',
+    '  received: notified = false',
+    'ℹ tests 5',
+    'ℹ pass 4',
+    'ℹ fail 1',
+  ].join('\n');
+  tool('shell-2', 'terminal.run', 'Shell  npm test 2>&1 | Select-Object -Last 40', {
+    shellId: '',
+    command: 'npm test 2>&1 | Select-Object -Last 40',
+    output: testOutput,
+    exitCode: 1,
+  }, 4200);
+
+  const html = render({
+    turn: { id: 1, role: 'assistant', content: '', events },
+    meta: {
+      id: 's1',
+      state: 'sealed',
+      phase: 'complete',
+      summary: 'Used 4 Shell',
+      title: 'Execution Scope',
+      footer: 'Scope sealed',
+      tasksDone: 0,
+      tasksTotal: 0,
+    },
+    nowMs: 0,
+    onReplyPermission: async () => {},
+    onShowTerminal: () => {},
+  });
+
+  assert.match(html, /data-phase-summary/);
+  assert.match(html, /Ran 2 commands/);
+  assert.match(html, /1 search/);
+  assert.match(html, /2 failed/);
+  assert.match(html, /Edited 1 file/);
+  assert.match(html, /Wrote 1 file/);
+  assert.match(html, /data-thought-summary="true"/);
+  assert.match(html, /Inspecting watcher tool names\./);
+  assert.equal((html.match(/data-file-edit-card/g) ?? []).length, 1, 'consecutive edits share one card');
+  assert.equal((html.match(/data-file-row=/g) ?? []).length, 2);
+  assert.match(html, /src\/ticketing-db\.ts/);
+  assert.match(html, /NEW/);
+  assert.match(html, /\+122/);
+  assert.match(html, /-1/);
+  assert.match(html, /data-diff-view/);
+  assert.match(html, /data-diff-row="del"/);
+  assert.match(html, /data-diff-row="add"/);
+  assert.match(html, /bg-err\/\[0\.10\]/);
+  assert.match(html, /data-search-row/);
+  assert.match(html, /2 matches/);
+  assert.match(html, /src · \*\.ts/);
+  // Hits render transiently only after the row is expanded; the pill and scope are SSR-visible.
+  assert.equal(html.includes('data-search-hits'), false);
+  assert.match(html, /data-shell-exit/);
+  assert.match(html, /Exit 1/);
+  assert.match(html, /Invalid regex syntax near column 14/);
+  assert.match(html, /data-test-card="failed"/);
+  assert.match(html, /4 passed/);
+  assert.match(html, /1 failed/);
+  assert.match(html, /PowerShell stderr wrapper collapsed/);
+  assert.match(html, /NativeCommandError/);
+  assert.match(html, /data-test-row="passed"/);
+  assert.match(html, /data-test-row="failed"/);
+  assert.match(html, /FAIL/);
+  assert.match(html, /expected:/);
+  assert.match(html, /data-test-received/);
+  assert.match(html, /notified = /);
+  assert.match(html, />false</);
+  assert.equal(html.includes('Edit applied successfully.'), false);
+  assert.equal(html.includes('Wrote file successfully.'), false);
+  assert.equal(html.includes('Run  read'), false);
+});

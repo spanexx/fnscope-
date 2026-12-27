@@ -1370,6 +1370,56 @@ pub struct BlueprintCheckCounts {
     pub rules: usize,
 }
 
+/// One triage issue produced by the internal Blueprint inspection model.
+///
+/// Additive to the read-only gap-check: issues use the five deterministic
+/// watcher check families, carry a stable key as their id and only include a
+/// patch when a reversible repair follows directly from the dangling reference.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintIssue {
+    /// Stable check key (`schema-empty:<id>`, `draft-edge-dangling:<draft>:<edge>`, ...).
+    pub id: String,
+    /// Check family: `schema-empty`, `schema-relation-dangling`, `draft-edge-dangling`,
+    /// `graph-unreviewed` or `annotations-active`.
+    pub rule: String,
+    /// `error`, `warning` or `info`.
+    pub severity: String,
+    /// Short human title shown as the issue heading.
+    pub title: String,
+    /// One-sentence explanation with the concrete dangling/relation detail.
+    pub detail: String,
+    /// Kind of target the issue belongs to (`schema`, `draft`, `field`, `project`).
+    pub target_kind: String,
+    /// Stable target id; project-level issues use the project scope id.
+    pub target_id: String,
+    /// Optional display name for the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// Optional sub-anchor so an annotation lands on the exact relation/edge/stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<AnnotationAnchor>,
+    /// True only when `patch` is present and deterministic.
+    pub auto_fixable: bool,
+    /// Complete PUT body that clears the issue when a safe repair exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<BlueprintPatch>,
+}
+
+/// Result of one internal Blueprint inspection pass.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintInspection {
+    /// Issues ordered by severity, then target id, then rule.
+    pub issues: Vec<BlueprintIssue>,
+    /// Coverage counts; `rules` is always the five deterministic check families.
+    pub checked: BlueprintCheckCounts,
+    /// Number of unreviewed graph-change rows seen by the `graph-unreviewed` check.
+    pub unreviewed_changes: usize,
+    /// Number of active annotations seen by the `annotations-active` check.
+    pub active_annotations: usize,
+}
+
 /// Caller options for a planned or applied code generation run.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1672,14 +1722,49 @@ pub fn step_code_hash(code: &str) -> String {
     format!("fnv1a:{hash:016x}")
 }
 
-/// One user-owned annotation attached to a schema, draft, function or type.
+/// One anchored sub-target inside a schema, draft or project annotation.
+///
+/// Every field is optional: an annotation may point at a whole target or pin
+/// the exact step/field/source span that the note is about.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationAnchor {
+    /// Draft step id after which the note applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_step: Option<String>,
+    /// Schema field id or relation source field the note applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// One-based source line span the note applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_range: Option<AnnotationLineRange>,
+}
+
+impl AnnotationAnchor {
+    /// True when no sub-target is pinned; callers then store no anchor at all.
+    pub fn is_empty(&self) -> bool {
+        self.after_step.is_none() && self.field.is_none() && self.line_range.is_none()
+    }
+}
+
+/// Inclusive one-based source line span for an anchored annotation.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationLineRange {
+    /// First line of the span (1-based).
+    pub start: usize,
+    /// Last line of the span (1-based, `>= start`).
+    pub end: usize,
+}
+
+/// One annotation attached to a schema, draft, function, type or project.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Annotation {
     /// Stable id (`annotation_<hex>`).
     #[serde(default)]
     pub id: String,
-    /// `schema`, `draft`, `function` or `type`.
+    /// `schema`, `draft`, `function`, `type` or `project`.
     #[serde(default)]
     pub target_kind: String,
     /// Stable id of the annotated object.
@@ -1697,9 +1782,15 @@ pub struct Annotation {
     /// `open`, `stale`, `in_progress`, `resolved` or `dismissed`.
     #[serde(default)]
     pub status: String,
-    /// `user` for user-created annotations.
+    /// Author label kept for compatibility (`user` or `agent`).
     #[serde(default)]
     pub author: String,
+    /// Explicit author kind (`user` or `agent`); mirrors `author` for new rows.
+    #[serde(default)]
+    pub author_kind: String,
+    /// Optional sub-target anchor (`afterStep`, `field`, `lineRange`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<AnnotationAnchor>,
     /// Optional Change Blueprint linked to this annotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_id: Option<String>,

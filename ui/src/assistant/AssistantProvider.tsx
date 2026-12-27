@@ -9,14 +9,17 @@ import React, {
 } from 'react';
 import {
   activateProviderProfile,
+  applyBlueprintInspectFixes,
   applyBlueprintPatch,
   askAssistant,
   assistantScopeStreamUrl,
   cancelAssistantTurn,
   cancelAssistantTurnOnUnload,
+  createBlueprintInspectAnnotations,
   fetchAiSettings,
   fetchAssistantSession,
   fetchBlueprintCheck,
+  fetchBlueprintInspect,
   fetchAnnotations,
   fetchGoals,
   fetchHealth,
@@ -26,6 +29,7 @@ import {
   fetchTypes,
   markAnnotationInProgress,
   fetchAgentCatalog,
+  refreshWorkspace,
   replyScopePermission,
   resetAssistantSession,
   saveAiSettings,
@@ -57,6 +61,9 @@ import type {
   AssistantMessage,
   AssistantMessageStatus,
   AssistantUsage,
+  BlueprintInspectAnnotateResult,
+  BlueprintInspectFixResult,
+  BlueprintInspection,
   ContextCandidate,
   ContextRef,
   DraftFnRecord,
@@ -65,6 +72,7 @@ import type {
   SchemaRecord,
   ScopeDescriptor,
   ScreenSnapshot,
+  ToolMode,
   ViewId,
 } from '../lib/types';
 import type { GoalRecord, SkillRecord } from '../lib/goals';
@@ -262,6 +270,28 @@ export interface AssistantRuntime {
   stop(): void;
   runBlueprintCheck(): Promise<void>;
   applyFinding(finding: BlueprintFinding): Promise<void>;
+  /** Internal five-check Blueprint inspection shown by the strip and modal. */
+  inspection: BlueprintInspection | null;
+  /** True while the inspect request is in flight (Re-check). */
+  inspecting: boolean;
+  /** True while a fix batch is being applied; blocks modal dismissal. */
+  fixingIssues: boolean;
+  /** True while annotation notes are being created; blocks modal dismissal. */
+  annotatingIssues: boolean;
+  /** Last inspect/fix/annotation error, if any. */
+  inspectionError: string | null;
+  /** Issue ids hidden for this session by Dismiss on info rows. */
+  dismissedIssues: ReadonlySet<string>;
+  /** Runs (or re-runs) the five deterministic checks; never throws. */
+  runInspection(): Promise<BlueprintInspection | null>;
+  /** Applies selected auto-fixable issues server-side, then rescans. */
+  fixInspectionIssues(issueIds: string[]): Promise<BlueprintInspectFixResult>;
+  /** Creates durable agent-authored annotation notes for selected review issues. */
+  annotateInspectionIssues(issueIds: string[]): Promise<BlueprintInspectAnnotateResult>;
+  /** Hides one info issue for this modal session; never mutates stored state. */
+  dismissIssue(issueId: string): void;
+  /** Persists the tool mode and lets the server respawn the sidecar on mismatch. */
+  saveToolMode(mode: ToolMode): Promise<void>;
   /** Clear Working Focus: keeps SQLite history, empties the working view. */
   clearWorkingFocus(): Promise<void>;
   /** Selects a terminal session from a chip result; never focuses the xterm. */
@@ -410,6 +440,16 @@ export function AssistantProvider({
   const [checking, setChecking] = useState(false);
   const [applyingFix, setApplyingFix] = useState<string | null>(null);
   const [blueprintError, setBlueprintError] = useState<string | null>(null);
+  const [inspection, setInspection] = useState<BlueprintInspection | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const [fixingIssues, setFixingIssues] = useState(false);
+  const [annotatingIssues, setAnnotatingIssues] = useState(false);
+  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const [dismissedIssues, setDismissedIssues] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const inspectRef = useRef<AbortController | null>(null);
+  const inspectionRef = useRef<BlueprintInspection | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   /** Scope whose ask is currently in flight, so a stop can cancel it server-side. */
   const askScopeRef = useRef<ScopeDescriptor | null>(null);
@@ -631,6 +671,13 @@ export function AssistantProvider({
     setChecking(false);
     setBlueprintError(null);
     setApplyingFix(null);
+    inspectionRef.current = null;
+    setInspection(null);
+    setInspecting(false);
+    setFixingIssues(false);
+    setAnnotatingIssues(false);
+    setInspectionError(null);
+    setDismissedIssues(new Set());
     setAgentFocus(null);
     setReplyToState(null);
   }, [projectKey, cancelActiveTurn]);
@@ -877,6 +924,38 @@ export function AssistantProvider({
     }
   }, []);
 
+  /** Saves one tool mode; an env override wins and is reported instead of ignored. */
+  const saveToolMode = useCallback(
+    async (mode: ToolMode) => {
+      const current = aiSettings;
+      if (!current) throw new Error('AI settings are not loaded yet');
+      if (current.toolModeEnvOverride) {
+        throw new Error(
+          'FNSCOPE_OPENCODE_TOOL_MODE is overriding the saved tool mode until the server restarts without it.'
+        );
+      }
+      const saved = await saveAiSettings({
+        baseUrl: current.baseUrl,
+        model: current.model,
+        thinking: current.thinking ?? '',
+        modelSource: current.modelSource || 'provider',
+        enrichScans: current.enrichScans,
+        tokenCeiling: current.tokenCeiling,
+        compactionMode: current.compactionMode,
+        agentRuntime: current.agentRuntimePreference,
+        toolMode: mode,
+      });
+      setAiSettings(saved);
+      setVision(saved.vision === true);
+      try {
+        setCatalog(await fetchAgentCatalog());
+      } catch {
+        // The mode is saved; a stale catalog must not hide the new setting.
+      }
+    },
+    [aiSettings]
+  );
+
   // Voice is optional: a missing provider resolves to null and renders nothing.
   useEffect(() => {
     const controller = new AbortController();
@@ -907,6 +986,7 @@ export function AssistantProvider({
     return () => window.removeEventListener('pagehide', onPageHide);
   }, []);
   useEffect(() => () => checkRef.current?.abort(), []);
+  useEffect(() => () => inspectRef.current?.abort(), []);
 
   /** Starts one dictation window, or stops the active one. */
   const toggleVoice = useCallback(async () => {
@@ -1691,6 +1771,116 @@ export function AssistantProvider({
     [applyingFix, runBlueprintCheck, scope]
   );
 
+  /** Stores one inspection result in state and the ref used by silent refreshes. */
+  const storeInspection = useCallback((next: BlueprintInspection | null) => {
+    inspectionRef.current = next;
+    setInspection(next);
+  }, []);
+
+  /** Runs the internal five-check inspection; never throws to the caller. */
+  const runInspection = useCallback(async (): Promise<BlueprintInspection | null> => {
+    if (!scope) return null;
+    inspectRef.current?.abort();
+    const controller = new AbortController();
+    inspectRef.current = controller;
+    setInspecting(true);
+    setInspectionError(null);
+    try {
+      const result = await fetchBlueprintInspect(scope, controller.signal);
+      if (controller.signal.aborted) return null;
+      storeInspection(result);
+      return result;
+    } catch (caught) {
+      if (controller.signal.aborted) return null;
+      setInspectionError(caught instanceof Error ? caught.message : String(caught));
+      return null;
+    } finally {
+      if (!controller.signal.aborted) setInspecting(false);
+    }
+  }, [scope, storeInspection]);
+  const runInspectionRef = useRef(runInspection);
+  useEffect(() => {
+    runInspectionRef.current = runInspection;
+  }, [runInspection]);
+
+  /** Applies selected auto-fixes server-side, rescans, then refreshes the graph. */
+  const fixInspectionIssues = useCallback(
+    async (issueIds: string[]): Promise<BlueprintInspectFixResult> => {
+      if (!scope) throw new Error('No project is open');
+      if (!issueIds.length) {
+        return { inspection: inspectionRef.current ?? { issues: [], checked: { schemas: 0, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 0 }, applied: [], skipped: [] };
+      }
+      setFixingIssues(true);
+      setInspectionError(null);
+      try {
+        const result = await applyBlueprintInspectFixes(scope, issueIds);
+        storeInspection(result.inspection);
+        setDismissedIssues(new Set());
+        await refreshWorkspace().catch(() => undefined);
+        window.dispatchEvent(new CustomEvent('fnscope:workspace-changed'));
+        window.dispatchEvent(new CustomEvent('fnscope:context-library-changed'));
+        return result;
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        setInspectionError(message);
+        throw caught;
+      } finally {
+        setFixingIssues(false);
+      }
+    },
+    [scope, storeInspection]
+  );
+
+  /** Creates durable agent-authored notes for selected review issues. */
+  const annotateInspectionIssues = useCallback(
+    async (issueIds: string[]): Promise<BlueprintInspectAnnotateResult> => {
+      if (!scope) throw new Error('No project is open');
+      if (!issueIds.length) {
+        return { inspection: inspectionRef.current ?? { issues: [], checked: { schemas: 0, drafts: 0, edges: 0, rules: 5 }, unreviewedChanges: 0, activeAnnotations: 0 }, annotations: [], skipped: [] };
+      }
+      setAnnotatingIssues(true);
+      setInspectionError(null);
+      try {
+        const result = await createBlueprintInspectAnnotations(scope, issueIds);
+        storeInspection(result.inspection);
+        window.dispatchEvent(new CustomEvent('fnscope:context-library-changed'));
+        return result;
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        setInspectionError(message);
+        throw caught;
+      } finally {
+        setAnnotatingIssues(false);
+      }
+    },
+    [scope, storeInspection]
+  );
+
+  /** Dismiss hides one info issue locally for this session only. */
+  const dismissIssue = useCallback((issueId: string) => {
+    setDismissedIssues((previous) => {
+      if (previous.has(issueId)) return previous;
+      const next = new Set(previous);
+      next.add(issueId);
+      return next;
+    });
+  }, []);
+
+  // Live count refresh: annotation/library changes or workspace invalidation
+  // re-run the inspection only when the modal (or strip) already loaded one.
+  useEffect(() => {
+    if (!scope || scope.compatibility) return undefined;
+    const onChanged = () => {
+      if (inspectionRef.current) void runInspectionRef.current();
+    };
+    window.addEventListener('fnscope:context-library-changed', onChanged);
+    window.addEventListener('fnscope:workspace-changed', onChanged);
+    return () => {
+      window.removeEventListener('fnscope:context-library-changed', onChanged);
+      window.removeEventListener('fnscope:workspace-changed', onChanged);
+    };
+  }, [scope?.id, scope?.compatibility]);
+
   const showTerminal = useCallback(
     (sessionId: string) => {
       onShowTerminal?.(sessionId);
@@ -1768,6 +1958,17 @@ export function AssistantProvider({
       stop,
       runBlueprintCheck,
       applyFinding,
+      inspection,
+      inspecting,
+      fixingIssues,
+      annotatingIssues,
+      inspectionError,
+      dismissedIssues,
+      runInspection,
+      fixInspectionIssues,
+      annotateInspectionIssues,
+      dismissIssue,
+      saveToolMode,
       clearWorkingFocus,
       showTerminal,
       agentFocus,
@@ -1797,6 +1998,7 @@ export function AssistantProvider({
       catalog,
       saveModelChoice,
       activateProfile,
+      saveToolMode,
       sessionId,
       turns,
       question,
@@ -1829,6 +2031,16 @@ export function AssistantProvider({
       stop,
       runBlueprintCheck,
       applyFinding,
+      inspection,
+      inspecting,
+      fixingIssues,
+      annotatingIssues,
+      inspectionError,
+      dismissedIssues,
+      runInspection,
+      fixInspectionIssues,
+      annotateInspectionIssues,
+      dismissIssue,
       clearWorkingFocus,
       showTerminal,
       agentFocus,

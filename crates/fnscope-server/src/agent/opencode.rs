@@ -1822,24 +1822,94 @@ fn parsed_tool_output(state: &Value) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-/// Human-friendly tool action label for the live row.
-fn tool_action_label(tool: &str, input: &Value) -> String {
-    if matches!(tool, "bash" | "shell") {
-        let command = input
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !command.is_empty() {
-            let clipped = if command.chars().count() <= 120 {
-                command
-            } else {
-                format!("{}…", command.chars().take(119).collect::<String>())
-            };
-            return format!("Shell  {clipped}");
+/// First non-empty string value among `keys` on a JSON object.
+fn first_string(value: &Value, keys: &[&str]) -> String {
+    for key in keys {
+        if let Some(text) = value.get(*key).and_then(Value::as_str) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
         }
+    }
+    String::new()
+}
+
+/// Human-friendly tool action label for the live row.
+///
+/// Native OpenCode tools (`read`, `edit`, `write`, `patch`, `grep`, `bash`) get
+/// the same quiet verbs as fnscope's own tools instead of the old `Run  <name>`
+/// fallback; the UI strips the two-space verb seam.
+fn tool_action_label(tool: &str, input: &Value) -> String {
+    let native = tool_suffix(tool).to_ascii_lowercase();
+    match native.as_str() {
+        "bash" | "shell" => {
+            let command = input
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !command.is_empty() {
+                let clipped = if command.chars().count() <= 120 {
+                    command
+                } else {
+                    format!("{}…", command.chars().take(119).collect::<String>())
+                };
+                return format!("Shell  {clipped}");
+            }
+        }
+        "read" => {
+            let path = first_string(input, &["filePath", "file_path", "path"]);
+            if !path.is_empty() {
+                let mut label = format!("Read  {path}");
+                if let Some(offset) = input.get("offset").and_then(Value::as_u64) {
+                    label.push_str(&format!(" offset={offset}"));
+                }
+                if let Some(limit) = input.get("limit").and_then(Value::as_u64) {
+                    label.push_str(&format!(" limit={limit}"));
+                }
+                return label;
+            }
+        }
+        "edit" | "multiedit" | "write" | "patch" => {
+            let path = first_string(input, &["filePath", "file_path", "path"]);
+            if !path.is_empty() {
+                let verb = match native.as_str() {
+                    "write" => "Write",
+                    "patch" => "Patch",
+                    _ => "Edit",
+                };
+                return format!("{verb}  {path}");
+            }
+        }
+        "grep" => {
+            let pattern = first_string(input, &["pattern", "query"]);
+            if !pattern.is_empty() {
+                return format!("Grep  {}", clip_label(&pattern, 100));
+            }
+        }
+        "glob" => {
+            let pattern = first_string(input, &["pattern"]);
+            if !pattern.is_empty() {
+                return format!("Find  {}", clip_label(&pattern, 100));
+            }
+        }
+        "webfetch" => {
+            let url = first_string(input, &["url"]);
+            if !url.is_empty() {
+                return format!("Fetch  {}", clip_label(&url, 100));
+            }
+        }
+        "task" => {
+            let description = first_string(input, &["description", "prompt"]);
+            if !description.is_empty() {
+                return format!("Task  {}", clip_label(&description, 100));
+            }
+        }
+        "todowrite" => return "Tasks  update".to_owned(),
+        _ => {}
     }
     let canonical = canonical_tool_name(tool);
     if canonical == "todo_write" {
@@ -1851,6 +1921,20 @@ fn tool_action_label(tool: &str, input: &Value) -> String {
         args: input.clone(),
     };
     fnscope_agent::controller::describe_action(&call)
+}
+
+/// Clips one label segment without splitting a UTF-8 character.
+fn clip_label(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_owned()
+    } else {
+        format!(
+            "{}…",
+            text.chars()
+                .take(limit.saturating_sub(1))
+                .collect::<String>()
+        )
+    }
 }
 
 /// Converts OpenCode todo items to fnscope task rows.
@@ -1934,8 +2018,237 @@ fn tool_summary(tool: &str, state: &Value, parsed: Option<&Value>) -> String {
     }
 }
 
+/// Counts added and removed lines in a unified diff body.
+fn diff_line_counts(diff: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+/// Builds a minimal unified-style diff from an edit's old/new strings.
+fn synthetic_edit_diff(old: &str, new: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in old.lines() {
+        lines.push(format!("-{line}"));
+    }
+    for line in new.lines() {
+        lines.push(format!("+{line}"));
+    }
+    lines.join("\n")
+}
+
+/// Native OpenCode file-change payload for the UI's grouped edit cards.
+///
+/// Edit/write/patch parts already carry a unified diff in `state.metadata.diff`
+/// (or `filediff.diff`); when an engine omits it the diff is synthesized from
+/// the tool input so the row still renders as a real change instead of an
+/// opaque "applied successfully" line.
+fn native_file_change(tool: &str, state: &Value, input: &Value) -> Option<Value> {
+    let native = tool_suffix(tool).to_ascii_lowercase();
+    if !matches!(native.as_str(), "edit" | "multiedit" | "write" | "patch") {
+        return None;
+    }
+    let metadata = state.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    let mut path = first_string(&metadata, &["filepath", "filePath", "path"]);
+    if path.is_empty() {
+        path = first_string(input, &["filePath", "file_path", "path"]);
+    }
+    if path.is_empty() {
+        let title = first_string(state, &["title"]);
+        if title.contains('/') || title.contains('\\') || title.contains('.') {
+            path = title;
+        }
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let mut diff = first_string(&metadata, &["diff", "patch"]);
+    if diff.is_empty() {
+        if let Some(filediff) = metadata.get("filediff") {
+            diff = first_string(filediff, &["diff", "patch"]);
+        }
+    }
+    if diff.is_empty() {
+        match native.as_str() {
+            "edit" | "multiedit" => {
+                if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+                    let parts: Vec<String> = edits
+                        .iter()
+                        .map(|edit| {
+                            let old = first_string(edit, &["oldString", "old_string"]);
+                            let new = first_string(edit, &["newString", "new_string"]);
+                            synthetic_edit_diff(&old, &new)
+                        })
+                        .filter(|part| !part.is_empty())
+                        .collect();
+                    diff = parts.join("\n");
+                } else {
+                    let old = first_string(input, &["oldString", "old_string"]);
+                    let new = first_string(input, &["newString", "new_string"]);
+                    diff = synthetic_edit_diff(&old, &new);
+                }
+            }
+            "write" => {
+                let content = first_string(input, &["content"]);
+                if !content.is_empty() {
+                    diff = content
+                        .lines()
+                        .map(|line| format!("+{line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            }
+            _ => {}
+        }
+    }
+    if diff.trim().is_empty() {
+        return None;
+    }
+    let (lines_added, lines_removed) = diff_line_counts(&diff);
+    let created = metadata.get("exists").and_then(Value::as_bool) == Some(false)
+        || diff.contains("new file mode")
+        || diff.contains("--- /dev/null")
+        || diff.lines().any(|line| line.trim() == "--- /dev/null");
+    Some(json!({
+        "path": path,
+        "linesAdded": lines_added,
+        "linesRemoved": lines_removed,
+        "diff": diff,
+        "created": created,
+    }))
+}
+
+/// Native OpenCode shell-run payload; `shellId` stays empty because native bash
+/// runs outside fnscope's PTY registry and has no terminal session to open.
+fn native_shell_run(state: &Value, input: &Value) -> Option<Value> {
+    let command = first_string(input, &["command"]);
+    if command.is_empty() {
+        return None;
+    }
+    let metadata = state.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    let mut output = first_string(&metadata, &["output"]);
+    if output.is_empty() {
+        output = first_string(state, &["output"]);
+    }
+    let exit_code = metadata
+        .get("exit")
+        .or_else(|| metadata.get("exitCode"))
+        .or_else(|| state.get("exitCode"))
+        .and_then(Value::as_i64)
+        .or_else(|| (state.get("status").and_then(Value::as_str) == Some("error")).then_some(1));
+    Some(json!({
+        "shellId": "",
+        "command": command,
+        "output": output,
+        "exitCode": exit_code,
+    }))
+}
+
+/// Parses OpenCode grep output lines (`path:line:text` or `path:line:col:text`).
+fn parse_grep_output(output: &str) -> Vec<Value> {
+    let mut matches = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(3, ':');
+        let (Some(path), Some(line_part), Some(rest)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let Ok(line_no) = line_part.trim().parse::<u64>() else {
+            continue;
+        };
+        let text = match rest.split_once(':') {
+            Some((column, tail)) if column.trim().parse::<u64>().is_ok() => tail,
+            _ => rest,
+        };
+        if path.trim().is_empty() {
+            continue;
+        }
+        matches.push(json!({
+            "path": path.trim(),
+            "line": line_no,
+            "text": text.trim(),
+        }));
+    }
+    matches
+}
+
+/// Native OpenCode search payload for `Grep` rows, match pills and hit lists.
+fn native_search_run(tool: &str, state: &Value, input: &Value) -> Option<Value> {
+    let native = tool_suffix(tool).to_ascii_lowercase();
+    if native != "grep" {
+        return None;
+    }
+    let metadata = state.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    let mut matches: Vec<Value> = Vec::new();
+    if let Some(rows) = metadata.get("matches").and_then(Value::as_array) {
+        for row in rows.iter().take(200) {
+            let path = first_string(row, &["path", "file", "filePath"]);
+            let line = row
+                .get("line")
+                .or_else(|| row.get("lineNumber"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let text = first_string(row, &["text", "content", "match", "lineText"]);
+            if !path.is_empty() && line > 0 {
+                matches.push(json!({ "path": path, "line": line, "text": text }));
+            }
+        }
+    }
+    if matches.is_empty() {
+        let output = first_string(state, &["output"]);
+        matches = parse_grep_output(&output);
+    }
+    let pattern = first_string(input, &["pattern", "query"]);
+    if pattern.is_empty() && matches.is_empty() {
+        return None;
+    }
+    let scope = first_string(input, &["path"]);
+    let glob = first_string(input, &["include", "glob"]);
+    Some(json!({
+        "pattern": pattern,
+        "scope": scope,
+        "glob": glob,
+        "matches": matches,
+        "count": matches.len(),
+    }))
+}
+
+/// Structured JSON for native OpenCode tools; `None` falls back to their text.
+fn native_structured_output(tool: &str, state: &Value, input: &Value) -> Option<String> {
+    let value = if let Some(file) = native_file_change(tool, state, input) {
+        Some(file)
+    } else if matches!(
+        tool_suffix(tool).to_ascii_lowercase().as_str(),
+        "bash" | "shell"
+    ) {
+        native_shell_run(state, input)
+    } else {
+        native_search_run(tool, state, input)
+    };
+    value.map(|value| value.to_string())
+}
+
 /// Structured output the UI can render: the tool's data payload, else its text.
-fn observation_output(parsed: Option<&Value>, state: &Value) -> Option<String> {
+fn observation_output(
+    tool: &str,
+    input: &Value,
+    parsed: Option<&Value>,
+    state: &Value,
+) -> Option<String> {
     if let Some(parsed) = parsed {
         if let Some(data) = parsed.get("data").filter(|data| !data.is_null()) {
             return Some(data.to_string());
@@ -1957,6 +2270,9 @@ fn observation_output(parsed: Option<&Value>, state: &Value) -> Option<String> {
             return Some(text);
         }
         return None;
+    }
+    if let Some(structured) = native_structured_output(tool, state, input) {
+        return Some(structured);
     }
     state
         .get("output")
@@ -2569,7 +2885,7 @@ impl TurnState {
                 _ => None,
             };
             let summary = tool_summary(&tool, &state, parsed.as_ref());
-            let output = observation_output(parsed.as_ref(), &state);
+            let output = observation_output(&tool, &input, parsed.as_ref(), &state);
             emitter.emit(AgentEvent::Observation {
                 call_id: call_id.clone(),
                 ok: true,
@@ -4278,7 +4594,13 @@ mod tests {
             tool_summary("fnscope_workspace_write_file", &state, Some(&parsed)),
             "Wrote src/app.ts"
         );
-        let output = observation_output(Some(&parsed), &state).expect("output");
+        let output = observation_output(
+            "fnscope_workspace_write_file",
+            &json!({}),
+            Some(&parsed),
+            &state,
+        )
+        .expect("output");
         let value: Value = serde_json::from_str(&output).expect("json output");
         assert_eq!(value["path"], "src/app.ts");
         assert_eq!(value["linesAdded"], 2);
@@ -4287,6 +4609,103 @@ mod tests {
             &json!({ "error": "{\"error\":{\"message\":\"missing file\"}}" })
         )
         .contains("missing file"));
+    }
+
+    #[test]
+    fn native_opencode_tools_emit_structured_file_shell_and_search_observations() {
+        let edit_state = json!({
+            "status": "completed",
+            "title": "src/app.ts",
+            "metadata": {
+                "filepath": "src/app.ts",
+                "diff": "@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n",
+                "exists": true
+            }
+        });
+        let output = observation_output(
+            "edit",
+            &json!({ "filePath": "src/app.ts" }),
+            None,
+            &edit_state,
+        )
+        .expect("edit output");
+        let value: Value = serde_json::from_str(&output).expect("edit json");
+        assert_eq!(value["path"], "src/app.ts");
+        assert_eq!(value["linesAdded"], 1);
+        assert_eq!(value["linesRemoved"], 1);
+        assert_eq!(value["created"], false);
+
+        let write_state = json!({
+            "status": "completed",
+            "metadata": { "filepath": "src/new.ts", "exists": false }
+        });
+        let output = observation_output(
+            "write",
+            &json!({ "filePath": "src/new.ts", "content": "a\nb" }),
+            None,
+            &write_state,
+        )
+        .expect("write output");
+        let value: Value = serde_json::from_str(&output).expect("write json");
+        assert_eq!(value["created"], true);
+        assert_eq!(value["linesAdded"], 2);
+        assert_eq!(value["linesRemoved"], 0);
+
+        let bash_state = json!({
+            "status": "completed",
+            "metadata": { "exit": 1, "output": "Invalid regex syntax" },
+            "output": "Invalid regex syntax"
+        });
+        let output = observation_output(
+            "bash",
+            &json!({ "command": "Select-String -Pattern \"[\"" }),
+            None,
+            &bash_state,
+        )
+        .expect("bash output");
+        let value: Value = serde_json::from_str(&output).expect("bash json");
+        assert_eq!(value["command"], "Select-String -Pattern \"[\"");
+        assert_eq!(value["exitCode"], 1);
+        assert_eq!(value["output"], "Invalid regex syntax");
+        assert_eq!(value["shellId"], "");
+
+        let grep_state = json!({
+            "status": "completed",
+            "output": "src/a.ts:12:export function a\nsrc/b.ts:3:4:export function ab\nnot a match\n"
+        });
+        let output = observation_output(
+            "grep",
+            &json!({ "pattern": "export function", "path": "src", "include": "*.ts" }),
+            None,
+            &grep_state,
+        )
+        .expect("grep output");
+        let value: Value = serde_json::from_str(&output).expect("grep json");
+        assert_eq!(value["pattern"], "export function");
+        assert_eq!(value["scope"], "src");
+        assert_eq!(value["glob"], "*.ts");
+        assert_eq!(value["matches"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["matches"][1]["text"], "export function ab");
+
+        assert_eq!(
+            tool_action_label(
+                "read",
+                &json!({ "filePath": "src/a.ts", "offset": 10, "limit": 20 })
+            ),
+            "Read  src/a.ts offset=10 limit=20"
+        );
+        assert_eq!(
+            tool_action_label("edit", &json!({ "filePath": "src/a.ts" })),
+            "Edit  src/a.ts"
+        );
+        assert_eq!(
+            tool_action_label("write", &json!({ "filePath": "src/a.ts" })),
+            "Write  src/a.ts"
+        );
+        assert_eq!(
+            tool_action_label("grep", &json!({ "pattern": "appendAudit" })),
+            "Grep  appendAudit"
+        );
     }
 
     #[test]
